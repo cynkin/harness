@@ -1,0 +1,150 @@
+"""The ReAct loop: perceive -> plan -> approve -> act -> check. No HTTP, no pyautogui."""
+import re, time
+from PIL import ImageChops
+from . import config, ollama, primitives, vision
+
+RISKY = re.compile(
+    r'\b(send|submit|delete|remove|confirm|purchase|buy|pay|publish|post|'
+    r'disable|turn off|deactivate|revoke|reset|overwrite|format|rm|'
+    r'2fa|two.factor|password|sign out|log out)\b', re.I)
+
+VERBS = ("look", "click", "type", "key", "clear", "scroll", "launch", "wait", "ask", "done")
+
+SCHEMA = """You plan computer actions. Output EXACTLY ONE line:
+look: <question about what is currently on screen>
+click: <description of the element to click>
+type: <text>
+key: <combo, e.g. enter or ctrl+a>
+clear: x
+scroll: <down|up|bottom|top>
+launch: <name of an application to open from the Start menu>
+wait: <condition>
+ask: <question for the human>
+done: <summary>
+
+Notes:
+- The screen summary is incomplete. If you need to know whether something exists
+  (an icon, a button, page numbers), use `look` first.
+- You may click things not mentioned in the summary. Describe them by their
+  appearance and location; the vision system will find them.
+- Content below the fold is not visible. Use `scroll: bottom` to reach page
+  numbers, footers, or buttons at the end of a page.
+- To work in a different application, use `launch` rather than clicking the
+  taskbar or Start menu yourself.
+- One action only. If the goal is achieved, output done.
+- The vision system finds elements by appearance and position, NOT by rank.
+  It cannot resolve "first", "second", "last", or "top result". Describe the
+  target's visual position instead: "the leftmost image in the top row of the
+  results grid".
+- Complete the goal's steps strictly in the order written. Do not skip ahead.
+"""
+
+
+def plan(goal, screen, history):
+    """Choose the next action. Returns (verb, arg); raises ValueError on junk."""
+    hist = "\n".join(f"- {h}" for h in history[-8:]) or "- (none)"
+    out = ollama.generate(config.PLANNER, num_predict=300, temperature=0.2, num_ctx=4096,
+                          prompt=f"{SCHEMA}\n\nGOAL: {goal}\n\nCURRENT SCREEN:\n{screen}\n\n"
+                                 f"ALREADY DONE (do not repeat):\n{hist}\n\nNext action:")
+    return parse_action(out)
+
+
+def parse_action(text):
+    """Pull one `verb: arg` line out of the planner's reply. Raises ValueError on junk."""
+    text = re.sub(r'<think>.*?</think>', '', text, flags=re.S).strip()
+    m = re.search(rf'\b({"|".join(VERBS)})\s*:\s*(.*)', text, re.I)
+    if not m:
+        raise ValueError(f"unparseable: {text!r}")
+    return m.group(1).lower(), m.group(2).strip()
+
+
+def changed(before, after, threshold=0.002):
+    """True if the screen visibly changed between two frames."""
+    a = before.resize((160, 90)).convert("L")
+    b = after.resize((160, 90)).convert("L")
+    hot = ImageChops.difference(a, b).point(lambda p: 255 if p > 20 else 0).histogram()
+    return hot[255] / (160 * 90) > threshold
+
+
+def approve(verb, arg):
+    """Gate on anything that reads as destructive or irreversible."""
+    if not RISKY.search(f"{verb} {arg}"):
+        return True
+    print(f"\n  !! RISKY: {verb}: {arg}")
+    return input("  allow? [y/N] > ").strip().lower() == "y"
+
+
+def run(goal, max_steps=20, dry=False):
+    history, recent = [], []
+
+    def remember(action):
+        recent.append(action)
+        del recent[:-5]
+
+    for n in range(max_steps):
+        t0 = time.time()
+        screen = vision.describe(primitives.screenshot())
+
+        try:
+            verb, arg = plan(goal, screen, history)
+        except ValueError as e:
+            print(f"[{n}] {e}")
+            history.append("your last reply was unparseable — answer with exactly one action line")
+            continue
+
+        action = f"{verb}: {arg}"
+        print(f"[{n}] {action}   ({time.time() - t0:.1f}s)")
+
+        if verb == "done":
+            print("FINISHED:", arg)
+            return arg or "done"
+
+        if verb == "ask":
+            ans = input(f"  agent asks: {arg}\n  > ")
+            history.append(f"asked '{arg}', human said '{ans}'")
+            continue
+
+        if action in recent:
+            print("  (already tried — forcing a different approach)")
+            history.append(f"FAILED: '{action}' was already tried and did not progress. "
+                           f"Do NOT repeat it. Use a completely different method.")
+            continue
+
+        if verb == "look":
+            if sum(1 for h in history[-3:] if h.startswith("looked")) >= 2:
+                history.append("Too many look actions. Take a real action now, not another look.")
+                continue
+            answer = vision.ask(primitives.screenshot(), arg)
+            print(f"  -> {answer}")
+            history.append(f"looked: '{arg}' -> {answer}")
+            remember(action)
+            continue
+
+        if dry or not approve(verb, arg):
+            history.append(action if dry else f"human REFUSED: {action}")
+            remember(action)
+            continue
+
+        before = primitives.screenshot()
+        try:
+            primitives.act(verb, arg, img=before)     # ground the click on this same frame
+        except TimeoutError as e:
+            history.append(f"wait failed: {e}")
+            remember(action)
+            continue
+        except Exception as e:
+            print(f"  !! {type(e).__name__}: {e}")
+            history.append(f"{action} — raised {type(e).__name__}: {e}")
+            remember(action)
+            continue
+
+        remember(action)
+        time.sleep(config.STEP_PAUSE)
+        if verb == "click" and not changed(before, primitives.screenshot()):
+            print("  (screen did not change — click may have missed)")
+            history.append(f"{action} — BUT screen did not change, this may have failed")
+        else:
+            history.append(action)
+
+    print("hit step cap without finishing")
+    return None

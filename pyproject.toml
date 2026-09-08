@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cuse"
+version = "0.1.0"
+description = "A local-first computer-use agent: a VLM reads the screen, an LLM plans, pyautogui acts."
+requires-python = ">=3.10"
+dependencies = [
+    "pillow",
+    "pyautogui",
+    "python-dotenv",
+    "requests",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[tool.setuptools]
+packages = ["agent"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
