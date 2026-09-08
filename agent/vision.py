@@ -1,5 +1,5 @@
 """Ask the VLM about a screenshot. Image in, answer out — nothing here touches the OS."""
-import re
+import json, re
 from . import config, ollama
 
 
@@ -52,3 +52,34 @@ def locate(img, description):
     # shrinking to get back to coordinates in the caller's image.
     scale = ollama.scale_for(img)
     return x / scale, y / scale
+
+
+# The reply is constrained to this, so "index" always comes back as a number.
+MARK_SCHEMA = {
+    "type": "object",
+    "properties": {"index": {"type": "integer"}},
+    "required": ["index"],
+}
+
+
+def pick_mark(marked_img, listing, description):
+    """Which numbered mark is `description`? Returns an int index, or None.
+
+    `marked_img` already has the numbered boxes drawn on it and `listing` is the
+    matching numbered text. Picking from a fixed set is a much easier question
+    than predicting a coordinate, which is the whole point of set-of-marks.
+    """
+    raw = ollama.generate(
+        config.VLM, image=marked_img, num_predict=32, schema=MARK_SCHEMA,
+        prompt=f"Each interactive element on this screen is outlined and numbered.\n"
+               f"{listing}\n\n"
+               f"Which number is: {description}?\n"
+               f'Reply with only {{"index": <number>}}. Use the number 0 if none of them match.')
+    try:
+        index = int(json.loads(raw)["index"])
+    except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+        m = re.search(r'-?\d+', raw)
+        if not m:
+            return None
+        index = int(m.group())
+    return index or None                 # 0 means "none of these"

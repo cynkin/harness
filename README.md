@@ -50,6 +50,32 @@ python scripts/payload.py                       # screenshot bytes per format/wi
 Start with `--dry`. It runs the full perceive/plan cycle and prints the actions it
 would take without sending a single click.
 
+## Grounding
+
+Two strategies, set by `config.GROUNDING`:
+
+- **`marks`** (default) — Windows UI Automation enumerates the real controls in the
+  foreground window, each gets a numbered box drawn on the screenshot, and the VLM
+  picks a number. The coordinates come from the OS, so grounding becomes
+  classification instead of pixel regression.
+- **`pixels`** — the VLM predicts an (x, y) directly. Used automatically whenever
+  UIA exposes nothing usable, so a canvas app or remote desktop still works.
+
+### Chromium needs a flag
+
+Chrome, Edge and Electron apps expose only their window chrome until renderer
+accessibility is switched on. Without it a Google search page is a single opaque
+`Document` node and marks give you seven window buttons. With it, the page content
+shows up as real elements:
+
+```bash
+chrome.exe --force-renderer-accessibility
+```
+
+Chrome reuses an already-running process, so quit it completely first or the flag
+is silently ignored. `python scripts/ground.py --marks-only` tells you how many
+elements are visible, which is the fastest way to check.
+
 ## Safety
 
 - `pyautogui.FAILSAFE` is on: slam the pointer into a screen corner to abort.

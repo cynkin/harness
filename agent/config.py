@@ -39,3 +39,12 @@ IMAGE_QUALITY = 85
 # measure, not a setting to trust: run `python scripts/bench.py` at a few values
 # and compare success rates. None disables shrinking entirely.
 MAX_IMAGE_WIDTH = 1600
+
+# Grounding strategy. "marks" enumerates real controls through Windows UI
+# Automation, numbers them on the screenshot and asks the VLM to pick one —
+# classification rather than pixel regression. Falls back to "pixels"
+# automatically when a window exposes no usable controls.
+GROUNDING = "marks"          # "marks" | "pixels"
+MARK_LIMIT = 45              # more than this and the labels stop being readable
+MARK_MAX_DEPTH = 14          # how deep to walk the UIA tree
+MARK_MIN_SIZE = 12           # ignore controls smaller than this many pixels

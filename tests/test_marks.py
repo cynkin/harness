@@ -1,0 +1,183 @@
+"""Set-of-marks: filtering, ordering, annotation, and the fallback to pixels."""
+import pytest
+from PIL import Image
+
+from agent import config, marks, primitives
+
+
+def el(index, rect, name="thing", kind="ButtonControl"):
+    return marks.Element(index, name, kind, rect)
+
+
+def test_center_is_the_middle_of_the_rect():
+    assert el(1, (100, 200, 300, 400)).center == (200.0, 300.0)
+
+
+@pytest.mark.parametrize("rect, ok, why", [
+    ((0, 0, 100, 40),        True,  "ordinary button"),
+    ((0, 0, 4, 40),          False, "too narrow"),
+    ((0, 0, 100, 4),         False, "too short"),
+    ((-500, -500, -10, -10), False, "entirely offscreen left/above"),
+    ((3300, 100, 3400, 200), False, "entirely offscreen right"),
+    ((0, 0, 3200, 2000),     False, "covers the screen, so it is a container"),
+])
+def test_usable_filters(rect, ok, why):
+    assert marks._usable(rect, 3200, 2000) is ok, why
+
+
+def test_describe_elements_is_numbered_and_labelled():
+    text = marks.describe_elements([el(1, (0, 0, 50, 50), "Search"),
+                                    el(2, (0, 0, 50, 50), "", "EditControl")])
+    assert text.splitlines() == ["1. Search  [Button]", "2. (no label)  [Edit]"]
+
+
+def test_annotate_draws_without_mutating_the_original():
+    img = Image.new("RGB", (400, 300), "black")
+    marked = marks.annotate(img, [el(1, (10, 40, 120, 90))])
+    assert marked is not img
+    assert img.getcolors() == [(400 * 300, (0, 0, 0))], "original untouched"
+    assert len(marked.getcolors(maxcolors=100000)) > 1, "something was drawn"
+
+
+def test_annotate_clamps_boxes_that_run_off_screen():
+    """Maximized windows report rects a few pixels outside the display."""
+    img = Image.new("RGB", (400, 300), "black")
+    marks.annotate(img, [el(1, (-11, -11, 411, 311))])      # must not raise
+
+
+# --- the fallback path ---------------------------------------------------
+
+def test_click_falls_back_to_pixels_when_uia_exposes_nothing(monkeypatch):
+    monkeypatch.setattr(config, "GROUNDING", "marks")
+    monkeypatch.setattr(marks, "enumerate_elements", lambda *a, **k: [])
+    monkeypatch.setattr(primitives.vision, "locate", lambda img, d: (100.0, 50.0))
+
+    img = Image.new("RGB", (primitives.SCREEN_W, primitives.SCREEN_H))
+    assert primitives.locate_by_marks(img, "anything") is None
+    assert primitives.to_click_space(100.0, 50.0, img) == (100.0, 50.0)
+
+
+def test_click_falls_back_when_the_model_matches_no_mark(monkeypatch):
+    """pick_mark returns None for 'none of these'; that must not be a crash."""
+    monkeypatch.setattr(marks, "enumerate_elements",
+                        lambda *a, **k: [el(1, (0, 0, 60, 60))])
+    monkeypatch.setattr(primitives.vision, "pick_mark", lambda *a: None)
+
+    img = Image.new("RGB", (primitives.SCREEN_W, primitives.SCREEN_H))
+    assert primitives.locate_by_marks(img, "a thing that is not there") is None
+
+
+def test_marks_path_returns_the_chosen_element_center(monkeypatch):
+    monkeypatch.setattr(marks, "enumerate_elements",
+                        lambda *a, **k: [el(1, (0, 0, 60, 60)), el(2, (100, 200, 300, 400))])
+    monkeypatch.setattr(primitives.vision, "pick_mark", lambda *a: 2)
+
+    img = Image.new("RGB", (primitives.SCREEN_W, primitives.SCREEN_H))
+    assert primitives.locate_by_marks(img, "the second one") == (200.0, 300.0)
+
+
+def test_uia_failure_is_not_an_error(monkeypatch):
+    def boom(*a, **k):
+        raise OSError("UIA refused")
+    monkeypatch.setattr(marks, "enumerate_elements", boom)
+
+    img = Image.new("RGB", (primitives.SCREEN_W, primitives.SCREEN_H))
+    assert primitives.locate_by_marks(img, "anything") is None
+
+
+# --- the UIA tree walk ---------------------------------------------------
+
+class FakeRect:
+    def __init__(self, l, t, r, b):
+        self.left, self.top, self.right, self.bottom = l, t, r, b
+
+
+class FakeNode:
+    """Enough of a uiautomation control to exercise enumerate_elements."""
+    def __init__(self, kind="PaneControl", name="", rect=(0, 0, 100, 100),
+                 children=(), offscreen=False):
+        self.ControlTypeName, self.Name = kind, name
+        self.BoundingRectangle = FakeRect(*rect)
+        self.IsOffscreen = offscreen
+        self._children = list(children)
+
+    def GetChildren(self):
+        return self._children
+
+
+def walk(root, **kw):
+    return marks.enumerate_elements(3200, 2000, root=root, **kw)
+
+
+def test_elements_are_numbered_in_reading_order():
+    root = FakeNode(children=[
+        FakeNode("ButtonControl", "bottom", (100, 900, 200, 950)),
+        FakeNode("ButtonControl", "top-right", (800, 100, 900, 150)),
+        FakeNode("ButtonControl", "top-left", (100, 100, 200, 150)),
+    ])
+    assert [e.name for e in walk(root)] == ["top-left", "top-right", "bottom"]
+    assert [e.index for e in walk(root)] == [1, 2, 3]
+
+
+def test_non_clickable_types_are_skipped_but_still_descended_into():
+    """Scaffolding is not a target, yet the button inside it must still be found."""
+    root = FakeNode(children=[
+        FakeNode("PaneControl", "wrapper", (0, 0, 500, 500), children=[
+            FakeNode("ButtonControl", "buried", (10, 10, 90, 40)),
+        ]),
+    ])
+    assert [e.name for e in walk(root)] == ["buried"]
+
+
+def test_offscreen_elements_are_skipped():
+    root = FakeNode(children=[
+        FakeNode("ButtonControl", "hidden", (10, 10, 90, 40), offscreen=True),
+        FakeNode("ButtonControl", "shown", (10, 60, 90, 90)),
+    ])
+    assert [e.name for e in walk(root)] == ["shown"]
+
+
+def test_duplicate_rect_and_name_is_kept_once():
+    dup = ("ButtonControl", "OK", (10, 10, 90, 40))
+    root = FakeNode(children=[FakeNode(*dup), FakeNode(*dup)])
+    assert len(walk(root)) == 1
+
+
+def test_depth_limit_stops_the_walk():
+    deep = FakeNode("ButtonControl", "deep", (10, 10, 90, 40))
+    for _ in range(6):
+        deep = FakeNode("PaneControl", "layer", (0, 0, 500, 500), children=[deep])
+    assert [e.name for e in walk(deep, max_depth=99)] == ["deep"]
+    assert walk(deep, max_depth=2) == []
+
+
+def test_limit_caps_how_many_marks_come_back():
+    root = FakeNode(children=[
+        FakeNode("ButtonControl", f"b{i}", (10, i * 30, 90, i * 30 + 25))
+        for i in range(30)
+    ])
+    picked = walk(root, limit=5)
+    assert len(picked) == 5
+    assert [e.name for e in picked] == ["b0", "b1", "b2", "b3", "b4"], "keeps the topmost"
+
+
+def test_a_broken_node_does_not_abort_the_walk():
+    class Exploding(FakeNode):
+        @property
+        def IsOffscreen(self):
+            raise OSError("COM error")
+
+        @IsOffscreen.setter
+        def IsOffscreen(self, v):
+            pass
+
+    root = FakeNode(children=[
+        Exploding("ButtonControl", "bad", (10, 10, 90, 40)),
+        FakeNode("ButtonControl", "good", (10, 60, 90, 90)),
+    ])
+    assert [e.name for e in walk(root)] == ["good"]
+
+
+def test_no_foreground_window_returns_nothing(monkeypatch):
+    monkeypatch.setattr(marks.auto, "GetForegroundControl", lambda: None)
+    assert marks.enumerate_elements(3200, 2000) == []

@@ -2,7 +2,7 @@
 import time
 import pyautogui
 from PIL import ImageGrab
-from . import config, vision
+from . import config, marks, vision
 
 pyautogui.FAILSAFE = True                 # slam the pointer into a corner to abort
 SCREEN_W, SCREEN_H = pyautogui.size()
@@ -22,6 +22,28 @@ def to_click_space(x, y, img):
             min(max(y * SCREEN_H / img.height, 0), SCREEN_H - 1))
 
 
+def locate_by_marks(img, description):
+    """Set-of-marks grounding. Returns click coords, or None if it cannot be used.
+
+    Returns None rather than raising whenever the window exposes no usable
+    controls or the model rejects all of them, so the caller can fall back to
+    predicting a pixel.
+    """
+    try:
+        elements = marks.enumerate_elements(SCREEN_W, SCREEN_H)
+    except Exception:                    # a window that refuses UIA is not an error
+        return None
+    if not elements:
+        return None
+
+    index = vision.pick_mark(marks.annotate(img, elements),
+                             marks.describe_elements(elements), description)
+    chosen = next((e for e in elements if e.index == index), None)
+    if chosen is None:
+        return None
+    return to_click_space(*chosen.center, img)
+
+
 def click(description, img=None):
     """Find `description` on screen and click it.
 
@@ -29,7 +51,12 @@ def click(description, img=None):
     and it clicks what the planner actually saw rather than a newer frame.
     """
     img = img or screenshot()
-    x, y = to_click_space(*vision.locate(img, description), img)
+
+    point = locate_by_marks(img, description) if config.GROUNDING == "marks" else None
+    if point is None:                    # no marks available, or none matched
+        point = to_click_space(*vision.locate(img, description), img)
+
+    x, y = point
     pyautogui.click(x, y)
     time.sleep(config.SETTLE)
     return x, y
