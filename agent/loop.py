@@ -102,6 +102,7 @@ def approve(verb, arg):
 
 def run(goal, max_steps=20, dry=False):
     history, recent = [], []
+    frame, screen = None, None      # the last described frame, and its description
 
     def remember(action):
         recent.append(action)
@@ -109,7 +110,10 @@ def run(goal, max_steps=20, dry=False):
 
     for n in range(max_steps):
         t0 = time.time()
-        screen = vision.describe(primitives.screenshot())
+        cached = screen is not None
+        if not cached:              # only re-describe once the screen has moved on
+            frame = primitives.screenshot()
+            screen = vision.describe(frame)
 
         try:
             verb, arg = plan(goal, screen, history)
@@ -119,7 +123,7 @@ def run(goal, max_steps=20, dry=False):
             continue
 
         action = f"{verb}: {arg}"
-        print(f"[{n}] {action}   ({time.time() - t0:.1f}s)")
+        print(f"[{n}] {action}   ({time.time() - t0:.1f}s{', cached screen' if cached else ''})")
 
         if verb == "done":
             print("FINISHED:", arg)
@@ -140,7 +144,7 @@ def run(goal, max_steps=20, dry=False):
             if sum(1 for h in history[-3:] if h.startswith("looked")) >= 2:
                 history.append("Too many look actions. Take a real action now, not another look.")
                 continue
-            answer = vision.ask(primitives.screenshot(), arg)
+            answer = vision.ask(frame, arg)      # same screen, different question
             print(f"  -> {answer}")
             history.append(f"looked: '{arg}' -> {answer}")
             remember(action)
@@ -166,7 +170,16 @@ def run(goal, max_steps=20, dry=False):
 
         remember(action)
         time.sleep(config.STEP_PAUSE)
-        if verb == "click" and not changed(before, primitives.screenshot()):
+        after = primitives.screenshot()
+
+        # Two different questions, so two comparisons. `before` was grabbed just
+        # before acting, and answers "did this action do anything". `frame` is
+        # what the description was written from, and answers "is that description
+        # still true" — which can differ if the screen moved during planning.
+        if changed(frame, after):
+            screen = None
+
+        if verb == "click" and not changed(before, after):
             print("  (screen did not change — click may have missed)")
             history.append(f"{action} — BUT screen did not change, this may have failed")
         else:
