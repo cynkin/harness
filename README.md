@@ -44,6 +44,7 @@ python scripts/demo.py "search for raft consensus" --dry   # plan only, no input
 python scripts/demo.py                                     # for real
 python scripts/ground.py "the Images tab"       # debug grounding -> runs/pred.png
 python scripts/bench.py --reps 3                # success rate per tier
+python scripts/payload.py                       # screenshot bytes per format/width
 ```
 
 Start with `--dry`. It runs the full perceive/plan cycle and prints the actions it
@@ -58,7 +59,12 @@ would take without sending a single click.
 
 ## Where the time goes
 
-Each step costs two VLM round trips (one to describe the screen, one to ground a
-click) plus one planner call. Screenshots dominate the bytes on the wire, so
-`config.IMAGE_FORMAT` defaults to JPEG. The per-step timing printed by the loop is
-the number to watch.
+A step costs up to two VLM round trips (describe the screen, ground a click) plus
+one planner call. The loop prints its own per-step timing, and marks steps that
+reused a cached screen description instead of re-describing.
+
+Screenshots dominate the bytes on the wire. Shrinking them (`MAX_IMAGE_WIDTH`)
+matters much more than the format does — at full resolution PNG beats JPEG on a
+UI capture, and only after downscaling does JPEG pull ahead. Measure your own
+screen with `scripts/payload.py`, then check what the setting costs in accuracy
+with `scripts/bench.py`.

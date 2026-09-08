@@ -47,4 +47,8 @@ def locate(img, description):
     x, y = _extract_xy(raw)
     if x <= 1000 and y <= 1000:          # MAI-UI answers on a 0-1000 normalized grid
         return x / 1000 * img.width, y / 1000 * img.height
-    return x, y                          # some VLMs answer in raw pixels instead
+
+    # Raw pixels, which are relative to whatever we actually sent — so undo any
+    # shrinking to get back to coordinates in the caller's image.
+    scale = ollama.scale_for(img)
+    return x / scale, y / scale

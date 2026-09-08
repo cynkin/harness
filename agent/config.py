@@ -24,7 +24,18 @@ SETTLE = 0.4               # pause after a click, letting the UI react
 STEP_PAUSE = 0.5           # pause after any action, before re-perceiving
 WAIT_TIMEOUT = 30          # ceiling for a `wait:` condition
 
-# Screenshots are the bulk of the bytes on the wire. JPEG is ~10x smaller than
-# PNG for a screen grab; set to "PNG" if you suspect it costs grounding accuracy.
+# Screenshots are the bulk of the bytes on the wire, and shrinking them matters
+# far more than the format does. Measure your own screen with scripts/payload.py.
+#
+# At full resolution PNG actually beats JPEG on a UI capture — flat panels and
+# sharp text are PNG's best case and JPEG's worst. Once downscaled the two
+# converge, and JPEG pulls ahead on text-heavy screens like search results.
+# So: JPEG is the better default only in combination with MAX_IMAGE_WIDTH.
 IMAGE_FORMAT = "JPEG"
 IMAGE_QUALITY = 85
+
+# The VLM resizes internally anyway, so a full 3200px-wide grab is largely wasted
+# bytes. But resolution and grounding accuracy are coupled, so this is a dial to
+# measure, not a setting to trust: run `python scripts/bench.py` at a few values
+# and compare success rates. None disables shrinking entirely.
+MAX_IMAGE_WIDTH = 1600

@@ -5,7 +5,23 @@ from . import config
 _HTTP = requests.Session()      # reuse the connection; the host is usually remote
 
 
+def scale_for(img):
+    """How much `img` will be shrunk before sending: sent_width / original_width.
+
+    Pure arithmetic, no resize, so callers that need to map coordinates back out
+    of the sent image can ask without paying for the work twice.
+    """
+    limit = config.MAX_IMAGE_WIDTH
+    if not limit or img.width <= limit:
+        return 1.0
+    return limit / img.width
+
+
 def _encode(img):
+    scale = scale_for(img)
+    if scale < 1.0:
+        img = img.resize((round(img.width * scale), round(img.height * scale)))
+
     buf = io.BytesIO()
     if config.IMAGE_FORMAT.upper() == "JPEG":
         img.convert("RGB").save(buf, "JPEG", quality=config.IMAGE_QUALITY)
