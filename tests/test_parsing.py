@@ -62,3 +62,27 @@ def test_changed_detects_a_real_difference():
     patched = black.copy()
     patched.paste(Image.new("RGB", (200, 150), "white"), (0, 0))
     assert changed(black, patched) is True
+
+
+# --- structured output ---------------------------------------------------
+
+@pytest.mark.parametrize("text, expected", [
+    ('{"verb": "click", "arg": "the search bar"}',   ("click", "the search bar")),
+    ('{"arg": "Notepad", "verb": "launch"}',         ("launch", "Notepad")),
+    ('  {"verb":"DONE","arg":" all set "}  ',        ("done", "all set")),
+    ('<think>hm</think>{"verb":"key","arg":"ctrl+a"}', ("key", "ctrl+a")),
+])
+def test_parse_action_reads_json(text, expected):
+    assert parse_action(text) == expected
+
+
+def test_parse_action_falls_back_to_regex_when_json_is_unusable():
+    """A server that ignores `format` still has to work."""
+    assert parse_action('{"verb": "teleport", "arg": "x"}\nclick: the OK button') == \
+        ("click", "the OK button")
+    assert parse_action('not json at all\nscroll: bottom') == ("scroll", "bottom")
+
+
+def test_action_schema_matches_the_verb_list():
+    from agent.loop import ACTION_SCHEMA, VERBS
+    assert ACTION_SCHEMA["properties"]["verb"]["enum"] == list(VERBS)

@@ -1,5 +1,5 @@
 """The ReAct loop: perceive -> plan -> approve -> act -> check. No HTTP, no pyautogui."""
-import re, time
+import json, re, time
 from PIL import ImageChops
 from . import config, ollama, primitives, vision
 
@@ -40,18 +40,44 @@ Notes:
 """
 
 
+# Ollama constrains decoding to this, so the planner cannot reply with prose.
+ACTION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "verb": {"type": "string", "enum": list(VERBS)},
+        "arg":  {"type": "string"},
+    },
+    "required": ["verb", "arg"],
+}
+
+
 def plan(goal, screen, history):
     """Choose the next action. Returns (verb, arg); raises ValueError on junk."""
     hist = "\n".join(f"- {h}" for h in history[-8:]) or "- (none)"
     out = ollama.generate(config.PLANNER, num_predict=300, temperature=0.2, num_ctx=4096,
+                          schema=ACTION_SCHEMA,
                           prompt=f"{SCHEMA}\n\nGOAL: {goal}\n\nCURRENT SCREEN:\n{screen}\n\n"
                                  f"ALREADY DONE (do not repeat):\n{hist}\n\nNext action:")
     return parse_action(out)
 
 
 def parse_action(text):
-    """Pull one `verb: arg` line out of the planner's reply. Raises ValueError on junk."""
+    """Read one action out of the planner's reply. Raises ValueError on junk.
+
+    JSON is the expected shape now that decoding is schema-constrained. The
+    `verb: arg` regex stays as a fallback: it costs nothing, and it keeps the
+    parser working against a model or server that ignores `format`.
+    """
     text = re.sub(r'<think>.*?</think>', '', text, flags=re.S).strip()
+
+    try:
+        obj = json.loads(text)
+        verb, arg = str(obj["verb"]).lower().strip(), str(obj["arg"]).strip()
+        if verb in VERBS:
+            return verb, arg
+    except (json.JSONDecodeError, KeyError, TypeError):
+        pass
+
     m = re.search(rf'\b({"|".join(VERBS)})\s*:\s*(.*)', text, re.I)
     if not m:
         raise ValueError(f"unparseable: {text!r}")

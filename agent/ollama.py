@@ -14,8 +14,12 @@ def _encode(img):
     return base64.b64encode(buf.getvalue()).decode()
 
 
-def generate(model, prompt, image=None, num_predict=64, temperature=0.0, **options):
+def generate(model, prompt, image=None, num_predict=64, temperature=0.0,
+             schema=None, **options):
     """POST to /api/generate and return the response text.
+
+    Pass `schema` (a JSON Schema dict) to make Ollama constrain decoding to it,
+    so the reply is guaranteed-parseable JSON rather than hopefully-parseable prose.
 
     Ollama answers HTTP 200 with an {"error": ...} body for things like an
     unpulled model, so checking the status code alone is not enough.
@@ -24,6 +28,8 @@ def generate(model, prompt, image=None, num_predict=64, temperature=0.0, **optio
         "model": model, "prompt": prompt, "stream": False, "think": False,
         "options": {"num_predict": num_predict, "temperature": temperature, **options},
     }
+    if schema is not None:
+        payload["format"] = schema
     if image is not None:
         payload["images"] = [_encode(image)]
 
