@@ -40,6 +40,10 @@ Notes:
   target's visual position instead: "the leftmost image in the top row of the
   results grid".
 - Complete the goal's steps strictly in the order written. Do not skip ahead.
+- Before repeating an action, re-read the history. An entry saying the screen
+  changed means that step already worked, so move on to the next part of the
+  goal. If you are unsure whether a step succeeded, use `look` to check rather
+  than doing it again.
 """
 
 
@@ -199,9 +203,15 @@ def run(goal, max_steps=20, dry=False):
         if changed(frame, after):
             screen = None
 
-        if verb == "click" and not changed(before, after):
-            print("  (screen did not change — click may have missed)")
-            history.append(f"{action} — BUT screen did not change, this may have failed")
+        # Say plainly whether the action landed. Recording only failures left the
+        # planner unable to tell a click that worked from one that did nothing, so
+        # it would repeat a successful click until the step cap.
+        if verb == "click":
+            if changed(before, after):
+                history.append(f"{action} — the screen changed, so this worked")
+            else:
+                print("  (screen did not change — click may have missed)")
+                history.append(f"{action} — BUT the screen did not change, this may have failed")
         else:
             history.append(action)
 

@@ -125,3 +125,34 @@ def test_progress_resets_the_stuck_counter(monkeypatch, harness):
 
     assert loop.run("goal", max_steps=20) == "finished"
     assert harness["act"] == [("type", "a"), ("type", "b"), ("type", "c")]
+
+
+def test_a_click_that_works_is_recorded_as_working(monkeypatch, harness):
+    """The planner repeated successful clicks because only failures were logged."""
+    frames = iter([_img("black"), _img("black"),       # describe, then before
+                   _img("white"),                       # after: the click landed
+                   _img("white"), _img("white"), _img("white")])
+    monkeypatch.setattr(loop.primitives, "screenshot", lambda: next(frames))
+
+    seen = []
+    real_plan = loop.plan
+    monkeypatch.setattr(loop, "plan",
+                        lambda goal, screen, history: (seen.append(list(history)),
+                                                       real_plan(goal, screen, history))[1])
+    _plan_script(monkeypatch, [("click", "Next"), ("done", "finished")])
+
+    assert loop.run("goal", max_steps=4) == "finished"
+    assert any("the screen changed, so this worked" in h for h in seen[-1])
+
+
+def test_a_click_that_does_nothing_is_recorded_as_suspect(monkeypatch, harness):
+    monkeypatch.setattr(loop.primitives, "screenshot", lambda: _img("black"))
+    seen = []
+    real_plan = loop.plan
+    monkeypatch.setattr(loop, "plan",
+                        lambda goal, screen, history: (seen.append(list(history)),
+                                                       real_plan(goal, screen, history))[1])
+    _plan_script(monkeypatch, [("click", "Next"), ("done", "finished")])
+
+    assert loop.run("goal", max_steps=4) == "finished"
+    assert any("may have failed" in h for h in seen[-1])
