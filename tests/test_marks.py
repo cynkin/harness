@@ -212,8 +212,11 @@ def test_document_with_real_content_keeps_all_the_marks():
             FakeNode("ButtonControl", "Google Search", (1200, 520, 1500, 570)),
         ]),
     ])
+    # Page content sorts ahead of browser chrome, so the limit truncates the
+    # toolbar rather than the website.
     assert [e.name for e in walk(root)] == [
-        "Address and search bar", "Search", "Google Search"]
+        "Search", "Google Search", "Address and search bar"]
+    assert [e.on_page for e in walk(root)] == [True, True, False]
 
 
 def test_a_window_with_no_document_is_unaffected():
@@ -223,3 +226,73 @@ def test_a_window_with_no_document_is_unaffected():
         FakeNode("ButtonControl", "Cancel", (100, 10, 180, 40)),
     ])
     assert [e.name for e in walk(root)] == ["Save", "Cancel"]
+
+
+def test_page_content_survives_the_limit_when_chrome_would_crowd_it_out():
+    """The real Google failure: 25 toolbar controls sit above the page.
+
+    Sorting purely by screen position pushed the page's own search box past the
+    limit, so the model was choosing between browser buttons only.
+    """
+    chrome = [FakeNode("ButtonControl", f"toolbar{i}", (i * 60, 10, i * 60 + 50, 50))
+              for i in range(25)]
+    page = FakeNode("DocumentControl", "", (0, 180, 3200, 2000), children=[
+        FakeNode("ComboBoxControl", "Search", (1156, 696, 1827, 771)),
+        FakeNode("ButtonControl", "Google Search", (1386, 815, 1581, 870)),
+    ])
+    got = walk(FakeNode(children=chrome + [page]), limit=5)
+    assert [e.name for e in got[:2]] == ["Search", "Google Search"]
+
+
+def test_describe_elements_tags_page_against_chrome():
+    els = [el(1, (0, 0, 50, 50), "Search", "ComboBoxControl"),
+           el(2, (0, 0, 50, 50), "Address and search bar", "EditControl")]
+    els[0].on_page = True
+    text = marks.describe_elements(els)
+    assert text.splitlines() == [
+        "1. Search  [ComboBox]  (web page)",
+        "2. Address and search bar  [Edit]  (browser chrome)",
+    ]
+
+
+def test_tags_are_omitted_for_a_native_window():
+    """No page means the distinction is meaningless and would just be noise."""
+    text = marks.describe_elements([el(1, (0, 0, 50, 50), "Save")])
+    assert text == "1. Save  [Button]"
+
+
+def test_text_that_merely_labels_a_link_is_dropped():
+    """Web pages report a link and the text inside it as two elements."""
+    root = FakeNode(children=[
+        FakeNode("HyperlinkControl", "About", (30, 156, 102, 196), children=[
+            FakeNode("TextControl", "About", (39, 164, 94, 187)),
+        ]),
+        FakeNode("TextControl", "standalone caption", (30, 400, 300, 430)),
+    ])
+    assert [e.name for e in walk(root)] == ["About", "standalone caption"]
+
+
+def test_screenshot_retries_a_transient_grab_failure(monkeypatch):
+    """Windows refuses the grab mid desktop-switch; it works a moment later."""
+    calls = {"n": 0}
+
+    def flaky():
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise OSError("screen grab failed")
+        return Image.new("RGB", (10, 10))
+
+    monkeypatch.setattr(primitives.ImageGrab, "grab", flaky)
+    monkeypatch.setattr(primitives.time, "sleep", lambda s: None)
+    assert primitives.screenshot().size == (10, 10)
+    assert calls["n"] == 3
+
+
+def test_screenshot_gives_up_after_the_last_attempt(monkeypatch):
+    def always_fails():
+        raise OSError("screen grab failed")
+
+    monkeypatch.setattr(primitives.ImageGrab, "grab", always_fails)
+    monkeypatch.setattr(primitives.time, "sleep", lambda s: None)
+    with pytest.raises(OSError):
+        primitives.screenshot(attempts=2)

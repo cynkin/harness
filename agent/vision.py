@@ -77,10 +77,16 @@ def pick_mark(marked_img, listing, description):
         prompt=f"Each interactive element on this screen is outlined and numbered.\n"
                f"{listing}\n\n"
                f"Which number is: {description}?\n"
-               f"This list is often INCOMPLETE — it may cover only the window's title "
-               f"bar and toolbar, not the content of the page. Answer 0 unless one "
-               f"entry is clearly the thing described. A close, X, or new-tab button "
-               f"is NOT a match for something on the page.\n"
+               f"Entries tagged (web page) belong to the website itself. Entries "
+               f"tagged (browser chrome) are parts of the browser around it — the "
+               f"address bar, tabs, back and reload buttons, window controls.\n"
+               f"Anything described as being on the page, on the site, or by the "
+               f"site's name is a (web page) entry. In particular a search box on a "
+               f"website is NOT the browser's 'Address and search bar'.\n"
+               f"Conversely the words browser, address bar, URL bar, tab, back, "
+               f"forward, reload, bookmark or window name a (browser chrome) entry.\n"
+               f"The list may also be incomplete. Answer 0 unless one entry is "
+               f"clearly the thing described.\n"
                f'Reply with only {{"index": <number>}}, using 0 for no match.')
     try:
         index = int(json.loads(raw)["index"])

@@ -46,7 +46,8 @@ MAX_IMAGE_WIDTH = 1600
 # automatically when a window exposes no usable controls.
 GROUNDING = "marks"          # "marks" | "pixels"
 MARK_LIMIT = 45              # more than this and the labels stop being readable
-MARK_MAX_DEPTH = 14          # how deep to walk the UIA tree
+MARK_MAX_DEPTH = 25          # how deep to walk the UIA tree; Google's search box
+                             # is a ComboBox at depth ~20, and 14 missed it entirely
 MARK_MIN_SIZE = 12           # ignore controls smaller than this many pixels
 
 # How many consecutive rejected actions before the run gives up. Without this a

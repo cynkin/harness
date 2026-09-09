@@ -11,8 +11,10 @@ planner is reasoning about a screen that never advances. Judge full runs live.
 import argparse, time
 from agent import run
 
-DEFAULT = ("click search bar, clear search bar, type 'hello world', press enter, "
-           "go to page 2 of the search results", "open notepad", "type good evening")
+# One string. Adjacent literals join; a comma between them would make a tuple,
+# and the goal would reach the planner with its parentheses and quotes attached.
+DEFAULT = ("click the search box on the Google page, clear it, type 'hello world', "
+           "press enter, then go to page 2 of the search results")
 
 # DEFAULT = "launch notepad"
 

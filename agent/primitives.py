@@ -8,8 +8,20 @@ pyautogui.FAILSAFE = True                 # slam the pointer into a corner to ab
 SCREEN_W, SCREEN_H = pyautogui.size()
 
 
-def screenshot():
-    return ImageGrab.grab().convert("RGB")
+def screenshot(attempts=3):
+    """Grab the screen, retrying briefly.
+
+    Windows refuses the grab while the desktop is switching — during a lock, a
+    UAC prompt, or an app taking the foreground — and it usually succeeds a
+    moment later. One failed grab should not end a run.
+    """
+    for remaining in range(attempts - 1, -1, -1):
+        try:
+            return ImageGrab.grab().convert("RGB")
+        except OSError:
+            if not remaining:
+                raise
+            time.sleep(0.5)
 
 
 def to_click_space(x, y, img):

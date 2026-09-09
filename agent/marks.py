@@ -29,12 +29,19 @@ CLICKABLE = {
 
 _PALETTE = ["#ff3b30", "#34c759", "#0a84ff", "#ff9f0a", "#bf5af2", "#00c7be"]
 
+# Hard ceiling on how many controls the walk will collect, to bound work on a
+# pathological tree. Kept well above MARK_LIMIT and independent of it: tying
+# it to the limit meant a toolbar could exhaust the budget before the walk
+# ever descended into the page, which is the content we most want.
+_WALK_CAP = 400
+
 
 class Element:
-    __slots__ = ("index", "name", "kind", "rect")
+    __slots__ = ("index", "name", "kind", "rect", "on_page")
 
-    def __init__(self, index, name, kind, rect):
+    def __init__(self, index, name, kind, rect, on_page=False):
         self.index, self.name, self.kind, self.rect = index, name, kind, rect
+        self.on_page = on_page          # inside the document, i.e. the website itself
 
     @property
     def center(self):
@@ -77,7 +84,7 @@ def enumerate_elements(screen_w, screen_h, limit=None, max_depth=None, root=None
     found, seen = [], set()
     saw_document = found_inside_document = False
     stack = [(root, 0, False)]
-    while stack and len(found) < limit * 4:
+    while stack and len(found) < _WALK_CAP:
         node, depth, in_document = stack.pop()
         if depth > max_depth:
             continue
@@ -107,7 +114,7 @@ def enumerate_elements(screen_w, screen_h, limit=None, max_depth=None, root=None
             seen.add(key)
             if in_document:
                 found_inside_document = True
-            found.append((box, name, kind))
+            found.append((box, name, kind, in_document))
 
     # A document that contains nothing clickable means the content area is opaque
     # to UIA — a browser with renderer accessibility off. What is left is window
@@ -117,11 +124,31 @@ def enumerate_elements(screen_w, screen_h, limit=None, max_depth=None, root=None
     if saw_document and not found_inside_document:
         return []
 
-    # Reading order: top to bottom, then left to right. Keeps the numbering
-    # intuitive, so "#3" tends to sit near "#2" on screen.
-    found.sort(key=lambda e: (e[0][1], e[0][0]))
-    return [Element(i + 1, name, kind, box)
-            for i, (box, name, kind) in enumerate(found[:limit])]
+    found = _drop_nested_labels(found)
+
+    # Page content first, then reading order within each group. A browser stacks
+    # roughly 25 toolbar and title-bar controls above the page, so sorting purely
+    # by position let `limit` truncate away the very elements the agent wants.
+    found.sort(key=lambda e: (not e[3], e[0][1], e[0][0]))
+    return [Element(i + 1, name, kind, box, on_page)
+            for i, (box, name, kind, on_page) in enumerate(found[:limit])]
+
+
+def _drop_nested_labels(found):
+    """Remove Text entries that just label a control already in the list.
+
+    A web page reports a link and the text inside it as two separate elements,
+    which doubles the list length for no extra reach and pushes real controls
+    past the limit.
+    """
+    solid = [e[0] for e in found if e[2] != "TextControl"]
+
+    def covered(box):
+        l, t, r, b = box
+        return any(L <= l and T <= t and r <= R and b <= B
+                   for L, T, R, B in solid if (L, T, R, B) != box)
+
+    return [e for e in found if e[2] != "TextControl" or not covered(e[0])]
 
 
 def annotate(img, elements):
@@ -148,9 +175,20 @@ def annotate(img, elements):
 
 
 def describe_elements(elements):
-    """A compact numbered list to send alongside the marked image."""
+    """A compact numbered list to send alongside the marked image.
+
+    When a window has both page content and surrounding application chrome, every
+    entry is tagged with which it is. Without that the model cannot tell Chrome's
+    "Address and search bar" from a search box on the website, and reliably picks
+    the wrong one. Native windows have no page, so the tag is left off there.
+    """
+    mixed = any(el.on_page for el in elements) and any(not el.on_page for el in elements)
     lines = []
     for el in elements:
         name = el.name[:60] or "(no label)"
-        lines.append(f"{el.index}. {name}  [{el.kind.replace('Control', '')}]")
+        kind = el.kind.replace("Control", "")
+        where = ""
+        if mixed:
+            where = "  (web page)" if el.on_page else "  (browser chrome)"
+        lines.append(f"{el.index}. {name}  [{kind}]{where}")
     return "\n".join(lines)
