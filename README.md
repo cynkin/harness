@@ -16,6 +16,7 @@ agent/
   vision.py       image in, answer out — describe / ask / locate / is_true
   primitives.py   the only code that touches the OS — screenshot, click, act
   loop.py         the ReAct loop: perceive -> plan -> approve -> act -> check
+  graph.py        the same loop as a LangGraph state machine
 scripts/          human-driven, they take over your mouse
 tests/            automated and safe, they never touch input
 ```
@@ -45,12 +46,54 @@ python scripts/demo.py                                     # for real
 python scripts/ground.py "the Images tab"       # debug grounding -> runs/pred.png
 python scripts/bench.py --reps 3                # success rate per tier
 python scripts/payload.py                       # screenshot bytes per format/width
+python scripts/draw_graph.py                    # the control flow as a diagram
 ```
 
 Start with `--dry`. It runs the full perceive/plan cycle and prints the actions it
 would take without sending a single click. Because it changes nothing on screen,
 the first description is cached for the whole run — so `--dry` checks the first
 action or two, not a whole sequence.
+
+## Two engines
+
+The agent exists twice, deliberately.
+
+- `agent/loop.py` — a plain Python while-loop you can read top to bottom. This is
+  the reference: no framework, nothing hidden.
+- `agent/graph.py` — the same agent as a LangGraph state machine.
+
+Both are exercised by the same tests and can be swapped at the command line:
+
+```bash
+python scripts/demo.py --dry            # the loop
+python scripts/demo.py --dry --graph    # the graph
+python scripts/draw_graph.py            # render the control flow
+```
+
+Everything under the orchestration is shared — the planner prompt, the grounding,
+the risk gate and the change detection all still live in `loop.py`, `vision.py`
+and `primitives.py`. Only the wiring differs, which is the point: it isolates
+what the framework actually buys.
+
+What the graph adds:
+
+| `loop.py` | `graph.py` |
+|---|---|
+| six local variables | one typed `State` |
+| an `if`/`elif` chain | conditional edges you can draw |
+| `input()` blocks the process | `interrupt()` pauses and persists the run |
+| a crash loses the run | every node writes a checkpoint |
+
+The interrupt is the one that changes what is possible. Approval no longer means
+blocking on stdin: the graph suspends, saves itself, and waits to be resumed with
+a decision that can arrive from a terminal, a web UI, or another process. Nothing
+in `agent/` calls `input()` any more — only the thin terminal front end in
+`graph.run` does.
+
+One thing the framework taught us: checkpointed state must be serializable, and a
+PIL screenshot is not. So the graph keeps a small greyscale fingerprint of the
+frame instead of the frame itself. That is a better design regardless — pixels
+are a resource the agent used, not a fact it knows.
 
 ## Grounding
 

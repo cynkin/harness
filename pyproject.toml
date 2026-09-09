@@ -13,6 +13,7 @@ dependencies = [
     "python-dotenv",
     "requests",
     "uiautomation ; sys_platform == 'win32'",   # set-of-marks grounding
+    "langgraph",                                # the graph engine in agent/graph.py
 ]
 
 [project.optional-dependencies]

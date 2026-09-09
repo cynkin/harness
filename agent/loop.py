@@ -91,12 +91,33 @@ def parse_action(text):
     return m.group(1).lower(), m.group(2).strip()
 
 
+_FP_SIZE = (160, 90)
+
+
+def fingerprint(img):
+    """A tiny greyscale thumbnail — enough to tell whether the screen moved on.
+
+    Returned as plain bytes so it can live in graph state. A full screenshot
+    cannot: checkpointed state has to be serializable, and pixels are not facts
+    the agent knows, they are a resource it used.
+    """
+    return img.resize(_FP_SIZE).convert("L").tobytes()
+
+
+def differs(a, b, threshold=0.002):
+    """Compare two fingerprints. Unknown on either side counts as changed."""
+    if a is None or b is None:
+        return True
+    hot = sum(1 for p, q in zip(a, b) if abs(p - q) > 20)
+    return hot / (_FP_SIZE[0] * _FP_SIZE[1]) > threshold
+
+
 def changed(before, after, threshold=0.002):
     """True if the screen visibly changed between two frames."""
-    a = before.resize((160, 90)).convert("L")
-    b = after.resize((160, 90)).convert("L")
+    a = before.resize(_FP_SIZE).convert("L")
+    b = after.resize(_FP_SIZE).convert("L")
     hot = ImageChops.difference(a, b).point(lambda p: 255 if p > 20 else 0).histogram()
-    return hot[255] / (160 * 90) > threshold
+    return hot[255] / (_FP_SIZE[0] * _FP_SIZE[1]) > threshold
 
 
 def approve(verb, arg):

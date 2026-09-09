@@ -9,7 +9,7 @@ the first action or two, and useless for judging a multi-step sequence — the
 planner is reasoning about a screen that never advances. Judge full runs live.
 """
 import argparse, time
-from agent import run
+from agent import graph, run
 
 # One string. Adjacent literals join; a comma between them would make a tuple,
 # and the goal would reach the planner with its parentheses and quotes attached.
@@ -22,6 +22,8 @@ DEFAULT = ("click the search box on the Google page, clear it, type 'hello world
 p = argparse.ArgumentParser()
 p.add_argument("goal", nargs="?", default=DEFAULT)
 p.add_argument("--dry", action="store_true", help="plan only, send no input events")
+p.add_argument("--graph", action="store_true",
+               help="run the LangGraph version instead of the plain loop")
 p.add_argument("--steps", type=int, default=20)
 args = p.parse_args()
 
@@ -30,4 +32,6 @@ for i in range(5, 0, -1):
     print(i, end=" ", flush=True); time.sleep(1)
 print()
 
-run(args.goal, max_steps=args.steps, dry=args.dry)
+runner = graph.run if args.graph else run
+print(f"engine: {'langgraph' if args.graph else 'loop'}")
+runner(args.goal, max_steps=args.steps, dry=args.dry)
