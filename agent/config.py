@@ -45,7 +45,9 @@ MAX_IMAGE_WIDTH = 1600
 # classification rather than pixel regression. Falls back to "pixels"
 # automatically when a window exposes no usable controls.
 GROUNDING = "marks"          # "marks" | "pixels"
-MARK_LIMIT = 45              # more than this and the labels stop being readable
+MARK_LIMIT = 80              # a Google results page shows ~98 controls, with the
+                             # pagination links around rank 55; at 45 the agent
+                             # could never see "Next" and so never reached page 2
 MARK_MAX_DEPTH = 25          # how deep to walk the UIA tree; Google's search box
                              # is a ComboBox at depth ~20, and 14 missed it entirely
 MARK_MIN_SIZE = 12           # ignore controls smaller than this many pixels
