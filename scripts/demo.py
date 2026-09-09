@@ -2,14 +2,19 @@
 
     python scripts/demo.py
     python scripts/demo.py "search for raft consensus" --dry
+
+--dry sends no input events, so nothing on screen ever changes and the first
+screen description is cached for the whole run. That makes it good for checking
+the first action or two, and useless for judging a multi-step sequence — the
+planner is reasoning about a screen that never advances. Judge full runs live.
 """
 import argparse, time
 from agent import run
 
-# DEFAULT = ("click search bar, clear search bar, type 'hello world', press enter, "
-#            "go to page 2 of the search results")
+DEFAULT = ("click search bar, clear search bar, type 'hello world', press enter, "
+           "go to page 2 of the search results", "open notepad", "type good evening")
 
-DEFAULT = "launch notepad"
+# DEFAULT = "launch notepad"
 
 p = argparse.ArgumentParser()
 p.add_argument("goal", nargs="?", default=DEFAULT)

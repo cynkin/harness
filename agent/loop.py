@@ -15,7 +15,7 @@ look: <question about what is currently on screen>
 click: <description of the element to click>
 type: <text>
 key: <combo, e.g. enter or ctrl+a>
-clear: x
+clear: field
 scroll: <down|up|bottom|top>
 launch: <name of an application to open from the Start menu>
 wait: <condition>
@@ -31,6 +31,9 @@ Notes:
   numbers, footers, or buttons at the end of a page.
 - To work in a different application, use `launch` rather than clicking the
   taskbar or Start menu yourself.
+- `clear` empties the focused text field. Use it to clear a search box. Never
+  click an X or a "clear" icon to do this — an X is far more often a close
+  button, and clicking it will close the tab or the window.
 - One action only. If the goal is achieved, output done.
 - The vision system finds elements by appearance and position, NOT by rank.
   It cannot resolve "first", "second", "last", or "top result". Describe the
@@ -103,10 +106,19 @@ def approve(verb, arg):
 def run(goal, max_steps=20, dry=False):
     history, recent = [], []
     frame, screen = None, None      # the last described frame, and its description
+    stuck = 0                       # consecutive steps that changed nothing
 
     def remember(action):
         recent.append(action)
         del recent[:-5]
+
+    def no_progress(reason, note):
+        """Record a rejected action. True once the run is going nowhere."""
+        nonlocal stuck
+        stuck += 1
+        print(f"  ({reason})")
+        history.append(note)
+        return stuck >= config.STUCK_LIMIT
 
     for n in range(max_steps):
         t0 = time.time()
@@ -135,20 +147,28 @@ def run(goal, max_steps=20, dry=False):
             continue
 
         if action in recent:
-            print("  (already tried — forcing a different approach)")
-            history.append(f"FAILED: '{action}' was already tried and did not progress. "
-                           f"Do NOT repeat it. Use a completely different method.")
+            if no_progress("already tried — forcing a different approach",
+                           f"FAILED: '{action}' was already tried and did not progress. "
+                           f"Do NOT repeat it. Use a completely different method."):
+                break
             continue
 
+        # Count looks that were actually taken, not history lines. Rejected
+        # attempts push their own notes into history, which used to bury the
+        # "looked:" entries this throttle was reading and so never fired.
         if verb == "look":
-            if sum(1 for h in history[-3:] if h.startswith("looked")) >= 2:
-                history.append("Too many look actions. Take a real action now, not another look.")
+            if sum(1 for a in recent if a.startswith("look:")) >= 2:
+                if no_progress("too many looks — take a real action",
+                               "Too many look actions. Take a real action now, not another look."):
+                    break
                 continue
             answer = vision.ask(frame, arg)      # same screen, different question
             print(f"  -> {answer}")
             history.append(f"looked: '{arg}' -> {answer}")
             remember(action)
             continue
+
+        stuck = 0                   # something is actually being attempted
 
         if dry or not approve(verb, arg):
             history.append(action if dry else f"human REFUSED: {action}")
@@ -185,5 +205,8 @@ def run(goal, max_steps=20, dry=False):
         else:
             history.append(action)
 
-    print("hit step cap without finishing")
+    if stuck >= config.STUCK_LIMIT:
+        print(f"giving up: {stuck} steps in a row made no progress")
+    else:
+        print("hit step cap without finishing")
     return None

@@ -75,9 +75,10 @@ def enumerate_elements(screen_w, screen_h, limit=None, max_depth=None, root=None
         return []
 
     found, seen = [], set()
-    stack = [(root, 0)]
+    saw_document = found_inside_document = False
+    stack = [(root, 0, False)]
     while stack and len(found) < limit * 4:
-        node, depth = stack.pop()
+        node, depth, in_document = stack.pop()
         if depth > max_depth:
             continue
         try:
@@ -94,14 +95,27 @@ def enumerate_elements(screen_w, screen_h, limit=None, max_depth=None, root=None
             except Exception:
                 continue
 
-            stack.append((child, depth + 1))
+            if kind == "DocumentControl":
+                saw_document = True
+            stack.append((child, depth + 1, in_document or kind == "DocumentControl"))
+
             if kind not in CLICKABLE or not _usable(box, screen_w, screen_h):
                 continue
             key = (box, name)
             if key in seen:
                 continue
             seen.add(key)
+            if in_document:
+                found_inside_document = True
             found.append((box, name, kind))
+
+    # A document that contains nothing clickable means the content area is opaque
+    # to UIA — a browser with renderer accessibility off. What is left is window
+    # chrome, so the model would be forced to choose a close button or the address
+    # bar when asked for something on the page. That is worse than not using marks
+    # at all, so give up and let the caller predict a pixel instead.
+    if saw_document and not found_inside_document:
+        return []
 
     # Reading order: top to bottom, then left to right. Keeps the numbering
     # intuitive, so "#3" tends to sit near "#2" on screen.

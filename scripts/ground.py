@@ -34,12 +34,9 @@ print(f"UIA exposed {len(elements)} clickable elements")
 if elements:
     print(marks.describe_elements(elements))
 if 0 < len(elements) < 10:
-    print("
-  NOTE: that is very few. If this is Chrome, Edge or an Electron app,
-"
-          "  it is showing you window chrome only. Restart the browser with
-"
-          "  --force-renderer-accessibility to expose the page itself.")
+    print('''NOTE: that is very few. If this is Chrome, Edge or an Electron app,
+            it is showing you window chrome only. Restart the browser with
+           --force-renderer-accessibility to expose the page itself.''')
 
 if args.marks_only:
     out = config.RUNS_DIR / "pred.png"

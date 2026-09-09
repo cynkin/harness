@@ -81,3 +81,47 @@ def test_dry_run_sends_no_input_events(monkeypatch, harness):
 
     assert loop.run("goal", max_steps=5, dry=True) == "finished"
     assert harness["act"] == [], "dry runs must never reach the OS"
+
+
+# --- not going in circles ------------------------------------------------
+
+def test_a_planner_stuck_on_one_action_gives_up(monkeypatch, harness):
+    """A weak planner can propose the same rejected action forever.
+
+    Without a stuck limit it burns the whole step budget, which looks like a
+    hang. It should bail out early instead.
+    """
+    monkeypatch.setattr(loop.primitives, "screenshot", lambda: _img("black"))
+    monkeypatch.setattr(loop.config, "STUCK_LIMIT", 3)
+    monkeypatch.setattr(loop.ollama, "generate",
+                        lambda *a, **k: json.dumps({"verb": "type", "arg": "same"}))
+
+    assert loop.run("goal", max_steps=50) is None
+    assert harness["act"] == [("type", "same")], "acts once, then only repeats"
+
+
+def test_repeated_looks_are_throttled(monkeypatch, harness):
+    """The throttle counts looks taken, not history lines that mention them."""
+    monkeypatch.setattr(loop.primitives, "screenshot", lambda: _img("black"))
+    monkeypatch.setattr(loop.config, "STUCK_LIMIT", 3)
+
+    questions = iter([f"question {i}" for i in range(50)])
+    monkeypatch.setattr(loop.ollama, "generate",
+                        lambda *a, **k: json.dumps({"verb": "look", "arg": next(questions)}))
+
+    assert loop.run("goal", max_steps=50) is None
+    assert harness["ask"] == 2, "at most two looks before demanding a real action"
+
+
+def test_progress_resets_the_stuck_counter(monkeypatch, harness):
+    """A rejected step followed by a real one must not creep toward the limit."""
+    monkeypatch.setattr(loop.primitives, "screenshot", lambda: _img("black"))
+    monkeypatch.setattr(loop.config, "STUCK_LIMIT", 3)
+    _plan_script(monkeypatch, [
+        ("type", "a"), ("type", "a"),          # second is a repeat -> rejected
+        ("type", "b"), ("type", "b"),          # rejected again
+        ("type", "c"), ("done", "finished"),
+    ])
+
+    assert loop.run("goal", max_steps=20) == "finished"
+    assert harness["act"] == [("type", "a"), ("type", "b"), ("type", "c")]

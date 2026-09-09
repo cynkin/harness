@@ -181,3 +181,45 @@ def test_a_broken_node_does_not_abort_the_walk():
 def test_no_foreground_window_returns_nothing(monkeypatch):
     monkeypatch.setattr(marks.auto, "GetForegroundControl", lambda: None)
     assert marks.enumerate_elements(3200, 2000) == []
+
+
+# --- browsers that hide their page content ------------------------------
+
+def test_opaque_document_disables_marks_entirely():
+    """A Chromium window with renderer accessibility off.
+
+    The page is one empty Document node, so the only marks are window chrome.
+    Offering those to the model made it click "Close this view" when asked for a
+    clear button, and the address bar when asked for the page's search box.
+    Returning nothing is better: the caller falls back to predicting a pixel,
+    which at least looks at the real page.
+    """
+    root = FakeNode(children=[
+        FakeNode("ButtonControl", "Close this view", (3100, 10, 3140, 40)),
+        FakeNode("EditControl", "Address and search bar", (250, 70, 2500, 110)),
+        FakeNode("ButtonControl", "New tab", (600, 10, 640, 40)),
+        FakeNode("DocumentControl", "", (0, 180, 3200, 2000)),      # empty page
+    ])
+    assert walk(root) == []
+
+
+def test_document_with_real_content_keeps_all_the_marks():
+    """The same window once --force-renderer-accessibility is on."""
+    root = FakeNode(children=[
+        FakeNode("EditControl", "Address and search bar", (250, 70, 2500, 110)),
+        FakeNode("DocumentControl", "", (0, 180, 3200, 2000), children=[
+            FakeNode("EditControl", "Search", (700, 400, 2500, 460)),
+            FakeNode("ButtonControl", "Google Search", (1200, 520, 1500, 570)),
+        ]),
+    ])
+    assert [e.name for e in walk(root)] == [
+        "Address and search bar", "Search", "Google Search"]
+
+
+def test_a_window_with_no_document_is_unaffected():
+    """Native apps have no Document node, so the rule must not fire on them."""
+    root = FakeNode(children=[
+        FakeNode("ButtonControl", "Save", (10, 10, 90, 40)),
+        FakeNode("ButtonControl", "Cancel", (100, 10, 180, 40)),
+    ])
+    assert [e.name for e in walk(root)] == ["Save", "Cancel"]

@@ -12,7 +12,10 @@ def describe(img):
 
 def ask(img, question):
     return ollama.generate(config.VLM, image=img, num_predict=120, prompt=
-        f"Answer this question about the screenshot factually and briefly: {question}")
+        f"Answer this question about the screenshot factually and briefly: {question}\n"
+        f"Describe only what is actually visible in this image. If you cannot see the "
+        f"thing being asked about, say so plainly rather than describing what a page "
+        f"like this usually looks like.")
 
 
 def is_true(img, claim):
@@ -74,7 +77,11 @@ def pick_mark(marked_img, listing, description):
         prompt=f"Each interactive element on this screen is outlined and numbered.\n"
                f"{listing}\n\n"
                f"Which number is: {description}?\n"
-               f'Reply with only {{"index": <number>}}. Use the number 0 if none of them match.')
+               f"This list is often INCOMPLETE — it may cover only the window's title "
+               f"bar and toolbar, not the content of the page. Answer 0 unless one "
+               f"entry is clearly the thing described. A close, X, or new-tab button "
+               f"is NOT a match for something on the page.\n"
+               f'Reply with only {{"index": <number>}}, using 0 for no match.')
     try:
         index = int(json.loads(raw)["index"])
     except (json.JSONDecodeError, KeyError, TypeError, ValueError):

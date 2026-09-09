@@ -48,3 +48,8 @@ GROUNDING = "marks"          # "marks" | "pixels"
 MARK_LIMIT = 45              # more than this and the labels stop being readable
 MARK_MAX_DEPTH = 14          # how deep to walk the UIA tree
 MARK_MIN_SIZE = 12           # ignore controls smaller than this many pixels
+
+# How many consecutive rejected actions before the run gives up. Without this a
+# weak planner can propose the same rejected action until the step cap, which
+# looks like a hang and wastes a whole run.
+STUCK_LIMIT = 4

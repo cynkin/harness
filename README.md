@@ -48,7 +48,9 @@ python scripts/payload.py                       # screenshot bytes per format/wi
 ```
 
 Start with `--dry`. It runs the full perceive/plan cycle and prints the actions it
-would take without sending a single click.
+would take without sending a single click. Because it changes nothing on screen,
+the first description is cached for the whole run — so `--dry` checks the first
+action or two, not a whole sequence.
 
 ## Grounding
 
