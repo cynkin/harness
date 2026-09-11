@@ -23,7 +23,7 @@ p = argparse.ArgumentParser()
 p.add_argument("goal", nargs="?", default=DEFAULT)
 p.add_argument("--dry", action="store_true", help="plan only, send no input events")
 p.add_argument("--graph", action="store_true",
-               help="run the LangGraph version instead of the plain loop")
+               help="run the LangGraph engine, which also tracks sub-goals")
 p.add_argument("--steps", type=int, default=20)
 args = p.parse_args()
 

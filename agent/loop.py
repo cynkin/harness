@@ -261,3 +261,122 @@ def run(goal, max_steps=20, dry=False):
     else:
         print("hit step cap without finishing")
     return None
+
+
+# --- sub-goals -------------------------------------------------------------
+# Used by graph.py. The plain loop above plans against the whole goal every
+# turn; the graph first splits the goal into checkable steps and plans for one
+# step at a time.
+
+DECOMPOSE_SCHEMA = {
+    "type": "object",
+    "properties": {"steps": {"type": "array", "items": {"type": "string"}}},
+    "required": ["steps"],
+}
+
+# Clicking, focusing, selecting and clearing are never steps of their own. The
+# first version of this prompt made "The search box is selected" step 1 -- a
+# state you cannot see, and a click into a text box barely changes the screen --
+# so a live run spent its whole budget failing to confirm it.
+DECOMPOSE_PROMPT = """Break a computer task into the steps it asks for, in the order given.
+
+Write each step as an OUTCOME that will be VISIBLE on screen once it is done: a
+statement that is plainly true or false when you look at the screen. Good
+outcomes are about what the screen shows: the text in a field, a page or app
+that is open, a result that is displayed.
+
+Never make a step out of clicking, focusing, selecting or clearing something.
+Those are ways of reaching an outcome, not outcomes, so fold them into the
+outcome they lead to. When the task types text into a field, the outcome is
+that the field contains exactly that text. One step per result the task asks
+for. Do not add steps the task does not ask for, and do not leave any out.
+
+TASK: open the calculator and work out 12 times 4
+STEPS: {"steps": ["The Calculator app is open", "The Calculator shows the result of 12 x 4"]}
+
+TASK: click the name field, clear it, type 'Ana', then save the form
+STEPS: {"steps": ["The name field contains exactly 'Ana'", "The form shows that it has been saved"]}
+
+TASK: search wikipedia for alan turing, then open his article
+STEPS: {"steps": ["Wikipedia search results for 'alan turing' are showing", "The Wikipedia article about Alan Turing is open"]}
+"""
+
+
+def decompose(goal):
+    """Split a task into ordered sub-goals, each phrased as a checkable outcome.
+
+    Never returns an empty list. Anything unusable falls back to treating the
+    whole goal as a single step, which is exactly how the plain loop works.
+    """
+    raw = ollama.generate(config.PLANNER, num_predict=400, temperature=0.1, num_ctx=4096,
+                          schema=DECOMPOSE_SCHEMA,
+                          prompt=f"{DECOMPOSE_PROMPT}\nTASK: {goal}\nSTEPS:")
+    try:
+        steps = json.loads(re.sub(r'<think>.*?</think>', '', raw, flags=re.S).strip())["steps"]
+    except (json.JSONDecodeError, KeyError, TypeError):
+        return [goal]
+    if not isinstance(steps, list):
+        return [goal]
+    steps = [s.strip() for s in steps if isinstance(s, str) and s.strip()]
+    if len(steps) > config.MAX_SUBGOALS:
+        # Fold the overflow into the last step rather than silently dropping
+        # parts of the task the person asked for.
+        keep = config.MAX_SUBGOALS - 1
+        steps = steps[:keep] + ["; then ".join(steps[keep:])]
+    return steps or [goal]
+
+
+STEP_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "verb": {"type": "string", "enum": list(VERBS)},
+        "arg": {"type": "string"},
+        "completes_step": {"type": "boolean"},
+    },
+    "required": ["verb", "arg", "completes_step"],
+}
+
+STEP_NOTES = """
+You are working through a PLAN one step at a time. Work only on the CURRENT step.
+Steps marked [x] are finished: never redo them. Later steps come later.
+
+- In this mode `done` means the CURRENT step is already complete on screen. It
+  moves on to the next step; it does not end the whole task.
+- The GOAL says how the person wants each part done. Follow those instructions
+  while working on the CURRENT step: if it says to clear a field before typing,
+  use `clear` first. A field that already holds other text does not yet
+  contain exactly the requested text.
+- Set "completes_step" to true when the action you choose will, on its own,
+  finish the CURRENT step: typing the requested text, pressing enter to submit,
+  clicking the very link or button the step is about. Otherwise set it false.
+"""
+
+
+def plan_step(goal, subgoals, current, screen, history):
+    """Choose the next action for one sub-goal. Returns (verb, arg, completes)."""
+    lines = []
+    for i, step in enumerate(subgoals):
+        mark = "x" if i < current else (">" if i == current else " ")
+        tail = "   <- CURRENT" if i == current else ""
+        lines.append(f"  [{mark}] {i + 1}. {step}{tail}")
+    plan_text = "\n".join(lines)
+    hist = "\n".join(f"- {h}" for h in history[-8:]) or "- (none)"
+    out = ollama.generate(config.PLANNER, num_predict=300, temperature=0.2, num_ctx=4096,
+                          schema=STEP_SCHEMA,
+                          prompt=f"{SCHEMA}\n{STEP_NOTES}\nGOAL: {goal}\n\nPLAN:\n{plan_text}\n\n"
+                                 f"CURRENT STEP: {subgoals[current]}\n\n"
+                                 f"CURRENT SCREEN:\n{screen}\n\n"
+                                 f"RECENT HISTORY:\n{hist}\n\nNext action for the CURRENT step:")
+    return parse_step(out)
+
+
+def parse_step(text):
+    """parse_action plus the completes_step flag, which is False when absent."""
+    verb, arg = parse_action(text)
+    try:
+        flag = json.loads(re.sub(r'<think>.*?</think>', '', text, flags=re.S).strip())
+        flag = flag.get("completes_step", False)
+    except (json.JSONDecodeError, AttributeError):
+        flag = False
+    completes = flag is True or (isinstance(flag, str) and flag.strip().lower() == "true")
+    return verb, arg, completes

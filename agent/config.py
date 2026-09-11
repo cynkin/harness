@@ -56,3 +56,8 @@ MARK_MIN_SIZE = 12           # ignore controls smaller than this many pixels
 # weak planner can propose the same rejected action until the step cap, which
 # looks like a hang and wastes a whole run.
 STUCK_LIMIT = 4
+
+# Sub-goal tracking (graph engine). The goal is split into ordered steps, each an
+# outcome that can be checked on screen, and the planner works on one at a time.
+MAX_SUBGOALS = 10            # past this, the remaining steps are folded together
+VERIFY_SUBGOALS = True       # confirm a "done" claim on screen before moving on

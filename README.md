@@ -83,6 +83,7 @@ What the graph adds:
 | an `if`/`elif` chain | conditional edges you can draw |
 | `input()` blocks the process | `interrupt()` pauses and persists the run |
 | a crash loses the run | every node writes a checkpoint |
+| re-reads the whole goal every turn | works through checkable sub-goals |
 
 The interrupt is the one that changes what is possible. Approval no longer means
 blocking on stdin: the graph suspends, saves itself, and waits to be resumed with
@@ -94,6 +95,60 @@ One thing the framework taught us: checkpointed state must be serializable, and 
 PIL screenshot is not. So the graph keeps a small greyscale fingerprint of the
 frame instead of the frame itself. That is a better design regardless — pixels
 are a resource the agent used, not a fact it knows.
+
+### Sub-goals (graph engine only)
+
+The plain loop hands the planner the whole goal every turn and trusts it to know
+which parts are behind it. It often can't: in one live run it reached page 2 of
+the results and then kept clicking Next.
+
+The graph splits the goal first, and phrases each step as an **outcome you can
+see on screen**, not an action:
+
+```
+plan:
+  1. The search box contains exactly 'hello world'
+  2. The search results for 'hello world' are showing
+  3. Page 2 of the search results is showing
+```
+
+Clicking, focusing or clearing is never a step on its own; it folds into the
+outcome it leads to. The first version of the prompt made "the search box is
+selected" step 1 -- something you cannot see, since a click into a text box
+barely changes the screen -- and a live run spent its whole budget on it.
+Typed text is phrased as "contains exactly", because otherwise a box still
+holding an old query with the new text on the end also "contains" it, which
+is what a later run produced when the planner skipped clearing the box.
+
+The planner then works on one step at a time and sees the plan as a checklist.
+A step finishes in one of two ways:
+
+- the planner marks an action as completing the step, the action lands (a
+  click must actually change the screen), and the screen then shows the outcome
+- the planner says the step is already done, and the screen confirms it. The
+  screen gets one veto per step; if the planner insists after that, its word
+  is taken, so a mistaken verifier cannot cause a loop of its own
+
+An earlier version trusted the planner's flag on its own. In a live run it then
+"finished" all three steps without ever submitting the search: it flagged
+`clear` as filling the box, and typed the word "enter" instead of pressing the
+key. Checking the outcome on screen is what catches that, and it is the reason
+the steps are phrased as visible outcomes in the first place.
+
+Repeat detection resets at each step, because the same action can be right in
+two different steps. `config.VERIFY_SUBGOALS` turns the on-screen check off, and
+`graph.run(goal, subgoals=[...])` lets you supply the plan yourself.
+
+A side effect worth knowing: `--dry` runs now walk the whole plan, because a
+step can advance on the planner's word when nothing on screen can change.
+
+To try it without touching a real search engine, `tests/fixtures/search/` is a
+small local search site whose tab title records the results page you are on:
+
+```bash
+chrome.exe --force-renderer-accessibility tests/fixtures/search/index.html
+python scripts/demo.py "click the search box, clear it, type 'hello world', press enter, then go to page 2 of the search results" --graph
+```
 
 ## Grounding
 

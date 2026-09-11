@@ -101,3 +101,58 @@ def test_action_schema_matches_the_verb_list():
 def test_is_blocked(verb, arg, screen, expected):
     from agent.loop import is_blocked
     assert is_blocked(verb, arg, screen) is expected
+
+
+# --- sub-goal planning ---------------------------------------------------
+
+@pytest.mark.parametrize("text, expected", [
+    ('{"verb": "click", "arg": "Next", "completes_step": true}',    ("click", "Next", True)),
+    ('{"verb": "click", "arg": "Next", "completes_step": false}',   ("click", "Next", False)),
+    ('{"verb": "click", "arg": "Next"}',                           ("click", "Next", False)),
+    ('{"verb": "click", "arg": "Next", "completes_step": "true"}',  ("click", "Next", True)),
+    ('{"verb": "click", "arg": "Next", "completes_step": "false"}', ("click", "Next", False)),
+    ('click: Next',                                                ("click", "Next", False)),
+])
+def test_parse_step(text, expected):
+    from agent.loop import parse_step
+    assert parse_step(text) == expected
+
+
+def _decompose_with(monkeypatch, reply):
+    from agent import loop
+    monkeypatch.setattr(loop.ollama, "generate", lambda *a, **k: reply)
+    return loop.decompose("the goal")
+
+
+@pytest.mark.parametrize("reply, expected", [
+    ('{"steps": ["A is open", "B is showing"]}', ["A is open", "B is showing"]),
+    ('{"steps": ["  A is open  ", "", "B"]}',    ["A is open", "B"]),
+    ('{"steps": []}',                            ["the goal"]),
+    ('{"steps": "not a list"}',                  ["the goal"]),
+    ('not json',                                 ["the goal"]),
+    ('{"other": 1}',                             ["the goal"]),
+])
+def test_decompose(monkeypatch, reply, expected):
+    assert _decompose_with(monkeypatch, reply) == expected
+
+
+def test_decompose_folds_overflow_instead_of_dropping_it(monkeypatch):
+    from agent import config
+    monkeypatch.setattr(config, "MAX_SUBGOALS", 3)
+    steps = _decompose_with(monkeypatch, '{"steps": ["a", "b", "c", "d", "e"]}')
+    assert steps == ["a", "b", "c; then d; then e"]
+
+
+def test_the_planner_sees_the_plan_as_a_checklist(monkeypatch):
+    from agent import loop
+    seen = {}
+
+    def fake(model, prompt=None, **k):
+        seen["prompt"] = prompt
+        return '{"verb": "done", "arg": "x", "completes_step": false}'
+
+    monkeypatch.setattr(loop.ollama, "generate", fake)
+    loop.plan_step("goal", ["first", "second", "third"], 1, "a screen", [])
+    assert "[x] 1. first" in seen["prompt"]
+    assert "[>] 2. second   <- CURRENT" in seen["prompt"]
+    assert "[ ] 3. third" in seen["prompt"]

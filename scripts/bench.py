@@ -3,7 +3,7 @@
     python scripts/bench.py --reps 3
 """
 import argparse, time, traceback
-from agent import run
+from agent import graph, run
 
 TIERS = [
     ("T1 same-app 3 steps", "click the search bar, clear search bar, type 'distributed systems', press enter"),
@@ -14,7 +14,11 @@ TIERS = [
 p = argparse.ArgumentParser()
 p.add_argument("--reps", type=int, default=1)
 p.add_argument("--steps", type=int, default=20)
+p.add_argument("--graph", action="store_true",
+               help="use the LangGraph engine, which also tracks sub-goals")
 args = p.parse_args()
+runner = graph.run if args.graph else run
+print(f"engine: {'langgraph' if args.graph else 'loop'}")
 
 print("Switch to Chrome (Google homepage). Starting in...")
 for i in range(5, 0, -1):
@@ -28,7 +32,7 @@ for name, goal in TIERS:
         print(f"\n===== {name} — run {r + 1}/{args.reps} =====")
         t0 = time.time()
         try:
-            if run(goal, max_steps=args.steps):
+            if runner(goal, max_steps=args.steps):
                 wins += 1
         except Exception:
             traceback.print_exc()
