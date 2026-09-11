@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<!-- Results for ?q=...&page=N. The page number is in the title, so a test can
+     read where the agent really ended up instead of trusting its summary. The
+     results are tall enough that the pagination sits below the fold. -->
+<html>
+<head><meta charset="utf-8"><title>Local Search results</title></head>
+<body style="font-family:arial;margin:40px 120px">
+  <div id="top" style="font-size:28px;margin-bottom:24px"></div>
+  <div id="results"></div>
+  <nav id="pages" aria-label="Page navigation"
+       style="margin:60px 0;font-size:22px;display:flex;gap:24px"></nav>
+  <script>
+    const params = new URLSearchParams(location.search);
+    const q = params.get("q") || "";
+    const page = parseInt(params.get("page") || "1", 10);
+    document.title = `${q} - Local Search results page ${page}`;
+    document.getElementById("top").textContent = `Results for "${q}" (page ${page})`;
+
+    const results = document.getElementById("results");
+    for (let i = 1; i <= 10; i++) {
+      const n = (page - 1) * 10 + i;
+      const block = document.createElement("div");
+      block.style.margin = "0 0 150px";
+      block.innerHTML = `<a href="#" style="font-size:22px">Result ${n} for ${q}</a>
+                         <div>Some supporting text for result ${n}.</div>`;
+      results.appendChild(block);
+    }
+
+    const link = p => `results.html?q=${encodeURIComponent(q)}&page=${p}`;
+    const nav = document.getElementById("pages");
+    for (let p = 1; p <= 5; p++) {
+      const a = document.createElement(p === page ? "span" : "a");
+      a.textContent = String(p);
+      if (p !== page) a.href = link(p);
+      nav.appendChild(a);
+    }
+    const next = document.createElement("a");
+    next.textContent = "Next";
+    next.href = link(page + 1);
+    nav.appendChild(next);
+  </script>
+</body>
+</html>
