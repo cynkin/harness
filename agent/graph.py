@@ -206,6 +206,8 @@ def act(state: State) -> dict:
     except TimeoutError as e:
         update["history"] = [f"wait failed: {e}"]
         return update
+    except primitives.FailSafeException:
+        raise                       # the emergency stop: never treat it as a failed step
     except Exception as e:
         print(f"  !! {type(e).__name__}: {e}")
         update["history"] = [f"{action} — raised {type(e).__name__}: {e}"]

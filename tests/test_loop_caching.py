@@ -188,3 +188,19 @@ def test_a_click_into_a_text_field_counts_as_working(monkeypatch, harness):
 
     assert loop.run("goal", max_steps=4) == "finished"
     assert any("the screen changed, so this worked" in h for h in seen[-1])
+
+
+def test_the_emergency_stop_ends_the_run(monkeypatch, harness):
+    """pyautogui's fail-safe (pointer in a screen corner) is the documented stop.
+
+    Found by the first live bench run: the agent caught it like any other error
+    and carried on, so every click was refused and nothing stopped.
+    """
+    def corner(verb, arg, img=None):
+        raise loop.primitives.FailSafeException("pointer in a corner")
+
+    monkeypatch.setattr(loop.primitives, "act", corner)
+    monkeypatch.setattr(loop.primitives, "screenshot", lambda: _img("black"))
+    _plan_script(monkeypatch, [("click", "anything"), ("done", "finished")])
+    with pytest.raises(loop.primitives.FailSafeException):
+        loop.run("goal", max_steps=5)

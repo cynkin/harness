@@ -27,8 +27,8 @@ def test_extract_xy_rejects_junk():
 def test_click_space_clamps_to_screen():
     img = Image.new("RGB", (SCREEN_W, SCREEN_H))
     assert to_click_space(100, 200, img) == (100, 200)
-    assert to_click_space(-50, -50, img) == (0, 0)
-    assert to_click_space(10 ** 6, 10 ** 6, img) == (SCREEN_W - 1, SCREEN_H - 1)
+    assert to_click_space(-50, -50, img) == (1, 1)
+    assert to_click_space(10 ** 6, 10 ** 6, img) == (SCREEN_W - 2, SCREEN_H - 2)
 
 
 def test_click_space_rescales_when_capture_differs_from_screen():
@@ -179,3 +179,19 @@ def test_act_reports_where_a_click_landed(monkeypatch):
     from agent import primitives
     monkeypatch.setattr(primitives, "click", lambda description, img=None: (12, 34))
     assert primitives.act("click", "the box") == (12, 34)
+
+
+# --- the emergency stop --------------------------------------------------
+
+def test_primitives_expose_pyautoguis_emergency_stop():
+    import pyautogui
+    from agent import primitives
+    assert primitives.FailSafeException is pyautogui.FailSafeException
+
+
+def test_a_wild_click_is_kept_out_of_the_emergency_stop_corners():
+    """A clamped click landing exactly in a corner would trip the stop by itself."""
+    img = Image.new("RGB", (SCREEN_W, SCREEN_H))
+    corners = {(0, 0), (0, SCREEN_H - 1), (SCREEN_W - 1, 0), (SCREEN_W - 1, SCREEN_H - 1)}
+    for x, y in [(-50, -50), (10 ** 6, 10 ** 6), (-50, 10 ** 6), (10 ** 6, -50)]:
+        assert to_click_space(x, y, img) not in corners

@@ -24,7 +24,7 @@ from typing import NamedTuple, Optional
 
 import uiautomation as auto
 
-from agent import config, graph
+from agent import config, graph, primitives
 from agent import run as loop_run
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -184,6 +184,8 @@ def trial(chrome, task, engine, n):
         t0 = time.time()
         try:
             claimed = runner(task.goal, max_steps=task.steps)
+        except primitives.FailSafeException:
+            raise                   # the person wants everything to stop
         except Exception:
             traceback.print_exc()
             return Result(task.name, engine, "error", time.time() - t0, None)
@@ -211,7 +213,8 @@ def main():
 
     print(f"{len(tasks)} task(s) x {len(engines)} engine(s) x {args.reps} run(s) = {total} runs, "
           f"roughly {total * SECONDS_PER_RUN // 60 + 1} min.")
-    print("Every run takes over the mouse and screen. Ctrl+C now to cancel.")
+    print("Every run takes over the mouse and screen. Ctrl+C now to cancel, or push\n"
+          "the pointer into a screen corner at any time to stop everything.")
     for i in range(5, 0, -1):
         print(i, end=" ", flush=True)
         time.sleep(1)
@@ -227,8 +230,9 @@ def main():
                     results.append(r)
                     print(f"----- {r.verdict.upper()}  ({r.seconds:.0f}s)  "
                           f"page shows: {page_title(r.title)!r}")
-    except KeyboardInterrupt:
-        print("\nstopped; summarising the runs that finished")
+    except (KeyboardInterrupt, primitives.FailSafeException) as e:
+        why = "Ctrl+C" if isinstance(e, KeyboardInterrupt) else "pointer in a screen corner"
+        print(f"\nstopped ({why}); summarising the runs that finished")
 
     print("\n===== SUMMARY =====")
     print(f"  {'task':9} {'engine':6} {'passed':>9} {'false claims':>13} {'mean time':>10}")

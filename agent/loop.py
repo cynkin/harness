@@ -251,6 +251,8 @@ def run(goal, max_steps=20, dry=False):
             history.append(f"wait failed: {e}")
             remember(action)
             continue
+        except primitives.FailSafeException:
+            raise                   # the emergency stop: never treat it as a failed step
         except Exception as e:
             print(f"  !! {type(e).__name__}: {e}")
             history.append(f"{action} — raised {type(e).__name__}: {e}")

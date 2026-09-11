@@ -7,6 +7,11 @@ from . import config, marks, vision
 pyautogui.FAILSAFE = True                 # slam the pointer into a corner to abort
 SCREEN_W, SCREEN_H = pyautogui.size()
 
+# The emergency stop: pyautogui raises this whenever the pointer sits in a
+# screen corner. Re-exported so loop.py and graph.py can let it through
+# without importing pyautogui themselves.
+FailSafeException = pyautogui.FailSafeException
+
 
 def screenshot(attempts=3):
     """Grab the screen, retrying briefly.
@@ -30,8 +35,11 @@ def to_click_space(x, y, img):
     The two are identical at 100% scaling on a single monitor, but diverge under
     Windows display scaling, so never assume it.
     """
-    return (min(max(x * SCREEN_W / img.width, 0), SCREEN_W - 1),
-            min(max(y * SCREEN_H / img.height, 0), SCREEN_H - 1))
+    # One pixel in from every edge. pyautogui treats the exact corner pixels
+    # as the emergency stop, so a wild prediction clamped into a corner would
+    # trip it, and then refuse every later click.
+    return (min(max(x * SCREEN_W / img.width, 1), SCREEN_W - 2),
+            min(max(y * SCREEN_H / img.height, 1), SCREEN_H - 2))
 
 
 def locate_by_marks(img, description):

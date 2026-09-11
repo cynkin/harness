@@ -469,3 +469,16 @@ def test_tracking_can_be_switched_off(monkeypatch, harness):
     state = drive(subgoals=["the box says hi"], thread="off")
     assert harness["verify"] == []
     assert state["result"] == "ok"
+
+
+# --- the emergency stop --------------------------------------------------
+
+def test_the_emergency_stop_ends_the_graph_run(monkeypatch, harness):
+    """The graph must not swallow the stop either: it has to end the run."""
+    def corner(verb, arg, img=None):
+        raise graph.primitives.FailSafeException("pointer in a corner")
+
+    monkeypatch.setattr(graph.primitives, "act", corner)
+    script(monkeypatch, [("click", "anything"), ("done", "finished")])
+    with pytest.raises(graph.primitives.FailSafeException):
+        drive(thread="failsafe")

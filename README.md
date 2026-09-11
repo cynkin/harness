@@ -203,6 +203,10 @@ enough automated searches Google started showing this machine a CAPTCHA.
 ## Safety
 
 - `pyautogui.FAILSAFE` is on: slam the pointer into a screen corner to abort.
+  The run ends at once, and so does a bench batch. (Until the first bench run
+  caught it, the agent swallowed the exception as an ordinary error and kept
+  going with every click refused.) The agent's own clicks are kept one pixel
+  in from the edges so it cannot trip the stop by itself.
 - `loop.RISKY` gates anything that reads as destructive (send, delete, pay, password…)
   behind a `[y/N]` prompt.
 - CAPTCHAs and other human-verification checks are a hard stop, not a prompt.
