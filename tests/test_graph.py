@@ -212,7 +212,7 @@ def test_routing_is_data_and_can_be_drawn():
     g = graph.build().get_graph()
     names = {n for n in g.nodes if not n.startswith("__")}
     assert names == {"perceive", "plan", "look", "ask_human", "reject",
-                     "throttle_look", "approve", "act", "finish"}
+                     "throttle_look", "approve", "act", "finish", "blocked"}
     assert g.draw_mermaid(), "the graph renders as a diagram"
 
 
@@ -239,3 +239,33 @@ def test_route_decisions(state, expected):
 def test_budget_is_checked_before_planning(state, expected):
     """Stopping is decided before work is done, not after."""
     assert graph.check_budget(state) == expected
+
+
+# --- the CAPTCHA guard ---------------------------------------------------
+
+def test_graph_refuses_to_touch_a_captcha(monkeypatch, harness):
+    script(monkeypatch, [("click", "the checkbox labeled 'I’m not a robot'"),
+                         ("done", "finished")])
+    state = drive(thread="captcha")
+    assert state.get("result") is None
+    assert state.get("stopped") == "captcha"
+    assert harness["act"] == []
+    assert "__interrupt__" not in state, "a hard stop, not an approval prompt"
+
+
+def test_graph_stops_when_the_screen_itself_is_a_bot_check(monkeypatch, harness):
+    monkeypatch.setattr(graph.vision, "describe",
+                        lambda img: "Google page: our systems have detected unusual traffic")
+    script(monkeypatch, [("click", "the checkbox"), ("done", "finished")])
+    state = drive(thread="captcha-screen")
+    assert state.get("stopped") == "captcha"
+    assert harness["act"] == []
+
+
+@pytest.mark.parametrize("state, expected", [
+    ({"verb": "click", "arg": "the reCAPTCHA checkbox"},             "blocked"),
+    ({"verb": "look", "arg": "is there a reCAPTCHA?"},               "look"),
+    ({"verb": "click", "arg": "the box", "screen": "I'm not a robot"}, "blocked"),
+])
+def test_route_blocks_captchas_but_still_lets_the_agent_look(state, expected):
+    assert graph.route(state) == expected

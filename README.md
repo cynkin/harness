@@ -126,6 +126,10 @@ elements are visible, which is the fastest way to check.
 - `pyautogui.FAILSAFE` is on: slam the pointer into a screen corner to abort.
 - `loop.RISKY` gates anything that reads as destructive (send, delete, pay, password…)
   behind a `[y/N]` prompt.
+- CAPTCHAs and other human-verification checks are a hard stop, not a prompt.
+  `loop.BLOCKED` ends the run before any action that would touch one, in both
+  engines, and the planner is told to `ask` for a person instead. Approving it
+  would defeat the check's purpose, so there is deliberately no way to.
 - `run(..., dry=True)` never sends input events.
 
 ## Where the time goes

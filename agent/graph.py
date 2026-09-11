@@ -46,6 +46,7 @@ class State(TypedDict, total=False):
     stuck: int                  # consecutive steps that changed nothing
     steps: int
     result: Optional[str]
+    stopped: Optional[str]      # why the run ended early, when it did
 
 
 def _remember(recent, action):
@@ -171,6 +172,19 @@ def finish(state: State) -> dict:
     return {"result": state["arg"] or "done"}
 
 
+def blocked(state: State) -> dict:
+    """Refuse outright and end the run: never solve a CAPTCHA.
+
+    Not an interrupt asking for approval, because approving would be the same
+    mistake. The person takes over from here.
+    """
+    print("  !! human-verification check on screen — the agent will not "
+          "solve one; a person has to take over")
+    return {"stopped": "captcha", "result": None,
+            "history": [f"STOPPED: '{state['verb']}: {state['arg']}' "
+                        f"would mean solving a CAPTCHA"]}
+
+
 # --- routing -------------------------------------------------------------
 
 def check_budget(state: State) -> str:
@@ -196,6 +210,8 @@ def route(state: State) -> str:
         return "finish"
     if verb == "ask":
         return "ask_human"
+    if verb != "look" and loop.is_blocked(verb, arg, state.get("screen")):
+        return "blocked"                    # looking at one is fine; acting is not
     if f"{verb}: {arg}" in state.get("recent", []):
         return "reject"
     if verb == "look":
@@ -215,7 +231,7 @@ def build(checkpointer=None):
     for name, fn in [("perceive", perceive), ("plan", plan), ("look", look),
                      ("ask_human", ask_human), ("reject", reject),
                      ("throttle_look", throttle_look), ("approve", approve),
-                     ("act", act), ("finish", finish)]:
+                     ("act", act), ("finish", finish), ("blocked", blocked)]:
         g.add_node(name, fn)
 
     g.add_edge(START, "perceive")
@@ -223,13 +239,14 @@ def build(checkpointer=None):
     g.add_conditional_edges("plan", route, {
         "perceive": "perceive", "finish": "finish", "ask_human": "ask_human",
         "reject": "reject", "look": "look", "throttle_look": "throttle_look",
-        "approve": "approve",
+        "approve": "approve", "blocked": "blocked",
     })
     g.add_conditional_edges("approve", after_approve,
                             {"perceive": "perceive", "act": "act"})
     for node in ("look", "ask_human", "reject", "throttle_look", "act"):
         g.add_edge(node, "perceive")
     g.add_edge("finish", END)
+    g.add_edge("blocked", END)
 
     return g.compile(checkpointer=checkpointer or MemorySaver())
 
@@ -265,7 +282,7 @@ def run(goal, max_steps=20, dry=False, thread_id=None, app=None):
         payload = Command(resume=answer)
 
     result = state.get("result")
-    if not result:
+    if not result and not state.get("stopped"):
         if state.get("stuck", 0) >= config.STUCK_LIMIT:
             print(f"giving up: {state['stuck']} steps in a row made no progress")
         else:

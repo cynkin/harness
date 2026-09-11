@@ -8,6 +8,18 @@ RISKY = re.compile(
     r'disable|turn off|deactivate|revoke|reset|overwrite|format|rm|'
     r'2fa|two.factor|password|sign out|log out)\b', re.I)
 
+# Never done by the agent, at any approval level. A CAPTCHA exists to prove a
+# person is present, so an agent completing one defeats its purpose. Unlike
+# RISKY this is not a prompt: approving it would be the same mistake.
+BLOCKED = re.compile(
+    r"captcha|not a robot|are you a robot|human verification|"
+    r"verify (that )?you('re| are) (a )?human|unusual traffic", re.I)
+
+
+def is_blocked(verb, arg, screen=""):
+    """True when acting would mean working through a CAPTCHA or bot check."""
+    return bool(BLOCKED.search(f"{verb} {arg}") or BLOCKED.search(screen or ""))
+
 VERBS = ("look", "click", "type", "key", "clear", "scroll", "launch", "wait", "ask", "done")
 
 SCHEMA = """You plan computer actions. Output EXACTLY ONE line:
@@ -34,6 +46,8 @@ Notes:
 - `clear` empties the focused text field. Use it to clear a search box. Never
   click an X or a "clear" icon to do this — an X is far more often a close
   button, and clicking it will close the tab or the window.
+- If a CAPTCHA, an "I'm not a robot" box or any other human-verification check
+  appears, never interact with it. Use `ask` to hand over to the human.
 - One action only. If the goal is achieved, output done.
 - The vision system finds elements by appearance and position, NOT by rank.
   It cannot resolve "first", "second", "last", or "top result". Describe the
@@ -192,6 +206,12 @@ def run(goal, max_steps=20, dry=False):
             history.append(f"looked: '{arg}' -> {answer}")
             remember(action)
             continue
+
+        if is_blocked(verb, arg, screen):
+            print("  !! human-verification check on screen — the agent will not "
+                  "solve one; a person has to take over")
+            history.append(f"STOPPED: '{action}' would mean solving a CAPTCHA")
+            return None
 
         stuck = 0                   # something is actually being attempted
 

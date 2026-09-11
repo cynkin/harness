@@ -86,3 +86,18 @@ def test_parse_action_falls_back_to_regex_when_json_is_unusable():
 def test_action_schema_matches_the_verb_list():
     from agent.loop import ACTION_SCHEMA, VERBS
     assert ACTION_SCHEMA["properties"]["verb"]["enum"] == list(VERBS)
+
+
+# --- the CAPTCHA guard ---------------------------------------------------
+
+@pytest.mark.parametrize("verb, arg, screen, expected", [
+    ("click", "the checkbox labeled 'I’m not a robot'", "",              True),
+    ("click", "the reCAPTCHA checkbox",                     "",               True),
+    ("click", "the checkbox",       "Google: our systems detected unusual traffic", True),
+    ("type",  "hello",              "Please verify you are human",            True),
+    ("click", "the search box",     "Google homepage with a search box",      False),
+    ("click", "the Robot Framework docs link", "",                           False),
+])
+def test_is_blocked(verb, arg, screen, expected):
+    from agent.loop import is_blocked
+    assert is_blocked(verb, arg, screen) is expected

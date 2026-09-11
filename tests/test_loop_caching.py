@@ -156,3 +156,12 @@ def test_a_click_that_does_nothing_is_recorded_as_suspect(monkeypatch, harness):
 
     assert loop.run("goal", max_steps=4) == "finished"
     assert any("may have failed" in h for h in seen[-1])
+
+
+def test_loop_refuses_to_touch_a_captcha(monkeypatch, harness):
+    """Reproduces a live run: Google served a reCAPTCHA and the agent clicked it."""
+    monkeypatch.setattr(loop.primitives, "screenshot", lambda: _img("black"))
+    _plan_script(monkeypatch, [("click", "the checkbox labeled 'I’m not a robot'"),
+                               ("done", "finished")])
+    assert loop.run("goal", max_steps=5) is None
+    assert harness["act"] == [], "must stop before acting, not after"
