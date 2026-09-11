@@ -128,3 +128,54 @@ def test_decompose_folds_overflow_instead_of_dropping_it(monkeypatch):
     monkeypatch.setattr(config, "MAX_SUBGOALS", 3)
     steps = _decompose_with(monkeypatch, '{"steps": ["a", "b", "c", "d", "e"]}')
     assert steps == ["a", "b", "c; then d; then e"]
+
+
+# --- clicks into text fields ---------------------------------------------
+
+def _screen():
+    from agent.primitives import SCREEN_W, SCREEN_H
+    return Image.new("RGB", (SCREEN_W, SCREEN_H), "black")
+
+
+def test_a_focus_ring_is_missed_by_the_whole_screen_check_but_seen_near_the_click():
+    """Live failure: every click into a text field read as "may have failed".
+
+    Shrinking a 3200px screen to 160px erases a thin focus ring, so the global
+    check misses it. Looking at full resolution around the click point does not.
+    """
+    from PIL import ImageDraw
+    from agent.loop import changed, changed_near
+    from agent.primitives import SCREEN_W, SCREEN_H
+    before = _screen()
+    after = before.copy()
+    cx, cy = SCREEN_W // 2, SCREEN_H // 2
+    ImageDraw.Draw(after).rectangle([cx - 300, cy - 25, cx + 300, cy + 25],
+                                    outline=(60, 60, 60), width=1)
+    assert changed(before, after) is False
+    assert changed_near(before, after, (cx, cy)) is True
+
+
+def test_a_change_far_from_the_click_is_not_near_it():
+    from PIL import ImageDraw
+    from agent.loop import changed_near
+    from agent.primitives import SCREEN_W, SCREEN_H
+    before = _screen()
+    after = before.copy()
+    ImageDraw.Draw(after).rectangle([10, 10, 200, 200], fill=(255, 255, 255))
+    assert changed_near(before, after, (SCREEN_W // 2, SCREEN_H // 2)) is False
+
+
+def test_changed_near_without_a_click_point_is_false():
+    from agent.loop import changed_near
+    assert changed_near(_screen(), _screen(), None) is False
+
+
+def test_changed_near_copes_with_a_click_in_the_corner():
+    from agent.loop import changed_near
+    assert changed_near(_screen(), _screen(), (0, 0)) is False
+
+
+def test_act_reports_where_a_click_landed(monkeypatch):
+    from agent import primitives
+    monkeypatch.setattr(primitives, "click", lambda description, img=None: (12, 34))
+    assert primitives.act("click", "the box") == (12, 34)

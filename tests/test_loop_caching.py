@@ -165,3 +165,26 @@ def test_loop_refuses_to_touch_a_captcha(monkeypatch, harness):
                                ("done", "finished")])
     assert loop.run("goal", max_steps=5) is None
     assert harness["act"] == [], "must stop before acting, not after"
+
+
+def test_a_click_into_a_text_field_counts_as_working(monkeypatch, harness):
+    """A focus ring is too thin for the whole-screen check; the local one sees it."""
+    from PIL import ImageDraw
+    W, H = loop.primitives.SCREEN_W, loop.primitives.SCREEN_H
+    plain = Image.new("RGB", (W, H), "black")
+    focused = plain.copy()
+    ImageDraw.Draw(focused).rectangle([W // 2 - 300, H // 2 - 25, W // 2 + 300, H // 2 + 25],
+                                      outline=(60, 60, 60), width=1)
+    frames = iter([plain, plain, focused] + [focused] * 10)
+    monkeypatch.setattr(loop.primitives, "screenshot", lambda: next(frames))
+    monkeypatch.setattr(loop.primitives, "act", lambda verb, arg, img=None: (W // 2, H // 2))
+
+    seen = []
+    real_plan = loop.plan
+    monkeypatch.setattr(loop, "plan",
+                        lambda goal, screen, history: (seen.append(list(history)),
+                                                       real_plan(goal, screen, history))[1])
+    _plan_script(monkeypatch, [("click", "the search box"), ("done", "finished")])
+
+    assert loop.run("goal", max_steps=4) == "finished"
+    assert any("the screen changed, so this worked" in h for h in seen[-1])

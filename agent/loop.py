@@ -134,6 +134,30 @@ def changed(before, after, threshold=0.002):
     return hot[255] / (_FP_SIZE[0] * _FP_SIZE[1]) > threshold
 
 
+def changed_near(before, after, point, radius=(160, 60), threshold=0.01):
+    """Did anything change in a small window around where we clicked?
+
+    changed() shrinks the whole screen to 160px wide, which erases the focus
+    ring and caret a click into a text field produces, so every such click read
+    as a miss and the planner kept clicking the same box. Looking at full
+    resolution around the click point sees them. It also sees a hover effect,
+    so a click on a button that does nothing can now pass for one that landed;
+    that is the cheaper mistake, and the sub-goal check is there to catch it.
+    """
+    if point is None:
+        return False
+    sx = before.width / primitives.SCREEN_W
+    sy = before.height / primitives.SCREEN_H
+    x, y = point[0] * sx, point[1] * sy
+    box = (max(0, int(x - radius[0])), max(0, int(y - radius[1])),
+           min(before.width, int(x + radius[0])), min(before.height, int(y + radius[1])))
+    if box[2] <= box[0] or box[3] <= box[1]:
+        return False
+    a, b = before.crop(box).convert("L"), after.crop(box).convert("L")
+    hot = ImageChops.difference(a, b).point(lambda p: 255 if p > 20 else 0).histogram()
+    return hot[255] / (a.width * a.height) > threshold
+
+
 def approve(verb, arg):
     """Gate on anything that reads as destructive or irreversible."""
     if not RISKY.search(f"{verb} {arg}"):
@@ -222,7 +246,7 @@ def run(goal, max_steps=20, dry=False):
 
         before = primitives.screenshot()
         try:
-            primitives.act(verb, arg, img=before)     # ground the click on this same frame
+            point = primitives.act(verb, arg, img=before)   # ground the click on this same frame
         except TimeoutError as e:
             history.append(f"wait failed: {e}")
             remember(action)
@@ -248,7 +272,7 @@ def run(goal, max_steps=20, dry=False):
         # planner unable to tell a click that worked from one that did nothing, so
         # it would repeat a successful click until the step cap.
         if verb == "click":
-            if changed(before, after):
+            if changed(before, after) or changed_near(before, after, point):
                 history.append(f"{action} — the screen changed, so this worked")
             else:
                 print("  (screen did not change — click may have missed)")

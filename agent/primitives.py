@@ -90,9 +90,12 @@ def wait_until(claim, timeout=None, poll=0.8, confirm=2):
 
 
 def act(verb, arg, img=None):
-    """Perform one action. Raises if `verb` has no executor."""
+    """Perform one action. Returns the click point for a click, otherwise None.
+
+    Raises if `verb` has no executor.
+    """
     if verb == "click":
-        click(arg, img)
+        return click(arg, img)
     elif verb == "type":
         pyautogui.write(arg, interval=0.02)
     elif verb == "key":

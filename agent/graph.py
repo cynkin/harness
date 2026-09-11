@@ -202,7 +202,7 @@ def act(state: State) -> dict:
 
     before = primitives.screenshot()
     try:
-        primitives.act(verb, arg, img=before)
+        point = primitives.act(verb, arg, img=before)
     except TimeoutError as e:
         update["history"] = [f"wait failed: {e}"]
         return update
@@ -219,7 +219,7 @@ def act(state: State) -> dict:
     moved_on = loop.differs(state.get("screen_fp"), loop.fingerprint(after))
     landed = True
     if verb == "click":
-        landed = loop.changed(before, after)
+        landed = loop.changed(before, after) or loop.changed_near(before, after, point)
         if landed:
             note = f"{action} — the screen changed, so this worked"
         else:
