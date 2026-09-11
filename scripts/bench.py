@@ -1,46 +1,248 @@
-"""Success rate across tiers of increasing difficulty. This is the number to move.
+"""Pass rates on local test pages. This is the number to move.
 
-    python scripts/bench.py --reps 3
+    python scripts/bench.py                          # every task once, loop engine
+    python scripts/bench.py --engine graph --reps 3  # graph engine, three runs each
+    python scripts/bench.py --engine both            # compare the two
+    python scripts/bench.py --task form              # just one task
+
+Each run opens a fresh throwaway Chrome on a page in tests/fixtures/, lets the
+agent work, then reads that page's own title to decide pass or fail. The agent's
+summary is never trusted for the verdict. It is only used to count false claims:
+runs where the agent said it had finished and the page says otherwise.
+
+Nothing here touches a real website. The number of runs and a time estimate are
+printed before anything starts, so Ctrl+C during the countdown costs nothing.
 """
-import argparse, time, traceback
-from agent import graph, run
+import argparse
+import os
+import pathlib
+import shutil
+import subprocess
+import time
+import traceback
+from typing import NamedTuple, Optional
 
-TIERS = [
-    ("T1 same-app 3 steps", "click the search bar, clear search bar, type 'distributed systems', press enter"),
-    ("T2 same-app 6 steps", "search for 'raft consensus', then click the Images tab, then click the first image result"),
-    ("T3 cross-app",        "launch Notepad and type 'hello from the agent' into it"),
+import uiautomation as auto
+
+from agent import config, graph
+from agent import run as loop_run
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+FIXTURES = ROOT / "tests" / "fixtures"
+
+# Every fixture page's title starts with this, so the bench can find its own
+# window among any others, and read it even when something else has the focus.
+MARK = "[cuse] "
+CHROME_SUFFIX = " - Google Chrome"
+
+SECONDS_PER_RUN = 45        # rough, for the estimate printed before starting
+
+
+class Task(NamedTuple):
+    name: str
+    page: str       # relative to tests/fixtures
+    goal: str
+    ready: str      # the page title once it has loaded, without MARK
+    expect: str     # the page title that means success, without MARK
+    steps: int
+
+
+TASKS = [
+    Task("search", "search/index.html",
+         "click the search box, clear it, type 'hello world', press enter, "
+         "then go to page 2 of the search results",
+         ready="Local Search", expect="hello world - Local Search results page 2", steps=20),
+    Task("form", "form/index.html",
+         "change the name to 'Ana', tick the newsletter checkbox, then click Save changes",
+         ready="Profile form", expect="Saved: name=Ana, newsletter=yes", steps=15),
+    Task("tabs", "tabs/index.html",
+         "open the Reviews tab",
+         ready="Trail Shoe - Overview tab", expect="Trail Shoe - Reviews tab", steps=8),
+    Task("buttons", "buttons/index.html",
+         "download the report as CSV",
+         ready="Reports", expect="Downloaded: report.csv", steps=8),
 ]
 
-p = argparse.ArgumentParser()
-p.add_argument("--reps", type=int, default=1)
-p.add_argument("--steps", type=int, default=20)
-p.add_argument("--graph", action="store_true",
-               help="use the LangGraph engine, which also tracks sub-goals")
-args = p.parse_args()
-runner = graph.run if args.graph else run
-print(f"engine: {'langgraph' if args.graph else 'loop'}")
 
-print("Switch to Chrome (Google homepage). Starting in...")
-for i in range(5, 0, -1):
-    print(i, end=" ", flush=True); time.sleep(1)
-print()
+class Result(NamedTuple):
+    task: str
+    engine: str
+    verdict: str            # pass | fail | false claim | error | setup failed
+    seconds: float
+    title: Optional[str]
 
-results = []
-for name, goal in TIERS:
-    wins = 0
-    for r in range(args.reps):
-        print(f"\n===== {name} — run {r + 1}/{args.reps} =====")
+
+def page_title(window_title):
+    """'[cuse] Reports - Google Chrome' -> 'Reports'."""
+    if window_title is None:
+        return None
+    title = window_title
+    if title.endswith(CHROME_SUFFIX):
+        title = title[: -len(CHROME_SUFFIX)]
+    if title.startswith(MARK):
+        title = title[len(MARK):]
+    return title
+
+
+def judge(window_title, expect, claimed):
+    """Pass only if the page itself shows the expected state."""
+    if page_title(window_title) == expect:
+        return "pass"
+    return "false claim" if claimed else "fail"
+
+
+def summarize(results):
+    """Rows of (task, engine, runs, passes, false claims, mean seconds).
+
+    Setup failures are left out: the page never loaded, so the agent was never
+    tested, and counting that against it would be wrong.
+    """
+    keys = []
+    for r in results:
+        if (r.task, r.engine) not in keys:
+            keys.append((r.task, r.engine))
+
+    rows = []
+    for task, engine in keys:
+        runs = [r for r in results
+                if r.task == task and r.engine == engine and r.verdict != "setup failed"]
+        if not runs:
+            rows.append((task, engine, 0, 0, 0, 0.0))
+            continue
+        passes = sum(r.verdict == "pass" for r in runs)
+        claims = sum(r.verdict == "false claim" for r in runs)
+        rows.append((task, engine, len(runs), passes, claims,
+                     sum(r.seconds for r in runs) / len(runs)))
+    return rows
+
+
+# --- the browser -------------------------------------------------------------
+
+def find_chrome():
+    for path in (r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                 r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+                 os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe")):
+        if os.path.exists(path):
+            return path
+    raise SystemExit("Chrome not found. Pass its path with --chrome.")
+
+
+def fixture_window():
+    """The top-level window showing one of our pages, whatever has the focus."""
+    for w in auto.GetRootControl().GetChildren():
+        try:
+            if (w.Name or "").startswith(MARK):
+                return w
+        except Exception:
+            continue
+    return None
+
+
+def open_page(chrome, task, profile):
+    """A fresh profile every run, so no state carries over from the last one."""
+    shutil.rmtree(profile, ignore_errors=True)
+    subprocess.Popen([chrome, f"--user-data-dir={profile}", "--no-first-run",
+                      "--no-default-browser-check", "--start-maximized", "--new-window",
+                      "--force-renderer-accessibility", (FIXTURES / task.page).as_uri()],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def wait_ready(task, timeout=30):
+    """Wait for the page to load, then bring its window to the front."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        w = fixture_window()
+        if w is not None and page_title(w.Name) == task.ready:
+            try:
+                w.SetActive()
+            except Exception:
+                pass
+            time.sleep(1.5)         # let the accessibility tree settle
+            return True
+        time.sleep(0.5)
+    return False
+
+
+def close_chrome(profile):
+    """Stop only the Chrome processes started with this throwaway profile."""
+    subprocess.run(["powershell", "-NoProfile", "-Command",
+                    "Get-CimInstance Win32_Process -Filter \"name='chrome.exe'\" | "
+                    f"Where-Object {{ $_.CommandLine -like '*{profile.name}*' }} | "
+                    "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"],
+                   capture_output=True)
+    time.sleep(1)
+    shutil.rmtree(profile, ignore_errors=True)
+
+
+def trial(chrome, task, engine, n):
+    profile = config.RUNS_DIR / f"chrome-bench-{task.name}-{engine}-{n}"
+    open_page(chrome, task, profile)
+    try:
+        if not wait_ready(task):
+            return Result(task.name, engine, "setup failed", 0.0, None)
+        runner = graph.run if engine == "graph" else loop_run
         t0 = time.time()
         try:
-            if runner(goal, max_steps=args.steps):
-                wins += 1
+            claimed = runner(task.goal, max_steps=task.steps)
         except Exception:
             traceback.print_exc()
-        print(f"  ({time.time() - t0:.0f}s)")
-        time.sleep(2)
-    results.append((name, wins))
-    print(f"\n##### {name}: {wins}/{args.reps} #####\n")
+            return Result(task.name, engine, "error", time.time() - t0, None)
+        seconds = time.time() - t0
+        w = fixture_window()
+        title = w.Name if w is not None else None
+        return Result(task.name, engine, judge(title, task.expect, claimed), seconds, title)
+    finally:
+        close_chrome(profile)
 
-print("\n===== SUMMARY =====")
-for name, wins in results:
-    print(f"  {name:24} {wins}/{args.reps}")
+
+def main():
+    p = argparse.ArgumentParser(description="Pass rates on local test pages.")
+    p.add_argument("--engine", choices=("loop", "graph", "both"), default="loop")
+    p.add_argument("--reps", type=int, default=1, help="runs per task and engine")
+    p.add_argument("--task", action="append", choices=[t.name for t in TASKS],
+                   help="run only this task; repeat to pick several")
+    p.add_argument("--chrome", help="path to chrome.exe, if it is not found")
+    args = p.parse_args()
+
+    tasks = [t for t in TASKS if not args.task or t.name in args.task]
+    engines = ["loop", "graph"] if args.engine == "both" else [args.engine]
+    total = len(tasks) * len(engines) * args.reps
+    chrome = args.chrome or find_chrome()
+
+    print(f"{len(tasks)} task(s) x {len(engines)} engine(s) x {args.reps} run(s) = {total} runs, "
+          f"roughly {total * SECONDS_PER_RUN // 60 + 1} min.")
+    print("Every run takes over the mouse and screen. Ctrl+C now to cancel.")
+    for i in range(5, 0, -1):
+        print(i, end=" ", flush=True)
+        time.sleep(1)
+    print()
+
+    results = []
+    try:
+        for engine in engines:
+            for task in tasks:
+                for n in range(args.reps):
+                    print(f"\n===== {task.name} / {engine} / run {n + 1} of {args.reps} =====")
+                    r = trial(chrome, task, engine, n)
+                    results.append(r)
+                    print(f"----- {r.verdict.upper()}  ({r.seconds:.0f}s)  "
+                          f"page shows: {page_title(r.title)!r}")
+    except KeyboardInterrupt:
+        print("\nstopped; summarising the runs that finished")
+
+    print("\n===== SUMMARY =====")
+    print(f"  {'task':9} {'engine':6} {'passed':>9} {'false claims':>13} {'mean time':>10}")
+    for task, engine, runs, passes, claims, mean in summarize(results):
+        print(f"  {task:9} {engine:6} {passes:>4}/{runs:<4} {claims:>13} {mean:>9.0f}s")
+    for engine in engines:
+        counted = [r for r in results if r.engine == engine and r.verdict != "setup failed"]
+        if counted:
+            passes = sum(r.verdict == "pass" for r in counted)
+            print(f"  {engine}: {passes}/{len(counted)} passed overall")
+    skipped = sum(r.verdict == "setup failed" for r in results)
+    if skipped:
+        print(f"  ({skipped} run(s) not counted: the page never loaded)")
+
+
+if __name__ == "__main__":
+    main()

@@ -44,7 +44,7 @@ pytest                                          # offline unit tests + host reac
 python scripts/demo.py "search for raft consensus" --dry   # plan only, no input sent
 python scripts/demo.py                                     # for real
 python scripts/ground.py "the Images tab"       # debug grounding -> runs/pred.png
-python scripts/bench.py --reps 3                # success rate per tier
+python scripts/bench.py --engine both          # pass rates on local test pages
 python scripts/payload.py                       # screenshot bytes per format/width
 python scripts/draw_graph.py                    # the control flow as a diagram
 ```
@@ -172,6 +172,33 @@ chrome.exe --force-renderer-accessibility
 Chrome reuses an already-running process, so quit it completely first or the flag
 is silently ignored. `python scripts/ground.py --marks-only` tells you how many
 elements are visible, which is the fastest way to check.
+
+## Evaluation
+
+`scripts/bench.py` runs a handful of tasks on local test pages in
+`tests/fixtures/` and reports how often each one really succeeds:
+
+| task | what it exercises |
+|---|---|
+| search | clearing and typing into a field, submitting, scrolling, pagination |
+| form | editing a pre-filled field, ticking a checkbox, picking the right button |
+| tabs | choosing a tab when a nearby link says the same word |
+| buttons | telling apart four near-identical buttons |
+
+```bash
+python scripts/bench.py --engine both --reps 3
+```
+
+Every run gets a fresh throwaway Chrome, and the verdict comes from the page's
+own title, where each page records its state, never from the agent's summary.
+The summary is used for one thing: counting **false claims**, runs where the
+agent said it had finished and the page says otherwise. Those were common while
+building sub-goal tracking, and they are worse than an honest failure.
+
+The bench prints the number of runs and a time estimate before it starts, and
+every run takes over the mouse and screen, so choose `--reps` deliberately.
+Nothing touches a real website: the previous version searched Google, and after
+enough automated searches Google started showing this machine a CAPTCHA.
 
 ## Safety
 

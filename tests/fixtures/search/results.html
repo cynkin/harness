@@ -3,7 +3,7 @@
      read where the agent really ended up instead of trusting its summary. The
      results are tall enough that the pagination sits below the fold. -->
 <html>
-<head><meta charset="utf-8"><title>Local Search results</title></head>
+<head><meta charset="utf-8"><title>[cuse] Local Search results</title></head>
 <body style="font-family:arial;margin:40px 120px">
   <div id="top" style="font-size:28px;margin-bottom:24px"></div>
   <div id="results"></div>
@@ -13,7 +13,7 @@
     const params = new URLSearchParams(location.search);
     const q = params.get("q") || "";
     const page = parseInt(params.get("page") || "1", 10);
-    document.title = `${q} - Local Search results page ${page}`;
+    document.title = `[cuse] ${q} - Local Search results page ${page}`;
     document.getElementById("top").textContent = `Results for "${q}" (page ${page})`;
 
     const results = document.getElementById("results");

@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<!-- Eval fixture: a product page with tabs. The active tab is written into the
+     title. The sidebar link that also mentions reviews is the distractor. -->
+<html>
+<head><meta charset="utf-8"><title>[cuse] Trail Shoe - Overview tab</title></head>
+<body style="font-family:arial;margin:60px 140px;font-size:20px;display:flex;gap:80px">
+  <main style="flex:1">
+    <h1>Trail Shoe</h1>
+    <div role="tablist" style="display:flex;gap:8px;border-bottom:2px solid #ccc">
+      <button role="tab" data-tab="Overview">Overview</button>
+      <button role="tab" data-tab="Specs">Specs</button>
+      <button role="tab" data-tab="Reviews">Reviews</button>
+      <button role="tab" data-tab="Questions">Questions</button>
+    </div>
+    <div id="panel" style="padding:30px 0">A light shoe for rough ground.</div>
+  </main>
+  <aside style="width:360px">
+    <h3>Elsewhere</h3>
+    <p><a href="#" id="elsewhere">Read reviews of this shoe on other sites</a></p>
+    <p><a href="#" id="similar">See similar shoes</a></p>
+  </aside>
+  <script>
+    const text = {
+      Overview: "A light shoe for rough ground.",
+      Specs: "Weight 280 g. Drop 6 mm.",
+      Reviews: "4.6 out of 5 from 212 reviews.",
+      Questions: "No questions yet.",
+    };
+    const tabs = document.querySelectorAll("[role=tab]");
+    function select(tab) {
+      for (const t of tabs) t.style.borderBottom = "4px solid transparent";
+      tab.style.borderBottom = "4px solid #0a84ff";
+      document.getElementById("panel").textContent = text[tab.dataset.tab];
+    }
+    for (const t of tabs) {
+      t.style.cssText = "font-size:20px;padding:12px 24px;border:none;background:none;cursor:pointer";
+      t.onclick = () => {
+        select(t);
+        document.title = `[cuse] Trail Shoe - ${t.dataset.tab} tab`;
+      };
+    }
+    select(tabs[0]);
+    document.getElementById("elsewhere").onclick = e => {
+      e.preventDefault();
+      document.title = "[cuse] Trail Shoe - left for another site";
+    };
+    document.getElementById("similar").onclick = e => {
+      e.preventDefault();
+      document.title = "[cuse] Trail Shoe - similar shoes";
+    };
+  </script>
+</body>
+</html>
