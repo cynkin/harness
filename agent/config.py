@@ -58,6 +58,8 @@ MARK_MIN_SIZE = 12           # ignore controls smaller than this many pixels
 STUCK_LIMIT = 4
 
 # Sub-goal tracking (graph engine). The goal is split into ordered steps, each an
-# outcome that can be checked on screen, and the planner works on one at a time.
+# outcome you can see on screen, and the graph watches for them as it goes. It
+# ends the run once the last is showing, and checks the final one before
+# accepting the planner's "done".
 MAX_SUBGOALS = 10            # past this, the remaining steps are folded together
-VERIFY_SUBGOALS = True       # confirm a "done" claim on screen before moving on
+TRACK_SUBGOALS = True        # watch the screen for each step's outcome

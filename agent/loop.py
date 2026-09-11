@@ -264,9 +264,9 @@ def run(goal, max_steps=20, dry=False):
 
 
 # --- sub-goals -------------------------------------------------------------
-# Used by graph.py. The plain loop above plans against the whole goal every
-# turn; the graph first splits the goal into checkable steps and plans for one
-# step at a time.
+# Used by graph.py, which splits the goal into steps phrased as outcomes you
+# can see on screen and then watches the screen for each one. The planner is
+# not involved: it plans against the whole goal exactly as the loop above does.
 
 DECOMPOSE_SCHEMA = {
     "type": "object",
@@ -324,59 +324,3 @@ def decompose(goal):
         keep = config.MAX_SUBGOALS - 1
         steps = steps[:keep] + ["; then ".join(steps[keep:])]
     return steps or [goal]
-
-
-STEP_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "verb": {"type": "string", "enum": list(VERBS)},
-        "arg": {"type": "string"},
-        "completes_step": {"type": "boolean"},
-    },
-    "required": ["verb", "arg", "completes_step"],
-}
-
-STEP_NOTES = """
-You are working through a PLAN one step at a time. Work only on the CURRENT step.
-Steps marked [x] are finished: never redo them. Later steps come later.
-
-- In this mode `done` means the CURRENT step is already complete on screen. It
-  moves on to the next step; it does not end the whole task.
-- The GOAL says how the person wants each part done. Follow those instructions
-  while working on the CURRENT step: if it says to clear a field before typing,
-  use `clear` first. A field that already holds other text does not yet
-  contain exactly the requested text.
-- Set "completes_step" to true when the action you choose will, on its own,
-  finish the CURRENT step: typing the requested text, pressing enter to submit,
-  clicking the very link or button the step is about. Otherwise set it false.
-"""
-
-
-def plan_step(goal, subgoals, current, screen, history):
-    """Choose the next action for one sub-goal. Returns (verb, arg, completes)."""
-    lines = []
-    for i, step in enumerate(subgoals):
-        mark = "x" if i < current else (">" if i == current else " ")
-        tail = "   <- CURRENT" if i == current else ""
-        lines.append(f"  [{mark}] {i + 1}. {step}{tail}")
-    plan_text = "\n".join(lines)
-    hist = "\n".join(f"- {h}" for h in history[-8:]) or "- (none)"
-    out = ollama.generate(config.PLANNER, num_predict=300, temperature=0.2, num_ctx=4096,
-                          schema=STEP_SCHEMA,
-                          prompt=f"{SCHEMA}\n{STEP_NOTES}\nGOAL: {goal}\n\nPLAN:\n{plan_text}\n\n"
-                                 f"CURRENT STEP: {subgoals[current]}\n\n"
-                                 f"CURRENT SCREEN:\n{screen}\n\n"
-                                 f"RECENT HISTORY:\n{hist}\n\nNext action for the CURRENT step:")
-    return parse_step(out)
-
-
-def parse_step(text):
-    """parse_action plus the completes_step flag, which is False when absent."""
-    verb, arg = parse_action(text)
-    try:
-        flag = json.loads(re.sub(r'<think>.*?</think>', '', text, flags=re.S).strip())
-        flag = flag.get("completes_step", False)
-    except (json.JSONDecodeError, AttributeError):
-        flag = False
-    completes = flag is True or (isinstance(flag, str) and flag.strip().lower() == "true")
-    return verb, arg, completes

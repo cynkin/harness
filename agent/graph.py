@@ -17,16 +17,21 @@ What the graph adds that the loop cannot easily have:
   a real diagram   routing is data rather than an if-chain, so it can be drawn
 
 Beyond that, the graph tracks sub-goals, which the loop does not. Before acting
-it splits the goal into ordered steps, each phrased as an outcome you can see on
-screen ("results page 2 is showing"), and plans for one step at a time. A step
-ends when the screen shows its outcome, checked either after an action the
-planner flagged as finishing it, or when the planner reports it already done.
-Without this the planner re-read the whole goal every turn and could not tell
-which parts were behind it: it once reached page 2 of the results and kept
-clicking Next.
+it splits the goal into ordered steps, each phrased as an outcome you can see
+on screen ("page 2 of the search results is open"). It does not steer the
+planner with them: the planner gets the whole goal and the loop's own prompt.
+The graph watches instead. After each action it checks the screen for the
+current step's outcome and ticks it off, and it ends the run itself once the
+last outcome is on screen, so a planner that does not notice it has finished
+cannot carry on clicking. When the planner says `done`, the final outcome has
+to be on screen first.
 
-The grounding, the risk gate and the change detection are reused unchanged
-from loop.py, vision.py and primitives.py, as are the planner prompts.
+An earlier version fed the planner one step at a time. In three live runs an 8B
+planner got worse at the task that way, while the plain loop did the same task
+cleanly. Tracking progress is a job for the part that can see the screen.
+
+The grounding, the risk gate, the change detection and the planner prompt are
+all reused unchanged from loop.py, vision.py and primitives.py.
 """
 import operator
 import time
@@ -44,15 +49,14 @@ class State(TypedDict, total=False):
     dry: bool
     max_steps: int
 
-    subgoals: list[str]         # the goal as ordered, checkable outcomes
-    current: int                # index of the sub-goal being worked on
-    challenged: Optional[int]   # a sub-goal whose "done" the screen did not confirm
+    subgoals: list[str]         # the goal as ordered outcomes you can see on screen
+    current: int                # index of the first outcome not yet seen
+    challenged: Optional[int]   # step at which a "done" was sent back once already
 
     screen: Optional[str]       # the description; None means "go and look again"
     screen_fp: Optional[bytes]  # thumbnail of the frame it was written from
     verb: Optional[str]
     arg: Optional[str]
-    completes: bool             # the planner says this action finishes the sub-goal
 
     history: Annotated[list[str], operator.add]
     recent: list[str]           # the last few actions taken, to catch repeats
@@ -66,22 +70,43 @@ def _remember(recent, action):
     return (list(recent) + [action])[-5:]
 
 
-def _advance(state, how):
-    """Mark the current sub-goal done and move to the next one.
+def _tracking(state):
+    """Nothing on screen changes in a dry run, so there is nothing to watch for."""
+    return config.TRACK_SUBGOALS and not state.get("dry")
 
-    Repeat detection starts afresh, because the same action can be exactly right
-    in two different steps — clicking a search box, say.
+
+def _confirm(state, frame, update):
+    """Tick off the current outcome if the screen shows it, then any that follow.
+
+    Checked in order and stopping at the first one not showing, so a later
+    outcome never counts before an earlier one. Repeat detection restarts once
+    a step is ticked off, because the same action can be right in two steps.
     """
-    i, steps = state.get("current", 0), state["subgoals"]
-    print(f"  [x] step {i + 1}/{len(steps)} done ({how}): {steps[i]}")
-    return {"current": i + 1, "recent": [], "stuck": 0, "challenged": None,
-            "history": [f"STEP {i + 1} DONE ({how}): {steps[i]}"]}
+    steps, start = state["subgoals"], state.get("current", 0)
+    i, notes = start, []
+    while i < len(steps) and vision.is_true(frame, steps[i]):
+        print(f"  [x] step {i + 1}/{len(steps)} confirmed on screen: {steps[i]}")
+        notes.append(f"STEP {i + 1} DONE (confirmed on screen): {steps[i]}")
+        i += 1
+    if i == start:
+        return update
+    return {**update, "current": i, "recent": [], "stuck": 0, "challenged": None,
+            "history": update["history"] + notes}
+
+
+def _finish_all(state, how):
+    """Mark every remaining step done: the run is over."""
+    steps, i = state["subgoals"], state.get("current", 0)
+    for k in range(i, len(steps)):
+        print(f"  [x] step {k + 1}/{len(steps)} ({how}): {steps[k]}")
+    return {"current": len(steps),
+            "history": [f"STEP {k + 1} DONE ({how}): {steps[k]}" for k in range(i, len(steps))]}
 
 
 # --- nodes ---------------------------------------------------------------
 
 def decompose(state: State) -> dict:
-    """Split the goal into ordered sub-goals, unless the caller supplied them."""
+    """Split the goal into ordered outcomes, unless the caller supplied them."""
     steps = state.get("subgoals") or loop.decompose(state["goal"])
     print("plan:")
     for i, step in enumerate(steps):
@@ -98,21 +123,20 @@ def perceive(state: State) -> dict:
 
 
 def plan(state: State) -> dict:
-    """Choose the next action for the current sub-goal."""
+    """Choose the next action, against the whole goal, exactly as the loop does."""
     step = state.get("steps", 0)
-    steps, current = state["subgoals"], state.get("current", 0)
     try:
-        verb, arg, completes = loop.plan_step(state["goal"], steps, current,
-                                              state["screen"], state.get("history", []))
+        verb, arg = loop.plan(state["goal"], state["screen"], state.get("history", []))
     except ValueError as e:
         print(f"[{step}] {e}")
-        return {"verb": None, "arg": None, "completes": False, "steps": step + 1,
+        return {"verb": None, "arg": None, "steps": step + 1,
                 "history": ["your last reply was unparseable — "
                             "answer with exactly one action line"]}
 
-    flag = "  (finishes this step)" if completes else ""
-    print(f"[{step}] {verb}: {arg}   [step {current + 1}/{len(steps)}]{flag}")
-    return {"verb": verb, "arg": arg, "completes": completes, "steps": step + 1}
+    steps = state.get("subgoals") or []
+    progress = f"   [step {state.get('current', 0) + 1}/{len(steps)}]" if steps else ""
+    print(f"[{step}] {verb}: {arg}{progress}")
+    return {"verb": verb, "arg": arg, "steps": step + 1}
 
 
 def look(state: State) -> dict:
@@ -167,16 +191,14 @@ def approve(state: State) -> dict:
 
 
 def act(state: State) -> dict:
-    """Carry the action out, judge whether it landed, and advance if it should."""
+    """Carry the action out, judge whether it landed, then look for progress."""
     verb, arg = state["verb"], state["arg"]
     action = f"{verb}: {arg}"
     update = {"recent": _remember(state.get("recent", []), action), "stuck": 0}
 
     if state.get("dry"):
-        # Nothing on screen will change, so advancing on the planner's word is
-        # the only way a dry run can walk through the whole plan.
         update["history"] = [action]
-        return _maybe_advance(state, update, landed=True)
+        return update
 
     before = primitives.screenshot()
     try:
@@ -208,62 +230,33 @@ def act(state: State) -> dict:
 
     update["history"] = [note]
     update["screen"] = None if moved_on else state["screen"]
-    return _maybe_advance(state, update, landed, after)
+
+    # A click that changed nothing cannot have put anything new on screen, so
+    # asking the vision model would only cost a round trip.
+    if _tracking(state) and landed:
+        update = _confirm(state, after, update)
+    return update
 
 
-def _maybe_advance(state, update, landed, frame=None):
-    """Move on when the planner says this action finishes the step and the screen agrees.
+def check_done(state: State) -> dict:
+    """The planner says the task is finished. The final outcome has to show it.
 
-    Cheapest check first. A click that changed nothing on screen cannot have
-    finished anything, so it fails without asking the VLM. Otherwise the step
-    is an outcome phrased to be visible, so look for it. Trusting the planner's
-    flag on its own let an 8B model walk a whole plan on false claims in a live
-    run: it flagged `clear` as filling "the search box contains 'hello world'",
-    and flagged typing the word "enter" as submitting the search.
-
-    A failed check here does not use up the step's one veto. That is kept for
-    when the planner says `done`, so a mistaken verifier still has a way out.
-    """
-    if not (state.get("completes") and landed):
-        return update
-
-    i, steps = state.get("current", 0), state["subgoals"]
-    how = "finished by this action"
-    if not state.get("dry") and config.VERIFY_SUBGOALS:
-        if not vision.is_true(frame or primitives.screenshot(), steps[i]):
-            print(f"  (flagged as finishing the step, but the screen does not show it: {steps[i]})")
-            update["history"] = update["history"] + [
-                f"That did not finish step {i + 1}: the screen does not show "
-                f"'{steps[i]}' yet."]
-            return update
-        how = "finished by this action, confirmed on screen"
-
-    step = _advance(state, how)
-    step["history"] = update["history"] + step["history"]
-    return {**update, **step}
-
-
-def check_subgoal(state: State) -> dict:
-    """The planner says the current sub-goal is already done. Check before moving on.
-
-    The screen gets one chance to disagree. If the planner then insists, its
-    word is taken: the VLM can be wrong too, and a verifier that can veto
+    The screen gets one veto. If the planner insists after that, its word is
+    taken: the vision model can be wrong too, and a check that could veto
     forever would trade one kind of loop for another.
     """
-    i, steps = state.get("current", 0), state["subgoals"]
-    claim = steps[i]
-    if state.get("dry") or not config.VERIFY_SUBGOALS:
-        return _advance(state, "reported done")
+    steps, i = state["subgoals"], state.get("current", 0)
+    if not _tracking(state):
+        return {"current": len(steps)}              # take its word, as the loop does
     if state.get("challenged") == i:
-        return _advance(state, "reported done twice")
-    if vision.is_true(primitives.screenshot(), claim):
-        return _advance(state, "confirmed on screen")
+        return _finish_all(state, "reported done twice")
+    if vision.is_true(primitives.screenshot(), steps[-1]):
+        return _finish_all(state, "final outcome confirmed on screen")
 
-    print(f"  (not confirmed on screen: {claim})")
+    print(f"  (not finished yet — the screen does not show: {steps[-1]})")
     return {"challenged": i, "stuck": state.get("stuck", 0) + 1,
-            "history": [f"You said step {i + 1} is done, but the screen does not show "
-                        f"it yet: '{claim}'. Work towards it, or answer done again "
-                        f"only if you are certain it is already true."]}
+            "history": [f"Not finished yet: the screen does not show '{steps[-1]}'. "
+                        f"Keep going, or answer done again only if you are certain."]}
 
 
 def finish(state: State) -> dict:
@@ -271,7 +264,7 @@ def finish(state: State) -> dict:
     if state.get("verb") == "done" and state.get("arg"):
         summary = state["arg"]
     else:
-        summary = f"all {n} step{'' if n == 1 else 's'} complete"
+        summary = f"all {n} step{'' if n == 1 else 's'} confirmed on screen"
     print("FINISHED:", summary)
     return {"result": summary}
 
@@ -311,7 +304,7 @@ def route(state: State) -> str:
     if verb is None:                        # the planner produced junk
         return "perceive"
     if verb == "done":
-        return "check_subgoal"              # done with this step, not the whole task
+        return "check_done"
     if verb == "ask":
         return "ask_human"
     if verb != "look" and loop.is_blocked(verb, arg, state.get("screen")):
@@ -330,7 +323,7 @@ def after_approve(state: State) -> str:
 
 
 def after_progress(state: State) -> str:
-    """Finished once every sub-goal is done; otherwise keep going."""
+    """Finished once every outcome has been seen; otherwise keep going."""
     if state.get("current", 0) >= len(state.get("subgoals") or []):
         return "finish"
     return "perceive"
@@ -342,7 +335,7 @@ def build(checkpointer=None):
     for name, fn in [("decompose", decompose), ("perceive", perceive), ("plan", plan),
                      ("look", look), ("ask_human", ask_human), ("reject", reject),
                      ("throttle_look", throttle_look), ("approve", approve),
-                     ("act", act), ("check_subgoal", check_subgoal),
+                     ("act", act), ("check_done", check_done),
                      ("finish", finish), ("blocked", blocked)]:
         g.add_node(name, fn)
 
@@ -350,13 +343,13 @@ def build(checkpointer=None):
     g.add_edge("decompose", "perceive")
     g.add_conditional_edges("perceive", check_budget, {"plan": "plan", "give_up": END})
     g.add_conditional_edges("plan", route, {
-        "perceive": "perceive", "check_subgoal": "check_subgoal",
+        "perceive": "perceive", "check_done": "check_done",
         "ask_human": "ask_human", "reject": "reject", "look": "look",
         "throttle_look": "throttle_look", "approve": "approve", "blocked": "blocked",
     })
     g.add_conditional_edges("approve", after_approve,
                             {"perceive": "perceive", "act": "act"})
-    for node in ("act", "check_subgoal"):
+    for node in ("act", "check_done"):
         g.add_conditional_edges(node, after_progress,
                                 {"finish": "finish", "perceive": "perceive"})
     for node in ("look", "ask_human", "reject", "throttle_look"):
@@ -370,7 +363,7 @@ def build(checkpointer=None):
 def run(goal, max_steps=20, dry=False, thread_id=None, app=None, subgoals=None):
     """Terminal front end for the graph. Mirrors loop.run so the two can swap.
 
-    Pass `subgoals` to supply the plan yourself and skip decomposition.
+    Pass `subgoals` to write the plan yourself and skip decomposition.
     Answering interrupts from stdin is the only part here that assumes a
     terminal. A web UI would replace this function and nothing else.
     """
@@ -382,8 +375,8 @@ def run(goal, max_steps=20, dry=False, thread_id=None, app=None, subgoals=None):
 
     payload = {"goal": goal, "dry": dry, "max_steps": max_steps,
                "subgoals": list(subgoals or []), "current": 0, "challenged": None,
-               "completes": False, "history": [], "recent": [], "stuck": 0,
-               "steps": 0, "screen": None, "screen_fp": None, "result": None}
+               "history": [], "recent": [], "stuck": 0, "steps": 0,
+               "screen": None, "screen_fp": None, "result": None}
 
     while True:
         state = app.invoke(payload, cfg)

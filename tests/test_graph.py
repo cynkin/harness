@@ -37,9 +37,12 @@ def harness(monkeypatch):
     monkeypatch.setattr(graph.primitives, "act", fake_act)
     monkeypatch.setattr(graph.primitives, "screenshot", lambda: _img())
     monkeypatch.setattr(graph.config, "STEP_PAUSE", 0)
-    # Sub-goal verification agrees by default; the tests about it override this.
+    # Outcome checks are recorded. Tests that are not about sub-goals switch
+    # tracking off, so they see exactly the loop's behaviour; the sub-goal tests
+    # switch it back on with screen_shows().
     monkeypatch.setattr(graph.vision, "is_true",
-                        lambda img, claim: calls["verify"].append(claim) or True)
+                        lambda img, claim: calls["verify"].append(claim) or False)
+    monkeypatch.setattr(graph.config, "TRACK_SUBGOALS", False)
     return calls
 
 
@@ -47,7 +50,7 @@ def script(monkeypatch, actions):
     """Make the planner emit `actions` in order, schema-constrained shape."""
     seq = iter(actions)
     monkeypatch.setattr(loop.ollama, "generate",
-                        lambda *a, **k: json.dumps(dict(zip(("verb", "arg", "completes_step"), next(seq)))))
+                        lambda *a, **k: json.dumps(dict(zip(("verb", "arg"), next(seq)))))
 
 
 def drive(goal="goal", max_steps=10, dry=False, thread="t1", app=None, resume=(),
@@ -62,7 +65,7 @@ def drive(goal="goal", max_steps=10, dry=False, thread="t1", app=None, resume=()
     cfg = {"configurable": {"thread_id": thread}, "recursion_limit": 200}
     payload = {"goal": goal, "dry": dry, "max_steps": max_steps,
                "subgoals": [] if decompose else list(subgoals or [goal]),
-               "current": 0, "challenged": None, "completes": False,
+               "current": 0, "challenged": None,
                "history": [], "recent": [], "stuck": 0, "steps": 0,
                "screen": None, "screen_fp": None, "result": None}
     answers = iter(resume)
@@ -224,12 +227,12 @@ def test_routing_is_data_and_can_be_drawn():
     names = {n for n in g.nodes if not n.startswith("__")}
     assert names == {"perceive", "plan", "look", "ask_human", "reject",
                      "throttle_look", "approve", "act", "finish", "blocked",
-                     "decompose", "check_subgoal"}
+                     "decompose", "check_done"}
     assert g.draw_mermaid(), "the graph renders as a diagram"
 
 
 @pytest.mark.parametrize("state, expected", [
-    ({"verb": "done", "arg": "x"},                              "check_subgoal"),
+    ({"verb": "done", "arg": "x"},                              "check_done"),
     ({"verb": "ask", "arg": "x"},                               "ask_human"),
     ({"verb": "click", "arg": "x"},                             "approve"),
     ({"verb": "look", "arg": "x"},                              "look"),
@@ -283,18 +286,45 @@ def test_route_blocks_captchas_but_still_lets_the_agent_look(state, expected):
     assert graph.route(state) == expected
 
 
-# --- sub-goals -----------------------------------------------------------
+# --- sub-goals: tracked by watching the screen ---------------------------
+
+def screen_shows(monkeypatch, harness, reveals):
+    """Switch tracking on, with a screen that shows an outcome once the action
+    producing it has been carried out.
+
+    `reveals` maps (verb, arg) to the outcomes that action makes visible.
+    """
+    visible = set()
+    fake_act = graph.primitives.act
+
+    def act(verb, arg, img=None):
+        fake_act(verb, arg, img)
+        visible.update(reveals.get((verb, arg), []))
+
+    monkeypatch.setattr(graph.primitives, "act", act)
+    monkeypatch.setattr(graph.vision, "is_true",
+                        lambda img, claim: harness["verify"].append(claim) or claim in visible)
+    monkeypatch.setattr(graph.config, "TRACK_SUBGOALS", True)
+    return visible
+
+
+def changing_screen(monkeypatch):
+    """Every grab differs from the one before, so every click counts as landing."""
+    shades = iter(["black", "white"] * 50)
+    monkeypatch.setattr(graph.primitives, "screenshot", lambda: _img(next(shades)))
+
 
 def test_the_goal_is_decomposed_before_anything_else(monkeypatch, harness):
-    replies = iter([json.dumps({"steps": ["Notepad is open", "Notepad says hi"]}),
-                    json.dumps({"verb": "launch", "arg": "notepad", "completes_step": True}),
-                    json.dumps({"verb": "type", "arg": "hi", "completes_step": True})])
+    screen_shows(monkeypatch, harness, {("launch", "notepad"): ["Notepad is open"],
+                                        ("type", "hi"): ["Notepad says exactly 'hi'"]})
+    replies = iter([json.dumps({"steps": ["Notepad is open", "Notepad says exactly 'hi'"]}),
+                    json.dumps({"verb": "launch", "arg": "notepad"}),
+                    json.dumps({"verb": "type", "arg": "hi"})])
     monkeypatch.setattr(loop.ollama, "generate", lambda *a, **k: next(replies))
     state = drive(goal="open notepad and type hi", decompose=True, thread="decomp")
-    assert state["subgoals"] == ["Notepad is open", "Notepad says hi"]
-    assert state["current"] == 2
-    assert state["result"] == "all 2 steps complete"
+    assert state["subgoals"] == ["Notepad is open", "Notepad says exactly 'hi'"]
     assert harness["act"] == [("launch", "notepad"), ("type", "hi")]
+    assert state["result"] == "all 2 steps confirmed on screen"
 
 
 def test_a_supplied_plan_skips_decomposition(monkeypatch, harness):
@@ -302,123 +332,140 @@ def test_a_supplied_plan_skips_decomposition(monkeypatch, harness):
 
     def fake(*a, **k):
         calls.append(k.get("schema"))
-        return json.dumps({"verb": "done", "arg": "ok", "completes_step": False})
+        return json.dumps({"verb": "done", "arg": "ok"})
 
     monkeypatch.setattr(loop.ollama, "generate", fake)
     drive(subgoals=["A is showing"], thread="supplied")
-    assert calls == [loop.STEP_SCHEMA], "one planning call, no decomposition call"
+    assert calls == [loop.ACTION_SCHEMA], "one planning call, no decomposition call"
 
 
-def test_an_action_that_finishes_a_step_advances_the_plan(monkeypatch, harness):
-    script(monkeypatch, [("type", "a", True), ("type", "b", True)])
-    state = drive(subgoals=["one", "two"], thread="adv")
+def test_the_planner_is_not_steered_by_the_steps(monkeypatch, harness):
+    """It plans against the whole goal with the loop's own prompt.
+
+    Feeding it one step at a time made an 8B planner worse at the task in three
+    live runs, while the plain loop did the same task cleanly.
+    """
+    screen_shows(monkeypatch, harness, {})
+    prompts = []
+
+    def fake(model, prompt=None, **k):
+        prompts.append(prompt)
+        return json.dumps({"verb": "done", "arg": "ok"})
+
+    monkeypatch.setattr(loop.ollama, "generate", fake)
+    drive(goal="the whole goal", subgoals=["A is showing"], thread="unsteered")
+    assert all("GOAL: the whole goal" in p for p in prompts)
+    assert not any("CURRENT STEP" in p for p in prompts)
+
+
+def test_the_run_ends_itself_once_the_last_outcome_is_on_screen(monkeypatch, harness):
+    """Live failure: the agent reached results page 2, then kept clicking Next.
+
+    The graph now sees page 2 on screen and ends the run before the planner is
+    asked again, so a second Next click cannot happen. A second planning call
+    would run the scripted planner dry and fail the test.
+    """
+    changing_screen(monkeypatch)
+    screen_shows(monkeypatch, harness,
+                 {("click", "the Next link"): ["Results page 2 is showing"]})
+    script(monkeypatch, [("click", "the Next link")])
+    state = drive(subgoals=["Results page 2 is showing"], thread="p2")
+    assert harness["act"] == [("click", "the Next link")]
+    assert state["result"] == "all 1 step confirmed on screen"
+
+
+def test_steps_are_ticked_off_in_order_as_they_appear(monkeypatch, harness):
+    screen_shows(monkeypatch, harness,
+                 {("type", "hello world"): ["the box says exactly 'hello world'"],
+                  ("key", "enter"): ["results are showing"]})
+    script(monkeypatch, [("type", "hello world"), ("key", "enter")])
+    state = drive(subgoals=["the box says exactly 'hello world'", "results are showing"],
+                  thread="order")
+    ticked = [h for h in state["history"] if h.startswith("STEP")]
+    assert ticked == [
+        "STEP 1 DONE (confirmed on screen): the box says exactly 'hello world'",
+        "STEP 2 DONE (confirmed on screen): results are showing",
+    ]
+    assert state["result"] == "all 2 steps confirmed on screen"
+
+
+def test_one_action_can_finish_several_steps(monkeypatch, harness):
+    screen_shows(monkeypatch, harness,
+                 {("key", "enter"): ["results are showing", "the query is in the title"]})
+    script(monkeypatch, [("key", "enter")])
+    state = drive(subgoals=["results are showing", "the query is in the title"],
+                  thread="multi")
     assert state["current"] == 2
-    assert state["result"] == "all 2 steps complete"
-    assert any("STEP 1 DONE" in h for h in state["history"])
+    assert state["result"] == "all 2 steps confirmed on screen"
 
 
-def test_the_same_action_is_allowed_again_in_a_later_step(monkeypatch, harness):
-    """Repeat detection is per step: the same action can be right in two steps."""
-    script(monkeypatch, [("type", "hello", True), ("type", "hello", True)])
-    state = drive(subgoals=["first box says hello", "second box says hello"], thread="rep")
-    assert harness["act"] == [("type", "hello"), ("type", "hello")]
-    assert state["result"] == "all 2 steps complete"
+def test_done_is_accepted_when_the_final_outcome_is_on_screen(monkeypatch, harness):
+    screen_shows(monkeypatch, harness, {("type", "x"): ["the last step"]})
+    script(monkeypatch, [("type", "x"), ("done", "finished")])
+    state = drive(subgoals=["the first step", "the last step"], thread="final")
+    assert state["result"] == "finished"
+    assert any("final outcome confirmed on screen" in h for h in state["history"])
 
 
-def test_a_click_that_changes_nothing_does_not_finish_the_step(monkeypatch, harness):
-    """The planner's confidence is not enough: the click has to land."""
-    script(monkeypatch, [("click", "Next", True), ("done", "ok")])
-    state = drive(subgoals=["page 2 is showing"], thread="miss")
-    assert any("may have failed" in h for h in state["history"])
-    assert not any("finished by this action" in h for h in state["history"])
-    assert any("DONE (confirmed on screen)" in h for h in state["history"])
-
-
-def test_done_is_checked_on_screen_before_moving_on(monkeypatch, harness):
-    # The done claim is not confirmed on screen; the typing that follows is.
-    verdicts = iter([False, True])
-    monkeypatch.setattr(graph.vision, "is_true", lambda img, claim: next(verdicts))
-    script(monkeypatch, [("done", "already there"), ("type", "x", True)])
-    state = drive(subgoals=["the box says x"], thread="verify")
-    assert harness["act"] == [("type", "x")], "the unconfirmed claim sent it back to work"
-    assert any("does not show it yet" in h for h in state["history"])
-    assert state["result"] == "all 1 step complete"
+def test_a_premature_done_is_sent_back(monkeypatch, harness):
+    screen_shows(monkeypatch, harness, {("type", "x"): ["the box says x"]})
+    script(monkeypatch, [("done", "too early"), ("type", "x")])
+    state = drive(subgoals=["the box says x"], thread="early")
+    assert any("Not finished yet" in h for h in state["history"])
+    assert harness["act"] == [("type", "x")]
+    assert state["result"] == "all 1 step confirmed on screen"
 
 
 def test_an_insisted_done_is_accepted_after_one_challenge(monkeypatch, harness):
-    """The screen gets one veto per step, so a wrong verifier cannot loop forever."""
-    monkeypatch.setattr(graph.vision, "is_true", lambda img, claim: False)
+    """The screen gets one veto, so a mistaken check cannot loop forever."""
+    screen_shows(monkeypatch, harness, {})
     script(monkeypatch, [("done", "it is there"), ("done", "it really is")])
     state = drive(subgoals=["the box says x"], thread="insist")
     assert state["result"] == "it really is"
     assert any("reported done twice" in h for h in state["history"])
 
 
-def test_verification_can_be_switched_off(monkeypatch, harness):
-    checked = []
+def test_the_same_action_is_allowed_again_in_a_later_step(monkeypatch, harness):
+    """Repeat detection restarts at each step: the same action can be right twice."""
+    screen_shows(monkeypatch, harness, {})
+    typed = []
+    tracked_act = graph.primitives.act
+
+    def act(verb, arg, img=None):
+        tracked_act(verb, arg, img)
+        typed.append(arg)
+
+    monkeypatch.setattr(graph.primitives, "act", act)
+    # "box 1" shows after the first typing, "box 2" after the second.
     monkeypatch.setattr(graph.vision, "is_true",
-                        lambda img, claim: checked.append(claim) or False)
-    monkeypatch.setattr(graph.config, "VERIFY_SUBGOALS", False)
-    script(monkeypatch, [("done", "ok")])
-    assert drive(subgoals=["x"], thread="noverify")["result"] == "ok"
-    assert checked == []
+                        lambda img, claim: len(typed) >= int(claim[-1]))
+    script(monkeypatch, [("type", "hello"), ("type", "hello")])
+    state = drive(subgoals=["box 1", "box 2"], thread="rep")
+    assert harness["act"] == [("type", "hello"), ("type", "hello")]
+    assert state["result"] == "all 2 steps confirmed on screen"
 
 
-def test_a_dry_run_walks_the_whole_plan(monkeypatch, harness):
-    """Dry runs used to stall, because nothing on screen ever changed."""
-    script(monkeypatch, [("click", "the box", True), ("type", "hi", True),
-                         ("key", "enter", True)])
-    state = drive(subgoals=["a", "b", "c"], dry=True, thread="dry-plan")
-    assert state["current"] == 3
-    assert harness["act"] == []
+def test_a_click_that_changed_nothing_is_not_checked(monkeypatch, harness):
+    """Nothing moved, so nothing new can be on screen: skip the round trip."""
+    screen_shows(monkeypatch, harness, {})
+    script(monkeypatch, [("click", "Next"), ("done", "ok"), ("done", "ok!")])
+    drive(subgoals=["page 2 is showing"], thread="miss")
+    assert harness["verify"] == ["page 2 is showing"], "only the done claim was checked"
 
 
-def test_the_page_two_regression(monkeypatch, harness):
-    """Live failure: the agent reached results page 2, then kept clicking Next.
-
-    Once the click that got there marks the step finished, the planner is asked
-    about the next step instead, and Next is never clicked again.
-    """
-    frames = iter([_img("black"), _img("black"), _img("white")] + [_img("white")] * 20)
-    monkeypatch.setattr(graph.primitives, "screenshot", lambda: next(frames))
-    script(monkeypatch, [("click", "the Next link", True), ("launch", "notepad", True)])
-    state = drive(subgoals=["Results page 2 is showing", "Notepad is open"], thread="p2")
-    assert harness["act"] == [("click", "the Next link"), ("launch", "notepad")]
-    assert state["result"] == "all 2 steps complete"
-
-
-# --- a flagged action is checked against the screen ----------------------
-
-def test_a_flagged_action_only_finishes_the_step_if_the_screen_shows_it(monkeypatch, harness):
-    """Live failure: the planner flagged `clear` as filling the search box."""
-    verdicts = iter([False, True])
-    monkeypatch.setattr(graph.vision, "is_true", lambda img, claim: next(verdicts))
-    script(monkeypatch, [("clear", "field", True), ("type", "hello world", True)])
-    state = drive(subgoals=["The search box contains 'hello world'"], thread="flag")
-    assert harness["act"] == [("clear", "field"), ("type", "hello world")]
-    assert any("did not finish step 1" in h for h in state["history"])
-    assert state["result"] == "all 1 step complete"
-
-
-def test_a_failed_flag_check_does_not_use_up_the_done_veto(monkeypatch, harness):
-    """The one veto per step belongs to `done`; a failed flag check must not spend it."""
-    monkeypatch.setattr(graph.vision, "is_true", lambda img, claim: False)
-    script(monkeypatch, [("type", "x", True), ("done", "sure"), ("done", "really sure")])
-    state = drive(subgoals=["the box says x"], thread="veto")
-    assert any("did not finish step 1" in h for h in state["history"])
-    assert any("does not show it yet" in h for h in state["history"])
-    assert state["result"] == "really sure"
-
-
-def test_flagged_actions_are_not_checked_in_a_dry_run(monkeypatch, harness):
-    script(monkeypatch, [("type", "hi", True)])
-    drive(subgoals=["the box says hi"], dry=True, thread="dry-noverify")
+def test_a_dry_run_is_not_tracked(monkeypatch, harness):
+    """Nothing on screen changes in a dry run, so there is nothing to watch for."""
+    screen_shows(monkeypatch, harness, {})
+    script(monkeypatch, [("type", "hi"), ("done", "ok")])
+    state = drive(subgoals=["the box says hi"], dry=True, thread="dry")
     assert harness["verify"] == []
+    assert state["result"] == "ok"
 
 
-def test_flagged_actions_are_not_checked_when_verification_is_off(monkeypatch, harness):
-    monkeypatch.setattr(graph.config, "VERIFY_SUBGOALS", False)
-    script(monkeypatch, [("type", "hi", True)])
+def test_tracking_can_be_switched_off(monkeypatch, harness):
+    screen_shows(monkeypatch, harness, {("type", "hi"): ["the box says hi"]})
+    monkeypatch.setattr(graph.config, "TRACK_SUBGOALS", False)
+    script(monkeypatch, [("type", "hi"), ("done", "ok")])
     state = drive(subgoals=["the box says hi"], thread="off")
     assert harness["verify"] == []
-    assert state["result"] == "all 1 step complete"
+    assert state["result"] == "ok"

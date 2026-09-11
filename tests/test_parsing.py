@@ -105,19 +105,6 @@ def test_is_blocked(verb, arg, screen, expected):
 
 # --- sub-goal planning ---------------------------------------------------
 
-@pytest.mark.parametrize("text, expected", [
-    ('{"verb": "click", "arg": "Next", "completes_step": true}',    ("click", "Next", True)),
-    ('{"verb": "click", "arg": "Next", "completes_step": false}',   ("click", "Next", False)),
-    ('{"verb": "click", "arg": "Next"}',                           ("click", "Next", False)),
-    ('{"verb": "click", "arg": "Next", "completes_step": "true"}',  ("click", "Next", True)),
-    ('{"verb": "click", "arg": "Next", "completes_step": "false"}', ("click", "Next", False)),
-    ('click: Next',                                                ("click", "Next", False)),
-])
-def test_parse_step(text, expected):
-    from agent.loop import parse_step
-    assert parse_step(text) == expected
-
-
 def _decompose_with(monkeypatch, reply):
     from agent import loop
     monkeypatch.setattr(loop.ollama, "generate", lambda *a, **k: reply)
@@ -141,18 +128,3 @@ def test_decompose_folds_overflow_instead_of_dropping_it(monkeypatch):
     monkeypatch.setattr(config, "MAX_SUBGOALS", 3)
     steps = _decompose_with(monkeypatch, '{"steps": ["a", "b", "c", "d", "e"]}')
     assert steps == ["a", "b", "c; then d; then e"]
-
-
-def test_the_planner_sees_the_plan_as_a_checklist(monkeypatch):
-    from agent import loop
-    seen = {}
-
-    def fake(model, prompt=None, **k):
-        seen["prompt"] = prompt
-        return '{"verb": "done", "arg": "x", "completes_step": false}'
-
-    monkeypatch.setattr(loop.ollama, "generate", fake)
-    loop.plan_step("goal", ["first", "second", "third"], 1, "a screen", [])
-    assert "[x] 1. first" in seen["prompt"]
-    assert "[>] 2. second   <- CURRENT" in seen["prompt"]
-    assert "[ ] 3. third" in seen["prompt"]

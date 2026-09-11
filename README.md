@@ -83,7 +83,7 @@ What the graph adds:
 | an `if`/`elif` chain | conditional edges you can draw |
 | `input()` blocks the process | `interrupt()` pauses and persists the run |
 | a crash loses the run | every node writes a checkpoint |
-| re-reads the whole goal every turn | works through checkable sub-goals |
+| has to notice for itself when it is finished | ends the run once every step's outcome is on screen |
 
 The interrupt is the one that changes what is possible. Approval no longer means
 blocking on stdin: the graph suspends, saves itself, and waits to be resumed with
@@ -98,49 +98,46 @@ are a resource the agent used, not a fact it knows.
 
 ### Sub-goals (graph engine only)
 
-The plain loop hands the planner the whole goal every turn and trusts it to know
-which parts are behind it. It often can't: in one live run it reached page 2 of
-the results and then kept clicking Next.
+The plain loop has to notice for itself when it is finished, and it doesn't
+always: in one live run it reached page 2 of the results and kept clicking
+Next.
 
-The graph splits the goal first, and phrases each step as an **outcome you can
-see on screen**, not an action:
+The graph splits the goal first, into steps phrased as **outcomes you can see
+on screen**:
 
 ```
 plan:
   1. The search box contains exactly 'hello world'
   2. The search results for 'hello world' are showing
-  3. Page 2 of the search results is showing
+  3. Page 2 of the search results for 'hello world' is open
 ```
 
-Clicking, focusing or clearing is never a step on its own; it folds into the
-outcome it leads to. The first version of the prompt made "the search box is
-selected" step 1 -- something you cannot see, since a click into a text box
-barely changes the screen -- and a live run spent its whole budget on it.
-Typed text is phrased as "contains exactly", because otherwise a box still
-holding an old query with the new text on the end also "contains" it, which
-is what a later run produced when the planner skipped clearing the box.
+It does not steer the planner with them. The planner gets the whole goal and
+the same prompt as the loop, because that is what it is good at. The graph
+watches instead: after each action it asks the vision model whether the current
+step's outcome is on screen, ticks it off if so, and **ends the run itself** as
+soon as the last one appears. When the planner says `done`, the final outcome
+has to be on screen first. The screen gets one veto; if the planner insists
+after that, its word is taken, so a mistaken check cannot cause a loop.
 
-The planner then works on one step at a time and sees the plan as a checklist.
-A step finishes in one of two ways:
+**Why watching rather than steering.** The first version fed the planner one
+step at a time, with its own prompt. In three live runs an 8B planner got worse
+at the task that way — it typed before clicking the box, skipped clearing it,
+and asked to look at the same thing until it gave up — while the plain loop
+did the same task cleanly. It does better with the whole goal in view. Tracking
+progress is a job for the part of the system that can see the screen, not the
+part that decides what to do next.
 
-- the planner marks an action as completing the step, the action lands (a
-  click must actually change the screen), and the screen then shows the outcome
-- the planner says the step is already done, and the screen confirms it. The
-  screen gets one veto per step; if the planner insists after that, its word
-  is taken, so a mistaken verifier cannot cause a loop of its own
+What still matters from those runs is how the steps are written. They must be
+things you can see: a first version made "the search box is selected" a step,
+which cannot be seen, and a run spent its whole budget on it. And typed text is
+"contains exactly", because a box still holding an old query with the new text
+on the end also "contains" it.
 
-An earlier version trusted the planner's flag on its own. In a live run it then
-"finished" all three steps without ever submitting the search: it flagged
-`clear` as filling the box, and typed the word "enter" instead of pressing the
-key. Checking the outcome on screen is what catches that, and it is the reason
-the steps are phrased as visible outcomes in the first place.
-
-Repeat detection resets at each step, because the same action can be right in
-two different steps. `config.VERIFY_SUBGOALS` turns the on-screen check off, and
-`graph.run(goal, subgoals=[...])` lets you supply the plan yourself.
-
-A side effect worth knowing: `--dry` runs now walk the whole plan, because a
-step can advance on the planner's word when nothing on screen can change.
+`config.TRACK_SUBGOALS` turns tracking off, and `graph.run(goal, subgoals=[...])`
+lets you write the plan yourself. Dry runs are not tracked, since nothing on
+screen changes. Each check is one short yes/no question to the vision model,
+asked only after an action that could have changed something.
 
 To try it without touching a real search engine, `tests/fixtures/search/` is a
 small local search site whose tab title records the results page you are on:
