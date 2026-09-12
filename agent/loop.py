@@ -120,6 +120,47 @@ def plan(goal, screen, history):
     return parse_action(out)
 
 
+def typed_already(verb, arg, last_fill):
+    """True when this would type the text the fill immediately before entered.
+
+    `fill` types the text as part of its job, but a goal asks for it in other
+    words — "type 'hello world'" — and the planner does not match its own
+    "fill: ..." history against that. In a live run it filled the search box
+    and then typed the same text again, leaving "hello worldhello world", and
+    the task was scored a false claim.
+
+    Measured on the planner: after a fill it typed the text again 4 times out of
+    4. Three ways of rephrasing the history entry were tried and the best still
+    doubled the text half the time, so this is a refusal rather than a hint.
+    With the refusal in its history it presses enter instead, 4 out of 4.
+
+    Only the immediately preceding fill counts. Typing the same text into a
+    second field later in a task is a real thing to want, and refusing that
+    would be worse than the bug.
+    """
+    return verb == "type" and last_fill is not None and \
+        primitives.unquote(arg) == last_fill
+
+
+def refusal(verb, arg, recent, last_fill=None):
+    """Why this action must not be carried out: (what to print, what to say).
+
+    None means go ahead. Shared so both engines refuse the same things for the
+    same stated reasons.
+    """
+    action = f"{verb}: {arg}"
+    if typed_already(verb, arg, last_fill):
+        return ("that text is already in the field",
+                f"SKIPPED: '{action}' — that text is already in the field from "
+                f"the earlier fill, and typing it again would duplicate it. "
+                f"Move on to the next part of the goal.")
+    if action in recent:
+        return ("already tried — forcing a different approach",
+                f"FAILED: '{action}' was already tried and did not progress. "
+                f"Do NOT repeat it. Use a completely different method.")
+    return None
+
+
 def parse_action(text):
     """Read one action out of the planner's reply. Raises ValueError on junk.
 
@@ -209,6 +250,7 @@ def run(goal, max_steps=20, dry=False):
     history, recent = [], []
     frame, screen = None, None      # the last described frame, and its description
     stuck = 0                       # consecutive steps that changed nothing
+    last_fill = None                # text the fill just before entered, if any
 
     def remember(action):
         recent.append(action)
@@ -248,10 +290,9 @@ def run(goal, max_steps=20, dry=False):
             history.append(f"asked '{arg}', human said '{ans}'")
             continue
 
-        if action in recent:
-            if no_progress("already tried — forcing a different approach",
-                           f"FAILED: '{action}' was already tried and did not progress. "
-                           f"Do NOT repeat it. Use a completely different method."):
+        deny = refusal(verb, arg, recent, last_fill)
+        if deny:
+            if no_progress(*deny):
                 break
             continue
 
@@ -299,6 +340,10 @@ def run(goal, max_steps=20, dry=False):
             continue
 
         remember(action)
+        # Only the fill immediately before counts, so this is set or cleared
+        # every step, never accumulated.
+        last_fill = primitives.unquote(primitives.split_fill(arg)[1]) \
+            if verb == "fill" else None
         time.sleep(config.STEP_PAUSE)
         after = primitives.screenshot()
 

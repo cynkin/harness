@@ -196,6 +196,17 @@ ask     hand a question to the person
 done    the goal is met
 ```
 
+Two of these overlap on purpose, and that overlap has a cost. A goal normally
+asks for typing in the words "type 'hello world'", so after a `fill` the
+planner reads that step as still outstanding and types the text again — 4 times
+out of 4 when measured, leaving `hello worldhello world` in the box. Three
+rephrasings of the history entry were tried; the best still doubled the text
+half the time, and one of them made the planner skip pressing enter. So the
+engine refuses a `type` that would repeat what the fill immediately before
+entered, and says why; the planner then presses enter, 4 out of 4. Only the
+fill immediately before counts — typing the same text into a second field later
+is a real thing to want.
+
 `fill` exists because the planner kept getting the three-action version wrong.
 "Change the name to Ana" is one outcome, but reaching it with `type` means
 clicking the field, selecting what is in it, and typing — in that order, with

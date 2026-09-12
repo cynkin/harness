@@ -227,3 +227,22 @@ def test_a_fill_is_never_recorded_as_suspect(monkeypatch, harness):
     assert loop.run("goal", max_steps=4) == "finished"
     assert not any("may have failed" in h for h in seen[-1]), \
         "a false alarm here makes the planner type the text a second time"
+
+
+def test_the_text_a_fill_entered_is_not_typed_again(monkeypatch, harness):
+    """The live search false claim: the box held "hello worldhello world".
+
+    `fill` types the text, but the goal asks for it as "type 'hello world'" and
+    the planner does not match its own "fill: ..." history against that. Asked
+    directly it types the text again 4 times out of 4, so the engine refuses
+    rather than relying on it to notice.
+    """
+    monkeypatch.setattr(loop.primitives, "screenshot", lambda: _img("black"))
+    _plan_script(monkeypatch, [("fill", "the search box = hello world"),
+                               ("type", "hello world"),
+                               ("key", "enter"), ("done", "finished")])
+
+    assert loop.run("goal", max_steps=6) == "finished"
+    assert ("type", "hello world") not in harness["act"], "it would double the text"
+    assert ("fill", "the search box = hello world") in harness["act"]
+    assert ("key", "enter") in harness["act"], "the run still gets on with the goal"

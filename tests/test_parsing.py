@@ -296,3 +296,41 @@ def test_the_consent_gate_can_be_turned_off_for_unattended_runs(monkeypatch):
     monkeypatch.setattr(loop.config, "CONFIRM_CONSENT", False)
     assert loop.needs_approval("click", "the newsletter checkbox") is None
     assert loop.needs_approval("click", "the Delete button") == "RISKY", "still gated"
+
+
+# --- a fill already typed the text -----------------------------------------
+
+@pytest.mark.parametrize("verb, arg, last_fill, refused", [
+    # The live false claim: the box ended up with "hello worldhello world".
+    ("type", "hello world",   "hello world", True),
+    ("type", "'hello world'", "hello world", True),   # quotes are not a difference
+    ("type", "something else", "hello world", False),
+    ("type", "hello world",   None,          False),  # no fill before it
+    # Only `type` appends. A second fill replaces, so it is not the problem.
+    ("fill", "the box = hello world", "hello world", False),
+    ("key",  "enter",          "hello world", False),
+])
+def test_typing_what_the_fill_just_entered_is_refused(verb, arg, last_fill, refused):
+    assert loop.typed_already(verb, arg, last_fill) is refused
+
+
+def test_typing_the_same_text_into_a_later_field_is_still_allowed():
+    """Only the fill immediately before counts.
+
+    "Set the name and the nickname both to Ana" is a real thing to ask for, and
+    refusing the second one would be worse than the bug this guards.
+    """
+    assert loop.typed_already("type", "Ana", "Ana") is True
+    assert loop.typed_already("type", "Ana", None) is False, "a step has happened since"
+
+
+def test_refusal_names_the_reason_it_gives_the_planner():
+    why, note = loop.refusal("type", "hello world", [], "hello world")
+    assert "already in the field" in why
+    assert "duplicate" in note and "Move on" in note
+
+    why, note = loop.refusal("click", "Next", ["click: Next"], None)
+    assert "already tried" in why
+    assert "different method" in note
+
+    assert loop.refusal("click", "Next", [], None) is None, "nothing wrong with it"

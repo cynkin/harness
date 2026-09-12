@@ -66,6 +66,7 @@ class State(TypedDict, total=False):
 
     history: Annotated[list[str], operator.add]
     recent: list[str]           # the last few actions taken, to catch repeats
+    last_fill: Optional[str]    # text the fill just before entered, if any
     stuck: int                  # consecutive steps that changed nothing
     steps: int
     result: Optional[str]
@@ -211,12 +212,11 @@ def ask_human(state: State) -> dict:
 
 
 def reject(state: State) -> dict:
-    """Refuse an action that was already tried and led nowhere."""
-    action = f"{state['verb']}: {state['arg']}"
-    print("  (already tried — forcing a different approach)")
-    return {"stuck": state.get("stuck", 0) + 1,
-            "history": [f"FAILED: '{action}' was already tried and did not progress. "
-                        f"Do NOT repeat it. Use a completely different method."]}
+    """Refuse an action the run must not carry out, saying why."""
+    why, note = loop.refusal(state["verb"], state["arg"],
+                             state.get("recent", []), state.get("last_fill"))
+    print(f"  ({why})")
+    return {"stuck": state.get("stuck", 0) + 1, "history": [note]}
 
 
 def throttle_look(state: State) -> dict:
@@ -244,7 +244,11 @@ def act(state: State) -> dict:
     """Carry the action out, judge whether it landed, then look for progress."""
     verb, arg = state["verb"], state["arg"]
     action = f"{verb}: {arg}"
-    update = {"recent": _remember(state.get("recent", []), action), "stuck": 0}
+    # Set or cleared every step: only the fill immediately before counts, so a
+    # later `type` of the same text into another field is still allowed.
+    update = {"recent": _remember(state.get("recent", []), action), "stuck": 0,
+              "last_fill": primitives.unquote(primitives.split_fill(arg)[1])
+                           if verb == "fill" else None}
 
     if state.get("dry"):
         update["history"] = [action]
@@ -395,7 +399,7 @@ def route(state: State) -> str:
         return "ask_human"
     if verb != "look" and loop.is_blocked(verb, arg, state.get("screen")):
         return "blocked"                    # looking at one is fine; acting is not
-    if f"{verb}: {arg}" in state.get("recent", []):
+    if loop.refusal(verb, arg, state.get("recent", []), state.get("last_fill")):
         return "reject"
     if verb == "look":
         taken = sum(1 for a in state.get("recent", []) if a.startswith("look:"))
@@ -467,7 +471,7 @@ def run(goal, max_steps=20, dry=False, thread_id=None, app=None, subgoals=None):
                "started": time.time(), "cached": False,
                "subgoals": list(subgoals or []), "current": 0, "already": 0,
                "challenged": None, "unmet": [],
-               "history": [], "recent": [], "stuck": 0, "steps": 0,
+               "history": [], "recent": [], "last_fill": None, "stuck": 0, "steps": 0,
                "screen": None, "screen_fp": None, "result": None}
 
     while True:

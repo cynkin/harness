@@ -97,7 +97,7 @@ def wait_until(claim, timeout=None, poll=0.8, confirm=2):
     raise TimeoutError(f'wait_until("{claim}") timed out after {timeout}s — see {config.RUNS_DIR / "timeout_frame.png"}')
 
 
-def _unquote(text):
+def unquote(text):
     """Drop quotes the planner wrapped around the text it means to type.
 
     Goals are written with the text quoted — change the name to 'Ana' — and the
@@ -109,6 +109,18 @@ def _unquote(text):
     if len(text) >= 2 and text[0] == text[-1] and text[0] in "'\"":
         return text[1:-1]
     return text
+
+
+def split_fill(arg):
+    """A fill argument as (field, text). Raises ValueError if the text is missing.
+
+    One place parses this, because the engines need the text too: they refuse a
+    `type` that would enter it a second time.
+    """
+    field, sep, text = arg.partition("=")
+    if not sep:
+        raise ValueError(f"fill needs '<field> = <text>', got {arg!r}")
+    return field.strip(), text
 
 
 def fill(description, text, img=None):
@@ -134,7 +146,7 @@ def fill(description, text, img=None):
     point = click(description, img)
     pyautogui.hotkey("ctrl", "a")
     pyautogui.press("delete")
-    pyautogui.write(_unquote(text), interval=0.02)
+    pyautogui.write(unquote(text), interval=0.02)
     return point
 
 
@@ -146,12 +158,9 @@ def act(verb, arg, img=None):
     if verb == "click":
         return click(arg, img)
     elif verb == "fill":
-        field, sep, text = arg.partition("=")
-        if not sep:
-            raise ValueError(f"fill needs '<field> = <text>', got {arg!r}")
-        return fill(field.strip(), text, img)
+        return fill(*split_fill(arg), img)
     elif verb == "type":
-        pyautogui.write(_unquote(arg), interval=0.02)
+        pyautogui.write(unquote(arg), interval=0.02)
     elif verb == "key":
         pyautogui.hotkey(*[k.strip() for k in arg.lower().split("+") if k.strip()])
     elif verb == "clear":
