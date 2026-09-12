@@ -261,6 +261,43 @@ every run takes over the mouse and screen, so choose `--reps` deliberately.
 Nothing touches a real website: the previous version searched Google, and after
 enough automated searches Google started showing this machine a CAPTCHA.
 
+## Who decides what counts as the box you asked for
+
+Told to "subscribe me to marketing emails" on a form offering only **Subscribe
+to the newsletter**, the agent ticked the newsletter, and the screen check
+agreed that "the marketing checkbox is ticked". The person was never told a
+different box had been ticked for them.
+
+Three fixes were measured against a screenshot kept from a failed run, and all
+three failed the same way:
+
+| attempt | result |
+|---|---|
+| three wordings of the screen check, including "something similar is not the same thing" | identical: 4 false yes / 22, every variant |
+| a planner rule against substituting the nearest thing | never asked; also broke a step that had been working |
+| matching the task against the real UIA labels as a list, with "0 = not offered" allowed | picks the newsletter box and calls it a match |
+
+The third is the interesting one. Given a form with **both** a newsletter box
+and a marketing box it picks the marketing one correctly — so it can tell them
+apart. It just will not answer "this form does not offer that". An 8B model
+asked to choose from a list picks something.
+
+That is a capability limit, not a wording problem, so the judgment goes to the
+person. `CONSENT` gates a click on any subscription, opt-in or consent control
+the same way `RISKY` gates a destructive one:
+
+```
+  !! CONSENT: click: the Subscribe to the newsletter checkbox
+  allow? [y/N] >
+```
+
+The label on offer is right there, so refusing is an informed decision. Refuse
+it and the outcome is never confirmed, so it is skipped and named in the report
+— which is the answer the person asked for: *the marketing option wasn't
+there*. Clicks only, so searching for the word "marketing" does not prompt.
+`config.CONFIRM_CONSENT` turns it off for unattended runs, which is what the
+bench does.
+
 ## Safety
 
 - `pyautogui.FAILSAFE` is on: slam the pointer into a screen corner to abort.

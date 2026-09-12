@@ -20,6 +20,33 @@ def is_blocked(verb, arg, screen=""):
     """True when acting would mean working through a CAPTCHA or bot check."""
     return bool(BLOCKED.search(f"{verb} {arg}") or BLOCKED.search(screen or ""))
 
+# Ticking an opt-in commits the person to something outside this machine — an
+# inbox, an agreement — and which box counts as the one they asked for is a
+# judgment no model here makes reliably. Told to subscribe to marketing emails
+# on a form offering only "Subscribe to the newsletter", the planner ticked the
+# newsletter and the screen check agreed the marketing box was now ticked.
+# Three fixes were measured and all failed the same way: three wordings of the
+# screen check, a planner rule against substituting, and matching the task
+# against the real UIA labels as a list. The models will always pick something
+# rather than answer "this form does not offer it". So the choice goes to the
+# person, who is shown the label actually on offer and can refuse it.
+#
+# Clicks only: this is about toggling a control, and matching the words
+# anywhere else would prompt on a search for the word "marketing".
+CONSENT = re.compile(
+    r"\b(subscribe|subscription|newsletter|marketing|mailing list|opt[- ]?in|"
+    r"consent|terms|privacy polic)", re.I)
+
+
+def needs_approval(verb, arg):
+    """Why this action needs a human's yes, or None to go ahead unasked."""
+    if RISKY.search(f"{verb} {arg}"):
+        return "RISKY"
+    if verb == "click" and config.CONFIRM_CONSENT and CONSENT.search(arg):
+        return "CONSENT"
+    return None
+
+
 VERBS = ("look", "click", "fill", "type", "key", "clear", "scroll", "launch",
          "wait", "ask", "done")
 
@@ -170,10 +197,11 @@ def changed_near(before, after, point, radius=(160, 60), threshold=0.01):
 
 
 def approve(verb, arg):
-    """Gate on anything that reads as destructive or irreversible."""
-    if not RISKY.search(f"{verb} {arg}"):
+    """Gate on anything destructive, irreversible, or the person's to decide."""
+    reason = needs_approval(verb, arg)
+    if not reason:
         return True
-    print(f"\n  !! RISKY: {verb}: {arg}")
+    print(f"\n  !! {reason}: {verb}: {arg}")
     return input("  allow? [y/N] > ").strip().lower() == "y"
 
 

@@ -228,10 +228,12 @@ def throttle_look(state: State) -> dict:
 def approve(state: State) -> dict:
     """Gate risky actions. Suspends the graph instead of blocking on input()."""
     verb, arg = state["verb"], state["arg"]
-    if not loop.RISKY.search(f"{verb} {arg}"):
+    reason = loop.needs_approval(verb, arg)
+    if not reason:
         return {}
 
-    allowed = interrupt({"kind": "approval", "verb": verb, "arg": arg})
+    allowed = interrupt({"kind": "approval", "verb": verb, "arg": arg,
+                         "reason": reason})
     if allowed:
         return {}
     return {"verb": None, "arg": None, "screen": None,
@@ -476,7 +478,8 @@ def run(goal, max_steps=20, dry=False, thread_id=None, app=None, subgoals=None):
 
         request = pending[0].value
         if request.get("kind") == "approval":
-            print(f"\n  !! RISKY: {request['verb']}: {request['arg']}")
+            print(f"\n  !! {request.get('reason', 'RISKY')}: "
+                  f"{request['verb']}: {request['arg']}")
             answer = input("  allow? [y/N] > ").strip().lower() == "y"
         else:
             answer = input(f"  agent asks: {request['question']}\n  > ")

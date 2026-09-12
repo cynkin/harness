@@ -2,7 +2,7 @@
 import pytest
 from PIL import Image
 
-from agent import primitives
+from agent import loop, primitives
 from agent.loop import parse_action, changed
 from agent.primitives import to_click_space, SCREEN_W, SCREEN_H
 from agent.vision import _extract_xy
@@ -261,3 +261,38 @@ def test_fill_does_not_type_the_quotes_from_the_goal(keyboard, arg, typed):
 def test_type_drops_wrapping_quotes_too(keyboard):
     primitives.act("type", "'hello world'")
     assert keyboard.sent == [("write", "hello world")]
+
+
+# --- who decides what counts as the box you asked for ----------------------
+
+@pytest.mark.parametrize("verb, arg, reason", [
+    # A subscription or consent tick is the person's call. An 8B model will not
+    # say "this form does not offer that" — it ticks the nearest thing and the
+    # screen check agrees — so it is never allowed to make the choice alone.
+    ("click", "the Subscribe to the newsletter checkbox",  "CONSENT"),
+    # "Send" is already a RISKY word, and destructive outranks consent. Either
+    # way the person is asked, which is the whole point of the gate.
+    ("click", "the 'Send me marketing emails' checkbox",   "RISKY"),
+    ("click", "the box to opt-in to the mailing list",     "CONSENT"),
+    ("click", "the checkbox agreeing to the terms",        "CONSENT"),
+
+    # Destructive still outranks it, and keeps its own name.
+    ("click", "the Delete button",                         "RISKY"),
+
+    # Ordinary work is not interrupted.
+    ("click", "the Save changes button",                   None),
+    ("fill",  "the Name field = Anna",                     None),
+    ("click", "the second result",                         None),
+    # Clicks only: a search for the word would otherwise prompt.
+    ("fill",  "the search box = marketing strategy",       None),
+    ("type",  "newsletter",                                None),
+])
+def test_who_has_to_say_yes(verb, arg, reason):
+    assert loop.needs_approval(verb, arg) == reason
+
+
+def test_the_consent_gate_can_be_turned_off_for_unattended_runs(monkeypatch):
+    """The bench has nobody at the keyboard, so a prompt would hang the sweep."""
+    monkeypatch.setattr(loop.config, "CONFIRM_CONSENT", False)
+    assert loop.needs_approval("click", "the newsletter checkbox") is None
+    assert loop.needs_approval("click", "the Delete button") == "RISKY", "still gated"

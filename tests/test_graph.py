@@ -167,7 +167,8 @@ def test_a_risky_action_interrupts_instead_of_blocking_on_stdin(monkeypatch, har
 
     assert "__interrupt__" in state, "should have paused for approval"
     request = state["__interrupt__"][0].value
-    assert request == {"kind": "approval", "verb": "click", "arg": "the Delete button"}
+    assert request == {"kind": "approval", "verb": "click",
+                       "arg": "the Delete button", "reason": "RISKY"}
     assert harness["act"] == [], "nothing done while waiting for the decision"
 
 
