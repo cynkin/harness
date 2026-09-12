@@ -200,6 +200,10 @@ The summary is used for one thing: counting **false claims**, runs where the
 agent said it had finished and the page says otherwise. Those were common while
 building sub-goal tracking, and they are worse than an honest failure.
 
+A run that does not pass leaves its transcript and a final screenshot in
+`runs/bench`, so you can read what happened instead of running it all again
+and hoping it fails the same way.
+
 The bench prints the number of runs and a time estimate before it starts, and
 every run takes over the mouse and screen, so choose `--reps` deliberately.
 Nothing touches a real website: the previous version searched Google, and after

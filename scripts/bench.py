@@ -10,14 +10,21 @@ agent work, then reads that page's own title to decide pass or fail. The agent's
 summary is never trusted for the verdict. It is only used to count false claims:
 runs where the agent said it had finished and the page says otherwise.
 
+A run that does not pass leaves its transcript and a final screenshot in
+runs/bench, so what went wrong can be read afterwards instead of costing
+another run of the whole thing.
+
 Nothing here touches a real website. The number of runs and a time estimate are
 printed before anything starts, so Ctrl+C during the countdown costs nothing.
 """
 import argparse
+import contextlib
+import io
 import os
 import pathlib
 import shutil
 import subprocess
+import sys
 import time
 import traceback
 from typing import NamedTuple, Optional
@@ -174,6 +181,48 @@ def close_chrome(profile):
     shutil.rmtree(profile, ignore_errors=True)
 
 
+class _Tee:
+    """Write to several places at once, so a run stays watchable while captured."""
+
+    def __init__(self, *targets):
+        self.targets = targets
+
+    def write(self, text):
+        for target in self.targets:
+            target.write(text)
+        return len(text)
+
+    def flush(self):
+        for target in self.targets:
+            target.flush()
+
+
+def record(result, task, transcript, shot=None, folder=None):
+    """Save what a run that did not pass actually did.
+
+    Without this, working out why a task failed means running the whole thing
+    again and hoping it fails the same way.
+    """
+    folder = pathlib.Path(folder) if folder else config.RUNS_DIR / "bench"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{result.task}-{result.engine}-{result.verdict.replace(' ', '-')}.log"
+    path.write_text(
+        f"task:     {result.task}\n"
+        f"engine:   {result.engine}\n"
+        f"verdict:  {result.verdict}\n"
+        f"seconds:  {result.seconds:.0f}\n"
+        f"goal:     {task.goal}\n"
+        f"expected: {task.expect!r}\n"
+        f"page was: {page_title(result.title)!r}\n\n{transcript}",
+        encoding="utf-8")
+    if shot is not None:
+        try:
+            shot.save(path.with_suffix(".png"))
+        except Exception:                   # a screenshot is a bonus, not the point
+            pass
+    return path
+
+
 def trial(chrome, task, engine, n):
     profile = config.RUNS_DIR / f"chrome-bench-{task.name}-{engine}-{n}"
     open_page(chrome, task, profile)
@@ -181,18 +230,30 @@ def trial(chrome, task, engine, n):
         if not wait_ready(task):
             return Result(task.name, engine, "setup failed", 0.0, None)
         runner = graph.run if engine == "graph" else loop_run
+        transcript = io.StringIO()
+        failed = False
         t0 = time.time()
         try:
-            claimed = runner(task.goal, max_steps=task.steps)
+            with contextlib.redirect_stdout(_Tee(sys.stdout, transcript)):
+                claimed = runner(task.goal, max_steps=task.steps)
         except primitives.FailSafeException:
             raise                   # the person wants everything to stop
         except Exception:
-            traceback.print_exc()
-            return Result(task.name, engine, "error", time.time() - t0, None)
+            traceback.print_exc(file=_Tee(sys.stdout, transcript))
+            claimed, failed = None, True
         seconds = time.time() - t0
+
         w = fixture_window()
         title = w.Name if w is not None else None
-        return Result(task.name, engine, judge(title, task.expect, claimed), seconds, title)
+        verdict = "error" if failed else judge(title, task.expect, claimed)
+        result = Result(task.name, engine, verdict, seconds, title)
+        if verdict != "pass":
+            try:
+                shot = primitives.screenshot()
+            except Exception:
+                shot = None
+            print(f"      saved {record(result, task, transcript.getvalue(), shot)}")
+        return result
     finally:
         close_chrome(profile)
 

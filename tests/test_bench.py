@@ -73,3 +73,42 @@ def test_the_summary_leaves_setup_failures_out():
         R("tabs", "graph", "fail", 10.0, None),
     ])
     assert rows == [("form", "loop", 2, 1, 1, 40.0), ("tabs", "graph", 1, 0, 0, 10.0)]
+
+
+# --- evidence from a run that did not pass -------------------------------
+
+def test_a_tee_writes_to_every_target():
+    """A captured run still has to be watchable while it happens."""
+    import io
+    a, b = io.StringIO(), io.StringIO()
+    bench._Tee(a, b).write("hello")
+    assert a.getvalue() == "hello"
+    assert b.getvalue() == "hello"
+
+
+def test_a_failed_run_records_what_the_page_showed(tmp_path):
+    task = next(t for t in bench.TASKS if t.name == "form")
+    result = bench.Result("form", "graph", "false claim", 21.0,
+                          "[cuse] Saved: name=Old NameAna, newsletter=no - Google Chrome")
+    path = bench.record(result, task, "[0] type: Ana\nFINISHED: saved\n", folder=tmp_path)
+
+    text = path.read_text(encoding="utf-8")
+    assert "false claim" in text
+    assert task.expect in text, "what was wanted"
+    assert "Saved: name=Old NameAna, newsletter=no" in text, "what was actually there"
+    assert task.goal in text
+    assert "[0] type: Ana" in text, "the transcript itself"
+
+
+def test_the_log_name_says_task_engine_and_verdict(tmp_path):
+    result = bench.Result("tabs", "loop", "false claim", 1.0, None)
+    path = bench.record(result, bench.TASKS[0], "trace", folder=tmp_path)
+    assert path.name == "tabs-loop-false-claim.log"
+
+
+def test_a_screenshot_is_saved_beside_the_log(tmp_path):
+    from PIL import Image
+    result = bench.Result("buttons", "graph", "fail", 1.0, None)
+    path = bench.record(result, bench.TASKS[0], "trace",
+                        Image.new("RGB", (20, 10)), folder=tmp_path)
+    assert path.with_suffix(".png").exists()
