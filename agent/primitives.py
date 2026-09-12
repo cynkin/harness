@@ -121,8 +121,15 @@ def fill(description, text, img=None):
     had worked. One action per visible outcome removes the whole class of
     mistake, which is also how every browser-automation API does it.
 
-    Returns the click point, so a fill whose click missed is judged the same way
-    a click is.
+    Returns the click point, but callers deliberately do NOT judge a fill by
+    whether the screen changed. A live run filled the search box correctly, the
+    change test missed it — new text in a box is about as many pixels as the
+    clock ticking over, and the threshold has to sit above the clock — and the
+    history then said the fill may have failed. The planner obligingly typed
+    the text again, leaving "hello worldhello world". A false alarm costs more
+    here than a missed one: typed text is checked properly by the sub-goal
+    tracker, which reads the field and asks whether it contains exactly what
+    was wanted.
     """
     point = click(description, img)
     pyautogui.hotkey("ctrl", "a")

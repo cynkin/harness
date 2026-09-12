@@ -261,6 +261,35 @@ every run takes over the mouse and screen, so choose `--reps` deliberately.
 Nothing touches a real website: the previous version searched Google, and after
 enough automated searches Google started showing this machine a CAPTCHA.
 
+## What the change test can and cannot see
+
+After an action the agent compares two frames to ask "did that do anything".
+The comparison shrinks the screen to 160x90 and counts pixels that differ. That
+is enough for a click, and not enough for anything made of text. Measured on
+screenshots kept from real runs, at 160x90:
+
+| what changed | fraction of the screen |
+|---|---|
+| nothing | 0.00000 |
+| one pixel | 0.00000 |
+| a text caret blinking | 0.00021 |
+| the taskbar clock ticking over | 0.00174 |
+| a status line appearing | 0.00201 |
+| a form filled in and saved | 0.00597 |
+
+A status message appearing is barely a larger change than the clock ticking.
+There is no threshold that tells them apart, so the current `0.002` sits in the
+only gap there is. Lowering it to catch status lines would make every clock
+tick count as the screen moving on, and the cached description — the thing that
+makes a step cost 0.3s instead of 3s — would be thrown away every step.
+
+So **typed text is not judged this way**. A `fill` that worked was once read as
+a miss, the history said it may have failed, and the planner typed the text
+again, leaving `hello worldhello world` in the box. A false alarm costs more
+than a missed one. What text a field holds is checked by the sub-goal tracker
+instead, which reads the field and asks whether it contains exactly what was
+wanted — the check that is actually fit for the question.
+
 ## Who decides what counts as the box you asked for
 
 Told to "subscribe me to marketing emails" on a form offering only **Subscribe

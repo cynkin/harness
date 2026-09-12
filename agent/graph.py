@@ -270,7 +270,7 @@ def act(state: State) -> dict:
     # did this action do anything, and is the description still true.
     moved_on = loop.differs(state.get("screen_fp"), loop.fingerprint(after))
     landed = True
-    if verb in ("click", "fill"):
+    if verb == "click":
         landed = loop.changed(before, after) or loop.changed_near(before, after, point)
         if landed:
             note = f"{action} — the screen changed, so this worked"

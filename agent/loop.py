@@ -312,7 +312,7 @@ def run(goal, max_steps=20, dry=False):
         # Say plainly whether the action landed. Recording only failures left the
         # planner unable to tell a click that worked from one that did nothing, so
         # it would repeat a successful click until the step cap.
-        if verb in ("click", "fill"):
+        if verb == "click":
             if changed(before, after) or changed_near(before, after, point):
                 history.append(f"{action} — the screen changed, so this worked")
             else:

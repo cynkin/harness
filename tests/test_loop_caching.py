@@ -204,3 +204,26 @@ def test_the_emergency_stop_ends_the_run(monkeypatch, harness):
     _plan_script(monkeypatch, [("click", "anything"), ("done", "finished")])
     with pytest.raises(loop.primitives.FailSafeException):
         loop.run("goal", max_steps=5)
+
+
+def test_a_fill_is_never_recorded_as_suspect(monkeypatch, harness):
+    """Live false claim: the box ended up holding "hello worldhello world".
+
+    The fill worked, but new text in a box is about as many changed pixels as
+    the taskbar clock ticking over, so the change test cannot be set to see it.
+    It read as a miss, the history said the fill may have failed, and the
+    planner typed the text again. Typed text is checked by the sub-goal
+    tracker, which reads the field; it is not the change test's job.
+    """
+    monkeypatch.setattr(loop.primitives, "screenshot", lambda: _img("black"))
+    seen = []
+    real_plan = loop.plan
+    monkeypatch.setattr(loop, "plan",
+                        lambda goal, screen, history: (seen.append(list(history)),
+                                                       real_plan(goal, screen, history))[1])
+    _plan_script(monkeypatch, [("fill", "the search box = hello world"),
+                               ("done", "finished")])
+
+    assert loop.run("goal", max_steps=4) == "finished"
+    assert not any("may have failed" in h for h in seen[-1]), \
+        "a false alarm here makes the planner type the text a second time"
