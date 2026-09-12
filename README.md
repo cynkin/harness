@@ -136,6 +136,14 @@ did the same task cleanly. It does better with the whole goal in view. Tracking
 progress is a job for the part of the system that can see the screen, not the
 part that decides what to do next.
 
+A step the task makes conditional — "tick the marketing checkbox **if
+present**" — keeps the condition in the outcome: *"The marketing checkbox is
+ticked, or the page has no marketing checkbox"*. Flattened to the plain
+version it can never become true on a page without that box, so every later
+step sits behind it and the run stalls before saving. The escape clause is only
+ever added when the task itself asks for it; bolted onto a plain step it would
+let the step count as done without being done.
+
 What still matters from those runs is how the steps are written. They must be
 things you can see: a first version made "the search box is selected" a step,
 which cannot be seen, and a run spent its whole budget on it. And typed text is

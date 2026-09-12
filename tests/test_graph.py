@@ -558,3 +558,26 @@ def test_the_starting_screen_is_not_checked_in_a_dry_run(monkeypatch, harness):
     script(monkeypatch, [("done", "ok")])
     drive(subgoals=["x"], dry=True, thread="dry-baseline")
     assert harness["verify"] == []
+
+
+def test_a_conditional_step_satisfied_by_absence_lets_the_next_one_through(monkeypatch, harness):
+    """"tick the marketing checkbox if present", on a page that has no such box.
+
+    A live run decomposed that into the flat "The marketing checkbox is ticked",
+    which could never become true on that page, so every later step sat behind
+    it and the run stalled short of saving. Keeping the condition inside the
+    outcome makes it a question the screen can answer; this asserts the other
+    half, that a step already satisfied hands straight on to the next.
+    """
+    absent = "The marketing checkbox is ticked, or the page has no marketing checkbox"
+    # The action is incidental — `key` rather than `fill` only because the stub
+    # screen never changes, and a fill is judged for having landed like a click.
+    visible = screen_shows(monkeypatch, harness,
+                           {("key", "enter"): ["The name field contains 'Ana'"]})
+    visible.add(absent)                      # true from the start: there is no such box
+    script(monkeypatch, [("key", "enter")])
+    state = drive(subgoals=["The name field contains 'Ana'", absent, "The form is saved"],
+                  max_steps=1, thread="conditional")
+
+    assert state["current"] == 2, "the absent-by-condition step must not hold up saving"
+    assert any("STEP 2 DONE" in h for h in state["history"])
