@@ -328,19 +328,12 @@ outcome they lead to. When the task types text into a field, the outcome is
 that the field contains exactly that text. One step per result the task asks
 for. Do not add steps the task does not ask for, and do not leave any out.
 
-Only when the TASK ITSELF makes a step conditional — "if present", "if there is
-one", "if it is not already" — the condition has to survive into the outcome:
-write it as the outcome OR the condition being false. Phrased unconditionally
-it can never become true when the thing is absent, and every later step is then
-stuck behind it forever. Never add such an escape clause to a step the task
-stated plainly. That would let the step count as done without being done, which
-is worse than failing.
-
-TASK: tick the marketing checkbox if there is one, then save
-STEPS: {"steps": ["The marketing checkbox is ticked, or the page has no marketing checkbox", "The form shows that it has been saved"]}
-
-TASK: tick the marketing checkbox, then save
-STEPS: {"steps": ["The marketing checkbox is ticked", "The form shows that it has been saved"]}
+Write every step the task asks for, including ones this screen may not offer,
+and write them plainly. "Tick the marketing box if there is one" is still the
+step "The marketing checkbox is ticked". Do not soften it into something that
+is true either way: a step the run cannot reach is skipped and named in the
+report, and a step that can be satisfied by the thing being absent would be
+skipped silently instead.
 
 TASK: open the calculator and work out 12 times 4
 STEPS: {"steps": ["The Calculator app is open", "The Calculator shows the result of 12 x 4"]}

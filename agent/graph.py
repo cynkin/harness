@@ -55,6 +55,7 @@ class State(TypedDict, total=False):
     current: int                # index of the first outcome not yet seen
     already: int                # steps that were true before the run started
     challenged: Optional[int]   # step at which a "done" was sent back once already
+    unmet: Annotated[list[str], operator.add]   # outcomes the screen never showed
 
     started: float              # when this step began, for the timing in the log
     cached: bool                # whether that step reused the last description
@@ -79,6 +80,35 @@ def _took(state):
     """How long this step took to decide, matching what the loop prints."""
     seconds = time.time() - state.get("started", time.time())
     return f"{seconds:.1f}s" + (", cached screen" if state.get("cached") else "")
+
+
+def _skip(steps, i):
+    """Give up on one outcome, record it, and let the run carry on.
+
+    An outcome the screen never shows used to end the whole run. For a task
+    like "subscribe me to marketing emails" against a form that has no such
+    option, that also means the name and email never get saved, and the person
+    is told only that the run stopped. Moving past it and naming it at the end
+    does the rest of the job and still says plainly what was missed.
+
+    The counters reset because the run is starting on a different outcome: the
+    repeat detector and the stuck count were about the one being abandoned.
+    """
+    missing = steps[i]
+    print(f"  -- could not do step {i + 1}/{len(steps)}: {missing}")
+    return {"current": i + 1, "unmet": [missing], "challenged": None,
+            "stuck": 0, "recent": [],
+            "history": [f"STEP {i + 1} NOT DONE: the screen never showed "
+                        f"'{missing}', so it may not exist here. Do not try it "
+                        f"again - move on to the rest of the task."]}
+
+
+def _report_unmet(unmet):
+    """Say what the run could not do. Never leave it to be inferred."""
+    if unmet:
+        print("  COULD NOT DO:")
+        for step in unmet:
+            print(f"    - {step}")
 
 
 def _tracking(state):
@@ -267,8 +297,9 @@ def check_done(state: State) -> dict:
     live run reported success having never changed the name. At about 0.15s a
     check, asking about each outstanding step is affordable.
 
-    The planner gets one push-back. If it insists after that the run ends, but
-    it ends honestly: no success is claimed for a step the screen never showed.
+    The planner gets one push-back. If it insists after that, the outcome is
+    treated as one this screen cannot provide: it is skipped, recorded, and
+    reported at the end, so the rest of the task still gets done.
     """
     steps, i = state["subgoals"], state.get("current", 0)
     if not _tracking(state):
@@ -282,10 +313,8 @@ def check_done(state: State) -> dict:
     missing = steps[i]
     if state.get("challenged") == i:
         print(f"  !! the planner insists it is finished, but step {i + 1} never "
-              f"showed on screen: {missing}")
-        return {**update, "stopped": "unconfirmed",
-                "history": [f"STOPPED: the planner insisted the task was done, but step "
-                            f"{i + 1} never showed on screen: '{missing}'"]}
+              f"showed on screen")
+        return {**update, **_skip(steps, i)}
 
     print(f"  (not finished yet — the screen does not show: {missing})")
     return {**update, "challenged": i, "stuck": state.get("stuck", 0) + 1,
@@ -296,6 +325,13 @@ def check_done(state: State) -> dict:
 def finish(state: State) -> dict:
     n = len(state.get("subgoals") or [])
     already = state.get("already", 0)
+    unmet = state.get("unmet") or []
+    if unmet:
+        # The goal was not met, so nothing is returned that could read as
+        # success. What was missed is printed, because that is the answer.
+        print(f"FINISHED {n - len(unmet)} of {n} steps")
+        _report_unmet(unmet)
+        return {"result": None, "stopped": "incomplete"}
     if n and already >= n:
         summary = f"nothing to do: all {n} step{'' if n == 1 else 's'} were already true"
     elif state.get("verb") == "done" and state.get("arg"):
@@ -330,11 +366,20 @@ def check_budget(state: State) -> str:
     taken rather than actions considered — which is what loop.py's
     `for n in range(max_steps)` means.
     """
-    if state.get("stuck", 0) >= config.STUCK_LIMIT:
-        return "give_up"
     if state.get("steps", 0) >= state.get("max_steps", 20):
-        return "give_up"
+        return "give_up"                    # out of budget: nothing left to try
+    if state.get("stuck", 0) >= config.STUCK_LIMIT:
+        # Thrashing on one outcome is the same situation as insisting the task
+        # is done while it is missing: this screen will not give it up. Skip it
+        # and spend what is left on the rest of the task.
+        steps, i = state.get("subgoals") or [], state.get("current", 0)
+        return "skip_step" if _tracking(state) and i < len(steps) else "give_up"
     return "plan"
+
+
+def skip_step(state: State) -> dict:
+    """Abandon the outcome in front of us after the run failed to reach it."""
+    return _skip(state["subgoals"], state.get("current", 0))
 
 
 def route(state: State) -> str:
@@ -363,8 +408,6 @@ def after_approve(state: State) -> str:
 
 def after_progress(state: State) -> str:
     """Finished once every outcome has been seen; otherwise keep going."""
-    if state.get("stopped"):
-        return "give_up"                            # ended without claiming success
     if state.get("current", 0) >= len(state.get("subgoals") or []):
         return "finish"
     return "perceive"
@@ -377,15 +420,16 @@ def build(checkpointer=None):
                      ("perceive", perceive), ("plan", plan),
                      ("look", look), ("ask_human", ask_human), ("reject", reject),
                      ("throttle_look", throttle_look), ("approve", approve),
-                     ("act", act), ("check_done", check_done),
+                     ("act", act), ("check_done", check_done), ("skip_step", skip_step),
                      ("finish", finish), ("blocked", blocked)]:
         g.add_node(name, fn)
 
     g.add_edge(START, "decompose")
     g.add_edge("decompose", "baseline")
     g.add_conditional_edges("baseline", after_progress,
-                            {"finish": "finish", "perceive": "perceive", "give_up": END})
-    g.add_conditional_edges("perceive", check_budget, {"plan": "plan", "give_up": END})
+                            {"finish": "finish", "perceive": "perceive"})
+    g.add_conditional_edges("perceive", check_budget,
+                            {"plan": "plan", "skip_step": "skip_step", "give_up": END})
     g.add_conditional_edges("plan", route, {
         "perceive": "perceive", "check_done": "check_done",
         "ask_human": "ask_human", "reject": "reject", "look": "look",
@@ -393,10 +437,9 @@ def build(checkpointer=None):
     })
     g.add_conditional_edges("approve", after_approve,
                             {"perceive": "perceive", "act": "act"})
-    for node in ("act", "check_done"):
+    for node in ("act", "check_done", "skip_step"):
         g.add_conditional_edges(node, after_progress,
-                                {"finish": "finish", "perceive": "perceive",
-                                 "give_up": END})
+                                {"finish": "finish", "perceive": "perceive"})
     for node in ("look", "ask_human", "reject", "throttle_look"):
         g.add_edge(node, "perceive")
     g.add_edge("finish", END)
@@ -421,7 +464,7 @@ def run(goal, max_steps=20, dry=False, thread_id=None, app=None, subgoals=None):
     payload = {"goal": goal, "dry": dry, "max_steps": max_steps,
                "started": time.time(), "cached": False,
                "subgoals": list(subgoals or []), "current": 0, "already": 0,
-               "challenged": None,
+               "challenged": None, "unmet": [],
                "history": [], "recent": [], "stuck": 0, "steps": 0,
                "screen": None, "screen_fp": None, "result": None}
 
@@ -447,4 +490,5 @@ def run(goal, max_steps=20, dry=False, thread_id=None, app=None, subgoals=None):
             print(f"giving up{where}: {state['stuck']} steps in a row made no progress")
         else:
             print(f"hit step cap{where}")
+        _report_unmet(state.get("unmet") or [])
     return result

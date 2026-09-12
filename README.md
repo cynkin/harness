@@ -136,13 +136,28 @@ did the same task cleanly. It does better with the whole goal in view. Tracking
 progress is a job for the part of the system that can see the screen, not the
 part that decides what to do next.
 
-A step the task makes conditional — "tick the marketing checkbox **if
-present**" — keeps the condition in the outcome: *"The marketing checkbox is
-ticked, or the page has no marketing checkbox"*. Flattened to the plain
-version it can never become true on a page without that box, so every later
-step sits behind it and the run stalls before saving. The escape clause is only
-ever added when the task itself asks for it; bolted onto a plain step it would
-let the step count as done without being done.
+**An outcome this screen cannot give you is skipped and named, not fatal.** Ask
+for "subscribe me to marketing emails" on a form with no such option and the
+step can never be confirmed. Ending the run there is honest but useless: the
+name and email never get saved either. So after the same single push-back — or
+after the planner has spent `STUCK_LIMIT` steps thrashing on it — the outcome is
+abandoned, the run carries on with the rest, and the end of the run says what
+was missed:
+
+```
+  -- could not do step 3/4: The marketing checkbox is ticked
+[5] click: the Save changes button   [step 4/4]
+  [x] step 4/4 confirmed on screen: The form shows that it has been saved
+FINISHED 3 of 4 steps
+  COULD NOT DO:
+    - The marketing checkbox is ticked
+```
+
+A run with anything unmet returns `None`, never a summary, so nothing
+downstream can read it as success. This is why steps are written plainly even
+when the task says "if there is one": a step phrased to be true either way
+would be satisfied by the thing's absence and quietly vanish from the report.
+Being told is the point.
 
 What still matters from those runs is how the steps are written. They must be
 things you can see: a first version made "the search box is selected" a step,

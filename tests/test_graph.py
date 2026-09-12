@@ -227,7 +227,7 @@ def test_routing_is_data_and_can_be_drawn():
     names = {n for n in g.nodes if not n.startswith("__")}
     assert names == {"perceive", "plan", "look", "ask_human", "reject",
                      "throttle_look", "approve", "act", "finish", "blocked",
-                     "decompose", "baseline", "check_done"}
+                     "decompose", "baseline", "check_done", "skip_step"}
     assert g.draw_mermaid(), "the graph renders as a diagram"
 
 
@@ -406,12 +406,12 @@ def test_done_is_refused_when_an_earlier_step_never_showed(monkeypatch, harness)
     done with it. The agent reported success for a form it had filled wrongly.
     """
     screen_shows(monkeypatch, harness, {("key", "enter"): ["the last step"]})
-    script(monkeypatch, [("key", "enter"), ("done", "finished"), ("done", "no really")])
+    script(monkeypatch, [("key", "enter"), ("done", "finished"),
+                         ("done", "no really"), ("done", "and the rest")])
     state = drive(subgoals=["the first step", "the last step"], thread="earlier")
     assert state.get("result") is None, "it must not claim success"
-    assert state.get("stopped") == "unconfirmed"
+    assert state.get("unmet") == ["the first step"]
     assert any("Not finished yet" in h for h in state["history"])
-    assert any("never showed on screen: 'the first step'" in h for h in state["history"])
 
 
 def test_done_is_accepted_when_every_outstanding_step_is_on_screen(monkeypatch, harness):
@@ -432,18 +432,56 @@ def test_a_premature_done_is_sent_back(monkeypatch, harness):
     assert state["result"] == "all 1 step confirmed on screen"
 
 
-def test_an_insisted_done_ends_the_run_without_claiming_success(monkeypatch, harness):
-    """The planner gets one push-back, then the run stops, and stops honestly.
+def test_an_insisted_done_skips_the_step_and_reports_it(monkeypatch, harness):
+    """The planner gets one push-back; after that the outcome is unavailable.
 
-    Taking its word on the second try was how a false claim got out. An honest
-    failure is worth more than a success that has to be checked by hand.
+    Taking its word on the second try was how a false claim got out. Ending the
+    whole run instead was honest but unhelpful: on a form with no marketing
+    option it also meant the name and email were never saved. So the outcome is
+    abandoned, named, and the run carries on with the rest.
     """
     screen_shows(monkeypatch, harness, {})
     script(monkeypatch, [("done", "it is there"), ("done", "it really is")])
     state = drive(subgoals=["the box says x"], thread="insist")
-    assert state.get("result") is None
-    assert state.get("stopped") == "unconfirmed"
-    assert any("never showed on screen" in h for h in state["history"])
+    assert state.get("result") is None, "a skipped step is not success"
+    assert state.get("unmet") == ["the box says x"]
+    assert any("STEP 1 NOT DONE" in h for h in state["history"])
+
+
+def test_an_unreachable_step_does_not_stop_the_ones_after_it(monkeypatch, harness):
+    """"Subscribe me to marketing emails" against a form that has no such box.
+
+    The name and email still have to be saved, and the person still has to be
+    told which part could not be done.
+    """
+    # `key` rather than `click` only because the stub screen never changes, and
+    # a click is judged for having landed before its outcome is checked.
+    screen_shows(monkeypatch, harness, {("key", "enter"): ["the form is saved"]})
+    script(monkeypatch, [("done", "all set"), ("done", "really all set"),
+                         ("key", "enter")])
+    state = drive(subgoals=["the marketing box is ticked", "the form is saved"],
+                  thread="carryon")
+
+    assert state.get("unmet") == ["the marketing box is ticked"]
+    assert ("key", "enter") in harness["act"], "the rest of the task still ran"
+    assert state.get("current") == 2, "the last step was reached and confirmed"
+    assert state.get("result") is None, "an incomplete run reports nothing as success"
+
+
+def test_thrashing_on_one_step_skips_it_rather_than_killing_the_run(monkeypatch, harness):
+    """The other way a step goes unreachable: the planner spins on it.
+
+    A live run burned its whole budget repeating one `look` at a field it could
+    not change. Same situation as insisting, so the same answer.
+    """
+    screen_shows(monkeypatch, harness, {("key", "enter"): ["the form is saved"]})
+    # One attempt, then four repeats the router refuses: that is STUCK_LIMIT.
+    script(monkeypatch, [("click", "nothing")] * 5 + [("key", "enter")])
+    state = drive(subgoals=["the marketing box is ticked", "the form is saved"],
+                  max_steps=12, thread="thrash")
+
+    assert state.get("unmet") == ["the marketing box is ticked"]
+    assert ("key", "enter") in harness["act"], "the rest of the task still ran"
 
 
 def test_the_same_action_is_allowed_again_in_a_later_step(monkeypatch, harness):
@@ -560,16 +598,14 @@ def test_the_starting_screen_is_not_checked_in_a_dry_run(monkeypatch, harness):
     assert harness["verify"] == []
 
 
-def test_a_conditional_step_satisfied_by_absence_lets_the_next_one_through(monkeypatch, harness):
-    """"tick the marketing checkbox if present", on a page that has no such box.
+def test_a_step_already_true_hands_straight_on_to_the_next(monkeypatch, harness):
+    """One action can settle two outcomes, and the second must not wait a turn.
 
-    A live run decomposed that into the flat "The marketing checkbox is ticked",
-    which could never become true on that page, so every later step sat behind
-    it and the run stalled short of saving. Keeping the condition inside the
-    outcome makes it a question the screen can answer; this asserts the other
-    half, that a step already satisfied hands straight on to the next.
+    Saving a form can be the moment its success banner appears and the moment
+    the values become final. Checking only the current step would leave the
+    second waiting for an action nobody needs to take.
     """
-    absent = "The marketing checkbox is ticked, or the page has no marketing checkbox"
+    absent = "The page is showing the profile section"
     # The action is incidental — `key` rather than `fill` only because the stub
     # screen never changes, and a fill is judged for having landed like a click.
     visible = screen_shows(monkeypatch, harness,
