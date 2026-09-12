@@ -24,7 +24,9 @@ The graph watches instead. After each action it checks the screen for the
 current step's outcome and ticks it off, and it ends the run itself once the
 last outcome is on screen, so a planner that does not notice it has finished
 cannot carry on clicking. When the planner says `done`, the final outcome has
-to be on screen first.
+to be on screen first. Before any of that it checks the plan against the
+screen it starts on, so a goal that already holds is reported as such rather
+than claimed as work.
 
 An earlier version fed the planner one step at a time. In three live runs an 8B
 planner got worse at the task that way, while the plain loop did the same task
@@ -51,6 +53,7 @@ class State(TypedDict, total=False):
 
     subgoals: list[str]         # the goal as ordered outcomes you can see on screen
     current: int                # index of the first outcome not yet seen
+    already: int                # steps that were true before the run started
     challenged: Optional[int]   # step at which a "done" was sent back once already
 
     screen: Optional[str]       # the description; None means "go and look again"
@@ -75,7 +78,7 @@ def _tracking(state):
     return config.TRACK_SUBGOALS and not state.get("dry")
 
 
-def _confirm(state, frame, update):
+def _confirm(state, frame, update, how="confirmed on screen"):
     """Tick off the current outcome if the screen shows it, then any that follow.
 
     Checked in order and stopping at the first one not showing, so a later
@@ -85,8 +88,8 @@ def _confirm(state, frame, update):
     steps, start = state["subgoals"], state.get("current", 0)
     i, notes = start, []
     while i < len(steps) and vision.is_true(frame, steps[i]):
-        print(f"  [x] step {i + 1}/{len(steps)} confirmed on screen: {steps[i]}")
-        notes.append(f"STEP {i + 1} DONE (confirmed on screen): {steps[i]}")
+        print(f"  [x] step {i + 1}/{len(steps)} {how}: {steps[i]}")
+        notes.append(f"STEP {i + 1} DONE ({how}): {steps[i]}")
         i += 1
     if i == start:
         return update
@@ -112,6 +115,20 @@ def decompose(state: State) -> dict:
     for i, step in enumerate(steps):
         print(f"  {i + 1}. {step}")
     return {"subgoals": steps, "current": state.get("current", 0)}
+
+
+def baseline(state: State) -> dict:
+    """Check the plan against the screen before doing anything.
+
+    A goal can already hold when a run starts: a browser left on the page the
+    task asks for, say. Ticking those steps off here saves repeating the work,
+    and stops the agent taking credit at the end for something it never did.
+    """
+    if not _tracking(state):
+        return {}
+    update = _confirm(state, primitives.screenshot(), {"history": []},
+                      how="already true before the run")
+    return {**update, "already": update.get("current", 0)}
 
 
 def perceive(state: State) -> dict:
@@ -263,10 +280,15 @@ def check_done(state: State) -> dict:
 
 def finish(state: State) -> dict:
     n = len(state.get("subgoals") or [])
-    if state.get("verb") == "done" and state.get("arg"):
+    already = state.get("already", 0)
+    if n and already >= n:
+        summary = f"nothing to do: all {n} step{'' if n == 1 else 's'} were already true"
+    elif state.get("verb") == "done" and state.get("arg"):
         summary = state["arg"]
     else:
         summary = f"all {n} step{'' if n == 1 else 's'} confirmed on screen"
+    if 0 < already < n:
+        summary += f" ({already} already true before the run)"
     print("FINISHED:", summary)
     return {"result": summary}
 
@@ -334,7 +356,8 @@ def after_progress(state: State) -> str:
 def build(checkpointer=None):
     """Wire the graph and compile it into a runnable app."""
     g = StateGraph(State)
-    for name, fn in [("decompose", decompose), ("perceive", perceive), ("plan", plan),
+    for name, fn in [("decompose", decompose), ("baseline", baseline),
+                     ("perceive", perceive), ("plan", plan),
                      ("look", look), ("ask_human", ask_human), ("reject", reject),
                      ("throttle_look", throttle_look), ("approve", approve),
                      ("act", act), ("check_done", check_done),
@@ -342,7 +365,9 @@ def build(checkpointer=None):
         g.add_node(name, fn)
 
     g.add_edge(START, "decompose")
-    g.add_edge("decompose", "perceive")
+    g.add_edge("decompose", "baseline")
+    g.add_conditional_edges("baseline", after_progress,
+                            {"finish": "finish", "perceive": "perceive"})
     g.add_conditional_edges("perceive", check_budget, {"plan": "plan", "give_up": END})
     g.add_conditional_edges("plan", route, {
         "perceive": "perceive", "check_done": "check_done",
@@ -376,7 +401,8 @@ def run(goal, max_steps=20, dry=False, thread_id=None, app=None, subgoals=None):
            "recursion_limit": max_steps * 8 + 20}
 
     payload = {"goal": goal, "dry": dry, "max_steps": max_steps,
-               "subgoals": list(subgoals or []), "current": 0, "challenged": None,
+               "subgoals": list(subgoals or []), "current": 0, "already": 0,
+               "challenged": None,
                "history": [], "recent": [], "stuck": 0, "steps": 0,
                "screen": None, "screen_fp": None, "result": None}
 

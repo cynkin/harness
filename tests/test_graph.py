@@ -227,7 +227,7 @@ def test_routing_is_data_and_can_be_drawn():
     names = {n for n in g.nodes if not n.startswith("__")}
     assert names == {"perceive", "plan", "look", "ask_human", "reject",
                      "throttle_look", "approve", "act", "finish", "blocked",
-                     "decompose", "check_done"}
+                     "decompose", "baseline", "check_done"}
     assert g.draw_mermaid(), "the graph renders as a diagram"
 
 
@@ -450,7 +450,9 @@ def test_a_click_that_changed_nothing_is_not_checked(monkeypatch, harness):
     screen_shows(monkeypatch, harness, {})
     script(monkeypatch, [("click", "Next"), ("done", "ok"), ("done", "ok!")])
     drive(subgoals=["page 2 is showing"], thread="miss")
-    assert harness["verify"] == ["page 2 is showing"], "only the done claim was checked"
+    # Two checks: the starting screen, then the done claim. The click that
+    # moved nothing is not worth a round trip.
+    assert harness["verify"] == ["page 2 is showing"] * 2
 
 
 def test_a_dry_run_is_not_tracked(monkeypatch, harness):
@@ -482,3 +484,55 @@ def test_the_emergency_stop_ends_the_graph_run(monkeypatch, harness):
     script(monkeypatch, [("click", "anything"), ("done", "finished")])
     with pytest.raises(graph.primitives.FailSafeException):
         drive(thread="failsafe")
+
+
+# --- the state the run starts in -----------------------------------------
+
+def test_a_goal_that_already_holds_is_reported_not_claimed(monkeypatch, harness):
+    """A live run ticked off all three steps on a browser already showing the
+    answer from an earlier run, and reported success for work it never did."""
+    monkeypatch.setattr(graph.config, "TRACK_SUBGOALS", True)
+    monkeypatch.setattr(graph.vision, "is_true",
+                        lambda img, claim: harness["verify"].append(claim) or True)
+    script(monkeypatch, [])                 # asking the planner at all would fail here
+    state = drive(subgoals=["page 2 is open"], thread="already")
+    assert harness["act"] == []
+    assert state["already"] == 1
+    assert state["result"] == "nothing to do: all 1 step were already true"
+
+
+def test_a_step_already_true_at_the_start_is_separated_from_the_work(monkeypatch, harness):
+    visible = {"the page is open"}
+    monkeypatch.setattr(graph.config, "TRACK_SUBGOALS", True)
+    monkeypatch.setattr(graph.vision, "is_true",
+                        lambda img, claim: harness["verify"].append(claim) or claim in visible)
+    stubbed_act = graph.primitives.act
+
+    def act(verb, arg, img=None):
+        stubbed_act(verb, arg, img)
+        visible.add("the box says x")
+
+    monkeypatch.setattr(graph.primitives, "act", act)
+    script(monkeypatch, [("type", "x")])
+    state = drive(subgoals=["the page is open", "the box says x"], thread="mixed")
+
+    assert state["already"] == 1
+    assert harness["act"] == [("type", "x")]
+    assert any("already true before the run" in h for h in state["history"])
+    assert any("(confirmed on screen)" in h for h in state["history"])
+    assert state["result"] == "all 2 steps confirmed on screen (1 already true before the run)"
+
+
+def test_nothing_already_true_leaves_the_run_unchanged(monkeypatch, harness):
+    screen_shows(monkeypatch, harness, {("type", "x"): ["the box says x"]})
+    script(monkeypatch, [("type", "x")])
+    state = drive(subgoals=["the box says x"], thread="fresh")
+    assert state["already"] == 0
+    assert state["result"] == "all 1 step confirmed on screen"
+
+
+def test_the_starting_screen_is_not_checked_in_a_dry_run(monkeypatch, harness):
+    screen_shows(monkeypatch, harness, {})
+    script(monkeypatch, [("done", "ok")])
+    drive(subgoals=["x"], dry=True, thread="dry-baseline")
+    assert harness["verify"] == []

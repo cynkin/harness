@@ -112,6 +112,11 @@ plan:
   3. Page 2 of the search results for 'hello world' is open
 ```
 
+Before the first action it checks that plan against the screen it starts on.
+A goal can already hold — a browser left on the page the task asks for — and
+those steps are reported as "already true before the run" rather than counted
+as work. If the whole goal already holds, the run says so and stops.
+
 It does not steer the planner with them. The planner gets the whole goal and
 the same prompt as the loop, because that is what it is good at. The graph
 watches instead: after each action it asks the vision model whether the current
