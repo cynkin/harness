@@ -137,8 +137,9 @@ def test_a_click_that_works_is_recorded_as_working(monkeypatch, harness):
     seen = []
     real_plan = loop.plan
     monkeypatch.setattr(loop, "plan",
-                        lambda goal, screen, history: (seen.append(list(history)),
-                                                       real_plan(goal, screen, history))[1])
+                        lambda goal, screen, history, exclude=(): (
+                            seen.append(list(history)),
+                            real_plan(goal, screen, history, exclude))[1])
     _plan_script(monkeypatch, [("click", "Next"), ("done", "finished")])
 
     assert loop.run("goal", max_steps=4) == "finished"
@@ -150,8 +151,9 @@ def test_a_click_that_does_nothing_is_recorded_as_suspect(monkeypatch, harness):
     seen = []
     real_plan = loop.plan
     monkeypatch.setattr(loop, "plan",
-                        lambda goal, screen, history: (seen.append(list(history)),
-                                                       real_plan(goal, screen, history))[1])
+                        lambda goal, screen, history, exclude=(): (
+                            seen.append(list(history)),
+                            real_plan(goal, screen, history, exclude))[1])
     _plan_script(monkeypatch, [("click", "Next"), ("done", "finished")])
 
     assert loop.run("goal", max_steps=4) == "finished"
@@ -182,8 +184,9 @@ def test_a_click_into_a_text_field_counts_as_working(monkeypatch, harness):
     seen = []
     real_plan = loop.plan
     monkeypatch.setattr(loop, "plan",
-                        lambda goal, screen, history: (seen.append(list(history)),
-                                                       real_plan(goal, screen, history))[1])
+                        lambda goal, screen, history, exclude=(): (
+                            seen.append(list(history)),
+                            real_plan(goal, screen, history, exclude))[1])
     _plan_script(monkeypatch, [("click", "the search box"), ("done", "finished")])
 
     assert loop.run("goal", max_steps=4) == "finished"
@@ -219,8 +222,9 @@ def test_a_fill_is_never_recorded_as_suspect(monkeypatch, harness):
     seen = []
     real_plan = loop.plan
     monkeypatch.setattr(loop, "plan",
-                        lambda goal, screen, history: (seen.append(list(history)),
-                                                       real_plan(goal, screen, history))[1])
+                        lambda goal, screen, history, exclude=(): (
+                            seen.append(list(history)),
+                            real_plan(goal, screen, history, exclude))[1])
     _plan_script(monkeypatch, [("fill", "the search box = hello world"),
                                ("done", "finished")])
 

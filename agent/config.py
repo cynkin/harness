@@ -55,7 +55,7 @@ MARK_MIN_SIZE = 12           # ignore controls smaller than this many pixels
 # How many consecutive rejected actions before the run gives up. Without this a
 # weak planner can propose the same rejected action until the step cap, which
 # looks like a hang and wastes a whole run.
-CONFIRM_CONSENT = True     # ask before ticking a subscription or consent box
+UNATTENDED = False         # when True, anything needing a person's yes is refused
 STUCK_LIMIT = 4
 
 # Sub-goal tracking (graph engine). The goal is split into ordered steps, each an

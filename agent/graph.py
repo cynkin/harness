@@ -67,6 +67,7 @@ class State(TypedDict, total=False):
     history: Annotated[list[str], operator.add]
     recent: list[str]           # the last few actions taken, to catch repeats
     last_fill: Optional[str]    # text the fill just before entered, if any
+    denied: list[str]           # verbs refused last step, barred from this one
     stuck: int                  # consecutive steps that changed nothing
     steps: int
     result: Optional[str]
@@ -175,7 +176,8 @@ def plan(state: State) -> dict:
     """Choose the next action, against the whole goal, exactly as the loop does."""
     step = state.get("steps", 0)
     try:
-        verb, arg = loop.plan(state["goal"], state["screen"], state.get("history", []))
+        verb, arg = loop.plan(state["goal"], state["screen"],
+                              state.get("history", []), state.get("denied") or ())
     except ValueError as e:
         print(f"[{step}] {e}   ({_took(state)})")
         return {"verb": None, "arg": None, "steps": step + 1,
@@ -185,7 +187,7 @@ def plan(state: State) -> dict:
     steps = state.get("subgoals") or []
     progress = f"   [step {state.get('current', 0) + 1}/{len(steps)}]" if steps else ""
     print(f"[{step}] {verb}: {arg}{progress}   ({_took(state)})")
-    return {"verb": verb, "arg": arg, "steps": step + 1}
+    return {"verb": verb, "arg": arg, "steps": step + 1, "denied": []}
 
 
 def look(state: State) -> dict:
@@ -216,7 +218,8 @@ def reject(state: State) -> dict:
     why, note = loop.refusal(state["verb"], state["arg"],
                              state.get("recent", []), state.get("last_fill"))
     print(f"  ({why})")
-    return {"stuck": state.get("stuck", 0) + 1, "history": [note]}
+    return {"stuck": state.get("stuck", 0) + 1, "history": [note],
+            "denied": [state["verb"]]}
 
 
 def throttle_look(state: State) -> dict:
@@ -228,16 +231,20 @@ def throttle_look(state: State) -> dict:
 def approve(state: State) -> dict:
     """Gate risky actions. Suspends the graph instead of blocking on input()."""
     verb, arg = state["verb"], state["arg"]
-    reason = loop.needs_approval(verb, arg)
+    reason = loop.needs_approval(verb, arg, state.get("goal", ""))
     if not reason:
         return {}
 
+    refused = {"verb": None, "arg": None, "screen": None,
+               "history": [loop.REFUSED_NOTE]}
+    if config.UNATTENDED:
+        print(f"\n  !! {reason}: {verb}: {arg}")
+        print("  (refused: this needs a person's yes and nobody is here to give it)")
+        return refused
+
     allowed = interrupt({"kind": "approval", "verb": verb, "arg": arg,
                          "reason": reason})
-    if allowed:
-        return {}
-    return {"verb": None, "arg": None, "screen": None,
-            "history": [f"human REFUSED: {verb}: {arg}"]}
+    return {} if allowed else refused
 
 
 def act(state: State) -> dict:
@@ -471,7 +478,8 @@ def run(goal, max_steps=20, dry=False, thread_id=None, app=None, subgoals=None):
                "started": time.time(), "cached": False,
                "subgoals": list(subgoals or []), "current": 0, "already": 0,
                "challenged": None, "unmet": [],
-               "history": [], "recent": [], "last_fill": None, "stuck": 0, "steps": 0,
+               "history": [], "recent": [], "last_fill": None, "denied": [],
+               "stuck": 0, "steps": 0,
                "screen": None, "screen_fp": None, "result": None}
 
     while True:

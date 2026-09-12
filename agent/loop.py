@@ -38,11 +38,37 @@ CONSENT = re.compile(
     r"consent|terms|privacy polic)", re.I)
 
 
-def needs_approval(verb, arg):
+# Words that turn up in almost any way of describing a consent control, so
+# they say nothing about WHICH one the person meant.
+_VAGUE = frozenset("""
+a an the this that box checkbox check tick ticked untick unticked click button
+option to for me my and or of on in at is are labeled labelled called named
+subscribe subscription sign signup up opt email emails newsletters
+""".split())
+
+
+def named_in_goal(arg, goal):
+    """Did the person name this control, or is the agent choosing it for them?
+
+    "Tick the newsletter checkbox" names it, so ticking it is doing as asked.
+    "Subscribe me to marketing emails" does not name a newsletter box, so
+    ticking one is the agent deciding that newsletter means marketing — the
+    judgment it gets wrong and cannot be talked out of.
+
+    Deliberately a word comparison and not a model call. The question is only
+    whether the person used this word, which is a fact about their sentence.
+    """
+    words = {w for w in re.findall(r"[a-z]+", arg.lower()) if w not in _VAGUE}
+    if not words:
+        return True                     # nothing distinctive to go on
+    return bool(words & set(re.findall(r"[a-z]+", goal.lower())))
+
+
+def needs_approval(verb, arg, goal=""):
     """Why this action needs a human's yes, or None to go ahead unasked."""
     if RISKY.search(f"{verb} {arg}"):
         return "RISKY"
-    if verb == "click" and config.CONFIRM_CONSENT and CONSENT.search(arg):
+    if verb == "click" and CONSENT.search(arg) and not named_in_goal(arg, goal):
         return "CONSENT"
     return None
 
@@ -99,25 +125,52 @@ Notes:
 """
 
 
+def action_schema(exclude=()):
+    """The action shape, with `exclude` verbs left out of the enum.
+
+    Ollama constrains decoding to this, so a verb that is not in the enum
+    cannot be produced at all. That is the only thing found that stops the
+    planner re-proposing an action just refused. It re-proposed it through
+    every wording tried: quoting the refused action was worst, and a live
+    search run spent 7 of its 17 steps that way, "giving up" on a task it had
+    already completed. Wording measured well at a single decision and then did
+    not hold up over a whole run, in both directions. A verb the decoder cannot
+    emit needs no cooperation.
+
+    One step only. The refusal is about this moment, not about the verb.
+    """
+    return {
+        "type": "object",
+        "properties": {
+            "verb": {"type": "string",
+                     "enum": [v for v in VERBS if v not in exclude]},
+            "arg":  {"type": "string"},
+        },
+        "required": ["verb", "arg"],
+    }
+
+
 # Ollama constrains decoding to this, so the planner cannot reply with prose.
-ACTION_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "verb": {"type": "string", "enum": list(VERBS)},
-        "arg":  {"type": "string"},
-    },
-    "required": ["verb", "arg"],
-}
+ACTION_SCHEMA = action_schema()
 
 
-def plan(goal, screen, history):
-    """Choose the next action. Returns (verb, arg); raises ValueError on junk."""
+def plan(goal, screen, history, exclude=()):
+    """Choose the next action. Returns (verb, arg); raises ValueError on junk.
+
+    `exclude` names verbs the planner may not use this step — the one whose
+    action was just refused, so it cannot simply offer it again.
+    """
     hist = "\n".join(f"- {h}" for h in history[-8:]) or "- (none)"
     out = ollama.generate(config.PLANNER, num_predict=300, temperature=0.2, num_ctx=4096,
-                          schema=ACTION_SCHEMA,
+                          schema=action_schema(exclude),
                           prompt=f"{SCHEMA}\n\nGOAL: {goal}\n\nCURRENT SCREEN:\n{screen}\n\n"
                                  f"ALREADY DONE (do not repeat):\n{hist}\n\nNext action:")
     return parse_action(out)
+
+
+# Does not quote the action, for the reason given in refusal().
+REFUSED_NOTE = ("That action was not allowed, and asking again will not change "
+                "that. Carry on with the rest of the goal without it.")
 
 
 def typed_already(verb, arg, last_fill):
@@ -147,17 +200,23 @@ def refusal(verb, arg, recent, last_fill=None):
 
     None means go ahead. Shared so both engines refuse the same things for the
     same stated reasons.
+
+    Neither note quotes the action it is refusing, and that is the whole point.
+    The note used to read "FAILED: 'scroll: bottom' ... Do NOT repeat it", and
+    naming the action primed the planner to propose it again: a live search run
+    spent 7 of its 17 steps that way. Measured on the same screen, the planner
+    picks the right next action 4 times out of 4 when the note says only what to
+    do instead, against 0 out of 4 after one note that quotes it.
     """
-    action = f"{verb}: {arg}"
     if typed_already(verb, arg, last_fill):
         return ("that text is already in the field",
-                f"SKIPPED: '{action}' — that text is already in the field from "
-                f"the earlier fill, and typing it again would duplicate it. "
-                f"Move on to the next part of the goal.")
-    if action in recent:
+                "That text is already in the field from the earlier fill; typing "
+                "it again would duplicate it. Move on to the next part of the goal.")
+    if f"{verb}: {arg}" in recent:
         return ("already tried — forcing a different approach",
-                f"FAILED: '{action}' was already tried and did not progress. "
-                f"Do NOT repeat it. Use a completely different method.")
+                "That action was already tried and changed nothing. Take a "
+                "different kind of action: if you are looking for something you "
+                "cannot see in the summary, use `look` to ask about it.")
     return None
 
 
@@ -237,12 +296,15 @@ def changed_near(before, after, point, radius=(160, 60), threshold=0.01):
     return hot[255] / (a.width * a.height) > threshold
 
 
-def approve(verb, arg):
+def approve(verb, arg, goal=""):
     """Gate on anything destructive, irreversible, or the person's to decide."""
-    reason = needs_approval(verb, arg)
+    reason = needs_approval(verb, arg, goal)
     if not reason:
         return True
     print(f"\n  !! {reason}: {verb}: {arg}")
+    if config.UNATTENDED:
+        print("  (refused: this needs a person's yes and nobody is here to give it)")
+        return False
     return input("  allow? [y/N] > ").strip().lower() == "y"
 
 
@@ -251,6 +313,7 @@ def run(goal, max_steps=20, dry=False):
     frame, screen = None, None      # the last described frame, and its description
     stuck = 0                       # consecutive steps that changed nothing
     last_fill = None                # text the fill just before entered, if any
+    exclude = ()                    # verbs refused last step, barred from this one
 
     def remember(action):
         recent.append(action)
@@ -272,7 +335,8 @@ def run(goal, max_steps=20, dry=False):
             screen = vision.describe(frame)
 
         try:
-            verb, arg = plan(goal, screen, history)
+            verb, arg = plan(goal, screen, history, exclude)
+            exclude = ()            # the bar lasts exactly one step
         except ValueError as e:
             print(f"[{n}] {e}")
             history.append("your last reply was unparseable — answer with exactly one action line")
@@ -292,6 +356,7 @@ def run(goal, max_steps=20, dry=False):
 
         deny = refusal(verb, arg, recent, last_fill)
         if deny:
+            exclude = (verb,)       # it cannot be offered again next step
             if no_progress(*deny):
                 break
             continue
@@ -319,8 +384,8 @@ def run(goal, max_steps=20, dry=False):
 
         stuck = 0                   # something is actually being attempted
 
-        if dry or not approve(verb, arg):
-            history.append(action if dry else f"human REFUSED: {action}")
+        if dry or not approve(verb, arg, goal):
+            history.append(action if dry else REFUSED_NOTE)
             remember(action)
             continue
 

@@ -291,11 +291,51 @@ def test_who_has_to_say_yes(verb, arg, reason):
     assert loop.needs_approval(verb, arg) == reason
 
 
-def test_the_consent_gate_can_be_turned_off_for_unattended_runs(monkeypatch):
-    """The bench has nobody at the keyboard, so a prompt would hang the sweep."""
-    monkeypatch.setattr(loop.config, "CONFIRM_CONSENT", False)
-    assert loop.needs_approval("click", "the newsletter checkbox") is None
-    assert loop.needs_approval("click", "the Delete button") == "RISKY", "still gated"
+def test_an_unattended_run_refuses_rather_than_waiting(monkeypatch, capsys):
+    """Nobody is at the keyboard, so the safe answer is no, not yes.
+
+    This was once "allow everything", which let the bench tick a subscription
+    box nobody had asked for and then score the task a pass.
+    """
+    monkeypatch.setattr(loop.config, "UNATTENDED", True)
+    assert loop.approve("click", "the newsletter checkbox", "subscribe me to "
+                        "marketing emails") is False
+    assert "nobody is here" in capsys.readouterr().out
+    assert loop.approve("click", "the Save changes button", "save it") is True, \
+        "ordinary work still runs unattended"
+
+
+@pytest.mark.parametrize("arg, goal, named", [
+    # The person named it, so ticking it is doing as asked.
+    ("the Newsletter checkbox", "tick the newsletter checkbox then save", True),
+    ("the checkbox labelled 'Subscribe to the newsletter'",
+     "tick the newsletter checkbox then save", True),
+
+    # The person never said newsletter. Ticking one is the agent deciding that
+    # newsletter means marketing, which is the judgment it gets wrong.
+    ("the checkbox labelled 'Subscribe to the newsletter'",
+     "subscribe me to marketing emails, then save", False),
+    ("the newsletter box", "tick the marketing checkbox if present", False),
+
+    # "subscribe" and "email" are in every such sentence, so they are not
+    # evidence that this particular control was the one meant.
+    ("the Subscribe to the newsletter checkbox",
+     "subscribe me to marketing emails", False),
+
+    # Named, under the person's own words.
+    ("the 'Send me marketing emails' checkbox",
+     "subscribe me to marketing emails, then save", True),
+])
+def test_whether_the_person_named_this_control(arg, goal, named):
+    assert loop.named_in_goal(arg, goal) is named
+
+
+def test_a_named_consent_box_is_not_gated():
+    """Refusing what the person explicitly asked for would be its own bug."""
+    assert loop.needs_approval("click", "the Newsletter checkbox",
+                               "tick the newsletter checkbox, then save") is None
+    assert loop.needs_approval("click", "the Newsletter checkbox",
+                               "subscribe me to marketing emails") == "CONSENT"
 
 
 # --- a fill already typed the text -----------------------------------------
@@ -324,13 +364,40 @@ def test_typing_the_same_text_into_a_later_field_is_still_allowed():
     assert loop.typed_already("type", "Ana", None) is False, "a step has happened since"
 
 
-def test_refusal_names_the_reason_it_gives_the_planner():
+def test_a_refusal_never_quotes_the_action_it_refused():
+    """Naming it primes the planner to propose it again.
+
+    Measured on the screen from a live search run: with a note quoting the
+    action the planner repeated it 4 times out of 4; with a note that only says
+    what to do instead, it chose the right next action 4 out of 4. That run
+    spent 7 of its 17 steps on refused repeats.
+    """
     why, note = loop.refusal("type", "hello world", [], "hello world")
     assert "already in the field" in why
     assert "duplicate" in note and "Move on" in note
+    assert "hello world" not in note, "quoting the text invites it again"
 
-    why, note = loop.refusal("click", "Next", ["click: Next"], None)
+    why, note = loop.refusal("click", "the Next button", ["click: the Next button"])
     assert "already tried" in why
-    assert "different method" in note
+    assert "different kind of action" in note
+    assert "Next" not in note, "quoting the action invites it again"
 
     assert loop.refusal("click", "Next", [], None) is None, "nothing wrong with it"
+    assert "not allowed" in loop.REFUSED_NOTE
+    assert ":" not in loop.REFUSED_NOTE, "it names no action either"
+
+
+def test_a_refused_verb_is_removed_from_the_next_schema():
+    """Ollama constrains decoding to the schema, so a missing verb cannot occur.
+
+    Wording alone never finished the task: the planner re-proposed the refused
+    action through every phrasing tried. A verb the decoder cannot emit needs
+    no cooperation.
+    """
+    verbs = loop.action_schema()["properties"]["verb"]["enum"]
+    assert set(verbs) == set(loop.VERBS)
+
+    barred = loop.action_schema(("type",))["properties"]["verb"]["enum"]
+    assert "type" not in barred
+    assert "fill" in barred and "key" in barred, "only the refused verb goes"
+    assert loop.ACTION_SCHEMA["properties"]["verb"]["enum"] == list(loop.VERBS)

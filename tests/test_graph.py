@@ -183,7 +183,9 @@ def test_refusing_a_risky_action_skips_it_and_records_why(monkeypatch, harness):
     script(monkeypatch, [("click", "the Delete button"), ("done", "ok")])
     state = drive(thread="approve-no", resume=[False])
     assert harness["act"] == []
-    assert any("human REFUSED" in h for h in state["history"])
+    assert any("not allowed" in h for h in state["history"])
+    assert not any("Delete button" in h for h in state["history"]), \
+        "naming the refused action makes the planner propose it again"
 
 
 def test_a_safe_action_is_never_interrupted(monkeypatch, harness):

@@ -272,6 +272,44 @@ every run takes over the mouse and screen, so choose `--reps` deliberately.
 Nothing touches a real website: the previous version searched Google, and after
 enough automated searches Google started showing this machine a CAPTCHA.
 
+## Refusing an action the planner will just offer again
+
+The engine refuses an action that was already tried, or that would retype what
+a `fill` just entered. The planner then proposes it again. A live search run
+spent **7 of its 17 steps** that way and "gave up" on a task it had already
+finished.
+
+Wording was tried first. The old note quoted what it refused — `FAILED:
+'scroll: bottom' ... Do NOT repeat it` — and naming the action turned out to be
+the worst thing you can do: on the same screen, the planner picked the right
+next action 4 times out of 4 when the note only said what to do instead, and
+0 out of 4 after one note that quoted it. But rewording alone never finished
+the task, and wordings that measured perfectly at a single decision fell over
+across a whole run, in both directions. A single planning call is the wrong
+unit to measure.
+
+So the refused verb is removed from the next step's JSON schema. Ollama
+constrains decoding to it, so a verb that is not in the enum cannot be produced
+— no cooperation required. It lasts exactly one step, because the refusal is
+about this moment and not about the verb.
+
+Measured by running the whole task against a simulated search page, 5 runs each:
+
+| refusal | note | finished | mean actions |
+|---|---|---|---|
+| wording only | quotes the action | 0/5 | 4.4 |
+| wording only | says what to do instead | 0/5 | 3.0 |
+| verb barred | quotes the action | 1/5 | 9.8 |
+| verb barred | says what to do instead | **5/5** | **6.0** |
+
+Both halves are needed, which neither experiment on its own would have shown.
+
+What this does **not** fix is the plain loop not knowing when it is done. In
+that live run the goal was met at step 11 and the run carried on to 17. The
+loop has no way to check an outcome against the screen; that is exactly what
+the graph engine's sub-goal tracking is for, and why it ends a run as soon as
+the last outcome appears.
+
 ## What the change test can and cannot see
 
 After an action the agent compares two frames to ask "did that do anything".
@@ -323,8 +361,14 @@ apart. It just will not answer "this form does not offer that". An 8B model
 asked to choose from a list picks something.
 
 That is a capability limit, not a wording problem, so the judgment goes to the
-person. `CONSENT` gates a click on any subscription, opt-in or consent control
-the same way `RISKY` gates a destructive one:
+person. `CONSENT` gates a click on a subscription, opt-in or consent control the same
+way `RISKY` gates a destructive one — but only when the person never named it.
+"Tick the newsletter checkbox" is carried out; ticking one to satisfy
+"subscribe me to marketing emails" is the agent's own substitution, and that is
+what gets stopped. The test is a word comparison against the goal, not another
+model call, because the question is only whether the person used this word —
+a fact about their sentence. Words that appear in almost any such request
+(`subscribe`, `email`, `checkbox`) are not evidence that this control was meant.
 
 ```
   !! CONSENT: click: the Subscribe to the newsletter checkbox
@@ -335,8 +379,10 @@ The label on offer is right there, so refusing is an informed decision. Refuse
 it and the outcome is never confirmed, so it is skipped and named in the report
 — which is the answer the person asked for: *the marketing option wasn't
 there*. Clicks only, so searching for the word "marketing" does not prompt.
-`config.CONFIRM_CONSENT` turns it off for unattended runs, which is what the
-bench does.
+With `config.UNATTENDED` the prompt becomes a refusal instead of a wait, which
+is what the bench sets. Refusing is the safe answer: it was once "allow
+everything", and the bench duly ticked a subscription box nobody had asked for
+and scored the task a pass.
 
 ## Safety
 
