@@ -20,11 +20,13 @@ def is_blocked(verb, arg, screen=""):
     """True when acting would mean working through a CAPTCHA or bot check."""
     return bool(BLOCKED.search(f"{verb} {arg}") or BLOCKED.search(screen or ""))
 
-VERBS = ("look", "click", "type", "key", "clear", "scroll", "launch", "wait", "ask", "done")
+VERBS = ("look", "click", "fill", "type", "key", "clear", "scroll", "launch",
+         "wait", "ask", "done")
 
 SCHEMA = """You plan computer actions. Output EXACTLY ONE line:
 look: <question about what is currently on screen>
 click: <description of the element to click>
+fill: <text field> = <text>   (example -> fill: the Name field = Ana)
 type: <text>
 key: <combo, e.g. enter or ctrl+a>
 clear: field
@@ -43,6 +45,15 @@ Notes:
   numbers, footers, or buttons at the end of a page.
 - To work in a different application, use `launch` rather than clicking the
   taskbar or Start menu yourself.
+- `fill` is how text gets into a field. It clicks the field, selects whatever
+  is already in it and replaces that with your text, all in one action. Use it
+  for any form field or search box. Always write both halves — the field, then
+  `=`, then the exact text to put in it. `fill: the Name field` on its own is
+  not an action; it has to be `fill: the Name field = Ana`.
+- `type` sends keystrokes to whatever holds the keyboard focus, which is
+  nothing at all unless you just clicked into a field. It also appends rather
+  than replaces. Only use it when the field is already focused and empty;
+  otherwise use `fill`.
 - `clear` empties the focused text field. Use it to clear a search box. Never
   click an X or a "clear" icon to do this — an X is far more often a close
   button, and clicking it will close the tab or the window.
@@ -273,7 +284,7 @@ def run(goal, max_steps=20, dry=False):
         # Say plainly whether the action landed. Recording only failures left the
         # planner unable to tell a click that worked from one that did nothing, so
         # it would repeat a successful click until the step cap.
-        if verb == "click":
+        if verb in ("click", "fill"):
             if changed(before, after) or changed_near(before, after, point):
                 history.append(f"{action} — the screen changed, so this worked")
             else:

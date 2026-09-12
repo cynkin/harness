@@ -2,6 +2,7 @@
 import pytest
 from PIL import Image
 
+from agent import primitives
 from agent.loop import parse_action, changed
 from agent.primitives import to_click_space, SCREEN_W, SCREEN_H
 from agent.vision import _extract_xy
@@ -195,3 +196,68 @@ def test_a_wild_click_is_kept_out_of_the_emergency_stop_corners():
     corners = {(0, 0), (0, SCREEN_H - 1), (SCREEN_W - 1, 0), (SCREEN_W - 1, SCREEN_H - 1)}
     for x, y in [(-50, -50), (10 ** 6, 10 ** 6), (-50, 10 ** 6), (10 ** 6, -50)]:
         assert to_click_space(x, y, img) not in corners
+
+
+# --- fill: one action per outcome ------------------------------------------
+
+class _Keyboard:
+    """Stands in for pyautogui, recording what would have been sent."""
+
+    def __init__(self):
+        self.sent = []
+
+    def hotkey(self, *keys):
+        self.sent.append(("hotkey", "+".join(keys)))
+
+    def press(self, key):
+        self.sent.append(("press", key))
+
+    def write(self, text, interval=None):
+        self.sent.append(("write", text))
+
+
+@pytest.fixture
+def keyboard(monkeypatch):
+    fake = _Keyboard()
+    monkeypatch.setattr(primitives, "pyautogui", fake)
+    monkeypatch.setattr(primitives, "click", lambda desc, img=None: (fake.sent.append(
+        ("click", desc)) or (7, 9)))
+    return fake
+
+
+def test_fill_clicks_the_field_then_replaces_what_is_in_it(keyboard):
+    """The three-action version is what the planner kept getting wrong."""
+    primitives.act("fill", "the Name field = Ana")
+    assert keyboard.sent == [("click", "the Name field"), ("hotkey", "ctrl+a"),
+                             ("press", "delete"), ("write", "Ana")]
+
+
+def test_fill_returns_the_click_point_so_a_miss_is_noticed(keyboard):
+    """A fill whose click missed has to be judged the way a click is."""
+    assert primitives.act("fill", "the Name field = Ana") == (7, 9)
+
+
+def test_fill_splits_on_the_first_equals_only(keyboard):
+    primitives.act("fill", "the formula box = a=b+c")
+    assert ("write", "a=b+c") in keyboard.sent
+
+
+def test_fill_without_a_target_says_so(keyboard):
+    with pytest.raises(ValueError, match="fill needs"):
+        primitives.act("fill", "Ana")
+
+
+@pytest.mark.parametrize("arg, typed", [
+    ("the Name field = 'Ana'",   "Ana"),      # goals quote the text; don't type the quotes
+    ('the Name field = "Ana"',   "Ana"),
+    ("the Name field = Ana",     "Ana"),
+    ("the Name field = don't",   "don't"),    # not a wrapping quote
+])
+def test_fill_does_not_type_the_quotes_from_the_goal(keyboard, arg, typed):
+    primitives.act("fill", arg)
+    assert ("write", typed) in keyboard.sent
+
+
+def test_type_drops_wrapping_quotes_too(keyboard):
+    primitives.act("type", "'hello world'")
+    assert keyboard.sent == [("write", "hello world")]

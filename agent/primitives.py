@@ -97,6 +97,40 @@ def wait_until(claim, timeout=None, poll=0.8, confirm=2):
     raise TimeoutError(f'wait_until("{claim}") timed out after {timeout}s — see {config.RUNS_DIR / "timeout_frame.png"}')
 
 
+def _unquote(text):
+    """Drop quotes the planner wrapped around the text it means to type.
+
+    Goals are written with the text quoted — change the name to 'Ana' — and the
+    planner copies the quotes straight through. Typing them leaves the field
+    containing 'Ana' rather than Ana, which fails a check that reads "contains
+    exactly Ana" and is never what was asked for.
+    """
+    text = text.strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in "'\"":
+        return text[1:-1]
+    return text
+
+
+def fill(description, text, img=None):
+    """Put `text` into a field: click it, select what is there, then type.
+
+    The planner used to have to build this out of three actions — click, clear,
+    type — in the right order, knowing that `type` goes wherever the keyboard
+    focus happens to be. A live run skipped the click and typed the new name
+    into nothing; the form then saved the old value and the run looked like it
+    had worked. One action per visible outcome removes the whole class of
+    mistake, which is also how every browser-automation API does it.
+
+    Returns the click point, so a fill whose click missed is judged the same way
+    a click is.
+    """
+    point = click(description, img)
+    pyautogui.hotkey("ctrl", "a")
+    pyautogui.press("delete")
+    pyautogui.write(_unquote(text), interval=0.02)
+    return point
+
+
 def act(verb, arg, img=None):
     """Perform one action. Returns the click point for a click, otherwise None.
 
@@ -104,8 +138,13 @@ def act(verb, arg, img=None):
     """
     if verb == "click":
         return click(arg, img)
+    elif verb == "fill":
+        field, sep, text = arg.partition("=")
+        if not sep:
+            raise ValueError(f"fill needs '<field> = <text>', got {arg!r}")
+        return fill(field.strip(), text, img)
     elif verb == "type":
-        pyautogui.write(arg, interval=0.02)
+        pyautogui.write(_unquote(arg), interval=0.02)
     elif verb == "key":
         pyautogui.hotkey(*[k.strip() for k in arg.lower().split("+") if k.strip()])
     elif verb == "clear":

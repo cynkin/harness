@@ -155,6 +155,32 @@ chrome.exe --force-renderer-accessibility tests/fixtures/search/index.html
 python scripts/demo.py "click the search box, clear it, type 'hello world', press enter, then go to page 2 of the search results" --graph
 ```
 
+## Actions
+
+The planner picks exactly one of these per step:
+
+```
+look    ask a question about what is on screen right now
+click   click an element, described in words
+fill    put text in a field: <field> = <text>
+type    send keystrokes to whatever has focus
+key     a key or combo, e.g. enter or ctrl+a
+clear   empty the focused field
+scroll  down / up / bottom / top
+launch  open an app from the Start menu
+wait    block until a stated condition is true on screen
+ask     hand a question to the person
+done    the goal is met
+```
+
+`fill` exists because the planner kept getting the three-action version wrong.
+"Change the name to Ana" is one outcome, but reaching it with `type` means
+clicking the field, selecting what is in it, and typing — in that order, with
+`type` silently sending its keystrokes wherever the focus happens to be. A live
+run skipped the click, the text went nowhere, and the form saved the old name.
+Making the action vocabulary match the outcome vocabulary removes the ordering,
+the focus and the append-instead-of-replace mistakes at once.
+
 ## Grounding
 
 Two strategies, set by `config.GROUNDING`:
