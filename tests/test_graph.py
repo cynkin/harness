@@ -399,12 +399,28 @@ def test_one_action_can_finish_several_steps(monkeypatch, harness):
     assert state["result"] == "all 2 steps confirmed on screen"
 
 
-def test_done_is_accepted_when_the_final_outcome_is_on_screen(monkeypatch, harness):
-    screen_shows(monkeypatch, harness, {("type", "x"): ["the last step"]})
-    script(monkeypatch, [("type", "x"), ("done", "finished")])
-    state = drive(subgoals=["the first step", "the last step"], thread="final")
+def test_done_is_refused_when_an_earlier_step_never_showed(monkeypatch, harness):
+    """The live form failure: saved, with the name never changed.
+
+    The last step was on screen, and checking only the last one marked the first
+    done with it. The agent reported success for a form it had filled wrongly.
+    """
+    screen_shows(monkeypatch, harness, {("key", "enter"): ["the last step"]})
+    script(monkeypatch, [("key", "enter"), ("done", "finished"), ("done", "no really")])
+    state = drive(subgoals=["the first step", "the last step"], thread="earlier")
+    assert state.get("result") is None, "it must not claim success"
+    assert state.get("stopped") == "unconfirmed"
+    assert any("Not finished yet" in h for h in state["history"])
+    assert any("never showed on screen: 'the first step'" in h for h in state["history"])
+
+
+def test_done_is_accepted_when_every_outstanding_step_is_on_screen(monkeypatch, harness):
+    """A click that changes nothing is not checked, so the done claim is."""
+    screen_shows(monkeypatch, harness,
+                 {("click", "save"): ["the first step", "the last step"]})
+    script(monkeypatch, [("click", "save"), ("done", "finished")])
+    state = drive(subgoals=["the first step", "the last step"], thread="alldone")
     assert state["result"] == "finished"
-    assert any("final outcome confirmed on screen" in h for h in state["history"])
 
 
 def test_a_premature_done_is_sent_back(monkeypatch, harness):
@@ -416,13 +432,18 @@ def test_a_premature_done_is_sent_back(monkeypatch, harness):
     assert state["result"] == "all 1 step confirmed on screen"
 
 
-def test_an_insisted_done_is_accepted_after_one_challenge(monkeypatch, harness):
-    """The screen gets one veto, so a mistaken check cannot loop forever."""
+def test_an_insisted_done_ends_the_run_without_claiming_success(monkeypatch, harness):
+    """The planner gets one push-back, then the run stops, and stops honestly.
+
+    Taking its word on the second try was how a false claim got out. An honest
+    failure is worth more than a success that has to be checked by hand.
+    """
     screen_shows(monkeypatch, harness, {})
     script(monkeypatch, [("done", "it is there"), ("done", "it really is")])
     state = drive(subgoals=["the box says x"], thread="insist")
-    assert state["result"] == "it really is"
-    assert any("reported done twice" in h for h in state["history"])
+    assert state.get("result") is None
+    assert state.get("stopped") == "unconfirmed"
+    assert any("never showed on screen" in h for h in state["history"])
 
 
 def test_the_same_action_is_allowed_again_in_a_later_step(monkeypatch, harness):
@@ -450,9 +471,10 @@ def test_a_click_that_changed_nothing_is_not_checked(monkeypatch, harness):
     screen_shows(monkeypatch, harness, {})
     script(monkeypatch, [("click", "Next"), ("done", "ok"), ("done", "ok!")])
     drive(subgoals=["page 2 is showing"], thread="miss")
-    # Two checks: the starting screen, then the done claim. The click that
-    # moved nothing is not worth a round trip.
-    assert harness["verify"] == ["page 2 is showing"] * 2
+    # The starting screen, then each of the two done claims, the second
+    # rechecked before giving up. None of them from the click: nothing moved,
+    # so nothing new could be on screen.
+    assert harness["verify"] == ["page 2 is showing"] * 3
 
 
 def test_a_dry_run_is_not_tracked(monkeypatch, harness):

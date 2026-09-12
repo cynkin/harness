@@ -121,9 +121,12 @@ It does not steer the planner with them. The planner gets the whole goal and
 the same prompt as the loop, because that is what it is good at. The graph
 watches instead: after each action it asks the vision model whether the current
 step's outcome is on screen, ticks it off if so, and **ends the run itself** as
-soon as the last one appears. When the planner says `done`, the final outcome
-has to be on screen first. The screen gets one veto; if the planner insists
-after that, its word is taken, so a mistaken check cannot cause a loop.
+soon as the last one appears. When the planner says `done`, every step still
+outstanding has to be on screen first — not just the last one, because a form
+saves happily with the wrong name in it. The planner gets one push-back; if it
+insists after that the run ends, but it ends saying which step never showed
+rather than claiming success. An honest failure beats a success you have to
+check by hand.
 
 **Why watching rather than steering.** The first version fed the planner one
 step at a time, with its own prompt. In three live runs an 8B planner got worse

@@ -24,7 +24,7 @@ The graph watches instead. After each action it checks the screen for the
 current step's outcome and ticks it off, and it ends the run itself once the
 last outcome is on screen, so a planner that does not notice it has finished
 cannot carry on clicking. When the planner says `done`, the final outcome has
-to be on screen first. Before any of that it checks the plan against the
+to be on screen first, every step of it that is still outstanding. Before any of that it checks the plan against the
 screen it starts on, so a goal that already holds is reported as such rather
 than claimed as work.
 
@@ -103,15 +103,6 @@ def _confirm(state, frame, update, how="confirmed on screen"):
         return update
     return {**update, "current": i, "recent": [], "stuck": 0, "challenged": None,
             "history": update["history"] + notes}
-
-
-def _finish_all(state, how):
-    """Mark every remaining step done: the run is over."""
-    steps, i = state["subgoals"], state.get("current", 0)
-    for k in range(i, len(steps)):
-        print(f"  [x] step {k + 1}/{len(steps)} ({how}): {steps[k]}")
-    return {"current": len(steps),
-            "history": [f"STEP {k + 1} DONE ({how}): {steps[k]}" for k in range(i, len(steps))]}
 
 
 # --- nodes ---------------------------------------------------------------
@@ -268,23 +259,37 @@ def act(state: State) -> dict:
 
 
 def check_done(state: State) -> dict:
-    """The planner says the task is finished. The final outcome has to show it.
+    """The planner says the task is finished. Every outstanding step has to show it.
 
-    The screen gets one veto. If the planner insists after that, its word is
-    taken: the vision model can be wrong too, and a check that could veto
-    forever would trade one kind of loop for another.
+    An earlier version checked only the last step and marked the rest done with
+    it, on the idea that a later outcome implies the earlier ones. It does not:
+    a form saves happily with the wrong name still in it, which is exactly how a
+    live run reported success having never changed the name. At about 0.15s a
+    check, asking about each outstanding step is affordable.
+
+    The planner gets one push-back. If it insists after that the run ends, but
+    it ends honestly: no success is claimed for a step the screen never showed.
     """
     steps, i = state["subgoals"], state.get("current", 0)
     if not _tracking(state):
         return {"current": len(steps)}              # take its word, as the loop does
-    if state.get("challenged") == i:
-        return _finish_all(state, "reported done twice")
-    if vision.is_true(primitives.screenshot(), steps[-1]):
-        return _finish_all(state, "final outcome confirmed on screen")
 
-    print(f"  (not finished yet — the screen does not show: {steps[-1]})")
-    return {"challenged": i, "stuck": state.get("stuck", 0) + 1,
-            "history": [f"Not finished yet: the screen does not show '{steps[-1]}'. "
+    update = _confirm(state, primitives.screenshot(), {"history": []})
+    i = update.get("current", i)
+    if i >= len(steps):
+        return update                               # everything is on screen
+
+    missing = steps[i]
+    if state.get("challenged") == i:
+        print(f"  !! the planner insists it is finished, but step {i + 1} never "
+              f"showed on screen: {missing}")
+        return {**update, "stopped": "unconfirmed",
+                "history": [f"STOPPED: the planner insisted the task was done, but step "
+                            f"{i + 1} never showed on screen: '{missing}'"]}
+
+    print(f"  (not finished yet — the screen does not show: {missing})")
+    return {**update, "challenged": i, "stuck": state.get("stuck", 0) + 1,
+            "history": [f"Not finished yet: the screen does not show '{missing}'. "
                         f"Keep going, or answer done again only if you are certain."]}
 
 
@@ -358,6 +363,8 @@ def after_approve(state: State) -> str:
 
 def after_progress(state: State) -> str:
     """Finished once every outcome has been seen; otherwise keep going."""
+    if state.get("stopped"):
+        return "give_up"                            # ended without claiming success
     if state.get("current", 0) >= len(state.get("subgoals") or []):
         return "finish"
     return "perceive"
@@ -377,7 +384,7 @@ def build(checkpointer=None):
     g.add_edge(START, "decompose")
     g.add_edge("decompose", "baseline")
     g.add_conditional_edges("baseline", after_progress,
-                            {"finish": "finish", "perceive": "perceive"})
+                            {"finish": "finish", "perceive": "perceive", "give_up": END})
     g.add_conditional_edges("perceive", check_budget, {"plan": "plan", "give_up": END})
     g.add_conditional_edges("plan", route, {
         "perceive": "perceive", "check_done": "check_done",
@@ -388,7 +395,8 @@ def build(checkpointer=None):
                             {"perceive": "perceive", "act": "act"})
     for node in ("act", "check_done"):
         g.add_conditional_edges(node, after_progress,
-                                {"finish": "finish", "perceive": "perceive"})
+                                {"finish": "finish", "perceive": "perceive",
+                                 "give_up": END})
     for node in ("look", "ask_human", "reject", "throttle_look"):
         g.add_edge(node, "perceive")
     g.add_edge("finish", END)
