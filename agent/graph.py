@@ -56,6 +56,8 @@ class State(TypedDict, total=False):
     already: int                # steps that were true before the run started
     challenged: Optional[int]   # step at which a "done" was sent back once already
 
+    started: float              # when this step began, for the timing in the log
+    cached: bool                # whether that step reused the last description
     screen: Optional[str]       # the description; None means "go and look again"
     screen_fp: Optional[bytes]  # thumbnail of the frame it was written from
     verb: Optional[str]
@@ -71,6 +73,12 @@ class State(TypedDict, total=False):
 
 def _remember(recent, action):
     return (list(recent) + [action])[-5:]
+
+
+def _took(state):
+    """How long this step took to decide, matching what the loop prints."""
+    seconds = time.time() - state.get("started", time.time())
+    return f"{seconds:.1f}s" + (", cached screen" if state.get("cached") else "")
 
 
 def _tracking(state):
@@ -134,9 +142,11 @@ def baseline(state: State) -> dict:
 def perceive(state: State) -> dict:
     """Describe the screen, but only once it has actually moved on."""
     if state.get("screen"):
-        return {}
+        return {"started": time.time(), "cached": True}
     frame = primitives.screenshot()
-    return {"screen": vision.describe(frame), "screen_fp": loop.fingerprint(frame)}
+    started = time.time()
+    return {"started": started, "cached": False,
+            "screen": vision.describe(frame), "screen_fp": loop.fingerprint(frame)}
 
 
 def plan(state: State) -> dict:
@@ -145,14 +155,14 @@ def plan(state: State) -> dict:
     try:
         verb, arg = loop.plan(state["goal"], state["screen"], state.get("history", []))
     except ValueError as e:
-        print(f"[{step}] {e}")
+        print(f"[{step}] {e}   ({_took(state)})")
         return {"verb": None, "arg": None, "steps": step + 1,
                 "history": ["your last reply was unparseable — "
                             "answer with exactly one action line"]}
 
     steps = state.get("subgoals") or []
     progress = f"   [step {state.get('current', 0) + 1}/{len(steps)}]" if steps else ""
-    print(f"[{step}] {verb}: {arg}{progress}")
+    print(f"[{step}] {verb}: {arg}{progress}   ({_took(state)})")
     return {"verb": verb, "arg": arg, "steps": step + 1}
 
 
@@ -401,6 +411,7 @@ def run(goal, max_steps=20, dry=False, thread_id=None, app=None, subgoals=None):
            "recursion_limit": max_steps * 8 + 20}
 
     payload = {"goal": goal, "dry": dry, "max_steps": max_steps,
+               "started": time.time(), "cached": False,
                "subgoals": list(subgoals or []), "current": 0, "already": 0,
                "challenged": None,
                "history": [], "recent": [], "stuck": 0, "steps": 0,
