@@ -260,6 +260,17 @@ def ask_human(state: State) -> dict:
     interrupt() suspends the graph and persists it. Nothing blocks on stdin, so
     the answer can arrive from anywhere able to resume the thread.
     """
+    if config.UNATTENDED:
+        # Nobody is there to answer. An approval prompt already became a refusal
+        # in this mode, but a question still waited on the keyboard, and one
+        # bench run sat for over two minutes before anyone noticed it was asking.
+        # The planner is told without the question quoted back to it, may not
+        # ask again straight away, and the dead end counts towards `stuck`.
+        print("  (a question for the person, but nobody is here to answer it)")
+        return {"history": ["There is nobody here to answer questions. Carry on "
+                            "with what can be done without an answer, or finish "
+                            "and say what could not be done."],
+                "denied": ["ask"], "stuck": state.get("stuck", 0) + 1}
     answer = interrupt({"kind": "question", "question": state["arg"]})
     return {"history": [f"asked '{state['arg']}', human said '{answer}'"],
             "screen": None}

@@ -800,3 +800,18 @@ def test_an_action_that_changes_nothing_does_not_reset_the_stuck_count(monkeypat
     assert state.get("unmet") == ["the marketing box is ticked"], \
         "the refusals ran out the stuck budget despite the no-ops between them"
     assert ("key", "enter") in harness["act"], "and the rest of the task was done"
+
+
+def test_an_unattended_question_is_not_left_waiting_on_the_keyboard(monkeypatch, harness):
+    """A bench run sat on `ask` for over two minutes with nobody to answer.
+
+    Approval prompts already became refusals when unattended; a question still
+    waited on input(). It is now answered for the planner — there is nobody
+    here — and the run carries on.
+    """
+    monkeypatch.setattr(graph.config, "UNATTENDED", True)
+    script(monkeypatch, [("ask", "is the report downloaded already?"), ("done", "ok")])
+    state = drive(thread="unattended-ask")
+    assert "__interrupt__" not in state, "nothing was left waiting"
+    assert state["result"] == "ok"
+    assert any("nobody here to answer" in h for h in state["history"])
