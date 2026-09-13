@@ -173,6 +173,21 @@ when the task says "if there is one": a step phrased to be true either way
 would be satisfied by the thing's absence and quietly vanish from the report.
 Being told is the point.
 
+**A step that records what the earlier ones set has to name what it records.**
+"The form shows that it has been saved" is just as true of a form saved before
+the last change was made. A live run clicked Save, was pushed back because the
+marketing box was still unticked, ticked it — and then finished, because the
+stale "Saved" line still satisfied the final step. Every step was true on
+screen and the saved record said otherwise. Checked against the screenshot that
+run left behind, the vision model tells the two apart whenever the claim names
+the value, 8 times out of 8 in both directions, so the step now reads "...has
+been saved with the name 'Ana' and the marketing subscription on".
+
+Saying that in the instructions changed nothing: 2 attempts out of 2 still
+produced the bare claim, because a worked example in the same prompt showed the
+bare phrasing and was closer in shape to the task than the new example was.
+Examples beat instructions. A test now checks the two cannot drift apart again.
+
 What still matters from those runs is how the steps are written. They must be
 things you can see: a first version made "the search box is selected" a step,
 which cannot be seen, and a run spent its whole budget on it. And typed text is
