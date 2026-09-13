@@ -269,8 +269,9 @@ def record(result, task, transcript, shot=None, folder=None):
 
 
 def trial(chrome, task, engine, n):
-    profile = config.RUNS_DIR / f"chrome-bench-{task.name}-{engine}-{n}"
-    open_page(chrome, task, profile)
+    # Not `profile`: that name is the agent's profile module, used below.
+    browser_dir = config.RUNS_DIR / f"chrome-bench-{task.name}-{engine}-{n}"
+    open_page(chrome, task, browser_dir)
     try:
         if not wait_ready(task):
             return Result(task.name, engine, "setup failed", 0.0, None)
@@ -305,7 +306,7 @@ def trial(chrome, task, engine, n):
             print(f"      saved {record(result, task, transcript.getvalue(), shot)}")
         return result
     finally:
-        close_chrome(profile)
+        close_chrome(browser_dir)
 
 
 def main():
