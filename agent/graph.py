@@ -67,6 +67,7 @@ class State(TypedDict, total=False):
     history: Annotated[list[str], operator.add]
     recent: list[str]           # the last few actions taken, to catch repeats
     last_fill: Optional[str]    # text the fill just before entered, if any
+    acted: bool                 # an action has been carried out since the last tick
     denied: list[str]           # verbs refused last step, barred from this one
     stuck: int                  # consecutive steps that changed nothing
     steps: int
@@ -118,23 +119,50 @@ def _tracking(state):
     return config.TRACK_SUBGOALS and not state.get("dry")
 
 
-def _confirm(state, frame, update, how="confirmed on screen"):
-    """Tick off the current outcome if the screen shows it, then any that follow.
+def _confirm(state, frame, update, how="confirmed on screen", acted=False, once=True):
+    """Tick off the current outcome if the screen shows it.
 
-    Checked in order and stopping at the first one not showing, so a later
-    outcome never counts before an earlier one. Repeat detection restarts once
-    a step is ticked off, because the same action can be right in two steps.
+    At most one outcome per action, which is what `acted` and `once` are for.
+    Two live false claims came from ticking a second outcome off the back of
+    one action:
+
+      * the form was saved, the missed checkbox was ticked afterwards, and "the
+        form shows that it has been saved" was still true of the stale record;
+      * the form was never saved at all, and a claim naming the values was
+        answered from the fields, which did hold those values.
+
+    Both were tried as wordings. Neither wording survives both: measured on the
+    screenshots those runs left behind, the plain claim is right 3 times out of
+    3 about a form that was never saved but cannot see a stale record, and a
+    claim naming the values catches the stale record but calls an unsaved form
+    saved 1 time in 3. The screen genuinely cannot say when a save happened.
+
+    The engine can. It knows the order of its own actions, so an outcome is
+    only ticked when an action has been carried out since the last one was —
+    which is the difference between a record that reflects the change and one
+    that predates it. If one action really does settle two outcomes, the second
+    is ticked after the next action, and the planner is made to take one: the
+    look throttle and the barred `done` both see to that.
+
+    `once=False` is for the baseline sweep, where nothing has been done yet and
+    several outcomes may already be true before the run starts.
     """
     steps, start = state["subgoals"], state.get("current", 0)
+    if once and not acted:
+        return update                   # nothing has happened since the last tick
     i, notes = start, []
     while i < len(steps) and vision.is_true(frame, steps[i]):
         print(f"  [x] step {i + 1}/{len(steps)} {how}: {steps[i]}")
         notes.append(f"STEP {i + 1} DONE ({how}): {steps[i]}")
         i += 1
+        if once:
+            break
     if i == start:
         return update
+    # Repeat detection restarts once a step is ticked off, because the same
+    # action can be right in two steps.
     return {**update, "current": i, "recent": [], "stuck": 0, "challenged": None,
-            "history": update["history"] + notes}
+            "acted": False, "history": update["history"] + notes}
 
 
 # --- nodes ---------------------------------------------------------------
@@ -158,7 +186,7 @@ def baseline(state: State) -> dict:
     if not _tracking(state):
         return {}
     update = _confirm(state, primitives.screenshot(), {"history": []},
-                      how="already true before the run")
+                      how="already true before the run", once=False, acted=True)
     return {**update, "already": update.get("current", 0)}
 
 
@@ -311,8 +339,9 @@ def act(state: State) -> dict:
 
     # A click that changed nothing cannot have put anything new on screen, so
     # asking the vision model would only cost a round trip.
+    update["acted"] = True          # one outcome may now be ticked off
     if _tracking(state) and landed:
-        update = _confirm(state, after, update)
+        update = _confirm(state, after, update, acted=True)
     return update
 
 
@@ -333,7 +362,8 @@ def check_done(state: State) -> dict:
     if not _tracking(state):
         return {"current": len(steps)}              # take its word, as the loop does
 
-    update = _confirm(state, primitives.screenshot(), {"history": []})
+    update = _confirm(state, primitives.screenshot(), {"history": []},
+                      acted=state.get("acted", False))
     i = update.get("current", i)
     if i >= len(steps):
         return update                               # everything is on screen
@@ -502,7 +532,7 @@ def run(goal, max_steps=20, dry=False, thread_id=None, app=None, subgoals=None):
                "subgoals": list(subgoals or []), "current": 0, "already": 0,
                "challenged": None, "unmet": [],
                "history": [], "recent": [], "last_fill": None, "denied": [],
-               "stuck": 0, "steps": 0,
+               "acted": False, "stuck": 0, "steps": 0,
                "screen": None, "screen_fp": None, "result": None}
 
     while True:

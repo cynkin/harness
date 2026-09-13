@@ -419,22 +419,3 @@ def test_a_refused_verb_is_removed_from_the_next_schema():
     assert "type" not in barred
     assert "fill" in barred and "key" in barred, "only the refused verb goes"
     assert loop.ACTION_SCHEMA["properties"]["verb"]["enum"] == list(loop.VERBS)
-
-
-def test_no_worked_example_contradicts_the_save_rule():
-    """The rule and the examples have to agree, or the examples win.
-
-    A live run saved the form, then ticked the box it had missed, and "The form
-    shows that it has been saved" was still true of the stale record — so the
-    run finished having saved the wrong thing. Telling the decomposer to name
-    what was saved changed nothing, 2 attempts out of 2, because an example in
-    the same prompt still showed the bare phrasing and was closer in shape to
-    the real task. Fixing the example is what made the rule stick.
-    """
-    steps = [line for line in loop.DECOMPOSE_PROMPT.splitlines()
-             if line.startswith("STEPS:")]
-    assert steps, "the prompt teaches by example, so there have to be some"
-    for line in steps:
-        if "saved" in line:
-            assert "with the name" in line or "with the" in line, \
-                f"this example teaches the bare claim the rule forbids: {line}"

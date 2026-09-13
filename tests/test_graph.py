@@ -392,14 +392,25 @@ def test_steps_are_ticked_off_in_order_as_they_appear(monkeypatch, harness):
     assert state["result"] == "all 2 steps confirmed on screen"
 
 
-def test_one_action_can_finish_several_steps(monkeypatch, harness):
+def test_one_action_ticks_off_one_outcome(monkeypatch, harness):
+    """Even when a second outcome is already showing, it waits for an action.
+
+    Ticking a second outcome off the back of one action produced two live false
+    claims. A form saved before its last change still "shows that it has been
+    saved", and a form that was never saved still holds the values a claim
+    naming them asks about. The screen cannot say when a save happened; the
+    engine knows when it last did something, so that is what gates a tick.
+    """
     screen_shows(monkeypatch, harness,
                  {("key", "enter"): ["results are showing", "the query is in the title"]})
-    script(monkeypatch, [("key", "enter")])
+    script(monkeypatch, [("key", "enter"), ("key", "tab")])
     state = drive(subgoals=["results are showing", "the query is in the title"],
-                  thread="multi")
-    assert state["current"] == 2
-    assert state["result"] == "all 2 steps confirmed on screen"
+                  max_steps=1, thread="multi")
+    assert state["current"] == 1, "the second outcome waits for the next action"
+
+    state = drive(subgoals=["results are showing", "the query is in the title"],
+                  max_steps=2, thread="multi2")
+    assert state["current"] == 2, "and is ticked off once one happens"
 
 
 def test_done_is_refused_when_an_earlier_step_never_showed(monkeypatch, harness):
@@ -417,13 +428,18 @@ def test_done_is_refused_when_an_earlier_step_never_showed(monkeypatch, harness)
     assert any("Not finished yet" in h for h in state["history"])
 
 
-def test_done_is_accepted_when_every_outstanding_step_is_on_screen(monkeypatch, harness):
-    """A click that changes nothing is not checked, so the done claim is."""
+def test_done_is_accepted_once_every_outstanding_step_has_been_seen(monkeypatch, harness):
+    """Outcomes are ticked one action at a time, and then done is taken.
+
+    The `key` actions stand in for real work: what matters is that each tick
+    follows an action, so nothing is confirmed on the strength of a screen that
+    has not moved since the last one.
+    """
     screen_shows(monkeypatch, harness,
-                 {("click", "save"): ["the first step", "the last step"]})
-    script(monkeypatch, [("click", "save"), ("done", "finished")])
+                 {("key", "a"): ["the first step"], ("key", "b"): ["the last step"]})
+    script(monkeypatch, [("key", "a"), ("key", "b"), ("done", "finished")])
     state = drive(subgoals=["the first step", "the last step"], thread="alldone")
-    assert state["result"] == "finished"
+    assert state["result"] == "all 2 steps confirmed on screen"
 
 
 def test_a_premature_done_is_sent_back(monkeypatch, harness):
@@ -601,12 +617,13 @@ def test_the_starting_screen_is_not_checked_in_a_dry_run(monkeypatch, harness):
     assert harness["verify"] == []
 
 
-def test_a_step_already_true_hands_straight_on_to_the_next(monkeypatch, harness):
-    """One action can settle two outcomes, and the second must not wait a turn.
+def test_an_outcome_already_true_is_still_ticked_off(monkeypatch, harness):
+    """It costs an action, but it is never silently skipped.
 
-    Saving a form can be the moment its success banner appears and the moment
-    the values become final. Checking only the current step would leave the
-    second waiting for an action nobody needs to take.
+    An outcome that holds from the start — a section that was already on
+    screen — is ticked off after the next action rather than in the same breath
+    as the one before it. One action per outcome is the price of never
+    confirming one on a screen that has not moved.
     """
     absent = "The page is showing the profile section"
     # The action is incidental — `key` rather than `fill` only because the stub
@@ -614,11 +631,11 @@ def test_a_step_already_true_hands_straight_on_to_the_next(monkeypatch, harness)
     visible = screen_shows(monkeypatch, harness,
                            {("key", "enter"): ["The name field contains 'Ana'"]})
     visible.add(absent)                      # true from the start: there is no such box
-    script(monkeypatch, [("key", "enter")])
+    script(monkeypatch, [("key", "enter"), ("key", "tab")])
     state = drive(subgoals=["The name field contains 'Ana'", absent, "The form is saved"],
-                  max_steps=1, thread="conditional")
+                  max_steps=2, thread="conditional")
 
-    assert state["current"] == 2, "the absent-by-condition step must not hold up saving"
+    assert state["current"] == 2, "the step that was already true is ticked off too"
     assert any("STEP 2 DONE" in h for h in state["history"])
 
 
@@ -679,3 +696,28 @@ def test_a_pushed_back_done_cannot_be_answered_with_done(monkeypatch, harness):
 
     assert ("done",) in asked, "the step after a push-back must not offer done"
     assert asked[0] == (), "nothing is barred before anything has gone wrong"
+
+
+def test_a_save_that_predates_the_last_change_is_not_enough(monkeypatch, harness):
+    """The live form4 order: saved first, then ticked the box it had missed.
+
+    "The form shows that it has been saved" stayed true of the stale record, so
+    the run finished with the wrong thing saved. Naming the values in the claim
+    fixed that and broke the opposite case — a form that was never saved still
+    holds those values, and the check said yes 1 time in 3.
+
+    So the claim is left plain and the ordering is enforced instead: an outcome
+    is ticked only when an action has happened since the last one was, which
+    forces the save to come after the tick.
+    """
+    screen_shows(monkeypatch, harness, {("key", "save"): ["the form is saved"],
+                                        ("key", "tick"): ["the box is ticked"]})
+    script(monkeypatch, [("key", "save"), ("key", "tick"), ("done", "all set"),
+                         ("key", "save"), ("done", "now")])
+    state = drive(subgoals=["the box is ticked", "the form is saved"],
+                  max_steps=6, thread="stale-save")
+
+    assert harness["act"].count(("key", "save")) == 2, \
+        "the record has to be remade after the change it missed"
+    assert harness["act"].index(("key", "tick")) < 2, "the tick came before the re-save"
+    assert state["result"], "and then the run finishes"

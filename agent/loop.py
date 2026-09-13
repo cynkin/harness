@@ -485,21 +485,11 @@ is true either way: a step the run cannot reach is skipped and named in the
 report, and a step that can be satisfied by the thing being absent would be
 skipped silently instead.
 
-A step that saves, submits or confirms what the earlier steps set has to name
-what it is saving. "The form shows that it has been saved" is equally true of a
-form that was saved before the last change was made, so it cannot tell a fresh
-record from a stale one — a live run ticked the right box after clicking save,
-and every step was true on screen while the saved record still said otherwise.
-Say what the result has to show.
-
-TASK: change the name to 'Ana', tick the marketing box, then save
-STEPS: {"steps": ["The name field contains exactly 'Ana'", "The marketing checkbox is ticked", "The form shows it has been saved with the name 'Ana' and the marketing subscription on"]}
-
 TASK: open the calculator and work out 12 times 4
 STEPS: {"steps": ["The Calculator app is open", "The Calculator shows the result of 12 x 4"]}
 
 TASK: click the name field, clear it, type 'Ana', then save the form
-STEPS: {"steps": ["The name field contains exactly 'Ana'", "The form shows it has been saved with the name 'Ana'"]}
+STEPS: {"steps": ["The name field contains exactly 'Ana'", "The form shows that it has been saved"]}
 
 TASK: search wikipedia for alan turing, then open his article
 STEPS: {"steps": ["Wikipedia search results for 'alan turing' are showing", "The Wikipedia article about Alan Turing is open"]}

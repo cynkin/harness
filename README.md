@@ -173,7 +173,30 @@ when the task says "if there is one": a step phrased to be true either way
 would be satisfied by the thing's absence and quietly vanish from the report.
 Being told is the point.
 
-**A step that records what the earlier ones set has to name what it records.**
+**One outcome per action.** Two live false claims came from ticking a second
+outcome off the back of a single action. A form saved *before* its last change
+still "shows that it has been saved"; a form never saved at all still holds the
+values that a claim naming them asks about. Both were tried as wordings, and
+measured on the screenshots those runs left behind neither survives both: the
+plain claim is right 3 times out of 3 about a form that was never saved and
+blind to a stale record, while a claim naming the values catches the stale one
+and calls an unsaved form saved 1 time in 3. The screen cannot say *when* a
+save happened.
+
+The engine can — it knows the order of its own actions. So an outcome is ticked
+only when something has been done since the last one was ticked, which is
+exactly the difference between a record that reflects the change and one that
+predates it. If one action really does settle two outcomes, the second is
+ticked after the next action; the look throttle and the barred `done` make sure
+one happens. The baseline sweep is exempt, since nothing has been done yet and
+several outcomes may already be true.
+
+One gap left: a run started against a page already left in the half-saved state
+will accept it at baseline, because at that point there is no action history to
+judge it by. The bench reloads the page for every run, so it does not arise
+there.
+
+
 "The form shows that it has been saved" is just as true of a form saved before
 the last change was made. A live run clicked Save, was pushed back because the
 marketing box was still unticked, ticked it — and then finished, because the
