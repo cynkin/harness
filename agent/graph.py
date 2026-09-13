@@ -191,8 +191,27 @@ def _confirm(state, frame, update, how="confirmed on screen", acted=False, once=
 # --- nodes ---------------------------------------------------------------
 
 def decompose(state: State) -> dict:
-    """Split the goal into ordered outcomes, unless the caller supplied them."""
-    steps = state.get("subgoals") or loop.decompose(state["goal"])
+    """Split the goal into ordered outcomes, unless the caller supplied them.
+
+    A plan with a step that cannot be checked is sent back once with its
+    problems listed, and if the second attempt is no better, the whole goal
+    becomes the single step. Prompt tuning did not settle this — three rounds on
+    the buttons task still produced steps the screen can never show, and the run
+    spent its whole budget trying to confirm one. One step that can be checked
+    is worth more than several that cannot.
+    """
+    steps = state.get("subgoals")
+    if not steps:
+        steps = loop.decompose(state["goal"])
+        problems = loop.plan_problems(steps)
+        if problems:
+            print("plan rejected, asking again:")
+            for note in problems:
+                print(f"  - {note}")
+            steps = loop.decompose(state["goal"], problems)
+            if loop.plan_problems(steps):
+                print("still not checkable, so the goal itself is the one step")
+                steps = [state["goal"]]
     print("plan:")
     for i, step in enumerate(steps):
         print(f"  {i + 1}. {step}")

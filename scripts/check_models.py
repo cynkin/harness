@@ -30,7 +30,6 @@ import contextlib
 import importlib.util
 import io
 import pathlib
-import re
 import statistics
 import sys
 import time
@@ -55,33 +54,19 @@ _spec.loader.exec_module(bench)
 EXPECT_STEPS = {"search": 3, "form": 4, "form2": 4, "form3": 4, "form4": 4,
                 "tabs": 1, "buttons": 1}
 
-_ACTION = re.compile(r"^(click|select|focus|press|type)\b", re.I)
-_UNSETTLED = re.compile(r"\b(is being|are being|has started|have started|"
-                        r"in progress|is loading)\b", re.I)
-_UNSEEN = re.compile(r"\b(to the device|to disk|in the background|on the server)\b",
-                     re.I)
-
-
 def flags(steps, expect=None):
     """What is wrong with a decomposition, as short notes. Empty means nothing found.
 
-    Each check is a mistake the decomposer has made on a live run, not a matter
-    of style: an action written as a step, an outcome still in progress, a
-    result the screen cannot show, and a single result split in two.
+    The engine's own check — loop.plan_problems: an action written as a step, an
+    outcome still in progress, a result the screen cannot show — plus one only a
+    bench task can have: how many steps its goal should become.
     """
     if not steps:
         return ["no steps at all"]
     found = []
     if expect is not None and len(steps) != expect:
         found.append(f"expected {expect} step(s), got {len(steps)}")
-    for step in steps:
-        if _ACTION.search(step.strip()):
-            found.append(f"an action rather than an outcome: {step!r}")
-        if _UNSETTLED.search(step):
-            found.append(f"still happening, so it cannot be checked once: {step!r}")
-        if _UNSEEN.search(step):
-            found.append(f"not something the screen can show: {step!r}")
-    return found
+    return found + loop.plan_problems(steps)
 
 
 def check_decompose(runs):

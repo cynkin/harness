@@ -509,3 +509,8 @@ def test_an_empty_fill_is_refused_and_points_at_clear(arg):
 
 def test_a_deliberate_space_is_still_text():
     assert primitives.unquote(primitives.split_fill("the box = ' '")[1]) == " "
+
+
+def test_a_checkable_plan_has_no_problems():
+    assert loop.plan_problems(["The name field contains exactly 'Ana'",
+                               "The form shows that it has been saved"]) == []

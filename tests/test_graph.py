@@ -815,3 +815,32 @@ def test_an_unattended_question_is_not_left_waiting_on_the_keyboard(monkeypatch,
     assert "__interrupt__" not in state, "nothing was left waiting"
     assert state["result"] == "ok"
     assert any("nobody here to answer" in h for h in state["history"])
+
+
+def test_a_plan_that_cannot_be_checked_is_asked_for_again_then_replaced(monkeypatch, harness):
+    """Three rounds of prompt tuning did not stop buttons writing uncheckable steps.
+
+    It decomposed a download into "saved to the device", which the screen can
+    never show, and spent its whole budget failing to confirm it. After one
+    rejected retry, the goal itself becomes the step.
+    """
+    replies = iter([
+        json.dumps({"steps": ["The report is being downloaded",
+                              "The report is saved to the device"]}),
+        json.dumps({"steps": ["The report is saved to the device"]}),
+        json.dumps({"verb": "done", "arg": "ok"}),
+    ])
+    monkeypatch.setattr(loop.ollama, "generate", lambda *a, **k: next(replies))
+    state = drive(goal="download the report as CSV", decompose=True, thread="bad-plan")
+    assert state["subgoals"] == ["download the report as CSV"]
+
+
+def test_a_rejected_plan_that_comes_back_checkable_is_used(monkeypatch, harness):
+    replies = iter([
+        json.dumps({"steps": ["The report is being downloaded"]}),
+        json.dumps({"steps": ["The page shows that the report was downloaded"]}),
+        json.dumps({"verb": "done", "arg": "ok"}),
+    ])
+    monkeypatch.setattr(loop.ollama, "generate", lambda *a, **k: next(replies))
+    state = drive(goal="download the report as CSV", decompose=True, thread="retry-plan")
+    assert state["subgoals"] == ["The page shows that the report was downloaded"]

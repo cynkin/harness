@@ -545,15 +545,49 @@ STEPS: {"steps": ["Wikipedia search results for 'alan turing' are showing", "The
 """
 
 
-def decompose(goal):
+_ACTION_STEP = re.compile(r"^(click|select|focus|press|type)\b", re.I)
+_UNSETTLED = re.compile(r"\b(is being|are being|has started|have started|"
+                        r"in progress|is loading)\b", re.I)
+_UNSEEN = re.compile(r"\b(to the device|to disk|in the background|on the server)\b",
+                     re.I)
+
+
+def plan_problems(steps):
+    """What makes a list of steps impossible to check, as short notes.
+
+    Each is a mistake the decomposer has made on a live run. A step still in
+    progress cannot be looked at once and answered, and one the screen cannot
+    show can never be ticked off: the buttons task decomposed its download into
+    "saved to the device" and spent its whole step budget failing to confirm it.
+    """
+    found = []
+    for step in steps:
+        if _ACTION_STEP.search(step.strip()):
+            found.append(f"an action rather than an outcome: {step!r}")
+        if _UNSETTLED.search(step):
+            found.append(f"still happening, so it cannot be checked once: {step!r}")
+        if _UNSEEN.search(step):
+            found.append(f"not something the screen can show: {step!r}")
+    return found
+
+
+def decompose(goal, problems=None):
     """Split a task into ordered sub-goals, each phrased as a checkable outcome.
 
     Never returns an empty list. Anything unusable falls back to treating the
     whole goal as a single step, which is exactly how the plain loop works.
+
+    `problems` are notes on an earlier attempt, from plan_problems, for the
+    steps to be written again without.
     """
+    retry = ""
+    if problems:
+        retry = ("An earlier attempt at these steps was rejected:\n"
+                 + "\n".join(f"- {p}" for p in problems)
+                 + "\nWrite the steps again without those mistakes.\n")
     raw = ollama.generate(config.PLANNER, num_predict=400, temperature=0.1, num_ctx=4096,
                           schema=DECOMPOSE_SCHEMA,
-                          prompt=f"{DECOMPOSE_PROMPT}\nTASK: {goal}\nSTEPS:")
+                          prompt=f"{DECOMPOSE_PROMPT}\n{retry}TASK: {goal}\nSTEPS:")
     try:
         steps = json.loads(re.sub(r'<think>.*?</think>', '', raw, flags=re.S).strip())["steps"]
     except (json.JSONDecodeError, KeyError, TypeError):
