@@ -41,6 +41,7 @@ import time
 from typing import Annotated, Optional, TypedDict
 
 from langgraph.checkpoint.memory import MemorySaver
+from langgraph.errors import GraphBubbleUp
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
@@ -72,6 +73,8 @@ class State(TypedDict, total=False):
     denied: list[str]           # verbs refused last step, barred from this one
     scrolled: int               # screens scrolled looking for the current outcome
     refused: list[str]          # words naming consent controls already refused
+    consented: list[str]        # words naming consent controls the person said yes to
+    chosen: dict                # profile key -> the text the person chose ("" = leave empty)
     stuck: int                  # consecutive steps that changed nothing
     steps: int
     result: Optional[str]
@@ -343,6 +346,94 @@ def throttle_look(state: State) -> dict:
             "history": ["Too many look actions. Take a real action now, not another look."]}
 
 
+YES_TICK, NO_TICK = "Yes, tick it", "No, leave it unticked"
+USE_PROFILE, TYPE_IT, LEAVE_EMPTY = "Use my profile", "Type it myself", "Leave it empty"
+
+
+def _goal_and_consent(state):
+    """The goal, plus the controls the person has said yes to during the run.
+
+    Saying yes to the marketing box is naming it, as if the goal had.
+    """
+    return " ".join([state.get("goal", "")] + list(state.get("consented") or []))
+
+
+def _consent_choice(control, said):
+    """Ask whether to tick a consent control the profile has a preference about."""
+    note = "; ".join(f"{key} = {value}" for key, value in said.items())
+    answer = interrupt({"kind": "choice", "question": f"The form has: {control}",
+                        "note": f"Your profile says: {note}",
+                        "options": [YES_TICK, NO_TICK]})
+    return answer == YES_TICK
+
+
+def _profile_fill(state, arg):
+    """Ask before a longer profile value goes into a field. {} to fill as planned.
+
+    Asked once per profile value per run; the answer is reused if the planner
+    fills that value again. Returns an update that either rewrites the fill with
+    the person's own text, or refuses it when they want the field left empty.
+    """
+    try:
+        field, text = primitives.split_fill(arg)
+        text = primitives.unquote(text)
+    except ValueError:
+        return {}                           # malformed: act() reports it as usual
+    key = loop.profile_text(text, state.get("goal", ""))
+    if key is None:
+        return {}
+
+    chosen = dict(state.get("chosen") or {})
+    if key not in chosen:
+        shown = text if len(text) <= 80 else text[:77] + "..."
+        answer = interrupt({"kind": "choice", "question": f"The form asks for: {field}",
+                            "options": [f'{USE_PROFILE}: "{shown}"', TYPE_IT, LEAVE_EMPTY]})
+        if answer == TYPE_IT:
+            chosen[key] = str(interrupt({"kind": "question", "notify": False,
+                                         "question": f"Type the {field}:"})).strip()
+        elif answer == LEAVE_EMPTY:
+            chosen[key] = ""
+        else:
+            chosen[key] = text
+    use = chosen[key]
+
+    if use == "":
+        print(f"  (leaving {field} empty, as you asked)")
+        return {"chosen": chosen, "verb": None, "arg": None,
+                "recent": _remember(state.get("recent", []), f"fill: {arg}"),
+                "stuck": state.get("stuck", 0) + 1,
+                "history": [f"The person wants {field} left empty. Do not fill it; "
+                            f"carry on with the rest of the goal."]}
+    if use != text:
+        print(f"  (using the text you typed for {field})")
+        return {"chosen": chosen, "arg": f"{field} = {use}",
+                "history": [f"The person typed their own text for {field}. Use it, "
+                            f"not the profile's."]}
+    return {"chosen": chosen}
+
+
+def _consenting_gate(state, agreed):
+    """The control gate, asking the person about a profile preference it meets.
+
+    Grounding can land on a consent box the planner's words never mentioned —
+    "the second checkbox" — so this is where the question has to be asked for
+    those. interrupt() works from inside the click: the node runs again on
+    resume, grounds again, and the gate returns the answer. A yes is recorded in
+    `agreed` so act() can remember it.
+    """
+    base = loop.control_gate(_goal_and_consent(state))
+
+    def gate(name, kind):
+        reason = base(name, kind)
+        if reason == "CONSENT":
+            said = loop.profile_says(name)
+            if said and _consent_choice(name, said):
+                agreed.extend(loop.consent_target(name))
+                return None
+        return reason
+    return gate
+
+
 def approve(state: State) -> dict:
     """Gate risky actions. Suspends the graph instead of blocking on input().
 
@@ -359,9 +450,16 @@ def approve(state: State) -> dict:
     of 0.3s.
     """
     verb, arg = state["verb"], state["arg"]
-    reason = loop.needs_approval(verb, arg, state.get("goal", ""))
+    update = {}
+    if verb == "fill":
+        update = _profile_fill(state, arg)
+        if "verb" in update:                # the person wants the field left empty
+            return update
+        arg = update.get("arg", arg)
+
+    reason = loop.needs_approval(verb, arg, _goal_and_consent(state))
     if not reason:
-        return {}
+        return update
 
     refused = {"verb": None, "arg": None,
                "recent": _remember(state.get("recent", []), f"{verb}: {arg}"),
@@ -369,6 +467,15 @@ def approve(state: State) -> dict:
                "refused": sorted(set(state.get("refused", []))
                                  | loop.consent_target(arg)),
                "history": [loop.REFUSED_NOTE]}
+    said = loop.profile_says(arg) if reason == "CONSENT" else {}
+    if said:
+        # The goal did not name this box, but the profile has a preference about
+        # it. That is the person's call, so they are asked — even unattended,
+        # like any question — with what the profile says shown alongside.
+        if not _consent_choice(arg, said):
+            return refused
+        return {**update, "consented": sorted(set(state.get("consented") or [])
+                                              | loop.consent_target(arg))}
     if config.UNATTENDED:
         print(f"\n  !! {reason}: {verb}: {arg}")
         print("  (refused: this needs a person's yes and nobody is here to give it)")
@@ -376,7 +483,7 @@ def approve(state: State) -> dict:
 
     allowed = interrupt({"kind": "approval", "verb": verb, "arg": arg,
                          "reason": reason})
-    return {} if allowed else refused
+    return update if allowed else refused
 
 
 def _settle(before):
@@ -461,6 +568,7 @@ def act(state: State) -> dict:
         return update
 
     before = primitives.screenshot()
+    agreed = []                     # consent the person gave from inside the click
     try:
         # Parsed inside the try, so a malformed fill is recorded as one failed
         # step. It used to be parsed up front, outside it, and a bad argument
@@ -468,7 +576,7 @@ def act(state: State) -> dict:
         filled = (primitives.unquote(primitives.split_fill(arg)[1])
                   if verb == "fill" else None)
         point = primitives.act(verb, arg, img=before,
-                               gate=loop.control_gate(state.get("goal", "")))
+                               gate=_consenting_gate(state, agreed))
     except primitives.Refused as e:
         # The same dead end as an approval refused upstream, and recorded the
         # same way: remembered, counted, and never claimed as done.
@@ -485,11 +593,15 @@ def act(state: State) -> dict:
         return update
     except primitives.FailSafeException:
         raise                       # the emergency stop: never treat it as a failed step
+    except GraphBubbleUp:
+        raise                       # a question for the person, asked from the gate
     except Exception as e:
         print(f"  !! {type(e).__name__}: {e}")
         update["history"] = [f"{action} — raised {type(e).__name__}: {e}"]
         return update
 
+    if agreed:
+        update["consented"] = sorted(set(state.get("consented") or []) | set(agreed))
     update["last_fill"] = filled     # only now that it has gone through
     after = _settle(before)
 
@@ -725,6 +837,22 @@ def _notify():
         print("\a", end="", flush=True)     # not Windows: the bell will have to do
 
 
+def _choose(request):
+    """Show a numbered choice and return the option picked."""
+    _notify()
+    options = request["options"]
+    print(f"\n  ?? {request['question']}")
+    if request.get("note"):
+        print(f"     {request['note']}")
+    for n, option in enumerate(options, 1):
+        print(f"     {n}. {option}")
+    while True:
+        picked = input("  > ").strip()
+        if picked.isdigit() and 1 <= int(picked) <= len(options):
+            return options[int(picked) - 1]
+        print(f"  (type a number from 1 to {len(options)})")
+
+
 def run(goal, max_steps=20, dry=False, thread_id=None, app=None, subgoals=None):
     """Terminal front end for the graph. Mirrors loop.run so the two can swap.
 
@@ -745,7 +873,8 @@ def run(goal, max_steps=20, dry=False, thread_id=None, app=None, subgoals=None):
                "subgoals": list(subgoals or []), "current": 0, "already": 0,
                "challenged": None, "unmet": [],
                "history": [], "recent": [], "last_fill": None, "denied": [],
-               "acted": False, "scrolled": 0, "refused": [], "stuck": 0, "steps": 0,
+               "acted": False, "scrolled": 0, "refused": [], "consented": [],
+               "chosen": {}, "stuck": 0, "steps": 0,
                "screen": None, "screen_fp": None, "result": None}
 
     while True:
@@ -762,8 +891,11 @@ def run(goal, max_steps=20, dry=False, thread_id=None, app=None, subgoals=None):
                 print(f"\n  !! {request.get('reason', 'RISKY')}: "
                       f"{request['verb']}: {request['arg']}")
                 answer = input("  allow? [y/N] > ").strip().lower() == "y"
+            elif request.get("kind") == "choice":
+                answer = _choose(request)
             else:
-                _notify()
+                if request.get("notify", True):
+                    _notify()
                 answer = input(f"\n  ?? agent asks (waiting for you): "
                                f"{request['question']}\n  > ")
         payload = Command(resume=answer)

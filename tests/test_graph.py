@@ -55,7 +55,7 @@ def script(monkeypatch, actions):
 
 
 def drive(goal="goal", max_steps=10, dry=False, thread="t1", app=None, resume=(),
-          subgoals=None, decompose=False):
+          subgoals=None, decompose=False, seen=None):
     """Invoke the graph, feeding `resume` values to any interrupts it raises.
 
     The plan defaults to the whole goal as a single step, so tests that are not
@@ -72,6 +72,8 @@ def drive(goal="goal", max_steps=10, dry=False, thread="t1", app=None, resume=()
     answers = iter(resume)
     state = app.invoke(payload, cfg)
     while "__interrupt__" in state:
+        if seen is not None:
+            seen.append(state["__interrupt__"][0].value)
         state = app.invoke(Command(resume=next(answers)), cfg)
     return state
 
@@ -811,6 +813,109 @@ def test_a_question_waits_for_the_person_even_unattended(monkeypatch, harness):
     state = drive(thread="unattended-ask", resume=["no"])
     assert state["result"] == "ok"
     assert "asked 'is the report downloaded already?', human said 'no'" in state["history"]
+
+
+MARKETING = "the 'Send me marketing emails' checkbox"
+BIO = "I am an engineering student who enjoys robotics and coding."
+
+
+@pytest.fixture
+def details():
+    from agent import profile
+    with profile.use({"name": "Ana", "email": "ana@example.com",
+                      "marketing emails": "yes", "bio": BIO}):
+        yield
+
+
+def test_a_consent_box_the_profile_mentions_is_put_to_the_person(monkeypatch, harness, details):
+    monkeypatch.setattr(graph.config, "UNATTENDED", True)   # questions still wait
+    script(monkeypatch, [("click", MARKETING), ("done", "ok")])
+    seen = []
+    drive(goal="fill in the form with my details", thread="consent-yes",
+          resume=[graph.YES_TICK], seen=seen)
+    assert seen[0]["kind"] == "choice"
+    assert seen[0]["options"] == [graph.YES_TICK, graph.NO_TICK]
+    assert "marketing emails = yes" in seen[0]["note"]
+    assert ("click", MARKETING) in harness["act"]
+
+
+def test_saying_no_leaves_the_box_and_is_remembered(monkeypatch, harness, details):
+    script(monkeypatch, [("click", MARKETING), ("click", "the marketing emails checkbox"),
+                         ("done", "ok")])
+    state = drive(goal="fill in the form with my details", thread="consent-no",
+                  resume=[graph.NO_TICK])                   # asked once only
+    assert harness["act"] == []
+    assert "marketing" in state["refused"]
+
+
+def test_a_box_the_profile_says_nothing_about_is_still_refused_unattended(monkeypatch, harness, details):
+    monkeypatch.setattr(graph.config, "UNATTENDED", True)
+    script(monkeypatch, [("click", "the 'Subscribe to the newsletter' checkbox"), ("done", "ok")])
+    state = drive(goal="fill in the form with my details", thread="newsletter-unasked")
+    assert "__interrupt__" not in state and harness["act"] == []
+
+
+def test_the_real_control_is_asked_about_when_the_words_did_not_say(monkeypatch, harness, details):
+    """Grounding can land on a consent box the planner called 'the second checkbox'."""
+    def grounding_act(verb, arg, img=None, gate=None):
+        reason = gate("Send me marketing emails", "CheckBoxControl")
+        if reason:
+            raise graph.primitives.Refused(reason, label="Send me marketing emails")
+        harness["act"].append((verb, arg))
+    monkeypatch.setattr(graph.primitives, "act", grounding_act)
+    script(monkeypatch, [("click", "the second checkbox"), ("done", "ok")])
+    seen = []
+    state = drive(goal="fill in the form with my details", thread="consent-at-click",
+                  resume=[graph.YES_TICK], seen=seen)
+    assert seen[0]["question"] == "The form has: Send me marketing emails"
+    assert harness["act"] == [("click", "the second checkbox")]
+    assert state["consented"] == ["marketing"]
+
+
+def test_a_long_profile_value_is_offered_before_it_is_used(monkeypatch, harness, details):
+    script(monkeypatch, [("fill", f"the Bio field = {BIO}"), ("done", "ok")])
+    seen = []
+    drive(goal="fill in the form with my details", thread="bio-profile",
+          resume=[f'{graph.USE_PROFILE}: "{BIO}"'], seen=seen)
+    assert seen[0]["question"] == "The form asks for: the Bio field"
+    assert seen[0]["options"][1:] == [graph.TYPE_IT, graph.LEAVE_EMPTY]
+    assert harness["act"] == [("fill", f"the Bio field = {BIO}")]
+
+
+def test_the_person_can_type_the_value_themselves(monkeypatch, harness, details):
+    script(monkeypatch, [("fill", f"the Bio field = {BIO}"), ("done", "ok")])
+    drive(goal="fill in the form with my details", thread="bio-typed",
+          resume=[graph.TYPE_IT, "I build robots."])
+    assert harness["act"] == [("fill", "the Bio field = I build robots.")]
+
+
+def test_a_field_left_empty_is_not_filled_or_asked_about_again(monkeypatch, harness, details):
+    script(monkeypatch, [("fill", f"the Bio field = {BIO}"), ("fill", f"the Bio field = {BIO}"),
+                         ("done", "ok")])
+    state = drive(goal="fill in the form with my details", thread="bio-empty",
+                  resume=[graph.LEAVE_EMPTY])               # a second question would fail
+    assert harness["act"] == []
+    assert state["chosen"] == {"bio": ""}
+
+
+def test_name_and_email_are_filled_without_asking(monkeypatch, harness, details):
+    script(monkeypatch, [("fill", "the Name field = Ana"),
+                         ("fill", "the Email field = ana@example.com"), ("done", "ok")])
+    state = drive(goal="fill in the form with my details", thread="short-values")
+    assert "__interrupt__" not in state
+    assert len(harness["act"]) == 2
+
+
+def test_the_terminal_shows_a_numbered_choice(monkeypatch, harness, details, capsys):
+    typed = iter(["7", "1"])                            # a bad number, then a good one
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(typed))
+    monkeypatch.setattr(graph, "_notify", lambda: None)
+    script(monkeypatch, [("click", MARKETING), ("done", "ok")])
+    graph.run("fill in the form with my details", subgoals=["goal"], app=graph.build())
+    out = capsys.readouterr().out
+    assert "1. Yes, tick it" in out and "2. No, leave it unticked" in out
+    assert "type a number from 1 to 2" in out
+    assert ("click", MARKETING) in harness["act"]
 
 
 def test_time_waiting_for_an_answer_is_not_counted_as_the_run(monkeypatch, harness, capsys):

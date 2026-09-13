@@ -511,6 +511,18 @@ so your profile never leaks into a benchmark result.
 - **Plans that can be checked.** A plan with a step the screen cannot show, or
   one still in progress, is sent back once; if it comes back no better, the goal
   itself becomes the single step.
+- **Asking before using your profile.** Two kinds of profile use stop and ask,
+  with numbered choices:
+  - a consent box the goal did not name but your profile has a preference about
+    ("Your profile says: marketing emails = yes" → *Yes, tick it* / *No, leave
+    it unticked*), whether the planner's words or the control it clicks give
+    it away;
+  - a value longer than `ASK_LONGER_THAN` characters, such as a bio → *Use my
+    profile* / *Type it myself* / *Leave it empty*.
+
+  Name, email and phone are just filled in. Each answer is remembered for the
+  rest of the run, so nothing is asked twice. A consent box your profile says
+  nothing about behaves as before: a y/N approval, refused when unattended.
 - **Questions wait for you.** `ask` always waits for an answer, even in a bench
   run, and plays the Windows notification sound so you hear it from the browser
   (`NOTIFY_SOUND` in `agent/config.py` turns it off). Approvals are different:

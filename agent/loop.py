@@ -239,6 +239,38 @@ def consent_target(arg):
     return {m.lower() for m in CONSENT.findall(arg)} - _GENERAL_CONSENT
 
 
+def profile_says(control):
+    """What the profile says about the consent control `control` is, e.g.
+    {"marketing emails": "yes"} for "the 'Send me marketing emails' checkbox".
+
+    Empty when the profile says nothing about it. A preference in the profile is
+    a reason to ask the person, not their yes: the form's wording may not be
+    what they had in mind when they wrote it down.
+    """
+    words = consent_target(control)
+    if not words:
+        return {}
+    return {key: value for key, value in profile.load().items()
+            if any(word in key.lower() for word in words)}
+
+
+def profile_text(text, goal=""):
+    """The profile key whose value `text` is, when it is worth asking about.
+
+    Only longer values — a bio, an address, a cover note — are. Name, email and
+    phone are what "fill in with my details" plainly means, and asking about
+    each of them would make every form a questionnaire. A value the goal spells
+    out itself is not asked about either: the person has already said so.
+    """
+    def norm(s):
+        return " ".join(str(s).split()).lower()
+    t = norm(text)
+    if len(t) <= config.ASK_LONGER_THAN or t in norm(goal):
+        return None
+    return next((key for key, value in profile.load().items() if norm(value) == t),
+                None)
+
+
 def refusal(verb, arg, recent, last_fill=None, refused=()):
     """Why this action must not be carried out: (what to print, what to say).
 

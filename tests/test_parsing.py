@@ -540,6 +540,27 @@ def test_what_a_consent_click_was_for(arg, target):
     assert loop.consent_target(arg) == target
 
 
+def test_what_the_profile_says_about_a_consent_box():
+    from agent import profile
+    with profile.use({"name": "Ana", "marketing emails": "yes"}):
+        assert loop.profile_says("the 'Send me marketing emails' checkbox") == \
+            {"marketing emails": "yes"}
+        assert loop.profile_says("the 'Subscribe to the newsletter' checkbox") == {}
+        assert loop.profile_says("the Subscribe checkbox") == {}
+
+
+def test_only_longer_profile_values_are_worth_asking_about():
+    from agent import profile
+    bio = "I am an engineering student who enjoys robotics and coding."
+    with profile.use({"name": "Ana", "bio": bio}):
+        assert loop.profile_text(bio) == "bio"
+        assert loop.profile_text("  " + bio.upper()) == "bio", "spacing and case aside"
+        assert loop.profile_text("Ana") is None, "short values are just filled in"
+        assert loop.profile_text(bio, goal=f"set my bio to {bio}") is None, \
+            "the goal already spelled it out"
+        assert loop.profile_text("Something else entirely that is quite long, really.") is None
+
+
 def test_a_refused_control_is_refused_again_however_it_is_described():
     """The planner rewords; what was refused is the control, not the sentence."""
     refused = ["newsletter"]
