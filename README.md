@@ -188,6 +188,14 @@ produced the bare claim, because a worked example in the same prompt showed the
 bare phrasing and was closer in shape to the task than the new example was.
 Examples beat instructions. A test now checks the two cannot drift apart again.
 
+**A push-back has to be answered with an action.** Telling the planner an
+outcome is not on screen is not enough on its own: shown a stale saved record,
+it answered `done` again 4 times out of 4 and the run gave up one click short
+of finishing. So `done` is removed from the schema for the step after a
+push-back, and it clicks Save again, 4 out of 4. If the forced action does not
+help, `stuck` still rises and the step is still skipped and named, so an
+outcome that really is unavailable ends the run as before.
+
 What still matters from those runs is how the steps are written. They must be
 things you can see: a first version made "the search box is selected" a step,
 which cannot be seen, and a run spent its whole budget on it. And typed text is

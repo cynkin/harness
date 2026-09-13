@@ -345,9 +345,17 @@ def check_done(state: State) -> dict:
         return {**update, **_skip(steps, i)}
 
     print(f"  (not finished yet — the screen does not show: {missing})")
+    # `done` is barred for the next step, so the push-back has to be answered
+    # with an action. Words alone were not enough: told its save was stale, the
+    # planner answered done again 4 times out of 4 and the run gave up one click
+    # short. With done off the menu it clicks Save again, 4 out of 4. If the
+    # forced action does not help, `stuck` keeps rising and the step is skipped
+    # as before, so an outcome that really is unavailable still ends the run.
     return {**update, "challenged": i, "stuck": state.get("stuck", 0) + 1,
+            "denied": ["done"],
             "history": [f"Not finished yet: the screen does not show '{missing}'. "
-                        f"Keep going, or answer done again only if you are certain."]}
+                        f"Do the part that is missing; it may mean redoing a step "
+                        f"whose result is now out of date."]}
 
 
 def finish(state: State) -> dict:
