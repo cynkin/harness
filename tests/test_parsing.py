@@ -270,9 +270,13 @@ def test_type_drops_wrapping_quotes_too(keyboard):
     # say "this form does not offer that" — it ticks the nearest thing and the
     # screen check agrees — so it is never allowed to make the choice alone.
     ("click", "the Subscribe to the newsletter checkbox",  "CONSENT"),
-    # "Send" is already a RISKY word, and destructive outranks consent. Either
-    # way the person is asked, which is the whole point of the gate.
-    ("click", "the 'Send me marketing emails' checkbox",   "RISKY"),
+    # Ticking a box is not the destructive act, so RISKY's "send" must not
+    # decide this one. Unattended, RISKY meant refused — and this is the very
+    # box someone asking for marketing emails wants ticked.
+    ("click", "the 'Send me marketing emails' checkbox",   "CONSENT"),
+    # ...but a tickable control that is not a subscription still goes to RISKY.
+    ("click", "the checkbox to delete my account",         "RISKY"),
+    ("click", "the Send button",                           "RISKY"),
     ("click", "the box to opt-in to the mailing list",     "CONSENT"),
     ("click", "the checkbox agreeing to the terms",        "CONSENT"),
 
@@ -328,6 +332,20 @@ def test_an_unattended_run_refuses_rather_than_waiting(monkeypatch, capsys):
 ])
 def test_whether_the_person_named_this_control(arg, goal, named):
     assert loop.named_in_goal(arg, goal) is named
+
+
+def test_a_marketing_box_the_person_asked_for_is_just_ticked():
+    """The other half of form2: the box IS there, so tick it without asking.
+
+    It was refused: "Send me marketing emails" matched RISKY on "send", and an
+    unattended run turns a gate into a no. The agent would have refused to do
+    the one thing it was asked to do.
+    """
+    goal = "fill the name as 'Ana', tick the marketing checkbox if present, then save"
+    assert loop.needs_approval("click", "the 'Send me marketing emails' checkbox",
+                               goal) is None
+    assert loop.needs_approval("click", "the 'Subscribe to the newsletter' checkbox",
+                               goal) == "CONSENT", "the wrong box still needs a yes"
 
 
 def test_a_named_consent_box_is_not_gated():

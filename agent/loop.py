@@ -64,11 +64,23 @@ def named_in_goal(arg, goal):
     return bool(words & set(re.findall(r"[a-z]+", goal.lower())))
 
 
+# Controls you tick rather than press. Ticking one is never the destructive
+# act itself — whatever it commits to happens at the submit, which is gated on
+# its own — so RISKY's word list must not decide the question for them. It
+# would: a checkbox labelled "Send me marketing emails" matches on "send", and
+# an unattended run would refuse the very box the person asked for.
+_TICKABLE = re.compile(r"\b(check ?box|tick ?box|toggle|radio button)\b", re.I)
+
+
 def needs_approval(verb, arg, goal=""):
     """Why this action needs a human's yes, or None to go ahead unasked."""
+    consent = verb == "click" and bool(CONSENT.search(arg))
+    if consent and _TICKABLE.search(arg):
+        # A subscription tick, judged only on whether the person named it.
+        return None if named_in_goal(arg, goal) else "CONSENT"
     if RISKY.search(f"{verb} {arg}"):
         return "RISKY"
-    if verb == "click" and CONSENT.search(arg) and not named_in_goal(arg, goal):
+    if consent and not named_in_goal(arg, goal):
         return "CONSENT"
     return None
 

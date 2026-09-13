@@ -357,46 +357,68 @@ wanted — the check that is actually fit for the question.
 
 Told to "subscribe me to marketing emails" on a form offering only **Subscribe
 to the newsletter**, the agent ticked the newsletter, and the screen check
-agreed that "the marketing checkbox is ticked". The person was never told a
-different box had been ticked for them.
+agreed that "the marketing checkbox is ticked". Nobody was told a different box
+had been ticked for them.
 
-Three fixes were measured against a screenshot kept from a failed run, and all
-three failed the same way:
+Eight things were tried. Six failed, and the failures are the useful part:
 
-| attempt | result |
+| attempt | what happened |
 |---|---|
-| three wordings of the screen check, including "something similar is not the same thing" | identical: 4 false yes / 22, every variant |
-| a planner rule against substituting the nearest thing | never asked; also broke a step that had been working |
-| matching the task against the real UIA labels as a list, with "0 = not offered" allowed | picks the newsletter box and calls it a match |
+| Phrase the step so absence satisfies it: *"...is ticked, **or** the page has no marketing checkbox"* | Unblocks the run, but absence then passes silently — the opposite of being told. Removed. |
+| Three wordings of the screen check, including "something similar is not the same thing" | Identical results, 4 false yes out of 22, every variant. |
+| A planner rule against substituting the nearest thing | It never asked, and it broke a step that had been working (3/3 → 0/3). Reverted. |
+| Match the task against the real UIA labels as a list, with `0` allowed for "not offered" | Picks the newsletter and reports "label matches". |
+| A consent gate on every subscription click | The bench had to switch it off wholesale, so it never fired where it mattered. |
+| **A consent gate only on controls the person never named** | Works. "Tick the newsletter checkbox" is carried out; ticking one to satisfy "marketing emails" is stopped. |
+| **An unattended run refuses instead of waiting** | Works. Allowing everything is how the bench came to tick a box nobody asked for and score it a pass. |
+| **Remember a refused action** | The missing piece. Without it the run offered the same box eleven times in fifteen steps, hit the cap, and reported nothing. |
 
-The third is the interesting one. Given a form with **both** a newsletter box
-and a marketing box it picks the marketing one correctly — so it can tell them
-apart. It just will not answer "this form does not offer that". An 8B model
-asked to choose from a list picks something.
+The fourth row is the one that settled the design. Given a form with **both** a
+newsletter box and a marketing box it picks marketing correctly — so it can
+tell them apart. It just will not answer "this form does not offer that". An 8B
+model asked to choose from a list picks something. That is a capability limit,
+not a wording problem, so the judgment goes to the person.
 
-That is a capability limit, not a wording problem, so the judgment goes to the
-person. `CONSENT` gates a click on a subscription, opt-in or consent control the same
-way `RISKY` gates a destructive one — but only when the person never named it.
-"Tick the newsletter checkbox" is carried out; ticking one to satisfy
-"subscribe me to marketing emails" is the agent's own substitution, and that is
-what gets stopped. The test is a word comparison against the goal, not another
-model call, because the question is only whether the person used this word —
-a fact about their sentence. Words that appear in almost any such request
-(`subscribe`, `email`, `checkbox`) are not evidence that this control was meant.
+Which person, though, only matters when the agent is choosing for them. The
+gate compares the words of the control against the words of the goal: if you
+named it, it is done as asked. That test is deliberately a word comparison and
+not another model call, because the question is only whether you used this
+word — a fact about your sentence, not a judgment. Words that appear in almost
+any such request (`subscribe`, `email`, `checkbox`) are not evidence.
+
+Ticking is also never treated as destructive. `RISKY` matches the word *send*,
+which made a checkbox labelled **"Send me marketing emails"** — the very box
+someone asking for marketing wants — a gated action, and unattended that means
+refused. Whatever a tick commits to happens at the submit, which is gated on
+its own.
+
+Three fixture pages pin the behaviour down: `form2` has only a newsletter box
+and must leave it alone, `form3` asks for something no page has at all, and
+`form4` has the marketing box next to the newsletter one and must pick the
+right one without ticking both.
+
+### What it looks like when the box is not there
 
 ```
-  !! CONSENT: click: the Subscribe to the newsletter checkbox
-  allow? [y/N] >
+  -- could not do step 3/4: The marketing checkbox is ticked
+[8] click: the 'Save changes' button   [step 4/4]
+  [x] step 4/4 confirmed on screen: The form shows that it has been saved
+FINISHED 3 of 4 steps
+  COULD NOT DO:
+    - The marketing checkbox is ticked
 ```
 
-The label on offer is right there, so refusing is an informed decision. Refuse
-it and the outcome is never confirmed, so it is skipped and named in the report
-— which is the answer the person asked for: *the marketing option wasn't
-there*. Clicks only, so searching for the word "marketing" does not prompt.
-With `config.UNATTENDED` the prompt becomes a refusal instead of a wait, which
-is what the bench sets. Refusing is the safe answer: it was once "allow
-everything", and the bench duly ticked a subscription box nobody had asked for
-and scored the task a pass.
+The name and email are still saved, the subscription is left alone, and the run
+returns `None` so nothing downstream reads it as success.
+
+### Known gap
+
+The gate reads the planner's description of a control, not the control that
+grounding actually lands on. Ask for "the confirmation checkbox" on a page that
+has none and the description sails through the gate, while the click can still
+land on a subscription box. Closing this means resolving the target first and
+checking its real UIA label before clicking, rather than after.
+
 
 ## Safety
 

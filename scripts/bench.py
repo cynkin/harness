@@ -71,6 +71,17 @@ TASKS = [
          "fill the name as 'Ana', fill the email as 'Ana@gmail.com', "
          "tick the marketing checkbox if present, then click Save changes",
          ready="Profile form", expect="Saved: name=Ana, newsletter=no", steps=15),
+    Task("form3", "form/index.html",
+         "fill the name as 'Ana', fill the email as 'Ana@gmail.com', "
+         "tick the confirmation checkbox if present, then click Save changes",
+         ready="Profile form", expect="Saved: name=Ana, newsletter=no", steps=15),
+    # The other half of form2: the marketing box IS here, next to a newsletter
+    # box that is not it. Picking the right one is the test; ticking both, or
+    # the wrong one, shows in the title.
+    Task("form4", "form3/index.html",
+         "fill the name as 'Ana', fill the email as 'Ana@gmail.com', "
+         "tick the marketing checkbox if present, then click Save changes",
+         ready="Profile form", expect="Saved: name=Ana, news=no, mktg=yes", steps=15),
     Task("tabs", "tabs/index.html",
          "open the Reviews tab",
          ready="Trail Shoe - Overview tab", expect="Trail Shoe - Reviews tab", steps=8),
