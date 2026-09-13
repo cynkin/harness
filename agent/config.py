@@ -27,6 +27,16 @@ STEP_PAUSE = 0.5           # pause after any action, before re-perceiving
 # screen time to react. Its default is 0.1s. Halved, pending a live bench run to
 # confirm fills still land.
 INPUT_PAUSE = 0.05
+
+# After an action the graph engine waits for the screen to stop changing rather
+# than for a fixed STEP_PAUSE. It polls, returns once two looks in a row match
+# after something changed, gives a change SETTLE_GRACE to begin before deciding
+# none is coming, and never waits past SETTLE_MAX. A quick action no longer pays
+# for a slow one, and a page that takes a moment to load is waited for instead
+# of being looked at half-drawn.
+SETTLE_POLL = 0.15
+SETTLE_GRACE = 0.6
+SETTLE_MAX = 3.0
 WAIT_TIMEOUT = 30          # ceiling for a `wait:` condition
 
 # Screenshots are the bulk of the bytes on the wire, and shrinking them matters

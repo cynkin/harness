@@ -344,6 +344,39 @@ def approve(state: State) -> dict:
     return {} if allowed else refused
 
 
+def _settle(before):
+    """The screen once it has stopped changing after an action.
+
+    Replaces a fixed pause. Returns as soon as two consecutive frames match
+    after something has changed; if nothing changes at all, it gives a change
+    SETTLE_GRACE to begin before deciding none is coming. Changes below the
+    engine's usual threshold — a blinking caret, the clock — do not count, so
+    they do not keep it waiting.
+
+    With SETTLE_MAX at 0 it takes exactly one screenshot, which is what the
+    offline tests rely on.
+    """
+    start = time.perf_counter()
+    frame = primitives.screenshot()
+    if config.SETTLE_MAX <= 0:
+        return frame
+    first = loop.fingerprint(before)
+    current = loop.fingerprint(frame)
+    changed = loop.differs(first, current)
+    while True:
+        elapsed = time.perf_counter() - start
+        if elapsed >= config.SETTLE_MAX:
+            return frame
+        if not changed and elapsed >= config.SETTLE_GRACE:
+            return frame                         # nothing is going to happen
+        timing.sleep(config.SETTLE_POLL, "waiting for the screen to settle")
+        frame = primitives.screenshot()
+        previous, current = current, loop.fingerprint(frame)
+        if changed and not loop.differs(previous, current):
+            return frame                         # it changed, then stopped
+        changed = changed or loop.differs(first, current)
+
+
 def act(state: State) -> dict:
     """Carry the action out, judge whether it landed, then look for progress."""
     verb, arg = state["verb"], state["arg"]
@@ -386,8 +419,7 @@ def act(state: State) -> dict:
         return update
 
     update["last_fill"] = filled     # only now that it has gone through
-    time.sleep(config.STEP_PAUSE)
-    after = primitives.screenshot()
+    after = _settle(before)
 
     # The same two comparisons loop.py makes, answering two different questions:
     # did this action do anything, and is the description still true.

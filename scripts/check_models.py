@@ -275,6 +275,7 @@ def run_scenario(form, forced=(), max_steps=12):
             (loop, "changed_near", lambda *a, **k: True),
             (loop, "differs", lambda *a, **k: True),
             (config, "STEP_PAUSE", 0),
+            (config, "SETTLE_MAX", 0),
             (config, "UNATTENDED", True),
             # An unattended `ask` still waits on the keyboard; nobody is there.
             (builtins, "input", lambda *a, **k: "nobody is here to answer"),

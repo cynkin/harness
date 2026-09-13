@@ -37,6 +37,7 @@ def harness(monkeypatch):
     monkeypatch.setattr(graph.primitives, "act", fake_act)
     monkeypatch.setattr(graph.primitives, "screenshot", lambda: _img())
     monkeypatch.setattr(graph.config, "STEP_PAUSE", 0)
+    monkeypatch.setattr(graph.config, "SETTLE_MAX", 0)
     # Outcome checks are recorded. Tests that are not about sub-goals switch
     # tracking off, so they see exactly the loop's behaviour; the sub-goal tests
     # switch it back on with screen_shows().
@@ -844,3 +845,27 @@ def test_a_rejected_plan_that_comes_back_checkable_is_used(monkeypatch, harness)
     monkeypatch.setattr(loop.ollama, "generate", lambda *a, **k: next(replies))
     state = drive(goal="download the report as CSV", decompose=True, thread="retry-plan")
     assert state["subgoals"] == ["The page shows that the report was downloaded"]
+
+
+def test_settle_returns_once_the_screen_has_stopped_changing(monkeypatch):
+    """Changed, then the same twice: that is settled. Nothing after is read."""
+    frames = iter([_img("black"), _img("white"), _img("white"), _img("red")])
+    monkeypatch.setattr(graph.primitives, "screenshot", lambda: next(frames))
+    monkeypatch.setattr(graph.config, "SETTLE_MAX", 5)
+    monkeypatch.setattr(graph.config, "SETTLE_GRACE", 5)
+    monkeypatch.setattr(graph.config, "SETTLE_POLL", 0)
+    settled = graph._settle(_img("black"))
+    assert settled.getpixel((0, 0)) == (255, 255, 255)
+    assert next(frames).getpixel((0, 0)) == (255, 0, 0), "it stopped looking in time"
+
+
+def test_settle_gives_up_waiting_when_nothing_changes(monkeypatch):
+    """A click that does nothing costs the grace period, not the whole maximum."""
+    shots = []
+    monkeypatch.setattr(graph.primitives, "screenshot",
+                        lambda: shots.append(1) or _img("black"))
+    monkeypatch.setattr(graph.config, "SETTLE_MAX", 5)
+    monkeypatch.setattr(graph.config, "SETTLE_GRACE", 0)
+    monkeypatch.setattr(graph.config, "SETTLE_POLL", 0)
+    graph._settle(_img("black"))
+    assert len(shots) == 1
