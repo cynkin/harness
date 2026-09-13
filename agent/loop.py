@@ -248,6 +248,20 @@ def refusal(verb, arg, recent, last_fill=None):
     return None
 
 
+def _drop_echoed_verb(verb, arg):
+    """`fill: the Name field = Ana` sent as the argument of a fill.
+
+    With the person's details in the prompt, the planner sometimes repeats the
+    verb inside the argument, and the field it asks for becomes "fill: the Name
+    field". Only the same verb followed by a colon is removed, so an argument
+    that merely starts with another action word is left alone.
+    """
+    prefix = re.compile(rf"^\s*{re.escape(verb)}\s*:\s*", re.I)
+    while prefix.match(arg):
+        arg = prefix.sub("", arg, count=1)
+    return arg.strip()
+
+
 def parse_action(text):
     """Read one action out of the planner's reply. Raises ValueError on junk.
 
@@ -261,14 +275,15 @@ def parse_action(text):
         obj = json.loads(text)
         verb, arg = str(obj["verb"]).lower().strip(), str(obj["arg"]).strip()
         if verb in VERBS:
-            return verb, arg
+            return verb, _drop_echoed_verb(verb, arg)
     except (json.JSONDecodeError, KeyError, TypeError):
         pass
 
     m = re.search(rf'\b({"|".join(VERBS)})\s*:\s*(.*)', text, re.I)
     if not m:
         raise ValueError(f"unparseable: {text!r}")
-    return m.group(1).lower(), m.group(2).strip()
+    verb = m.group(1).lower()
+    return verb, _drop_echoed_verb(verb, m.group(2))
 
 
 _FP_SIZE = (160, 90)

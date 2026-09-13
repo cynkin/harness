@@ -514,3 +514,16 @@ def test_a_deliberate_space_is_still_text():
 def test_a_checkable_plan_has_no_problems():
     assert loop.plan_problems(["The name field contains exactly 'Ana'",
                                "The form shows that it has been saved"]) == []
+
+
+@pytest.mark.parametrize("reply, expected", [
+    ('{"verb": "fill", "arg": "fill: the Name field = Ana"}', ("fill", "the Name field = Ana")),
+    ('{"verb": "fill", "arg": "Fill : fill: the Name field = Ana"}', ("fill", "the Name field = Ana")),
+    ("click: click: the Save button", ("click", "the Save button")),
+    # Another action word at the start is part of what was meant, not an echo.
+    ('{"verb": "look", "arg": "click targets near the top"}', ("look", "click targets near the top")),
+    ('{"verb": "fill", "arg": "the Name field = Ana"}', ("fill", "the Name field = Ana")),
+])
+def test_a_verb_repeated_inside_its_argument_is_dropped(reply, expected):
+    """The planner sometimes sends `fill: the Name field = Ana` as a fill's argument."""
+    assert parse_action(reply) == expected
