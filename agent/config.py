@@ -13,6 +13,10 @@ load_dotenv()                      # then any .env near the caller; never overri
 RUNS_DIR = PROJECT_ROOT / "runs"   # debug artifacts land here, not in your cwd
 RUNS_DIR.mkdir(exist_ok=True)
 
+# Your own details — name, email and so on — for goals like "fill in this form
+# with my details". Never committed; see agent/profile.py and profile.example.json.
+PROFILE_PATH = PROJECT_ROOT / "profile.json"
+
 HOST = os.getenv("HOST", "localhost")
 OLLAMA_URL = f"http://{HOST}:11434"
 

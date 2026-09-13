@@ -1,7 +1,7 @@
 """The ReAct loop: perceive -> plan -> approve -> act -> check. No HTTP, no pyautogui."""
 import json, re, time
 from PIL import ImageChops
-from . import config, ollama, primitives, vision
+from . import config, ollama, primitives, profile, vision
 
 RISKY = re.compile(
     r'\b(send|submit|delete|remove|confirm|purchase|buy|pay|publish|post|'
@@ -137,6 +137,9 @@ Notes:
   button, and clicking it will close the tab or the window.
 - If a CAPTCHA, an "I'm not a robot" box or any other human-verification check
   appears, never interact with it. Use `ask` to hand over to the human.
+- When the goal says "my details", "my email" and so on, take the values from
+  the facts, exactly as written. If a field needs something the facts do not
+  give, do not make it up: leave it, and finish by saying what was missing.
 - One action only. If the goal is achieved, output done.
 - The vision system finds elements by appearance and position, NOT by rank.
   It cannot resolve "first", "second", "last", or "top result". Describe the
@@ -188,7 +191,7 @@ def plan(goal, screen, history, exclude=()):
     hist = "\n".join(f"- {h}" for h in history[-8:]) or "- (none)"
     out = ollama.generate(config.PLANNER, num_predict=300, temperature=0.2, num_ctx=4096,
                           schema=action_schema(exclude),
-                          prompt=f"{SCHEMA}\n\nGOAL: {goal}\n\nCURRENT SCREEN:\n{screen}\n\n"
+                          prompt=f"{SCHEMA}\n\n{profile.as_prompt()}GOAL: {goal}\n\nCURRENT SCREEN:\n{screen}\n\n"
                                  f"ALREADY DONE (do not repeat):\n{hist}\n\nNext action:")
     return parse_action(out)
 
@@ -531,6 +534,13 @@ never split it into starting and finishing, or into doing a thing and then
 confirming it. "Download the report" is a single step, not a download that
 starts and then completes.
 
+When the task refers to the person's own details — "my details", "my email" —
+write one step for each detail it refers to that the facts give, with the value
+exactly as the facts write it. Contact details means name, email and phone,
+where the facts have them; a preference such as a subscription only belongs in
+the steps when the task mentions it. Never write a step for a value the facts
+do not have.
+
 TASK: download the report as CSV
 STEPS: {"steps": ["The page shows that the CSV report has been downloaded"]}
 
@@ -587,7 +597,7 @@ def decompose(goal, problems=None):
                  + "\nWrite the steps again without those mistakes.\n")
     raw = ollama.generate(config.PLANNER, num_predict=400, temperature=0.1, num_ctx=4096,
                           schema=DECOMPOSE_SCHEMA,
-                          prompt=f"{DECOMPOSE_PROMPT}\n{retry}TASK: {goal}\nSTEPS:")
+                          prompt=f"{DECOMPOSE_PROMPT}\n{profile.as_prompt()}{retry}TASK: {goal}\nSTEPS:")
     try:
         steps = json.loads(re.sub(r'<think>.*?</think>', '', raw, flags=re.S).strip())["steps"]
     except (json.JSONDecodeError, KeyError, TypeError):

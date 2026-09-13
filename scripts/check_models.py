@@ -37,7 +37,7 @@ from unittest import mock
 
 from PIL import Image
 
-from agent import config, graph, loop, primitives, vision
+from agent import config, graph, loop, primitives, profile, vision
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCREENS = ROOT / "tests" / "fixtures" / "screens"
@@ -71,7 +71,8 @@ def flags(steps, expect=None):
 
 def check_decompose(runs):
     for task in bench.TASKS:
-        plans = [loop.decompose(task.goal) for _ in range(runs)]
+        with profile.use(task.facts or {}):
+            plans = [loop.decompose(task.goal) for _ in range(runs)]
         distinct = {tuple(p) for p in plans}
         notes = [f for p in plans for f in flags(p, EXPECT_STEPS.get(task.name))]
         mark = "ok " if not notes else "!! "
@@ -283,6 +284,7 @@ def run_scenario(form, forced=(), max_steps=12):
             (builtins, "input", lambda *a, **k: "nobody is here to answer"),
         ]:
             stack.enter_context(mock.patch.object(obj, attr, value))
+        stack.enter_context(profile.use({}))      # the goal carries its own values
         stack.enter_context(contextlib.redirect_stdout(log))
         result = graph.run(GOAL, max_steps=max_steps,
                            thread_id=f"check-{time.time_ns()}")

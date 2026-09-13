@@ -31,7 +31,7 @@ from typing import NamedTuple, Optional
 
 import uiautomation as auto
 
-from agent import config, graph, primitives
+from agent import config, graph, primitives, profile
 from agent import run as loop_run
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -52,6 +52,7 @@ class Task(NamedTuple):
     ready: str      # the page title once it has loaded, without MARK
     expect: str     # the page title that means success, without MARK
     steps: int
+    facts: "dict | None" = None     # the person's details, standing in for profile.json
 
 
 TASKS = [
@@ -254,7 +255,10 @@ def trial(chrome, task, engine, n):
         failed = False
         t0 = time.time()
         try:
-            with contextlib.redirect_stdout(_Tee(sys.stdout, transcript)):
+            # Every run of a task sees that task's own details, never whatever
+            # happens to be in your profile.json.
+            with contextlib.redirect_stdout(_Tee(sys.stdout, transcript)), \
+                    profile.use(task.facts or {}):
                 claimed = runner(task.goal, max_steps=task.steps)
         except primitives.FailSafeException:
             raise                   # the person wants everything to stop
