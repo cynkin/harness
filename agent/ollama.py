@@ -1,6 +1,6 @@
 """The one place that talks HTTP to Ollama."""
 import base64, io, requests
-from . import config
+from . import config, timing
 
 _HTTP = requests.Session()      # reuse the connection; the host is usually remote
 
@@ -49,8 +49,9 @@ def generate(model, prompt, image=None, num_predict=64, temperature=0.0,
     if image is not None:
         payload["images"] = [_encode(image)]
 
-    r = _HTTP.post(f"{config.OLLAMA_URL}/api/generate",
-                   json=payload, timeout=config.REQUEST_TIMEOUT)
+    with timing.timed("planner calls" if model == config.PLANNER else "vision calls"):
+        r = _HTTP.post(f"{config.OLLAMA_URL}/api/generate",
+                       json=payload, timeout=config.REQUEST_TIMEOUT)
     r.raise_for_status()
     data = r.json()
     if "error" in data:

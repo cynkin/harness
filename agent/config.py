@@ -22,6 +22,11 @@ VLM = "hf.co/mradermacher/MAI-UI-8B-GGUF:Q4_K_M"       # vision model: reads and
 REQUEST_TIMEOUT = 300      # seconds; a cold model load on the host is slow
 SETTLE = 0.4               # pause after a click, letting the UI react
 STEP_PAUSE = 0.5           # pause after any action, before re-perceiving
+# pyautogui sleeps this long after every call it makes — a click, a key, each
+# fill's select-all — on top of SETTLE and STEP_PAUSE, which already give the
+# screen time to react. Its default is 0.1s. Halved, pending a live bench run to
+# confirm fills still land.
+INPUT_PAUSE = 0.05
 WAIT_TIMEOUT = 30          # ceiling for a `wait:` condition
 
 # Screenshots are the bulk of the bytes on the wire, and shrinking them matters

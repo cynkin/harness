@@ -44,7 +44,7 @@ from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
-from . import config, loop, primitives, vision
+from . import config, loop, primitives, timing, vision
 
 
 class State(TypedDict, total=False):
@@ -574,6 +574,8 @@ def run(goal, max_steps=20, dry=False, thread_id=None, app=None, subgoals=None):
     Answering interrupts from stdin is the only part here that assumes a
     terminal. A web UI would replace this function and nothing else.
     """
+    timing.reset()
+    run_started = time.time()
     app = app or build()
     cfg = {"configurable": {"thread_id": thread_id or f"run-{int(time.time())}"},
            # Every step is several nodes, so the graph's own recursion guard has
@@ -612,4 +614,7 @@ def run(goal, max_steps=20, dry=False, thread_id=None, app=None, subgoals=None):
         else:
             print(f"hit step cap{where}")
         _report_unmet(state.get("unmet") or [])
+    # Always printed: the per-step timings cover only the planner deciding, and a
+    # bench task ran 33s against about 5s of those.
+    print(timing.report(total=time.time() - run_started))
     return result

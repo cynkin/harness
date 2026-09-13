@@ -2,9 +2,10 @@
 import time
 import pyautogui
 from PIL import ImageGrab
-from . import config, marks, vision
+from . import config, marks, timing, vision
 
 pyautogui.FAILSAFE = True                 # slam the pointer into a corner to abort
+pyautogui.PAUSE = config.INPUT_PAUSE            # see config.INPUT_PAUSE
 SCREEN_W, SCREEN_H = pyautogui.size()
 
 # The emergency stop: pyautogui raises this whenever the pointer sits in a
@@ -22,7 +23,8 @@ def screenshot(attempts=3):
     """
     for remaining in range(attempts - 1, -1, -1):
         try:
-            return ImageGrab.grab().convert("RGB")
+            with timing.timed("screenshots"):
+                return ImageGrab.grab().convert("RGB")
         except OSError:
             if not remaining:
                 raise
@@ -58,7 +60,8 @@ def locate_by_marks(img, description):
     predicting a pixel.
     """
     try:
-        elements = marks.enumerate_elements(SCREEN_W, SCREEN_H)
+        with timing.timed("reading controls (UIA)"):
+            elements = marks.enumerate_elements(SCREEN_W, SCREEN_H)
     except Exception:                    # a window that refuses UIA is not an error
         return None, None
     if not elements:
@@ -101,7 +104,7 @@ def click(description, img=None, gate=None):
 
     x, y = point
     pyautogui.click(x, y)
-    time.sleep(config.SETTLE)
+    timing.sleep(config.SETTLE, "pause after a click")
     return x, y
 
 
@@ -176,7 +179,8 @@ def fill(description, text, img=None):
     point = click(description, img)
     pyautogui.hotkey("ctrl", "a")
     pyautogui.press("delete")
-    pyautogui.write(unquote(text), interval=0.02)
+    with timing.timed("typing"):
+        pyautogui.write(unquote(text), interval=0.02)
     return point
 
 
@@ -191,7 +195,8 @@ def act(verb, arg, img=None, gate=None):
     elif verb == "fill":
         return fill(*split_fill(arg), img)      # a text field is nobody's consent
     elif verb == "type":
-        pyautogui.write(unquote(arg), interval=0.02)
+        with timing.timed("typing"):
+            pyautogui.write(unquote(arg), interval=0.02)
     elif verb == "key":
         pyautogui.hotkey(*[k.strip() for k in arg.lower().split("+") if k.strip()])
     elif verb == "clear":
