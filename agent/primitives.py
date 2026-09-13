@@ -45,7 +45,15 @@ def to_click_space(x, y, img):
 
 
 class Refused(Exception):
-    """The control under the pointer is not one the agent may click."""
+    """The control under the pointer is not one the agent may click.
+
+    `label` is that control's real name, so the engine can refuse it again
+    however the planner describes it next time.
+    """
+
+    def __init__(self, message, label=""):
+        super().__init__(message)
+        self.label = label
 
 
 def locate_by_marks(img, description):
@@ -100,7 +108,8 @@ def click(description, img=None, gate=None):
         reason = gate(element.name, element.kind)
         if reason:
             raise Refused(f"{reason}: that is the {element.name!r} "
-                          f"{element.kind}, which the goal never named")
+                          f"{element.kind}, which the goal never named",
+                          label=element.name)
 
     x, y = point
     pyautogui.click(x, y)

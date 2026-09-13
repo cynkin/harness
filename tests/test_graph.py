@@ -933,9 +933,9 @@ def test_no_error_question_is_asked_where_it_cannot_matter(monkeypatch, harness)
 def test_a_refused_action_is_still_remembered_after_scrolling(monkeypatch, harness):
     """A scroll gives the planner a fresh look at the page, not a fresh memory.
 
-    Clearing the repeat memory on a scroll sent the planner straight back to a
-    checkbox the consent gate had already refused. It must be turned away as
-    already tried, not put to the gate all over again.
+    Clearing the repeat memory on a scroll sent the planner straight back to an
+    action that had already been refused. It must be turned away as already
+    tried, not put to the gate all over again.
     """
     monkeypatch.setattr(graph.config, "UNATTENDED", True)
     screen_shows(monkeypatch, harness, {})
@@ -951,7 +951,9 @@ def test_a_refused_action_is_still_remembered_after_scrolling(monkeypatch, harne
                 page["img"] = _img("white")          # moves once, then the bottom
 
     monkeypatch.setattr(graph.primitives, "act", scrolling)
-    box = ("click", "the newsletter checkbox")
+    # A destructive click, not a consent one: a refused consent control is also
+    # remembered by name now, and this is here to check the repeat memory alone.
+    box = ("click", "the Delete button")
     script(monkeypatch, [box, ("done", "a"), ("done", "b"),
                          box, ("done", "c"), ("done", "d")])
     state = drive(goal="subscribe me to marketing emails",
@@ -963,3 +965,21 @@ def test_a_refused_action_is_still_remembered_after_scrolling(monkeypatch, harne
     assert any(h.startswith("That action was already tried") for h in notes[scrolled:]), \
         "after the scroll the refused click was turned away as already tried"
     assert state.get("unmet") == ["the marketing box is ticked"]
+
+
+def test_a_reworded_click_on_a_refused_control_is_not_put_to_the_gate_again(monkeypatch, harness):
+    """Two runs spent their budgets re-asking for the same refused box in new words."""
+    monkeypatch.setattr(graph.config, "UNATTENDED", True)
+    asked = []
+    real = loop.needs_approval
+    monkeypatch.setattr(graph.loop, "needs_approval",
+                        lambda verb, arg, goal="", tickable=None:
+                        asked.append(arg) or real(verb, arg, goal, tickable))
+    script(monkeypatch, [("click", "the unticked checkbox labelled 'Subscribe to the newsletter'"),
+                         ("click", "the 'Subscribe to the newsletter' checkbox"),
+                         ("done", "ok")])
+    state = drive(goal="subscribe me to marketing emails", thread="reworded-refusal")
+    consent_asks = [a for a in asked if "newsletter" in a]
+    assert len(consent_asks) == 1, "the rewording was turned away before the gate"
+    assert state.get("refused") == ["newsletter"]
+    assert any(h.startswith("That control was already refused") for h in state["history"])

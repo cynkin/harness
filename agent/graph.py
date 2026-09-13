@@ -71,6 +71,7 @@ class State(TypedDict, total=False):
     acted: bool                 # an action has been carried out since the last tick
     denied: list[str]           # verbs refused last step, barred from this one
     scrolled: int               # screens scrolled looking for the current outcome
+    refused: list[str]          # words naming consent controls already refused
     stuck: int                  # consecutive steps that changed nothing
     steps: int
     result: Optional[str]
@@ -337,7 +338,8 @@ def ask_human(state: State) -> dict:
 def reject(state: State) -> dict:
     """Refuse an action the run must not carry out, saying why."""
     why, note = loop.refusal(state["verb"], state["arg"],
-                             state.get("recent", []), state.get("last_fill"))
+                             state.get("recent", []), state.get("last_fill"),
+                             state.get("refused", []))
     print(f"  ({why})")
     return {"stuck": state.get("stuck", 0) + 1, "history": [note],
             "denied": [state["verb"]]}
@@ -372,6 +374,8 @@ def approve(state: State) -> dict:
     refused = {"verb": None, "arg": None,
                "recent": _remember(state.get("recent", []), f"{verb}: {arg}"),
                "stuck": state.get("stuck", 0) + 1,
+               "refused": sorted(set(state.get("refused", []))
+                                 | loop.consent_target(arg)),
                "history": [loop.REFUSED_NOTE]}
     if config.UNATTENDED:
         print(f"\n  !! {reason}: {verb}: {arg}")
@@ -480,6 +484,9 @@ def act(state: State) -> dict:
         update["history"] = [loop.REFUSED_NOTE]
         update["stuck"] = state.get("stuck", 0) + 1
         update["denied"] = [verb]
+        update["refused"] = sorted(set(state.get("refused", []))
+                                   | loop.consent_target(arg)
+                                   | loop.consent_target(getattr(e, "label", "")))
         return update
     except TimeoutError as e:
         update["history"] = [f"wait failed: {e}"]
@@ -655,7 +662,8 @@ def route(state: State) -> str:
         return "ask_human"
     if verb != "look" and loop.is_blocked(verb, arg, state.get("screen")):
         return "blocked"                    # looking at one is fine; acting is not
-    if loop.refusal(verb, arg, state.get("recent", []), state.get("last_fill")):
+    if loop.refusal(verb, arg, state.get("recent", []), state.get("last_fill"),
+                    state.get("refused", [])):
         return "reject"
     if verb == "look":
         taken = sum(1 for a in state.get("recent", []) if a.startswith("look:"))
@@ -730,7 +738,7 @@ def run(goal, max_steps=20, dry=False, thread_id=None, app=None, subgoals=None):
                "subgoals": list(subgoals or []), "current": 0, "already": 0,
                "challenged": None, "unmet": [],
                "history": [], "recent": [], "last_fill": None, "denied": [],
-               "acted": False, "scrolled": 0, "stuck": 0, "steps": 0,
+               "acted": False, "scrolled": 0, "refused": [], "stuck": 0, "steps": 0,
                "screen": None, "screen_fp": None, "result": None}
 
     while True:

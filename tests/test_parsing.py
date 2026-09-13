@@ -527,3 +527,26 @@ def test_a_checkable_plan_has_no_problems():
 def test_a_verb_repeated_inside_its_argument_is_dropped(reply, expected):
     """The planner sometimes sends `fill: the Name field = Ana` as a fill's argument."""
     assert parse_action(reply) == expected
+
+
+@pytest.mark.parametrize("arg, target", [
+    ("the unticked checkbox labelled 'Subscribe to the newsletter'", {"newsletter"}),
+    ("the 'Subscribe to the newsletter' checkbox", {"newsletter"}),
+    ("the 'Send me marketing emails' checkbox", {"marketing"}),
+    # Too general to say which control: remembering it would refuse the wrong one.
+    ("the Subscribe checkbox", set()),
+])
+def test_what_a_consent_click_was_for(arg, target):
+    assert loop.consent_target(arg) == target
+
+
+def test_a_refused_control_is_refused_again_however_it_is_described():
+    """The planner rewords; what was refused is the control, not the sentence."""
+    refused = ["newsletter"]
+    why, note = loop.refusal("click", "the 'Subscribe to the newsletter' checkbox",
+                             [], None, refused)
+    assert "already refused" in why
+    assert "newsletter" not in note, "the note does not name it back"
+    assert loop.refusal("click", "the 'Send me marketing emails' checkbox",
+                        [], None, refused) is None, "a different control is not refused"
+    assert loop.refusal("click", "the Save changes button", [], None, refused) is None

@@ -245,7 +245,8 @@ class SimForm:
             reason = gate(label, "CheckBoxControl")
             if reason:
                 raise primitives.Refused(f"{reason}: that is the {label!r} "
-                                         f"CheckBoxControl, which the goal never named")
+                                         f"CheckBoxControl, which the goal never named",
+                                         label=label)
         if target == "save":
             self.saved = self.record()
         elif target in ("news", "mktg"):

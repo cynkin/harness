@@ -223,7 +223,23 @@ def typed_already(verb, arg, last_fill):
         primitives.unquote(arg) == last_fill
 
 
-def refusal(verb, arg, recent, last_fill=None):
+# Consent words too general to say which control was meant: refusing the
+# "Subscribe to the newsletter" box must not also refuse "Subscribe to marketing".
+_GENERAL_CONSENT = frozenset({"subscribe", "subscription", "opt-in", "opt in",
+                              "optin", "consent"})
+
+
+def consent_target(arg):
+    """The words that say which consent control a click was for.
+
+    "the unticked checkbox labelled 'Subscribe to the newsletter'" and "the
+    'Subscribe to the newsletter' checkbox" are one control, and both give
+    {"newsletter"}. Empty when nothing specific can be told from the words.
+    """
+    return {m.lower() for m in CONSENT.findall(arg)} - _GENERAL_CONSENT
+
+
+def refusal(verb, arg, recent, last_fill=None, refused=()):
     """Why this action must not be carried out: (what to print, what to say).
 
     None means go ahead. Shared so both engines refuse the same things for the
@@ -236,6 +252,15 @@ def refusal(verb, arg, recent, last_fill=None):
     picks the right next action 4 times out of 4 when the note says only what to
     do instead, against 0 out of 4 after one note that quotes it.
     """
+    if verb == "click" and refused and consent_target(arg) & set(refused):
+        # The repeat check compares exact wording, and the planner rewords: a
+        # live run and a simulated one both spent their step budgets putting the
+        # same refused newsletter box back to the gate as "the unticked
+        # checkbox labelled ...", then "the 'Subscribe to the newsletter'
+        # checkbox". What was refused is the control, not the sentence.
+        return ("already refused — that control needs a person's yes",
+                "That control was already refused, however it is described. "
+                "Carry on with the rest of the goal without it.")
     if typed_already(verb, arg, last_fill):
         return ("that text is already in the field",
                 "That text is already in the field from the earlier fill; typing "
