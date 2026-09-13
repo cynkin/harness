@@ -70,6 +70,7 @@ class State(TypedDict, total=False):
     last_fill: Optional[str]    # text the fill just before entered, if any
     acted: bool                 # an action has been carried out since the last tick
     denied: list[str]           # verbs refused last step, barred from this one
+    scrolled: int               # screens scrolled looking for the current outcome
     stuck: int                  # consecutive steps that changed nothing
     steps: int
     result: Optional[str]
@@ -84,6 +85,41 @@ def _took(state):
     """How long this step took to decide, matching what the loop prints."""
     seconds = time.time() - state.get("started", time.time())
     return f"{seconds:.1f}s" + (", cached screen" if state.get("cached") else "")
+
+
+def _look_further(state):
+    """Scroll down one screen before an outcome is given up. None if it cannot.
+
+    An outcome not on screen used to be skipped outright, and on a form taller
+    than the screen that reports a field below the fold as one the page does
+    not have. So before an outcome is abandoned the page is scrolled, and the
+    planner gets a fresh description, up to SCROLL_TRIES screens. Only a scroll
+    that moves the page counts: once it stops moving the bottom has been
+    reached, and the step is skipped as before.
+
+    The engine does the scrolling rather than leaving it to the planner, because
+    by now the planner has either declared the step finished or run out of ideas.
+    """
+    if not _tracking(state) or state.get("scrolled", 0) >= config.SCROLL_TRIES:
+        return None
+    steps, i = state["subgoals"], state.get("current", 0)
+    before = primitives.screenshot()
+    try:
+        primitives.act("scroll", "down")
+    except primitives.FailSafeException:
+        raise
+    except Exception:
+        return None
+    after = _settle(before)
+    if not loop.differs(loop.fingerprint(before), loop.fingerprint(after)):
+        return None                                  # already at the bottom
+    print(f"  (not on screen yet — scrolled down to look for step {i + 1}: {steps[i]})")
+    update = {"scrolled": state.get("scrolled", 0) + 1, "screen": None,
+              "challenged": None, "stuck": 0, "recent": [], "denied": [],
+              "history": ["Scrolled down to look further for what is still "
+                          "missing. Read the new screen before deciding it is "
+                          "not there."]}
+    return _confirm(state, after, update, acted=True)
 
 
 def _skip(steps, i):
@@ -185,7 +221,7 @@ def _confirm(state, frame, update, how="confirmed on screen", acted=False, once=
     # Repeat detection restarts once a step is ticked off, because the same
     # action can be right in two steps.
     return {**update, "current": i, "recent": [], "stuck": 0, "challenged": None,
-            "acted": False, "history": update["history"] + notes}
+            "acted": False, "scrolled": 0, "history": update["history"] + notes}
 
 
 # --- nodes ---------------------------------------------------------------
@@ -480,6 +516,9 @@ def check_done(state: State) -> dict:
 
     missing = steps[i]
     if state.get("challenged") == i:
+        further = _look_further(state)
+        if further is not None:
+            return {**update, **further}
         print(f"  !! the planner insists it is finished, but step {i + 1} never "
               f"showed on screen")
         return {**update, **_skip(steps, i)}
@@ -559,7 +598,11 @@ def check_budget(state: State) -> str:
 
 
 def skip_step(state: State) -> dict:
-    """Abandon the outcome in front of us after the run failed to reach it."""
+    """Abandon the outcome in front of us after the run failed to reach it —
+    unless scrolling down shows more of the page to look at first."""
+    further = _look_further(state)
+    if further is not None:
+        return further
     return _skip(state["subgoals"], state.get("current", 0))
 
 
@@ -649,7 +692,7 @@ def run(goal, max_steps=20, dry=False, thread_id=None, app=None, subgoals=None):
                "subgoals": list(subgoals or []), "current": 0, "already": 0,
                "challenged": None, "unmet": [],
                "history": [], "recent": [], "last_fill": None, "denied": [],
-               "acted": False, "stuck": 0, "steps": 0,
+               "acted": False, "scrolled": 0, "stuck": 0, "steps": 0,
                "screen": None, "screen_fp": None, "result": None}
 
     while True:

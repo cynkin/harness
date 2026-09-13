@@ -655,7 +655,8 @@ def test_a_refused_action_counts_as_a_dead_end(monkeypatch, harness):
                   subgoals=["the marketing box is ticked"], max_steps=6,
                   thread="refused-deadend")
 
-    assert harness["act"] == [], "it was refused, so nothing was carried out"
+    assert [a for a in harness["act"] if a[0] != "scroll"] == [], \
+        "it was refused, so nothing was carried out"
     # Reaching this at all is the point: it means the refusals were remembered
     # and counted, running out the stuck budget instead of repeating to the cap.
     assert state.get("unmet") == ["the marketing box is ticked"], \
@@ -869,3 +870,37 @@ def test_settle_gives_up_waiting_when_nothing_changes(monkeypatch):
     monkeypatch.setattr(graph.config, "SETTLE_POLL", 0)
     graph._settle(_img("black"))
     assert len(shots) == 1
+
+
+def test_an_outcome_below_the_fold_is_scrolled_to_before_it_is_given_up(monkeypatch, harness):
+    """A form taller than the screen: the field is there, just not on screen yet.
+
+    The outcome used to be skipped outright and reported as one the page did not
+    have. The engine now scrolls down and looks again first.
+    """
+    visible = screen_shows(monkeypatch, harness, {})
+    page = {"img": _img("black")}
+    monkeypatch.setattr(graph.primitives, "screenshot", lambda: page["img"])
+    act = graph.primitives.act
+
+    def scrolling(verb, arg, img=None, gate=None):
+        act(verb, arg, img, gate)
+        if verb == "scroll":
+            page["img"] = _img("white")              # the page moved
+            visible.add("the email field is showing")
+
+    monkeypatch.setattr(graph.primitives, "act", scrolling)
+    script(monkeypatch, [("done", "all set"), ("done", "really")])
+    state = drive(subgoals=["the email field is showing"], thread="below-the-fold")
+
+    assert ("scroll", "down") in harness["act"]
+    assert not state.get("unmet"), "it was found rather than given up"
+    assert state["result"], "and the run finished"
+
+
+def test_at_the_bottom_of_the_page_the_outcome_is_given_up_as_before(monkeypatch, harness):
+    """A scroll that moves nothing means there is nothing further down."""
+    screen_shows(monkeypatch, harness, {})
+    script(monkeypatch, [("done", "all set"), ("done", "really")])
+    state = drive(subgoals=["the email field is showing"], thread="at-the-bottom")
+    assert state.get("unmet") == ["the email field is showing"]

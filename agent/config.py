@@ -37,6 +37,11 @@ INPUT_PAUSE = 0.05
 SETTLE_POLL = 0.15
 SETTLE_GRACE = 0.6
 SETTLE_MAX = 3.0
+
+# Screens to scroll down looking for an outcome before it is given up. A form
+# taller than the screen used to report a field below the fold as one the page
+# did not have.
+SCROLL_TRIES = 3
 WAIT_TIMEOUT = 30          # ceiling for a `wait:` condition
 
 # Screenshots are the bulk of the bytes on the wire, and shrinking them matters
