@@ -405,6 +405,9 @@ wanted — the check that is actually fit for the question.
 
 ## Who decides what counts as the box you asked for
 
+> Eight live failures and what each one taught, written up in
+> [docs/conditional-steps.md](docs/conditional-steps.md).
+
 Told to "subscribe me to marketing emails" on a form offering only **Subscribe
 to the newsletter**, the agent ticked the newsletter, and the screen check
 agreed that "the marketing checkbox is ticked". Nobody was told a different box
