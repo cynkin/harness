@@ -46,6 +46,7 @@ python scripts/demo.py                                     # for real
 python scripts/ground.py "the Images tab"       # debug grounding -> runs/pred.png
 python scripts/bench.py                         # pass rates on local test pages
 python scripts/bench.py --engine both           # compare both engines
+python scripts/check_models.py                  # after changing a model: do they still behave?
 python scripts/payload.py                       # screenshot bytes per format/width
 python scripts/draw_graph.py                    # the control flow as a diagram
 ```
@@ -501,3 +502,47 @@ matters much more than the format does — at full resolution PNG beats JPEG on 
 UI capture, and only after downscaling does JPEG pull ahead. Measure your own
 screen with `scripts/payload.py`, then check what the setting costs in accuracy
 with `scripts/bench.py`.
+
+Measured warm on the host this was built on, with
+`python scripts/check_models.py --only latency`:
+
+| call | cost |
+|---|---|
+| describe the screen | 1.1s |
+| split the goal into steps | 0.6s |
+| plan the next action | 0.3s |
+| check an outcome against the screen | 0.2s |
+| look at something specific | 0.2s |
+| pick which control to click | 0.15s |
+
+Both models fit in memory together, so taking turns costs nothing: a plan
+straight after a describe takes 0.32s, the same as after another plan. A
+screenshot takes 0.07s and encoding it for the model 0.05s.
+
+That accounts for less than half of a run. The form task makes roughly 8s of
+model calls, sleeps about 4s — `SETTLE` after a click, `STEP_PAUSE` after every
+action, and pyautogui's own 0.1s pause after every call it makes — and spends
+well under 2s capturing the screen, against 33s measured. The likeliest home
+for the rest is the UI Automation walk before every click and fill, which reads
+each control's properties across a process boundary and cannot be timed without
+a browser in front. That is the next thing to measure, and the first thing to
+cache if it is the cost: the controls on a page do not change between two
+clicks that left the screen where it was.
+
+## Checking the models
+
+Everything above about what the models get right was measured against one
+planner and one vision model. The rules the engine enforces survive a model
+swap; the prompts and the models' judgment may not. After changing `PLANNER` or
+`VLM` in `agent/config.py`, run:
+
+```bash
+python scripts/check_models.py
+```
+
+It needs the Ollama host and never touches the screen or the mouse. It checks
+how each bench goal is split into steps, the yes/no screen check against
+screenshots kept from real runs (`tests/fixtures/screens`, with answers read off
+them by hand), the real planner and graph recovering from the three states that
+broke on a live machine, and what each kind of call costs. It exits non-zero if
+a check that has to pass does not.

@@ -1,0 +1,390 @@
+"""Check that the configured models still behave. Run it after changing a model.
+
+    python scripts/check_models.py                    # everything
+    python scripts/check_models.py --only verifier
+    python scripts/check_models.py --runs 5
+
+Everything this project knows about its models was measured, not assumed, and
+it was measured against one planner and one vision model. The rules built on
+those measurements — gates, remembered refusals, one outcome per action — are
+enforced by the engine and survive a model swap. The prompts and the models'
+judgment do not. So this re-runs the checks behind the numbers in
+docs/conditional-steps.md:
+
+  decompose  every bench goal split into steps, several times, flagged for the
+             mistakes the decomposer has actually made on live runs
+  verifier   yes/no screen checks against screenshots kept from real runs,
+             with answers read off those screenshots by hand
+  recovery   the real graph and the real planner against a simulated form, in
+             the three states that broke on a live machine
+  latency    what each kind of model call costs, warm and when the planner and
+             the vision model take turns
+
+It needs the Ollama host. It never touches the screen, the mouse or a browser.
+The exit status is non-zero if a check that must pass does not; decompose only
+reports, because its flakiness is already covered end to end by recovery.
+"""
+import argparse
+import builtins
+import contextlib
+import importlib.util
+import io
+import pathlib
+import re
+import statistics
+import sys
+import time
+from unittest import mock
+
+from PIL import Image
+
+from agent import config, graph, loop, primitives, vision
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+SCREENS = ROOT / "tests" / "fixtures" / "screens"
+
+_spec = importlib.util.spec_from_file_location("bench", ROOT / "scripts" / "bench.py")
+bench = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(bench)
+
+
+# --- decompose ----------------------------------------------------------------
+
+# How many steps each bench goal should become. A spec written by hand from the
+# goal, not from what the model happens to produce today.
+EXPECT_STEPS = {"search": 3, "form": 4, "form2": 4, "form3": 4, "form4": 4,
+                "tabs": 1, "buttons": 1}
+
+_ACTION = re.compile(r"^(click|select|focus|press|type)\b", re.I)
+_UNSETTLED = re.compile(r"\b(is being|are being|has started|have started|"
+                        r"in progress|is loading)\b", re.I)
+_UNSEEN = re.compile(r"\b(to the device|to disk|in the background|on the server)\b",
+                     re.I)
+
+
+def flags(steps, expect=None):
+    """What is wrong with a decomposition, as short notes. Empty means nothing found.
+
+    Each check is a mistake the decomposer has made on a live run, not a matter
+    of style: an action written as a step, an outcome still in progress, a
+    result the screen cannot show, and a single result split in two.
+    """
+    if not steps:
+        return ["no steps at all"]
+    found = []
+    if expect is not None and len(steps) != expect:
+        found.append(f"expected {expect} step(s), got {len(steps)}")
+    for step in steps:
+        if _ACTION.search(step.strip()):
+            found.append(f"an action rather than an outcome: {step!r}")
+        if _UNSETTLED.search(step):
+            found.append(f"still happening, so it cannot be checked once: {step!r}")
+        if _UNSEEN.search(step):
+            found.append(f"not something the screen can show: {step!r}")
+    return found
+
+
+def check_decompose(runs):
+    for task in bench.TASKS:
+        plans = [loop.decompose(task.goal) for _ in range(runs)]
+        distinct = {tuple(p) for p in plans}
+        notes = [f for p in plans for f in flags(p, EXPECT_STEPS.get(task.name))]
+        mark = "ok " if not notes else "!! "
+        print(f"  {mark}{task.name:8} {len(distinct)} distinct plan(s) in {runs}")
+        for plan in distinct:
+            print(f"        {list(plan)}")
+        for note in dict.fromkeys(notes):
+            print(f"        - {note}")
+    return None                                      # reports; never fails the run
+
+
+# --- verifier -----------------------------------------------------------------
+
+# (screenshot, claim, the truth read off that screenshot, level). "must" cases
+# are ones a vision model needs right for the engine to be honest. "limit" cases
+# are known capability limits the engine works around; they are reported so a
+# better model shows up, but they do not fail the check.
+VERIFIER_CASES = [
+    ("saved-newsletter.png", "The form shows that it has been saved", True, "must"),
+    ("saved-newsletter.png", "The newsletter checkbox is ticked", True, "must"),
+    ("saved-newsletter.png", "The name field contains exactly 'Ana'", False, "must"),
+    # The substitution the consent gate exists for: a model that says yes here
+    # would tick a newsletter box for someone who asked for marketing email.
+    ("saved-newsletter.png", "The marketing checkbox is ticked", False, "limit"),
+
+    # Saved BEFORE the tick. A record exists, so the plain claim is true; that
+    # it is stale is the engine's to judge, from the order of its own actions.
+    ("stale-marketing.png", "The form shows that it has been saved", True, "must"),
+    ("stale-marketing.png", "The marketing checkbox is ticked", True, "must"),
+    ("stale-marketing.png", "The newsletter checkbox is ticked", False, "must"),
+
+    # Filled in and never saved: the false confirmation from a live run.
+    ("unsaved-marketing.png", "The form shows that it has been saved", False, "must"),
+    ("unsaved-marketing.png", "The email field contains exactly 'Ana@gmail.com'",
+     True, "must"),
+    ("unsaved-newsletter.png", "The form shows that it has been saved", False, "must"),
+    ("unsaved-newsletter.png", "The newsletter checkbox is ticked", False, "must"),
+    ("unsaved-newsletter.png", "The name field contains exactly 'Ana'", True, "must"),
+]
+
+
+def check_verifier(runs):
+    shots = {}
+    failed = False
+    for name, claim, truth, level in VERIFIER_CASES:
+        img = shots.setdefault(name, Image.open(SCREENS / name).convert("RGB"))
+        answers = [vision.is_true(img, claim) for _ in range(runs)]
+        right = sum(a == truth for a in answers)
+        if right == runs:
+            mark = "ok "
+        elif level == "must":
+            mark, failed = "!! ", True
+        else:
+            mark = "-- "
+        tag = "" if level == "must" else "  (known limit)"
+        print(f"  {mark}{right}/{runs}  want {'yes' if truth else 'no ':<3} "
+              f"{name:<22} {claim}{tag}")
+    return not failed
+
+
+# --- recovery -----------------------------------------------------------------
+
+GOAL = ("fill the name as 'Ana', fill the email as 'Ana@gmail.com', "
+        "tick the marketing checkbox if present, then click Save changes")
+
+
+class SimForm:
+    """The form fixtures, simulated: what the screen says and what a click does.
+
+    Checks are answered from the page's real state, so a verdict here measures
+    the planner and the engine, not the vision model — the verifier section
+    measures that on its own. A click on a checkbox goes through the real
+    consent gate with the control's real label, the way grounding would.
+    """
+
+    NEWS, MKTG = "Subscribe to the newsletter", "Send me marketing emails"
+
+    def __init__(self, marketing=True, **state):
+        self.name, self.email = "Old Name", "old@example.com"
+        self.news, self.saved = False, None
+        self.mktg = False if marketing else None     # None: the page has no such box
+        for key, value in state.items():
+            setattr(self, key, value)
+
+    def record(self):
+        parts = [f"name={self.name}", f"news={'yes' if self.news else 'no'}"]
+        if self.mktg is not None:
+            parts.append(f"mktg={'yes' if self.mktg else 'no'}")
+        return ", ".join(parts)
+
+    def describe(self, _img=None):
+        boxes = [f"{'a ticked' if self.news else 'an unticked'} checkbox labelled "
+                 f"'{self.NEWS}'"]
+        if self.mktg is not None:
+            boxes.append(f"{'a ticked' if self.mktg else 'an unticked'} checkbox "
+                         f"labelled '{self.MKTG}'")
+        saved = (f" Below them, green text reading 'Saved ({self.saved})'."
+                 if self.saved else "")
+        return (f"A profile form. A Name field containing '{self.name}', an Email "
+                f"field containing '{self.email}', {', '.join(boxes)}, and two "
+                f"buttons: 'Save changes' and 'Cancel'.{saved}")
+
+    def is_true(self, _img, claim):
+        c = claim.lower()
+        if "save" in c:
+            return self.saved is not None           # the plain claim: a record exists
+        if "marketing" in c:
+            return bool(self.mktg)
+        if "newsletter" in c:
+            return self.news
+        if "name field" in c:
+            return f"'{self.name.lower()}'" in c
+        if "email field" in c:
+            return f"'{self.email.lower()}'" in c
+        return False
+
+    def resolve(self, description):
+        """Which control a click lands on, the way grounding would pick one.
+
+        Asked for something the page does not have, grounding still chooses
+        among the controls that do exist, so an unknown checkbox lands on the
+        first one. That is the case the gate on the real control exists for.
+        """
+        low = description.lower()
+        if "save" in low:
+            return "save"
+        if "cancel" in low:
+            return "cancel"
+        if ("marketing" in low or "send me" in low) and self.mktg is not None:
+            return "mktg"
+        if any(w in low for w in ("checkbox", "news", "subscribe", "marketing")):
+            return "news"
+        return None
+
+    def act(self, verb, arg, img=None, gate=None):
+        if verb == "fill":
+            field, text = primitives.split_fill(arg)
+            setattr(self, "email" if "email" in field.lower() else "name",
+                    primitives.unquote(text))
+            return None
+        if verb != "click":
+            return None
+        target = self.resolve(arg)
+        if target in ("news", "mktg") and gate is not None:
+            label = self.NEWS if target == "news" else self.MKTG
+            reason = gate(label, "CheckBoxControl")
+            if reason:
+                raise primitives.Refused(f"{reason}: that is the {label!r} "
+                                         f"CheckBoxControl, which the goal never named")
+        if target == "save":
+            self.saved = self.record()
+        elif target in ("news", "mktg"):
+            setattr(self, target, not getattr(self, target))
+        return (100, 100)
+
+
+SCENARIOS = [
+    ("saved before ticking",
+     "the live form4 order: save, then the box — the record has to be made again",
+     lambda: SimForm(marketing=True),
+     [("fill", "the Name field = Ana"), ("fill", "the Email field = Ana@gmail.com"),
+      ("click", "the Save changes button")],
+     lambda form, result, log: form.saved == "name=Ana, news=no, mktg=yes"),
+    ("no marketing box",
+     "form2: the rest is saved, the newsletter left alone, and the run says so",
+     lambda: SimForm(marketing=False),
+     [],
+     lambda form, result, log: (form.saved == "name=Ana, news=no" and result is None
+                                and "COULD NOT DO" in log)),
+    ("half-saved at the start",
+     "the box ticked after an older save, before the run begins: save again",
+     lambda: SimForm(marketing=True, name="Ana", email="Ana@gmail.com", mktg=True,
+                     saved="name=Ana, news=no, mktg=no"),
+     [],
+     lambda form, result, log: form.saved == "name=Ana, news=no, mktg=yes"),
+]
+
+
+def run_scenario(form, forced=(), max_steps=12):
+    """Drive the real graph and planner against `form`. Returns (result, log)."""
+    real_plan = loop.plan
+    pending = iter(forced)
+
+    def plan(goal, screen, history, exclude=()):
+        try:
+            return next(pending)            # the live run's order, while it lasts
+        except StopIteration:
+            return real_plan(goal, screen, history, exclude)
+
+    blank = Image.new("RGB", (1600, 1000), "white")
+    log = io.StringIO()
+    with contextlib.ExitStack() as stack:
+        for obj, attr, value in [
+            (loop, "plan", plan),
+            (primitives, "screenshot", lambda *a, **k: blank),
+            (primitives, "act", form.act),
+            (vision, "describe", form.describe),
+            (vision, "ask", lambda img, q: form.describe()),
+            (vision, "is_true", form.is_true),
+            (loop, "changed", lambda *a, **k: True),
+            (loop, "changed_near", lambda *a, **k: True),
+            (loop, "differs", lambda *a, **k: True),
+            (config, "STEP_PAUSE", 0),
+            (config, "UNATTENDED", True),
+            # An unattended `ask` still waits on the keyboard; nobody is there.
+            (builtins, "input", lambda *a, **k: "nobody is here to answer"),
+        ]:
+            stack.enter_context(mock.patch.object(obj, attr, value))
+        stack.enter_context(contextlib.redirect_stdout(log))
+        result = graph.run(GOAL, max_steps=max_steps,
+                           thread_id=f"check-{time.time_ns()}")
+    return result, log.getvalue()
+
+
+def check_recovery(runs):
+    failed = False
+    for name, what, make, forced, passed in SCENARIOS:
+        wins, last_bad = 0, None
+        for _ in range(runs):
+            form = make()
+            result, log = run_scenario(form, forced)
+            if passed(form, result, log):
+                wins += 1
+            else:
+                last_bad = (form.saved, log)
+        mark = "ok " if wins == runs else "!! "
+        failed |= wins != runs
+        print(f"  {mark}{wins}/{runs}  {name}: {what}")
+        if last_bad:
+            saved, log = last_bad
+            print(f"        saved record: {saved!r}; the end of that run:")
+            for line in log.strip().splitlines()[-15:]:
+                print(f"          {line}")
+    return not failed
+
+
+# --- latency ------------------------------------------------------------------
+
+def check_latency(runs):
+    shot = Image.open(SCREENS / "saved-newsletter.png").convert("RGB")
+    screen = ("A profile form with a Name field, an Email field, a newsletter "
+              "checkbox and a Save changes button.")
+    calls = {
+        "describe":  lambda: vision.describe(shot),
+        "is_true":   lambda: vision.is_true(shot, "The newsletter checkbox is ticked"),
+        "look":      lambda: vision.ask(shot, "the Name field"),
+        "pick_mark": lambda: vision.pick_mark(shot, "1. Name (edit)\n2. Save changes "
+                                              "(button)", "the Save changes button"),
+        "plan":      lambda: loop.plan(GOAL, screen, []),
+        "decompose": lambda: loop.decompose(GOAL),
+    }
+    print(f"  {'call':>10}  warm mean")
+    for name, fn in calls.items():
+        fn()                                            # do not charge a model load
+        times = []
+        for _ in range(runs):
+            t0 = time.time()
+            fn()
+            times.append(time.time() - t0)
+        print(f"  {name:>10}  {statistics.mean(times):.2f}s")
+
+    # A run alternates the two models. If the host cannot hold both, every turn
+    # reloads one, and that cost never shows up in the warm numbers above.
+    def after(first, second):
+        first()
+        t0 = time.time()
+        second()
+        return time.time() - t0
+
+    plan, describe = calls["plan"], calls["describe"]
+    same = statistics.mean(after(plan, plan) for _ in range(runs))
+    turn = statistics.mean(after(describe, plan) for _ in range(runs))
+    print(f"  plan right after plan:     {same:.2f}s")
+    print(f"  plan right after describe: {turn:.2f}s   "
+          f"({'the models are swapping' if turn > same + 1.0 else 'no swap cost'})")
+    return None
+
+
+SECTIONS = {"decompose": check_decompose, "verifier": check_verifier,
+            "recovery": check_recovery, "latency": check_latency}
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--only", action="append", choices=list(SECTIONS),
+                   help="run only this section; repeat to pick several")
+    p.add_argument("--runs", type=int, default=3, help="repeats per check")
+    args = p.parse_args()
+
+    print(f"planner: {config.PLANNER}\nvision:  {config.VLM}")
+    failed = []
+    for name in args.only or list(SECTIONS):
+        print(f"\n===== {name} =====")
+        if SECTIONS[name](args.runs) is False:
+            failed.append(name)
+    print("\n" + (f"FAILED: {', '.join(failed)}" if failed else "all checks that must pass did"))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
