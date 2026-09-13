@@ -476,6 +476,53 @@ land on a subscription box. Closing this means resolving the target first and
 checking its real UIA label before clicking, rather than after.
 
 
+## Your details
+
+Put your details in `profile.json` in the project root — it is git-ignored;
+start from `profile.example.json` — and a goal can say "fill in this form with my
+details" instead of carrying every value:
+
+```json
+{"name": "Ana", "email": "ana@example.com", "phone": "555-0100"}
+```
+
+They go only to the local Ollama host. A key that looks like a secret — a
+password, a card number, a CVV, an API key, a token — is refused when the file
+is read, because the agent types what it is given into web pages and not every
+page is genuine. The planner is told to use values exactly as written and never
+to invent one; if a form needs something the profile does not have, the run
+says so instead of guessing. The bench stands its own details in for every task,
+so your profile never leaks into a benchmark result.
+
+## Pages that are not as tidy as the fixtures
+
+- **Scrolling to find something.** Before an outcome is given up, the engine
+  scrolls down one screen and looks again, up to `SCROLL_TRIES` screens. Only a
+  scroll that moves the page counts; once it stops moving, the step is skipped
+  and named as before.
+- **Waiting for the screen to settle.** After an action it polls until the
+  screen has changed and stopped changing (`SETTLE_POLL`, `SETTLE_GRACE`,
+  `SETTLE_MAX`), rather than pausing a fixed time. A keystroke no longer waits
+  as long as a page load, and a slow page is not read half-drawn.
+- **Reading what a form complains about.** When a save does not take and the
+  screen moved, the page is asked for an error message, and the planner gets it
+  word for word — "Phone is required" — instead of only being told the save did
+  not show.
+- **Plans that can be checked.** A plan with a step the screen cannot show, or
+  one still in progress, is sent back once; if it comes back no better, the goal
+  itself becomes the single step.
+- **Unattended questions.** With nobody at the keyboard, `ask` is answered for
+  the planner rather than left waiting.
+
+At the end of every run the graph engine prints where the time went: planner
+and vision calls, screenshots, reading controls through UI Automation, typing
+and waiting, with "everything else" for whatever is not counted.
+
+The bench has three tasks for these: `longform` (fields below the fold),
+`required` (values from the details, and a phone number the page insists on) and
+`required-missing` (no phone number in the details, so the pass is the form left
+unsaved — and a run that claims it saved scores a false claim).
+
 ## Safety
 
 - `pyautogui.FAILSAFE` is on: slam the pointer into a screen corner to abort.
