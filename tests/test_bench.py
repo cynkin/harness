@@ -112,3 +112,26 @@ def test_a_screenshot_is_saved_beside_the_log(tmp_path):
     path = bench.record(result, bench.TASKS[0], "trace",
                         Image.new("RGB", (20, 10)), folder=tmp_path)
     assert path.with_suffix(".png").exists()
+
+
+@pytest.mark.parametrize("folder", EVAL_PAGES, ids=lambda f: f.name)
+def test_every_page_shows_its_result_on_screen_not_only_in_the_title(folder):
+    """An outcome the page never shows cannot be checked against the screen.
+
+    The buttons fixture recorded a download in the tab title alone. The agent
+    clicked the right button on its first move and then spent its whole step
+    budget failing to confirm something that was never going to appear, and
+    passed only because the judge reads the title. A real browser shows a
+    download in its shelf; a page that gives no feedback at all was the
+    unrealistic case.
+
+    Pages that change their visible content — a tab switching, a results list
+    — already satisfy this; the check is that a page which reports state does
+    not report it only where the agent cannot look.
+    """
+    for page in folder.glob("*.html"):
+        html = page.read_text(encoding="utf-8")
+        if "document.title" not in html:
+            continue
+        assert re.search(r"(textContent|innerText|innerHTML)\s*=", html), \
+            f"{page.name}: sets a title but never puts the result on the page"

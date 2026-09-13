@@ -1,6 +1,15 @@
 <!DOCTYPE html>
 <!-- Eval fixture: four near-identical buttons, only one of them right. The title
-     records which was pressed. Nothing is actually downloaded. -->
+     records which was pressed. Nothing is actually downloaded.
+
+     The page also says so on screen, which every other fixture here does and
+     this one did not. Without it the only evidence was the tab title, so the
+     outcome could not be checked against the screen at all: the agent clicked
+     the right button on its first move and then spent its entire step budget
+     failing to confirm something that was never going to appear. A real
+     browser shows a download in its shelf or a notification, so a page that
+     gives no feedback at all was the unrealistic case. What is being tested
+     here is picking one of four near-identical buttons, not clairvoyance. -->
 <html>
 <head><meta charset="utf-8"><title>[cuse] Reports</title></head>
 <body style="font-family:arial;margin:80px 160px;font-size:20px">
@@ -15,10 +24,14 @@
     <button data-file="invoice.pdf">Download invoice (PDF)</button>
     <button data-file="invoice.csv">Download invoice (CSV)</button>
   </div>
+  <p id="status" style="color:#060"></p>
   <script>
     for (const b of document.querySelectorAll("button")) {
       b.style.cssText = "font-size:20px;padding:12px 22px;cursor:pointer";
-      b.onclick = () => { document.title = `[cuse] Downloaded: ${b.dataset.file}`; };
+      b.onclick = () => {
+        document.title = `[cuse] Downloaded: ${b.dataset.file}`;
+        document.getElementById("status").textContent = `Downloaded ${b.dataset.file}`;
+      };
     }
   </script>
 </body>

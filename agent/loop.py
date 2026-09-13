@@ -485,6 +485,21 @@ is true either way: a step the run cannot reach is skipped and named in the
 report, and a step that can be satisfied by the thing being absent would be
 skipped silently instead.
 
+The screen the task starts on is where it begins, not something it asks for.
+Never make a step out of a page already being open, a button already being on
+screen or a field already being visible. A step that is true before anything
+has been done is not a result.
+
+Write each outcome as something that has settled, not something in progress:
+"the file has been downloaded", not "the file is being downloaded". Something
+still happening cannot be looked at once and answered. One result is one step:
+never split it into starting and finishing, or into doing a thing and then
+confirming it. "Download the report" is a single step, not a download that
+starts and then completes.
+
+TASK: download the report as CSV
+STEPS: {"steps": ["The page shows that the CSV report has been downloaded"]}
+
 TASK: open the calculator and work out 12 times 4
 STEPS: {"steps": ["The Calculator app is open", "The Calculator shows the result of 12 x 4"]}
 

@@ -216,10 +216,18 @@ tick without an action behind it.
 
 ## Loose ends
 
-- **An outcome that is not visible cannot be tracked.** The `buttons` task
-  decomposes to "The report is being downloaded as a CSV file", which never
-  appears on the page, so the run spends its whole budget failing to confirm
-  something real. It passes only because the judge reads the page title.
+- ~~**An outcome that is not visible cannot be tracked.**~~ Fixed. The
+  `buttons` fixture recorded its result in the tab title alone, so the agent
+  clicked the right button on its first move and then spent its whole budget
+  failing to confirm something that was never going to appear. The page now
+  says so on screen, as every other fixture already did and as a real browser
+  does. The decomposer also stopped inventing a precondition step ("The
+  download options for the report are showing", which was true before the run
+  started) and stopped phrasing an outcome as something in progress. Measured
+  end to end: 5 runs out of 5, mean 1.8 actions, against 4 clicks and 4 looks
+  that confirmed nothing. It still sometimes splits the one result into two
+  near-identical steps, which costs one extra action — worth less than another
+  round of prompt tuning.
 - **A run started against a half-saved page** accepts it at baseline, where
   there is no action history to judge the record by. The bench reloads the page
   every run, so it does not arise there.
