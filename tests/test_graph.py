@@ -673,14 +673,14 @@ def test_a_refusal_does_not_throw_away_the_screen_description(monkeypatch, harne
     assert harness["describe"] == 1, "the description was still good"
 
 
-def test_a_pushed_back_done_cannot_be_answered_with_done(monkeypatch, harness):
-    """The live form4 failure: it gave up one click short of finishing.
+def test_a_pushed_back_done_must_be_answered_by_an_action(monkeypatch, harness):
+    """The live form4 failure, twice over: it gave up one click short.
 
-    Told its saved record was out of date, the planner answered `done` again
-    rather than saving again — 4 times out of 4 when measured. Words had
-    already told it what was missing. With `done` off the schema for one step
-    it clicks Save again, 4 out of 4, so the push-back has to be answered with
-    an action.
+    Told its saved record was out of date, the planner answered `done` again,
+    4 times out of 4. Barring `done` alone moved the problem rather than fixing
+    it: the planner answered `look`, which changes nothing, so no outcome could
+    be ticked after it and the run still gave up. With both off the schema it
+    clicks Save again, 4 out of 4.
     """
     asked = []
     real_plan = loop.plan
@@ -694,7 +694,7 @@ def test_a_pushed_back_done_cannot_be_answered_with_done(monkeypatch, harness):
     script(monkeypatch, [("done", "all set"), ("click", "Save"), ("done", "now")])
     drive(subgoals=["the record is current"], max_steps=3, thread="pushback-bars-done")
 
-    assert ("done",) in asked, "the step after a push-back must not offer done"
+    assert ("done", "look") in asked,         "a push-back must be answered by something that can change the screen"
     assert asked[0] == (), "nothing is barred before anything has gone wrong"
 
 

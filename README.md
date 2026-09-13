@@ -211,13 +211,17 @@ produced the bare claim, because a worked example in the same prompt showed the
 bare phrasing and was closer in shape to the task than the new example was.
 Examples beat instructions. A test now checks the two cannot drift apart again.
 
-**A push-back has to be answered with an action.** Telling the planner an
-outcome is not on screen is not enough on its own: shown a stale saved record,
-it answered `done` again 4 times out of 4 and the run gave up one click short
-of finishing. So `done` is removed from the schema for the step after a
-push-back, and it clicks Save again, 4 out of 4. If the forced action does not
-help, `stuck` still rises and the step is still skipped and named, so an
-outcome that really is unavailable ends the run as before.
+**A push-back has to be answered by something that can change the screen.**
+Telling the planner an outcome is not on screen is not enough on its own:
+shown a stale saved record it answered `done` again, 4 times out of 4, and the
+run gave up one click short of finishing. Barring `done` only moved the
+problem — it answered `look` instead, twice, and a look changes nothing, so no
+outcome could ever be ticked after one and the run still gave up. `done` and
+`look` are both removed from the schema for the step after a push-back, and it
+clicks Save again, 4 out of 4. The bar lasts one step, so looking is available
+again straight afterwards, and if the forced action does not satisfy the
+outcome the next `done` is taken as insistence and the step is skipped and
+named, exactly as before.
 
 What still matters from those runs is how the steps are written. They must be
 things you can see: a first version made "the search box is selected" a step,
