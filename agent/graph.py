@@ -319,17 +319,9 @@ def ask_human(state: State) -> dict:
     interrupt() suspends the graph and persists it. Nothing blocks on stdin, so
     the answer can arrive from anywhere able to resume the thread.
     """
-    if config.UNATTENDED:
-        # Nobody is there to answer. An approval prompt already became a refusal
-        # in this mode, but a question still waited on the keyboard, and one
-        # bench run sat for over two minutes before anyone noticed it was asking.
-        # The planner is told without the question quoted back to it, may not
-        # ask again straight away, and the dead end counts towards `stuck`.
-        print("  (a question for the person, but nobody is here to answer it)")
-        return {"history": ["There is nobody here to answer questions. Carry on "
-                            "with what can be done without an answer, or finish "
-                            "and say what could not be done."],
-                "denied": ["ask"], "stuck": state.get("stuck", 0) + 1}
+    # A question always waits, even unattended: an approval can safely default
+    # to no, but only the person knows the answer. The time spent waiting is
+    # left out of the run's timings (see run()).
     answer = interrupt({"kind": "question", "question": state["arg"]})
     return {"history": [f"asked '{state['arg']}', human said '{answer}'"],
             "screen": None}
@@ -718,6 +710,21 @@ def build(checkpointer=None):
     return g.compile(checkpointer=checkpointer or MemorySaver())
 
 
+def _notify():
+    """Play a sound so a question is noticed from another window.
+
+    The terminal bell is silent while the browser has focus, and that is where
+    the person is watching. Windows' own notification sound plays regardless.
+    """
+    if not config.NOTIFY_SOUND:
+        return
+    try:
+        import winsound
+        winsound.MessageBeep(winsound.MB_ICONASTERISK)
+    except (ImportError, RuntimeError):
+        print("\a", end="", flush=True)     # not Windows: the bell will have to do
+
+
 def run(goal, max_steps=20, dry=False, thread_id=None, app=None, subgoals=None):
     """Terminal front end for the graph. Mirrors loop.run so the two can swap.
 
@@ -748,12 +755,17 @@ def run(goal, max_steps=20, dry=False, thread_id=None, app=None, subgoals=None):
             break
 
         request = pending[0].value
-        if request.get("kind") == "approval":
-            print(f"\n  !! {request.get('reason', 'RISKY')}: "
-                  f"{request['verb']}: {request['arg']}")
-            answer = input("  allow? [y/N] > ").strip().lower() == "y"
-        else:
-            answer = input(f"  agent asks: {request['question']}\n  > ")
+        # Time at the keyboard is the person's, not the agent's: counting it made
+        # a bench task look 160s slow when it was waiting on an unnoticed question.
+        with timing.waiting():
+            if request.get("kind") == "approval":
+                print(f"\n  !! {request.get('reason', 'RISKY')}: "
+                      f"{request['verb']}: {request['arg']}")
+                answer = input("  allow? [y/N] > ").strip().lower() == "y"
+            else:
+                _notify()
+                answer = input(f"\n  ?? agent asks (waiting for you): "
+                               f"{request['question']}\n  > ")
         payload = Command(resume=answer)
 
     result = state.get("result")

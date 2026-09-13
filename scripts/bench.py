@@ -31,7 +31,7 @@ from typing import NamedTuple, Optional
 
 import uiautomation as auto
 
-from agent import config, graph, primitives, profile
+from agent import config, graph, primitives, profile, timing
 from agent import run as loop_run
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -277,6 +277,7 @@ def trial(chrome, task, engine, n):
         runner = graph.run if engine == "graph" else loop_run
         transcript = io.StringIO()
         failed = False
+        timing.reset()      # graph.run resets it too; the loop engine does not
         t0 = time.time()
         try:
             # Every run of a task sees that task's own details, never whatever
@@ -289,7 +290,8 @@ def trial(chrome, task, engine, n):
         except Exception:
             traceback.print_exc(file=_Tee(sys.stdout, transcript))
             claimed, failed = None, True
-        seconds = time.time() - t0
+        # Waiting for the person to answer a question is not the agent's time.
+        seconds = time.time() - t0 - timing.waited()
 
         w = fixture_window()
         title = w.Name if w is not None else None

@@ -80,6 +80,7 @@ MARK_MIN_SIZE = 12           # ignore controls smaller than this many pixels
 # weak planner can propose the same rejected action until the step cap, which
 # looks like a hang and wastes a whole run.
 UNATTENDED = False         # when True, anything needing a person's yes is refused
+NOTIFY_SOUND = True        # play a sound when the agent asks you a question
 STUCK_LIMIT = 4
 
 # Sub-goal tracking (graph engine). The goal is split into ordered steps, each an

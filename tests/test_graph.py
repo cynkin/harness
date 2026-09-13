@@ -804,19 +804,36 @@ def test_an_action_that_changes_nothing_does_not_reset_the_stuck_count(monkeypat
     assert ("key", "enter") in harness["act"], "and the rest of the task was done"
 
 
-def test_an_unattended_question_is_not_left_waiting_on_the_keyboard(monkeypatch, harness):
-    """A bench run sat on `ask` for over two minutes with nobody to answer.
-
-    Approval prompts already became refusals when unattended; a question still
-    waited on input(). It is now answered for the planner — there is nobody
-    here — and the run carries on.
-    """
+def test_a_question_waits_for_the_person_even_unattended(monkeypatch, harness):
+    """An approval can default to no; only the person knows an answer."""
     monkeypatch.setattr(graph.config, "UNATTENDED", True)
     script(monkeypatch, [("ask", "is the report downloaded already?"), ("done", "ok")])
-    state = drive(thread="unattended-ask")
-    assert "__interrupt__" not in state, "nothing was left waiting"
+    state = drive(thread="unattended-ask", resume=["no"])
     assert state["result"] == "ok"
-    assert any("nobody here to answer" in h for h in state["history"])
+    assert "asked 'is the report downloaded already?', human said 'no'" in state["history"]
+
+
+def test_time_waiting_for_an_answer_is_not_counted_as_the_run(monkeypatch, harness, capsys):
+    """A bench task looked 160s slow when it was sitting on an unnoticed question."""
+    clock = [1000.0]
+    monkeypatch.setattr(graph.time, "time", lambda: clock[0])
+    monkeypatch.setattr(graph.time, "perf_counter", lambda: clock[0])
+
+    def slow_person(prompt=""):
+        clock[0] += 100.0                       # a hundred seconds at the keyboard
+        return "no"
+
+    monkeypatch.setattr("builtins.input", slow_person)
+    sounds = []
+    monkeypatch.setattr(graph, "_notify", lambda: sounds.append(1))
+    script(monkeypatch, [("ask", "which report?"), ("done", "ok")])
+    graph.run("goal", subgoals=["goal"], app=graph.build())
+    out = capsys.readouterr().out
+    assert sounds == [1], "a sound plays when the agent asks, since you may be in the browser"
+    assert "the whole run" in out
+    whole = next(l for l in out.splitlines() if "the whole run" in l)
+    assert float(whole.split()[-1]) < 1.0, "the 100s at the keyboard was left out"
+    assert "waiting for you" in out
 
 
 def test_a_plan_that_cannot_be_checked_is_asked_for_again_then_replaced(monkeypatch, harness):

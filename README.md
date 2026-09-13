@@ -511,12 +511,16 @@ so your profile never leaks into a benchmark result.
 - **Plans that can be checked.** A plan with a step the screen cannot show, or
   one still in progress, is sent back once; if it comes back no better, the goal
   itself becomes the single step.
-- **Unattended questions.** With nobody at the keyboard, `ask` is answered for
-  the planner rather than left waiting.
+- **Questions wait for you.** `ask` always waits for an answer, even in a bench
+  run, and plays the Windows notification sound so you hear it from the browser
+  (`NOTIFY_SOUND` in `agent/config.py` turns it off). Approvals are different:
+  unattended, they default to no.
 
 At the end of every run the graph engine prints where the time went: planner
 and vision calls, screenshots, reading controls through UI Automation, typing
-and waiting, with "everything else" for whatever is not counted.
+and waiting, with "everything else" for whatever is not counted. Time spent at
+the keyboard answering the agent is shown separately and left out of the run's
+total, and out of the bench's seconds.
 
 The bench has three tasks for these: `longform` (fields below the fold),
 `required` (values from the details, and a phone number the page insists on) and

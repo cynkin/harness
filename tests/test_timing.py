@@ -14,6 +14,19 @@ def test_each_kind_is_totalled_and_the_rest_is_reported():
     assert "everything else" in text and "the whole run" in text
 
 
+def test_waiting_for_the_person_is_taken_out_of_the_run():
+    timing.reset()
+    with timing.waiting():
+        pass
+    timing._waited[0] = 30.0                    # as if they took half a minute
+    text = timing.report(total=40.0)
+    whole = next(l for l in text.splitlines() if "the whole run" in l)
+    assert whole.split()[-1] == "10.0"
+    assert "waiting for you" in text
+    timing.reset()
+    assert timing.waited() == 0.0
+
+
 def test_a_zero_sleep_is_not_counted():
     timing.reset()
     timing.sleep(0)
