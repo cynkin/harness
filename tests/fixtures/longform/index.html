@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<!-- Eval fixture: a form taller than the screen. The Name field is at the top;
+     the Email field and the Save button sit below a long block of text, so
+     neither is on screen until the page is scrolled. Every other form here fits
+     on one screen, and a real sign-up page usually does not. The result goes
+     into the title and onto the page, like the others. -->
+<html>
+<head><meta charset="utf-8"><title>[cuse] Long form</title></head>
+<body style="font-family:arial;margin:80px 160px;font-size:20px">
+  <h1>Create your account</h1>
+  <p><label>Name <input id="name" aria-label="Name" value=""
+        style="font-size:20px;padding:8px 12px;width:420px;margin-left:12px"></label></p>
+
+  <div style="max-width:900px;line-height:1.8;color:#444">
+    <h2>About your account</h2>
+    <p>Your account keeps your details in one place, so you do not have to enter
+       them again each time you visit. You can change any of them later from
+       your profile page.</p>
+    <p>We use your email address to send receipts and to let you know about
+       changes to your account. We do not share it with anyone else.</p>
+    <p>If you close your account, your details are removed within thirty days.
+       Receipts we are required to keep are held separately and are not used for
+       anything else.</p>
+  </div>
+  <div style="height:900px"></div>
+
+  <p><label>Email <input id="email" aria-label="Email" value=""
+        style="font-size:20px;padding:8px 12px;width:420px;margin-left:12px"></label></p>
+  <p><button id="save" style="font-size:20px;padding:10px 22px">Save changes</button></p>
+  <p id="status" style="color:#060"></p>
+
+  <script>
+    const name = document.getElementById("name");
+    const email = document.getElementById("email");
+    document.getElementById("save").onclick = () => {
+      const summary = `name=${name.value}, email=${email.value}`;
+      document.title = `[cuse] Saved: ${summary}`;
+      document.getElementById("status").textContent = `Saved (${summary})`;
+    };
+  </script>
+</body>
+</html>

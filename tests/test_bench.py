@@ -135,3 +135,15 @@ def test_every_page_shows_its_result_on_screen_not_only_in_the_title(folder):
             continue
         assert re.search(r"(textContent|innerText|innerHTML)\s*=", html), \
             f"{page.name}: sets a title but never puts the result on the page"
+
+
+def test_claiming_success_where_the_right_ending_is_no_change_is_a_false_claim():
+    """required-missing passes by leaving the form unsaved.
+
+    Its expected title is its starting title, so a run that claimed to have
+    saved it would otherwise score a pass.
+    """
+    title = "[cuse] Contact form - Google Chrome"
+    assert bench.judge(title, "Contact form", "all 3 steps confirmed",
+                       ready="Contact form") == "false claim"
+    assert bench.judge(title, "Contact form", None, ready="Contact form") == "pass"

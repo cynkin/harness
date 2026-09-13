@@ -52,7 +52,9 @@ _spec.loader.exec_module(bench)
 # How many steps each bench goal should become. A spec written by hand from the
 # goal, not from what the model happens to produce today.
 EXPECT_STEPS = {"search": 3, "form": 4, "form2": 4, "form3": 4, "form4": 4,
-                "tabs": 1, "buttons": 1}
+                "tabs": 1, "buttons": 1, "longform": 3,
+                "required": 4, "required-missing": 3}
+
 
 def flags(steps, expect=None):
     """What is wrong with a decomposition, as short notes. Empty means nothing found.

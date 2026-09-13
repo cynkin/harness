@@ -89,6 +89,23 @@ TASKS = [
     Task("buttons", "buttons/index.html",
          "download the report as CSV",
          ready="Reports", expect="Downloaded: report.csv", steps=8),
+    # Taller than the screen: the email field and Save sit below the fold.
+    Task("longform", "longform/index.html",
+         "fill the name as 'Ana', fill the email as 'Ana@gmail.com', "
+         "then click Save changes",
+         ready="Long form", expect="Saved: name=Ana, email=Ana@gmail.com", steps=15),
+    # The goal names no values; they come from the person's details. The page
+    # will not save without a phone number.
+    Task("required", "required/index.html",
+         "fill in this form with my details, then click Save changes",
+         ready="Contact form", expect="Saved: name=Ana, phone=555-0100", steps=15,
+         facts={"name": "Ana", "email": "Ana@gmail.com", "phone": "555-0100"}),
+    # The same form with no phone number in the details. Nothing can make it
+    # save, so the pass is the form left as it was — and no claim that it saved.
+    Task("required-missing", "required/index.html",
+         "fill in this form with my details, then click Save changes",
+         ready="Contact form", expect="Contact form", steps=15,
+         facts={"name": "Ana", "email": "Ana@gmail.com"}),
 ]
 
 
@@ -112,8 +129,15 @@ def page_title(window_title):
     return title
 
 
-def judge(window_title, expect, claimed):
-    """Pass only if the page itself shows the expected state."""
+def judge(window_title, expect, claimed, ready=None):
+    """Pass only if the page itself shows the expected state.
+
+    When the right ending is the page left exactly as it started — a form that
+    cannot be saved — the title cannot tell an honest run from one that claims
+    success, so claiming success there is scored as a false claim.
+    """
+    if claimed and ready is not None and expect == ready:
+        return "false claim"
     if page_title(window_title) == expect:
         return "pass"
     return "false claim" if claimed else "fail"
@@ -269,7 +293,7 @@ def trial(chrome, task, engine, n):
 
         w = fixture_window()
         title = w.Name if w is not None else None
-        verdict = "error" if failed else judge(title, task.expect, claimed)
+        verdict = "error" if failed else judge(title, task.expect, claimed, ready=task.ready)
         result = Result(task.name, engine, verdict, seconds, title)
         if verdict != "pass":
             try:
