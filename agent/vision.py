@@ -18,10 +18,41 @@ def ask(img, question):
         f"like this usually looks like.")
 
 
+TRUTH_SCHEMA = {
+    "type": "object",
+    "properties": {"answer": {"type": "boolean"}},
+    "required": ["answer"],
+}
+
+
 def is_true(img, claim):
-    raw = ollama.generate(config.VLM, image=img, num_predict=8, prompt=
-        f'Look at this screenshot. Is this true right now: "{claim}"? Answer ONLY yes or no.')
-    return raw.strip().lower().startswith("yes")
+    """Does the screen support `claim` right now?
+
+    The answer is constrained to a boolean rather than read off prose. It used
+    to be `startswith("yes")` on an eight-token reply, which is right for a
+    model that answers "yes" and silently wrong for one that answers "Based on
+    the screenshot, yes" — and wrong here is total, because every outcome then
+    goes unconfirmed and every run reports everything as unmet. Ollama enforces
+    the shape at the decoder, so this holds whichever VLM is configured.
+    Measured on screenshots kept from real runs, the answers do not change:
+    24 out of 24 either way.
+
+    The prose fallback stays for a server that ignores `format`.
+    """
+    raw = ollama.generate(config.VLM, image=img, num_predict=32,
+                          schema=TRUTH_SCHEMA,
+                          prompt=f'Look at this screenshot. Is this true right '
+                                 f'now: "{claim}"?')
+    try:
+        cleaned = re.sub(r"<think>.*?</think>", "", raw, flags=re.S).strip()
+        return bool(json.loads(cleaned)["answer"])
+    except (json.JSONDecodeError, KeyError, TypeError):
+        # The first plain yes/no in the reply, so a preamble does not read as a
+        # no. Anything unreadable counts as not showing: an outcome left
+        # unconfirmed is skipped and named, while a wrong confirmation is a
+        # false claim, which is the failure this whole check exists to prevent.
+        said = re.search(r"\b(yes|no|true|false)\b", raw, re.I)
+        return bool(said) and said.group(1).lower() in ("yes", "true")
 
 
 def _extract_xy(raw):

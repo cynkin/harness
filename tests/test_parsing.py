@@ -473,3 +473,21 @@ def test_a_gated_control_is_refused_before_it_is_clicked(monkeypatch):
     with _pytest.raises(primitives.Refused, match="Subscribe to the newsletter"):
         primitives.click("the confirmation checkbox", Image.new("RGB", (8, 8)), gate)
     assert clicked == [], "it must not be clicked and then regretted"
+
+
+def test_a_screen_check_survives_a_chatty_model(monkeypatch):
+    """A prose reply must not read as "no" just because it has a preamble.
+
+    Being wrong here is total rather than partial: every outcome goes
+    unconfirmed, so every run reports every step as one it could not do.
+    """
+    from agent import vision
+    replies = iter(['{"answer": true}', '{"answer": false}',
+                    "Based on the screenshot, yes", "No, it is not showing",
+                    '<think>hmm</think>{"answer": true}'])
+    monkeypatch.setattr(vision.ollama, "generate", lambda *a, **k: next(replies))
+    assert vision.is_true(None, "x") is True
+    assert vision.is_true(None, "x") is False
+    assert vision.is_true(None, "x") is True, "prose fallback, for a server ignoring format"
+    assert vision.is_true(None, "x") is False
+    assert vision.is_true(None, "x") is True, "a reasoning model's preamble is stripped"
