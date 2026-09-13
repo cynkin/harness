@@ -269,7 +269,9 @@ def run_scenario(form, forced=(), max_steps=12):
             (primitives, "screenshot", lambda *a, **k: blank),
             (primitives, "act", form.act),
             (vision, "describe", form.describe),
-            (vision, "ask", lambda img, q: form.describe()),
+            # The simulated form has no error messages to show.
+            (vision, "ask", lambda img, q: ("none" if "error" in q.lower()
+                                            else form.describe())),
             (vision, "is_true", form.is_true),
             (loop, "changed", lambda *a, **k: True),
             (loop, "changed_near", lambda *a, **k: True),

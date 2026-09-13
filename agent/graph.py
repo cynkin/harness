@@ -413,6 +413,40 @@ def _settle(before):
         changed = changed or loop.differs(first, current)
 
 
+ERROR_QUESTION = ("Is there an error or validation message on screen, such as a "
+                  "required field or a value that was not accepted? If there is, "
+                  "quote it exactly. If there is not, answer with the one word: none")
+
+
+def _mention_errors(state, update, verb, after, moved_on):
+    """After a save that did not take, say what the page complained about.
+
+    A form that refuses to save usually says why — "Phone is required" — and a
+    planner told only that the save has not shown tries saving again. When an
+    action moved the screen but a step that records something is still the
+    outstanding one, the page is asked for an error message, and one that is
+    there goes into the history word for word. Quoting the page is fine; it is
+    the planner's own refused actions that must not be quoted back to it.
+
+    Asked only in that situation, so it costs nothing where it cannot matter.
+    """
+    steps = state.get("subgoals") or []
+    before_i = state.get("current", 0)
+    if verb not in ("click", "key") or not moved_on or before_i >= len(steps):
+        return
+    if update.get("current", before_i) != before_i:
+        return                                       # a step was ticked: it took
+    if not RECORD.search(steps[before_i]):
+        return
+    said = vision.ask(after, ERROR_QUESTION).strip().strip('"').strip()
+    if not said or said.lower().rstrip(".") in ("none", "no", "no error", "nothing"):
+        return
+    print(f"  (the page says: {said})")
+    update["history"] = update.get("history", []) + [
+        f'After that, the page shows this message: "{said}". If it is an error, '
+        f"fix what it asks for before trying again."]
+
+
 def act(state: State) -> dict:
     """Carry the action out, judge whether it landed, then look for progress."""
     verb, arg = state["verb"], state["arg"]
@@ -488,6 +522,7 @@ def act(state: State) -> dict:
     update["acted"] = True          # one outcome may now be ticked off
     if _tracking(state) and landed:
         update = _confirm(state, after, update, acted=True)
+        _mention_errors(state, update, verb, after, moved_on)
     return update
 
 

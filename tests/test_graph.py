@@ -904,3 +904,27 @@ def test_at_the_bottom_of_the_page_the_outcome_is_given_up_as_before(monkeypatch
     script(monkeypatch, [("done", "all set"), ("done", "really")])
     state = drive(subgoals=["the email field is showing"], thread="at-the-bottom")
     assert state.get("unmet") == ["the email field is showing"]
+
+
+def test_an_error_on_the_page_after_a_save_is_passed_to_the_planner(monkeypatch, harness):
+    """A form that refuses to save usually says why, and the planner should hear it."""
+    screen_shows(monkeypatch, harness, {})
+    frames = iter([_img("black")] * 3 + [_img("white")] * 30)
+    monkeypatch.setattr(graph.primitives, "screenshot", lambda: next(frames))
+    monkeypatch.setattr(graph.vision, "ask", lambda img, q: "Phone is required")
+    script(monkeypatch, [("click", "the Save changes button"), ("done", "x"), ("done", "y")])
+    state = drive(subgoals=["the form has been saved"], max_steps=4,
+                  thread="required-phone")
+    assert any('"Phone is required"' in h for h in state["history"])
+
+
+def test_no_error_question_is_asked_where_it_cannot_matter(monkeypatch, harness):
+    """Not a record step, so no extra call."""
+    screen_shows(monkeypatch, harness, {})
+    frames = iter([_img("black")] * 3 + [_img("white")] * 30)
+    monkeypatch.setattr(graph.primitives, "screenshot", lambda: next(frames))
+    asked = []
+    monkeypatch.setattr(graph.vision, "ask", lambda img, q: asked.append(q) or "none")
+    script(monkeypatch, [("click", "the Reviews tab"), ("done", "x"), ("done", "y")])
+    drive(subgoals=["the Reviews tab is open"], max_steps=4, thread="tab-no-errors")
+    assert not any("error" in q.lower() for q in asked)
