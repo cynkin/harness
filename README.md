@@ -534,8 +534,13 @@ so your profile never leaks into a benchmark result.
   possible here and the save goes ahead.
 - **The wrong control.** When grounding lands on a control whose name has
   nothing in common with what was asked for — "the email field" resolving to
-  the Name box because Email is below the fold — the action is refused as not
-  on screen, and the planner is told to scroll.
+  the Name box because Email is below the fold — or the page has controls and
+  none of them matches, the action is refused as not on screen, and the planner
+  is told to scroll. It no longer falls back to predicting a pixel in that
+  case; only a window with no readable controls does.
+- **Scrolling starts the repeat memory afresh.** An action that did nothing
+  higher up may work further down, so after a scroll that moves the page it can
+  be tried again. A refused action stays refused for the whole run.
 - **Questions wait for you.** `ask` always waits for an answer, even in a bench
   run, and plays the Windows notification sound so you hear it from the browser
   (`NOTIFY_SOUND` in `agent/config.py` turns it off). Approvals are different:

@@ -76,6 +76,6 @@ def report(total=None):
         accounted = sum(_seconds.values())
         lines.append(f"  {'everything else':<24} {max(total - accounted, 0.0):>8.1f}")
         lines.append(f"  {'the whole run':<24} {total:>8.1f}")
-    if _waited[0]:
+    if _waited[0] >= 0.05:          # an answer the bench gave itself is not waiting
         lines.append(f"  {'(waiting for you)':<24} {_waited[0]:>8.1f}   not counted")
     return "\n".join(lines)

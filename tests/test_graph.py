@@ -1012,6 +1012,48 @@ def test_a_look_does_not_count_as_progress(monkeypatch, harness):
     assert state["stuck"] == 1, "the refusal still counts after the look"
 
 
+def test_a_scroll_lets_a_tried_action_be_tried_again_but_not_a_refused_one(monkeypatch, harness):
+    """Once the long form scrolled Save into view, Save was still barred as tried."""
+    monkeypatch.setattr(graph.config, "UNATTENDED", True)
+    page = {"img": _img("black")}
+    monkeypatch.setattr(graph.primitives, "screenshot", lambda: page["img"])
+    act = graph.primitives.act
+
+    def scrolling(verb, arg, img=None, gate=None):
+        act(verb, arg, img, gate)
+        if verb == "scroll":
+            page["img"] = _img("white")                 # only a scroll moves the page
+
+    monkeypatch.setattr(graph.primitives, "act", scrolling)
+    script(monkeypatch, [("click", "the Delete button"), ("click", "the Save changes button"),
+                         ("scroll", "down"), ("click", "the Save changes button"),
+                         ("click", "the Delete button"), ("done", "ok")])
+    state = drive(thread="scroll-forgets")
+    assert harness["act"] == [("click", "the Save changes button"), ("scroll", "down"),
+                              ("click", "the Save changes button")]
+    assert state["history"].count(loop.REFUSED_NOTE) == 2, "Delete was refused both times"
+
+
+def test_what_the_page_said_is_reported_with_what_could_not_be_done(monkeypatch, harness, capsys):
+    steps = ["The form shows that it has been saved"]
+    screen_shows(monkeypatch, harness, {})
+    page = {"img": _img("black")}
+    monkeypatch.setattr(graph.primitives, "screenshot", lambda: page["img"])
+    act = graph.primitives.act
+
+    def saving(verb, arg, img=None, gate=None):
+        act(verb, arg, img, gate)
+        if verb == "click":
+            page["img"] = _img("white")                 # the error message appears
+
+    monkeypatch.setattr(graph.primitives, "act", saving)
+    monkeypatch.setattr(graph.vision, "ask", lambda img, question: "Phone is required")
+    script(monkeypatch, [("click", "the Save changes button")] + [("scroll", "down")] * 3)
+    graph.run("goal", max_steps=2, subgoals=steps, app=graph.build())
+    out = capsys.readouterr().out
+    assert "COULD NOT DO" in out and "(the page said: Phone is required)" in out, out
+
+
 def test_steps_never_reached_are_reported_at_the_step_cap(monkeypatch, harness, capsys):
     steps = ["The name field contains exactly 'Ana'", "The marketing checkbox is ticked"]
     screen_shows(monkeypatch, harness, {})
@@ -1187,8 +1229,10 @@ def test_a_refused_action_is_still_remembered_after_scrolling(monkeypatch, harne
 
     notes = state["history"]
     scrolled = next(n for n, h in enumerate(notes) if h.startswith("Scrolled down"))
-    assert any(h.startswith("That action was already tried") for h in notes[scrolled:]), \
-        "after the scroll the refused click was turned away as already tried"
+    # The repeat memory starts afresh after a scroll now; a refusal is kept for
+    # the whole run in `barred` instead, so it is turned away as refused.
+    assert any(h == loop.REFUSED_NOTE for h in notes[scrolled:]), \
+        "after the scroll the refused click was turned away without the gate"
     assert state.get("unmet") == ["the marketing box is ticked"]
 
 

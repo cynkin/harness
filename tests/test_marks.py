@@ -57,14 +57,17 @@ def test_click_falls_back_to_pixels_when_uia_exposes_nothing(monkeypatch):
     assert primitives.to_click_space(100.0, 50.0, img) == (100.0, 50.0)
 
 
-def test_click_falls_back_when_the_model_matches_no_mark(monkeypatch):
-    """pick_mark returns None for 'none of these'; that must not be a crash."""
+def test_a_page_with_controls_but_not_the_one_asked_for_does_not_fall_back(monkeypatch):
+    """pick_mark says 'none of these'. A predicted pixel would land on whatever is
+    on screen: the long form's email went into the Name box that way."""
+    import pytest
     monkeypatch.setattr(marks, "enumerate_elements",
                         lambda *a, **k: [el(1, (0, 0, 60, 60))])
     monkeypatch.setattr(primitives.vision, "pick_mark", lambda *a: None)
 
     img = Image.new("RGB", (primitives.SCREEN_W, primitives.SCREEN_H))
-    assert primitives.locate_by_marks(img, "a thing that is not there") == (None, None)
+    with pytest.raises(primitives.NotThere):
+        primitives.locate_by_marks(img, "a thing that is not there")
 
 
 def test_marks_path_returns_the_chosen_element_center(monkeypatch):

@@ -598,6 +598,30 @@ def test_where_a_value_came_from():
             "part of a word in the goal is not the goal spelling it out"
 
 
+def test_a_refused_action_stays_refused_for_the_whole_run():
+    why, note = loop.refusal("click", "the Delete button", [], None, (),
+                             ["click: the Delete button"])
+    assert "refused" in why and note == loop.REFUSED_NOTE
+
+
+def test_every_planner_call_uses_one_context_size(monkeypatch):
+    """Ollama reloads the model when num_ctx changes: alternating 2048 and 4096
+    cost 1.7-6.5s a call against 0.09s."""
+    sizes = []
+
+    def fake(model, **k):
+        sizes.append(k.get("num_ctx"))
+        return '{"verb": "done", "arg": "ok", "steps": ["x"], "likely_different": false}'
+
+    monkeypatch.setattr(loop.ollama, "generate", fake)
+    loop.might_differ.cache_clear()
+    loop.plan("goal", "screen", [])
+    loop.decompose("goal")
+    loop.might_differ("bio", "x", "the Bio field", "goal")
+    loop.might_differ.cache_clear()
+    assert len(sizes) == 3 and len(set(sizes)) == 1, sizes
+
+
 def test_an_unreadable_judgement_asks(monkeypatch):
     loop.might_differ.cache_clear()
     monkeypatch.setattr(loop.ollama, "generate", lambda *a, **k: "no idea")

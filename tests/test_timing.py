@@ -27,6 +27,14 @@ def test_waiting_for_the_person_is_taken_out_of_the_run():
     assert timing.waited() == 0.0
 
 
+def test_an_answer_given_at_once_is_not_shown_as_waiting():
+    """The bench answers some questions itself, and printed 'waiting 0.0'."""
+    timing.reset()
+    with timing.waiting():
+        pass
+    assert "waiting for you" not in timing.report(total=1.0)
+
+
 def test_a_zero_sleep_is_not_counted():
     timing.reset()
     timing.sleep(0)

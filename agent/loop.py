@@ -292,7 +292,10 @@ def might_differ(key, value, field, goal):
     be read, it says yes: asking is the safe side.
     """
     raw = ollama.generate(
-        config.PLANNER, num_predict=40, temperature=0, num_ctx=2048,
+        # The same num_ctx as every other planner call. Ollama reloads the model
+        # when it changes: alternating 2048 and 4096 cost 1.7-6.5s a call
+        # against 0.09s, and a live bench task spent 13.7s in 8 planner calls.
+        config.PLANNER, num_predict=40, temperature=0, num_ctx=4096,
         schema=DIFFER_SCHEMA,
         prompt=f"A form field is about to be filled in from a person's saved profile.\n"
                f"Profile entry: {key}: {value}\n"
@@ -314,7 +317,7 @@ def might_differ(key, value, field, goal):
         return True
 
 
-def refusal(verb, arg, recent, last_fill=None, refused=()):
+def refusal(verb, arg, recent, last_fill=None, refused=(), barred=()):
     """Why this action must not be carried out: (what to print, what to say).
 
     None means go ahead. Shared so both engines refuse the same things for the
@@ -336,6 +339,11 @@ def refusal(verb, arg, recent, last_fill=None, refused=()):
         return ("already refused — that control needs a person's yes",
                 "That control was already refused, however it is described. "
                 "Carry on with the rest of the goal without it.")
+    if f"{verb}: {arg}" in barred:
+        # Refused for the whole run. `recent` forgets once the page scrolls,
+        # because an action that did nothing may work further down; a refusal
+        # is about the action, not about where the page is.
+        return ("already refused", REFUSED_NOTE)
     if typed_already(verb, arg, last_fill):
         return ("that text is already in the field",
                 "That text is already in the field from the earlier fill; typing "

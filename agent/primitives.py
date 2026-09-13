@@ -115,9 +115,12 @@ def locate_by_marks(img, description):
     control type are the only trustworthy description of what is about to be
     clicked. The words the planner used are what it meant, not what it found.
 
-    (None, None) rather than raising whenever the window exposes no usable
-    controls or the model rejects all of them, so the caller can fall back to
-    predicting a pixel.
+    (None, None) whenever the window exposes no usable controls, so the caller
+    can fall back to predicting a pixel. When it does expose controls and the
+    model says none of them is the one described, NotThere is raised instead.
+    Falling back to a pixel then clicks whatever is on screen: the long form's
+    Email field was below the fold, the predicted pixel landed in the Name box,
+    and the email was typed there.
     """
     try:
         with timing.timed("reading controls (UIA)"):
@@ -131,7 +134,7 @@ def locate_by_marks(img, description):
                              marks.describe_elements(elements), description)
     chosen = next((e for e in elements if e.index == index), None)
     if chosen is None:
-        return None, None
+        raise NotThere(f"nothing on screen matches {description!r}")
     return to_click_space(*chosen.center, img), chosen
 
 

@@ -76,6 +76,8 @@ class State(TypedDict, total=False):
     consented: list[str]        # words naming consent controls the person said yes to
     chosen: dict                # field -> the text the person chose ("" = leave empty)
     consent_all: Optional[bool] # the person's answer for every remaining consent box
+    barred: list[str]           # actions a gate or the person refused, for the whole run
+    page_said: Optional[str]    # the page's message after a save that did not take
     stuck: int                  # consecutive steps that changed nothing
     steps: int
     result: Optional[str]
@@ -119,11 +121,12 @@ def _look_further(state):
     if not loop.differs(loop.fingerprint(before), loop.fingerprint(after)):
         return None                                  # already at the bottom
     print(f"  (not on screen yet — scrolled down to look for step {i + 1}: {steps[i]})")
-    # `recent` is deliberately kept. It is how a refused action stays refused:
-    # clearing it here sent the planner straight back to a checkbox the consent
-    # gate had already turned down, and a scroll changes nothing about that.
+    # `recent` is cleared: on a new stretch of page, an action that did nothing
+    # before may work now. Keeping it barred a live longform run from clicking
+    # Save once scrolling had finally brought Save on screen. A refused action
+    # stays refused all the same — that is `barred` and `refused`, not `recent`.
     update = {"scrolled": state.get("scrolled", 0) + 1, "screen": None,
-              "challenged": None, "stuck": 0, "denied": [],
+              "challenged": None, "stuck": 0, "denied": [], "recent": [],
               "history": ["Scrolled down to look further for what is still "
                           "missing. Read the new screen before deciding it is "
                           "not there."]}
@@ -163,12 +166,18 @@ def _skip_and_look(state, frame, skipped):
                     acted=skipped.get("acted", state.get("acted", False)))
 
 
-def _report_unmet(unmet):
-    """Say what the run could not do. Never leave it to be inferred."""
+def _report_unmet(unmet, page_said=None):
+    """Say what the run could not do, and what the page said about it if anything.
+
+    Never leave it to be inferred: a required phone number the person did not
+    have ended as "the form shows that it has been saved" and nothing about why.
+    """
     if unmet:
         print("  COULD NOT DO:")
         for step in unmet:
             print(f"    - {step}")
+        if page_said:
+            print(f"    (the page said: {page_said})")
 
 
 def _tracking(state):
@@ -241,7 +250,8 @@ def _confirm(state, frame, update, how="confirmed on screen", acted=False, once=
     # Repeat detection restarts once a step is ticked off, because the same
     # action can be right in two steps.
     return {**update, "current": i, "recent": [], "stuck": 0, "challenged": None,
-            "acted": False, "scrolled": 0, "history": update["history"] + notes}
+            "acted": False, "scrolled": 0, "page_said": None,
+            "history": update["history"] + notes}
 
 
 # --- nodes ---------------------------------------------------------------
@@ -349,7 +359,7 @@ def reject(state: State) -> dict:
     """Refuse an action the run must not carry out, saying why."""
     why, note = loop.refusal(state["verb"], state["arg"],
                              state.get("recent", []), state.get("last_fill"),
-                             state.get("refused", []))
+                             state.get("refused", []), state.get("barred") or [])
     print(f"  ({why})")
     return {"stuck": state.get("stuck", 0) + 1, "history": [note],
             "denied": [state["verb"]]}
@@ -558,6 +568,7 @@ def approve(state: State) -> dict:
 
     refused = {"verb": None, "arg": None,
                "recent": _remember(state.get("recent", []), f"{verb}: {arg}"),
+               "barred": list(state.get("barred") or []) + [f"{verb}: {arg}"],
                "stuck": state.get("stuck", 0) + 1,
                "refused": sorted(set(state.get("refused", []))
                                  | loop.consent_target(arg)),
@@ -645,6 +656,7 @@ def _mention_errors(state, update, verb, after, moved_on):
     if not said or said.lower().rstrip(".") in ("none", "no", "no error", "nothing"):
         return
     print(f"  (the page says: {said})")
+    update["page_said"] = said
     update["history"] = update.get("history", []) + [
         f'After that, the page shows this message: "{said}". If it is an error, '
         f"fix what it asks for before trying again."]
@@ -680,10 +692,10 @@ def act(state: State) -> dict:
         # the only input on screen: the email went into the Name box, and the
         # check passed, reading that box.
         print(f"  !! not on screen: {e}")
-        update["history"] = [f"That is not on screen: the nearest control is "
-                             f"'{e.label}'. If what you want should be on this page, "
-                             f"scroll to find it; if the page has none, carry on "
-                             f"without it."]
+        nearest = f": the nearest control is '{e.label}'" if e.label else ""
+        update["history"] = [f"That is not on screen{nearest}. If what you want "
+                             f"should be on this page, scroll to find it; if the "
+                             f"page has none, carry on without it."]
         update["stuck"] = state.get("stuck", 0) + 1
         return update
     except primitives.Refused as e:
@@ -695,6 +707,7 @@ def act(state: State) -> dict:
         update["history"] = [loop.REFUSED_NOTE]
         update["stuck"] = state.get("stuck", 0) + 1
         update["denied"] = [verb]
+        update["barred"] = list(state.get("barred") or []) + [action]
         update["refused"] = sorted(set(state.get("refused", []))
                                    | loop.consent_target(arg)
                                    | loop.consent_target(getattr(e, "label", "")))
@@ -744,6 +757,10 @@ def act(state: State) -> dict:
     # retrying. Ticking an outcome off still resets it, in _confirm.
     if moved_on:
         update["stuck"] = 0
+        if verb == "scroll":
+            # A new stretch of page: see _look_further. Only the scroll itself is
+            # remembered, so the same scroll is not simply repeated.
+            update["recent"] = [action]
 
     # A click that changed nothing cannot have put anything new on screen, so
     # asking the vision model would only cost a round trip.
@@ -813,7 +830,7 @@ def finish(state: State) -> dict:
         # The goal was not met, so nothing is returned that could read as
         # success. What was missed is printed, because that is the answer.
         print(f"FINISHED {n - len(unmet)} of {n} steps")
-        _report_unmet(unmet)
+        _report_unmet(unmet, state.get("page_said"))
         return {"result": None, "stopped": "incomplete"}
     if n and already >= n:
         summary = f"nothing to do: all {n} step{'' if n == 1 else 's'} were already true"
@@ -882,7 +899,7 @@ def route(state: State) -> str:
     if verb != "look" and loop.is_blocked(verb, arg, state.get("screen")):
         return "blocked"                    # looking at one is fine; acting is not
     if loop.refusal(verb, arg, state.get("recent", []), state.get("last_fill"),
-                    state.get("refused", [])):
+                    state.get("refused", []), state.get("barred") or []):
         return "reject"
     if verb == "look":
         taken = sum(1 for a in state.get("recent", []) if a.startswith("look:"))
@@ -989,7 +1006,8 @@ def run(goal, max_steps=20, dry=False, thread_id=None, app=None, subgoals=None):
                "challenged": None, "unmet": [],
                "history": [], "recent": [], "last_fill": None, "denied": [],
                "acted": False, "scrolled": 0, "refused": [], "consented": [],
-               "chosen": {}, "consent_all": None, "stuck": 0, "steps": 0,
+               "chosen": {}, "consent_all": None, "barred": [], "page_said": None,
+               "stuck": 0, "steps": 0,
                "screen": None, "screen_fp": None, "result": None}
 
     while True:
@@ -1025,7 +1043,7 @@ def run(goal, max_steps=20, dry=False, thread_id=None, app=None, subgoals=None):
             print(f"hit step cap{where}")
         # Steps never reached are not done either. Saying nothing about them
         # left a live form2 run's missing marketing box unreported.
-        _report_unmet((state.get("unmet") or []) + steps[i:])
+        _report_unmet((state.get("unmet") or []) + steps[i:], state.get("page_said"))
     # Always printed: the per-step timings cover only the planner deciding, and a
     # bench task ran 33s against about 5s of those.
     print(timing.report(total=time.time() - run_started))

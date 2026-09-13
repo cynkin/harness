@@ -282,7 +282,8 @@ def _scripted(answers):
         for label in answers:
             picked = next((o for o in request["options"] if o.startswith(label)), None)
             if picked:
-                print(f"\n  ?? {request['question']}\n  > {picked}   (answered by the bench)")
+                note = f"\n     {request['note']}" if request.get("note") else ""
+                print(f"\n  ?? {request['question']}{note}\n  > {picked}   (answered by the bench)")
                 return picked
         return _REAL_CHOOSE(request)
     return choose
