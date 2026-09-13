@@ -44,7 +44,8 @@ pytest                                          # offline unit tests + host reac
 python scripts/demo.py "search for raft consensus" --dry   # plan only, no input sent
 python scripts/demo.py                                     # for real
 python scripts/ground.py "the Images tab"       # debug grounding -> runs/pred.png
-python scripts/bench.py --engine both          # pass rates on local test pages
+python scripts/bench.py                         # pass rates on local test pages
+python scripts/bench.py --engine both           # compare both engines
 python scripts/payload.py                       # screenshot bytes per format/width
 python scripts/draw_graph.py                    # the control flow as a diagram
 ```
@@ -65,10 +66,16 @@ The agent exists twice, deliberately.
 Both are exercised by the same tests and can be swapped at the command line:
 
 ```bash
-python scripts/demo.py --dry            # the loop
-python scripts/demo.py --dry --graph    # the graph
+python scripts/demo.py --dry            # the graph, which is the default
+python scripts/demo.py --dry --loop     # the plain loop
 python scripts/draw_graph.py            # render the control flow
 ```
+
+The graph is the default because it is the one that can tell whether it
+finished. The loop cannot check an outcome against the screen, so it plans
+until it decides it is done or runs out of steps — in one live run it reached
+the page it had been asked for at step 11 and carried on to 17. Keep the loop
+for reading and for comparison; run the graph.
 
 Everything under the orchestration is shared — the planner prompt, the grounding,
 the risk gate and the change detection all still live in `loop.py`, `vision.py`
@@ -135,6 +142,13 @@ and asked to look at the same thing until it gave up — while the plain loop
 did the same task cleanly. It does better with the whole goal in view. Tracking
 progress is a job for the part of the system that can see the screen, not the
 part that decides what to do next.
+
+A refused action counts as a dead end like any other. It used to be forgotten,
+and nothing then stopped the planner offering it again: a bench run refused the
+same checkbox eleven times in fifteen steps, hit the step cap, and said nothing
+about what it could not do. Remembering it lets the machinery below do its job,
+and the run now finishes in nine steps having saved the form and named the
+outcome it could not reach.
 
 **An outcome this screen cannot give you is skipped and named, not fatal.** Ask
 for "subscribe me to marketing emails" on a form with no such option and the

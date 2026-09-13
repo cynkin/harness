@@ -269,7 +269,8 @@ def trial(chrome, task, engine, n):
 
 def main():
     p = argparse.ArgumentParser(description="Pass rates on local test pages.")
-    p.add_argument("--engine", choices=("loop", "graph", "both"), default="loop")
+    p.add_argument("--engine", choices=("loop", "graph", "both"), default="graph",
+                   help="graph by default: it is the one that tracks outcomes")
     p.add_argument("--reps", type=int, default=1, help="runs per task and engine")
     p.add_argument("--task", action="append", choices=[t.name for t in TASKS],
                    help="run only this task; repeat to pick several")

@@ -229,13 +229,28 @@ def throttle_look(state: State) -> dict:
 
 
 def approve(state: State) -> dict:
-    """Gate risky actions. Suspends the graph instead of blocking on input()."""
+    """Gate risky actions. Suspends the graph instead of blocking on input().
+
+    A refused action is remembered exactly like one that was carried out. It
+    used to be forgotten, and nothing then stopped the planner offering it
+    again: a bench run refused the same checkbox eleven times in fifteen steps,
+    hit the step cap, and reported nothing about what it could not do — the
+    repeat detector never saw the action, so `stuck` never rose, so the step
+    was never skipped and never named. Refusing is a dead end like any other,
+    and the machinery for dead ends already exists.
+
+    The screen is left alone too. A refusal changes nothing on it, so throwing
+    the description away only bought a needless describe: 1.5s a step instead
+    of 0.3s.
+    """
     verb, arg = state["verb"], state["arg"]
     reason = loop.needs_approval(verb, arg, state.get("goal", ""))
     if not reason:
         return {}
 
-    refused = {"verb": None, "arg": None, "screen": None,
+    refused = {"verb": None, "arg": None,
+               "recent": _remember(state.get("recent", []), f"{verb}: {arg}"),
+               "stuck": state.get("stuck", 0) + 1,
                "history": [loop.REFUSED_NOTE]}
     if config.UNATTENDED:
         print(f"\n  !! {reason}: {verb}: {arg}")

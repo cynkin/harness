@@ -620,3 +620,37 @@ def test_a_step_already_true_hands_straight_on_to_the_next(monkeypatch, harness)
 
     assert state["current"] == 2, "the absent-by-condition step must not hold up saving"
     assert any("STEP 2 DONE" in h for h in state["history"])
+
+
+def test_a_refused_action_counts_as_a_dead_end(monkeypatch, harness):
+    """The live form2 failure: the same checkbox refused 11 times in 15 steps.
+
+    A refused action was forgotten, so the repeat detector never saw it, `stuck`
+    never rose, the step was never skipped, and the run hit the step cap having
+    said nothing about what it could not do. Refusing is a dead end like any
+    other and the machinery for dead ends already exists.
+    """
+    monkeypatch.setattr(graph.config, "UNATTENDED", True)
+    screen_shows(monkeypatch, harness, {})
+    script(monkeypatch, [("click", "the newsletter checkbox")] * 4)
+    state = drive(goal="subscribe me to marketing emails",
+                  subgoals=["the marketing box is ticked"], max_steps=6,
+                  thread="refused-deadend")
+
+    assert harness["act"] == [], "it was refused, so nothing was carried out"
+    # Reaching this at all is the point: it means the refusals were remembered
+    # and counted, running out the stuck budget instead of repeating to the cap.
+    assert state.get("unmet") == ["the marketing box is ticked"], \
+        "the run has to say which outcome it gave up on"
+    assert state.get("steps", 0) < 6, "it stopped trying well before the cap"
+
+
+def test_a_refusal_does_not_throw_away_the_screen_description(monkeypatch, harness):
+    """Nothing changed on screen, so re-describing only costs a round trip.
+
+    It cost 1.5s a step instead of 0.3s in the run this comes from.
+    """
+    monkeypatch.setattr(graph.config, "UNATTENDED", True)
+    script(monkeypatch, [("click", "the newsletter checkbox"), ("done", "ok")])
+    drive(goal="subscribe me to marketing emails", max_steps=3, thread="refused-cache")
+    assert harness["describe"] == 1, "the description was still good"
