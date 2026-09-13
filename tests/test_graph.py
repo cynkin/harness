@@ -11,6 +11,8 @@ from langgraph.types import Command
 
 from agent import graph, loop
 
+REAL_VALUE_SOURCE = loop.value_source
+
 
 def _img(shade="black"):
     return Image.new("RGB", (320, 200), shade)
@@ -44,6 +46,9 @@ def harness(monkeypatch):
     monkeypatch.setattr(graph.vision, "is_true",
                         lambda img, claim: calls["verify"].append(claim) or False)
     monkeypatch.setattr(graph.config, "TRACK_SUBGOALS", False)
+    # Values the tests type are taken as the goal's own, so a fill is not a
+    # question for the person; the tests about those questions put this back.
+    monkeypatch.setattr(graph.loop, "value_source", lambda text, goal="": ("goal", None))
     return calls
 
 
@@ -820,8 +825,12 @@ BIO = "I am an engineering student who enjoys robotics and coding."
 
 
 @pytest.fixture
-def details():
+def details(monkeypatch):
+    """A profile, real value sourcing, and a judge that would ask only about the bio."""
     from agent import profile
+    monkeypatch.setattr(graph.loop, "value_source", REAL_VALUE_SOURCE)
+    monkeypatch.setattr(graph.loop, "might_differ",
+                        lambda key, value, field, goal: key == "bio")
     with profile.use({"name": "Ana", "email": "ana@example.com",
                       "marketing emails": "yes", "bio": BIO}):
         yield
@@ -834,7 +843,7 @@ def test_a_consent_box_the_profile_mentions_is_put_to_the_person(monkeypatch, ha
     drive(goal="fill in the form with my details", thread="consent-yes",
           resume=[graph.YES_TICK], seen=seen)
     assert seen[0]["kind"] == "choice"
-    assert seen[0]["options"] == [graph.YES_TICK, graph.NO_TICK]
+    assert seen[0]["options"] == [graph.YES_TICK, graph.NO_TICK, graph.YES_ALL, graph.NO_ALL]
     assert "marketing emails = yes" in seen[0]["note"]
     assert ("click", MARKETING) in harness["act"]
 
@@ -872,7 +881,7 @@ def test_the_real_control_is_asked_about_when_the_words_did_not_say(monkeypatch,
     assert state["consented"] == ["marketing"]
 
 
-def test_a_long_profile_value_is_offered_before_it_is_used(monkeypatch, harness, details):
+def test_a_profile_value_the_person_might_word_differently_is_offered(monkeypatch, harness, details):
     script(monkeypatch, [("fill", f"the Bio field = {BIO}"), ("done", "ok")])
     seen = []
     drive(goal="fill in the form with my details", thread="bio-profile",
@@ -898,7 +907,7 @@ def test_a_field_left_empty_is_not_filled_or_asked_about_again(monkeypatch, harn
     assert state["chosen"] == {"bio": ""}
 
 
-def test_name_and_email_are_filled_without_asking(monkeypatch, harness, details):
+def test_plain_facts_from_the_profile_are_filled_without_asking(monkeypatch, harness, details):
     script(monkeypatch, [("fill", "the Name field = Ana"),
                          ("fill", "the Email field = ana@example.com"), ("done", "ok")])
     state = drive(goal="fill in the form with my details", thread="short-values")
@@ -914,8 +923,102 @@ def test_the_terminal_shows_a_numbered_choice(monkeypatch, harness, details, cap
     graph.run("fill in the form with my details", subgoals=["goal"], app=graph.build())
     out = capsys.readouterr().out
     assert "1. Yes, tick it" in out and "2. No, leave it unticked" in out
-    assert "type a number from 1 to 2" in out
+    assert "type a number from 1 to 4" in out
     assert ("click", MARKETING) in harness["act"]
+
+
+def test_a_value_from_nowhere_is_put_to_the_person(monkeypatch, harness, details):
+    """A live run typed 1234567890 into a phone field the details had no number for."""
+    script(monkeypatch, [("fill", "the Phone field = 1234567890"),
+                         ("fill", "the Phone field = 5550000"), ("done", "ok")])
+    seen = []
+    state = drive(goal="fill in the form with my details", thread="made-up",
+                  resume=[graph.LEAVE_EMPTY], seen=seen)     # a second question would fail
+    assert seen[0]["options"] == [f'{graph.USE_GUESS}: "1234567890"',
+                                  graph.TYPE_IT, graph.LEAVE_EMPTY]
+    assert "not in your goal or your profile" in seen[0]["note"]
+    assert harness["act"] == [], "neither guess was typed"
+    assert state["chosen"] == {"phone": ""}
+
+
+def test_a_blank_the_planner_cannot_fill_is_asked_about(monkeypatch, harness, details):
+    script(monkeypatch, [("fill", "the Phone field ="), ("done", "ok")])
+    seen = []
+    drive(goal="fill in the form with my details", thread="blank",
+          resume=[graph.TYPE_IT, "555-0100"], seen=seen)
+    assert seen[0]["options"] == [graph.TYPE_IT, graph.LEAVE_EMPTY]
+    assert harness["act"] == [("fill", "the Phone field = 555-0100")]
+
+
+def test_a_value_the_goal_spells_out_is_not_asked_about(monkeypatch, harness, details):
+    script(monkeypatch, [("fill", "the Name field = Ana Lopez"), ("done", "ok")])
+    state = drive(goal="fill the name as 'Ana Lopez'", thread="from-goal")
+    assert "__interrupt__" not in state and len(harness["act"]) == 1
+
+
+def test_one_answer_can_cover_the_rest_of_the_boxes(monkeypatch, harness, details):
+    from agent import profile
+    newsletter = "the 'Subscribe to the newsletter' checkbox"
+    script(monkeypatch, [("click", MARKETING), ("click", newsletter), ("done", "ok")])
+    with profile.use({"marketing emails": "yes", "newsletter": "yes"}):
+        state = drive(goal="fill in the form with my details", thread="consent-all",
+                      resume=[graph.YES_ALL])               # a second question would fail
+    assert harness["act"] == [("click", MARKETING), ("click", newsletter)]
+    assert state["consent_all"] is True
+
+
+def test_a_save_with_a_step_still_open_is_held_back_once(monkeypatch, harness):
+    """Two live runs saved first and went back to the checkbox afterwards."""
+    steps = ["The marketing checkbox is ticked", "The form shows that it has been saved"]
+    screen_shows(monkeypatch, harness, {("click", "the Save changes button"): [steps[1]]})
+    changing_screen(monkeypatch)
+    script(monkeypatch, [("click", "the Save changes button"),
+                         ("click", "the Save changes button"), ("done", "ok")])
+    state = drive(goal="tick the marketing box if present, then save",
+                  subgoals=steps, thread="save-early")
+    assert harness["act"] == [("click", "the Save changes button")], "held back the first time"
+    assert state["unmet"] == [steps[0]], "then the open step is recorded as not possible"
+    assert state["current"] == 2, "and the save is ticked off"
+
+
+def test_after_a_skip_the_next_step_already_on_screen_is_ticked(monkeypatch, harness):
+    """A form3 run saved, had the missing box skipped, and never checked the save."""
+    steps = ["The confirmation checkbox is ticked", "The form shows that it has been saved"]
+    screen_shows(monkeypatch, harness, {("key", "enter"): [steps[1]]})
+    monkeypatch.setattr(graph, "_look_further", lambda state: None)
+    script(monkeypatch, [("key", "enter"), ("done", "saved"), ("key", "tab"),
+                         ("done", "saved")])
+    state = drive(subgoals=steps, thread="skip-then-look")
+    assert state["unmet"] == [steps[0]]
+    assert state["current"] == 2
+
+
+def test_a_field_that_is_not_on_screen_is_not_typed_into_another(monkeypatch, harness):
+    def grounding_act(verb, arg, img=None, gate=None):
+        raise graph.primitives.NotThere("that is the 'Name' EditControl", label="Name")
+    monkeypatch.setattr(graph.primitives, "act", grounding_act)
+    script(monkeypatch, [("fill", "the Email field = a@b.c"), ("done", "ok")])
+    state = drive(thread="not-there")
+    assert state["stuck"] == 1
+    assert any("not on screen" in h and "scroll" in h for h in state["history"])
+
+
+def test_a_look_does_not_count_as_progress(monkeypatch, harness):
+    """form2 alternated refusals with looks, and each look reset the count."""
+    monkeypatch.setattr(graph.config, "UNATTENDED", True)
+    script(monkeypatch, [("click", "the Delete button"), ("look", "is it there?"),
+                         ("done", "ok")])
+    state = drive(thread="look-stuck")
+    assert state["stuck"] == 1, "the refusal still counts after the look"
+
+
+def test_steps_never_reached_are_reported_at_the_step_cap(monkeypatch, harness, capsys):
+    steps = ["The name field contains exactly 'Ana'", "The marketing checkbox is ticked"]
+    screen_shows(monkeypatch, harness, {})
+    script(monkeypatch, [("scroll", "down")] * 5)
+    graph.run("goal", max_steps=2, subgoals=steps, app=graph.build())
+    out = capsys.readouterr().out
+    assert "COULD NOT DO" in out and all(s in out for s in steps)
 
 
 def test_time_waiting_for_an_answer_is_not_counted_as_the_run(monkeypatch, harness, capsys):

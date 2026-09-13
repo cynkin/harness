@@ -511,18 +511,31 @@ so your profile never leaks into a benchmark result.
 - **Plans that can be checked.** A plan with a step the screen cannot show, or
   one still in progress, is sent back once; if it comes back no better, the goal
   itself becomes the single step.
-- **Asking before using your profile.** Two kinds of profile use stop and ask,
-  with numbered choices:
+- **Asking when you would likely answer differently.** These stop and ask, with
+  numbered choices:
   - a consent box the goal did not name but your profile has a preference about
     ("Your profile says: marketing emails = yes" → *Yes, tick it* / *No, leave
-    it unticked*), whether the planner's words or the control it clicks give
-    it away;
-  - a value longer than `ASK_LONGER_THAN` characters, such as a bio → *Use my
-    profile* / *Type it myself* / *Leave it empty*.
+    it unticked* / either of those *for the rest of these boxes on this form*),
+    whether the planner's words or the control it clicks give it away;
+  - a profile value you might word differently for this form — a bio, a cover
+    note — which the planner model judges (`loop.might_differ`) → *Use my
+    profile* / *Type it myself* / *Leave it empty*. A name, email or age is just
+    filled: a different one would have been in the goal;
+  - a value that is in neither your goal nor your profile, including one the
+    planner left blank because it does not know it → *Use the agent's value* /
+    *Type it myself* / *Leave it empty*.
 
-  Name, email and phone are just filled in. Each answer is remembered for the
-  rest of the run, so nothing is asked twice. A consent box your profile says
-  nothing about behaves as before: a y/N approval, refused when unattended.
+  Each answer is remembered for the rest of the run, so nothing is asked twice.
+  A consent box your profile says nothing about behaves as before: a y/N
+  approval, refused when unattended. The bench answers the questions a task is
+  known to ask (`Task.answers`) and puts any other to you.
+- **Saving with a step still open.** A save clicked while an earlier step is not
+  done is held back once. Clicked again, the open step is recorded as not
+  possible here and the save goes ahead.
+- **The wrong control.** When grounding lands on a control whose name has
+  nothing in common with what was asked for — "the email field" resolving to
+  the Name box because Email is below the fold — the action is refused as not
+  on screen, and the planner is told to scroll.
 - **Questions wait for you.** `ask` always waits for an answer, even in a bench
   run, and plays the Windows notification sound so you hear it from the browser
   (`NOTIFY_SOUND` in `agent/config.py` turns it off). Approvals are different:

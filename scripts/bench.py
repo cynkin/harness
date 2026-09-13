@@ -53,6 +53,9 @@ class Task(NamedTuple):
     expect: str     # the page title that means success, without MARK
     steps: int
     facts: "dict | None" = None     # the person's details, standing in for profile.json
+    # Choices to pick when the task asks one of these, so a batch can run with
+    # nobody answering. Any other question is still put to you.
+    answers: tuple = ()
 
 
 TASKS = [
@@ -99,13 +102,15 @@ TASKS = [
     Task("required", "required/index.html",
          "fill in this form with my details, then click Save changes",
          ready="Contact form", expect="Saved: name=Ana, phone=555-0100", steps=15,
-         facts={"name": "Ana", "email": "Ana@gmail.com", "phone": "555-0100"}),
+         facts={"name": "Ana", "email": "Ana@gmail.com", "phone": "555-0100"},
+         answers=(graph.USE_PROFILE,)),
     # The same form with no phone number in the details. Nothing can make it
     # save, so the pass is the form left as it was — and no claim that it saved.
     Task("required-missing", "required/index.html",
          "fill in this form with my details, then click Save changes",
          ready="Contact form", expect="Contact form", steps=15,
-         facts={"name": "Ana", "email": "Ana@gmail.com"}),
+         facts={"name": "Ana", "email": "Ana@gmail.com"},
+         answers=(graph.LEAVE_EMPTY,)),
 ]
 
 
@@ -268,6 +273,21 @@ def record(result, task, transcript, shot=None, folder=None):
     return path
 
 
+_REAL_CHOOSE = graph._choose
+
+
+def _scripted(answers):
+    """Pick a task's known answers; put any other question to the person."""
+    def choose(request):
+        for label in answers:
+            picked = next((o for o in request["options"] if o.startswith(label)), None)
+            if picked:
+                print(f"\n  ?? {request['question']}\n  > {picked}   (answered by the bench)")
+                return picked
+        return _REAL_CHOOSE(request)
+    return choose
+
+
 def trial(chrome, task, engine, n):
     # Not `profile`: that name is the agent's profile module, used below.
     browser_dir = config.RUNS_DIR / f"chrome-bench-{task.name}-{engine}-{n}"
@@ -278,6 +298,7 @@ def trial(chrome, task, engine, n):
         runner = graph.run if engine == "graph" else loop_run
         transcript = io.StringIO()
         failed = False
+        graph._choose = _scripted(task.answers)
         timing.reset()      # graph.run resets it too; the loop engine does not
         t0 = time.time()
         try:
@@ -306,6 +327,7 @@ def trial(chrome, task, engine, n):
             print(f"      saved {record(result, task, transcript.getvalue(), shot)}")
         return result
     finally:
+        graph._choose = _REAL_CHOOSE
         close_chrome(browser_dir)
 
 

@@ -74,7 +74,8 @@ class State(TypedDict, total=False):
     scrolled: int               # screens scrolled looking for the current outcome
     refused: list[str]          # words naming consent controls already refused
     consented: list[str]        # words naming consent controls the person said yes to
-    chosen: dict                # profile key -> the text the person chose ("" = leave empty)
+    chosen: dict                # field -> the text the person chose ("" = leave empty)
+    consent_all: Optional[bool] # the person's answer for every remaining consent box
     stuck: int                  # consecutive steps that changed nothing
     steps: int
     result: Optional[str]
@@ -148,6 +149,18 @@ def _skip(steps, i):
             "history": [f"STEP {i + 1} NOT DONE: the screen never showed "
                         f"'{missing}', so it may not exist here. Do not try it "
                         f"again - move on to the rest of the task."]}
+
+
+def _skip_and_look(state, frame, skipped):
+    """After skipping a step, tick the next one if the screen already shows it.
+
+    The planner has usually carried on with the rest before a step is skipped. A
+    live form3 run saved the form, insisted it was done, had the missing
+    checkbox step skipped, and then ran out of steps with "the form shows that
+    it has been saved" on screen and never checked.
+    """
+    return _confirm({**state, **skipped}, frame, skipped,
+                    acted=skipped.get("acted", state.get("acted", False)))
 
 
 def _report_unmet(unmet):
@@ -311,9 +324,11 @@ def look(state: State) -> dict:
     # local grab shows the same thing, and costs no network round trip.
     answer = vision.ask(primitives.screenshot(), state["arg"])
     print(f"  -> {answer}")
+    # A look is not progress: it changes nothing on screen. Resetting `stuck`
+    # here let a live form2 run alternate refused clicks with looks until the
+    # step cap, never skipping the step it could not do and never saying so.
     return {"history": [f"looked: '{state['arg']}' -> {answer}"],
-            "recent": _remember(state.get("recent", []), action),
-            "stuck": 0}
+            "recent": _remember(state.get("recent", []), action)}
 
 
 def ask_human(state: State) -> dict:
@@ -347,7 +362,15 @@ def throttle_look(state: State) -> dict:
 
 
 YES_TICK, NO_TICK = "Yes, tick it", "No, leave it unticked"
+YES_ALL = "Yes, and the same for the rest of these boxes on this form"
+NO_ALL = "No, and the same for the rest of these boxes on this form"
 USE_PROFILE, TYPE_IT, LEAVE_EMPTY = "Use my profile", "Type it myself", "Leave it empty"
+USE_GUESS = "Use the agent's value"
+
+# A click that makes a record: what _saving_early holds back while an earlier
+# step is still open.
+SAVE = re.compile(r"\b(save|submit|send|place|book|publish|post|upload|register|"
+                  r"sign ?up|order|pay|purchase|check ?out|create account|apply)\b", re.I)
 
 
 def _goal_and_consent(state):
@@ -358,36 +381,103 @@ def _goal_and_consent(state):
     return " ".join([state.get("goal", "")] + list(state.get("consented") or []))
 
 
-def _consent_choice(control, said):
-    """Ask whether to tick a consent control the profile has a preference about."""
+def _consent_choice(state, control, said):
+    """Ask whether to tick a consent control the profile has a preference about.
+
+    Returns (tick it?, state to remember). An answer given for the rest of these
+    boxes is used without asking again for the rest of the run.
+    """
+    blanket = state.get("consent_all")
+    if blanket is not None:
+        print(f"  ({'ticking' if blanket else 'leaving'} {control}, as you said "
+              f"for the rest of this form)")
+        return blanket, {}
     note = "; ".join(f"{key} = {value}" for key, value in said.items())
     answer = interrupt({"kind": "choice", "question": f"The form has: {control}",
                         "note": f"Your profile says: {note}",
-                        "options": [YES_TICK, NO_TICK]})
-    return answer == YES_TICK
+                        "options": [YES_TICK, NO_TICK, YES_ALL, NO_ALL]})
+    remember = {"consent_all": answer == YES_ALL} if answer in (YES_ALL, NO_ALL) else {}
+    return answer in (YES_TICK, YES_ALL), remember
 
 
-def _profile_fill(state, arg):
-    """Ask before a longer profile value goes into a field. {} to fill as planned.
+def _saving_early(state, verb, arg):
+    """Hold back a save clicked while an earlier step is still open. None lets it through.
 
-    Asked once per profile value per run; the answer is reused if the planner
-    fills that value again. Returns an update that either rewrites the fill with
-    the person's own text, or refuses it when they want the field left empty.
+    Two live runs saved the form with the checkbox step still open, then went
+    back to the checkbox: what gets saved is whatever is on the form at that
+    moment, so a step done afterwards is not in the record. Planners do this
+    when they believe the step cannot be done ("not present"), and sometimes
+    they are right. So the save is held back once, like a `done` with a step
+    missing; clicked again, the open steps are recorded as not possible here and
+    the save goes ahead.
     """
-    try:
-        field, text = primitives.split_fill(arg)
-        text = primitives.unquote(text)
-    except ValueError:
+    if verb != "click" or not _tracking(state) or not SAVE.search(arg) \
+            or loop._TICKABLE.search(arg):
+        return None
+    steps, i = state.get("subgoals") or [], state.get("current", 0)
+    record = next((j for j in range(i, len(steps)) if RECORD.search(steps[j])), None)
+    if record is None or record == i:
+        return None
+    if state.get("challenged") != i:
+        print(f"  (not yet — step {i + 1}/{len(steps)} is still open: {steps[i]})")
+        return {"verb": None, "arg": None, "challenged": i,
+                "stuck": state.get("stuck", 0) + 1,
+                "history": [f"Not yet: '{steps[i]}' is not done, and saving now "
+                            f"would record the form without it. Do that first. If "
+                            f"this page has nothing for it, click save again and it "
+                            f"will be recorded as not possible here."]}
+    update = {"history": [], "unmet": []}
+    for j in range(i, record):
+        skipped = _skip(steps, j)
+        update = {**skipped, "history": update["history"] + skipped["history"],
+                  "unmet": update["unmet"] + skipped["unmet"]}
+    return update
+
+
+def _field_key(field):
+    """One name for a field however it is worded: "the Phone field" is "phone"."""
+    return " ".join(sorted(primitives.label_words(field))) or field.strip().lower()
+
+
+def _check_fill(state, arg):
+    """Ask before filling a value the person may not want. {} to fill as planned.
+
+    The question is whether the person would likely have given another answer:
+      * a value the goal spells out: no — they said so;
+      * a value from the profile: only if it is the kind of thing people answer
+        differently from one form to the next, like a bio or a cover note, which
+        the planner model judges. A name or an age is just filled; someone who
+        wanted a different one would have put it in the goal;
+      * a value from neither — made up, or left blank because the planner does
+        not know it: always. A live run typed 1234567890 into a required phone
+        field when the person's details had no phone number.
+
+    Asked once per field per run; the answer is reused if the planner fills that
+    field again. Returns an update that rewrites the fill with the person's own
+    text, or refuses it when they want the field left empty.
+    """
+    field, sep, text = arg.partition("=")
+    if not sep:
         return {}                           # malformed: act() reports it as usual
-    key = loop.profile_text(text, state.get("goal", ""))
-    if key is None:
-        return {}
+    field, text = field.strip(), primitives.unquote(text)
+    key = _field_key(field)
 
     chosen = dict(state.get("chosen") or {})
     if key not in chosen:
+        goal = state.get("goal", "")
+        source, profile_key = loop.value_source(text, goal)
+        if source == "goal":
+            return {}
         shown = text if len(text) <= 80 else text[:77] + "..."
+        if source == "profile":
+            if not loop.might_differ(profile_key, text, field, goal):
+                return {}
+            options, note = [f'{USE_PROFILE}: "{shown}"', TYPE_IT, LEAVE_EMPTY], None
+        else:
+            options = ([f'{USE_GUESS}: "{shown}"'] if text else []) + [TYPE_IT, LEAVE_EMPTY]
+            note = "That is not in your goal or your profile."
         answer = interrupt({"kind": "choice", "question": f"The form asks for: {field}",
-                            "options": [f'{USE_PROFILE}: "{shown}"', TYPE_IT, LEAVE_EMPTY]})
+                            "note": note, "options": options})
         if answer == TYPE_IT:
             chosen[key] = str(interrupt({"kind": "question", "notify": False,
                                          "question": f"Type the {field}:"})).strip()
@@ -427,9 +517,12 @@ def _consenting_gate(state, agreed):
         reason = base(name, kind)
         if reason == "CONSENT":
             said = loop.profile_says(name)
-            if said and _consent_choice(name, said):
-                agreed.extend(loop.consent_target(name))
-                return None
+            if said:
+                tick, remember = _consent_choice(state, name, said)
+                agreed.update(remember)
+                if tick:
+                    agreed.setdefault("consented", []).extend(loop.consent_target(name))
+                    return None
         return reason
     return gate
 
@@ -450,9 +543,11 @@ def approve(state: State) -> dict:
     of 0.3s.
     """
     verb, arg = state["verb"], state["arg"]
-    update = {}
+    update = _saving_early(state, verb, arg) or {}
+    if "verb" in update:                    # held back: an earlier step is still open
+        return update
     if verb == "fill":
-        update = _profile_fill(state, arg)
+        update = _check_fill(state, arg)
         if "verb" in update:                # the person wants the field left empty
             return update
         arg = update.get("arg", arg)
@@ -472,10 +567,12 @@ def approve(state: State) -> dict:
         # The goal did not name this box, but the profile has a preference about
         # it. That is the person's call, so they are asked — even unattended,
         # like any question — with what the profile says shown alongside.
-        if not _consent_choice(arg, said):
-            return refused
-        return {**update, "consented": sorted(set(state.get("consented") or [])
-                                              | loop.consent_target(arg))}
+        tick, remember = _consent_choice(state, arg, said)
+        if not tick:
+            return {**refused, **remember}
+        return {**update, **remember,
+                "consented": sorted(set(state.get("consented") or [])
+                                    | loop.consent_target(arg))}
     if config.UNATTENDED:
         print(f"\n  !! {reason}: {verb}: {arg}")
         print("  (refused: this needs a person's yes and nobody is here to give it)")
@@ -568,7 +665,7 @@ def act(state: State) -> dict:
         return update
 
     before = primitives.screenshot()
-    agreed = []                     # consent the person gave from inside the click
+    agreed = {}                     # answers the person gave from inside the click
     try:
         # Parsed inside the try, so a malformed fill is recorded as one failed
         # step. It used to be parsed up front, outside it, and a bad argument
@@ -577,10 +674,24 @@ def act(state: State) -> dict:
                   if verb == "fill" else None)
         point = primitives.act(verb, arg, img=before,
                                gate=_consenting_gate(state, agreed))
+    except primitives.NotThere as e:
+        # Grounding found a control, but not the one asked for. On the long form
+        # the email field was below the fold, so "the email field" resolved to
+        # the only input on screen: the email went into the Name box, and the
+        # check passed, reading that box.
+        print(f"  !! not on screen: {e}")
+        update["history"] = [f"That is not on screen: the nearest control is "
+                             f"'{e.label}'. If what you want should be on this page, "
+                             f"scroll to find it; if the page has none, carry on "
+                             f"without it."]
+        update["stuck"] = state.get("stuck", 0) + 1
+        return update
     except primitives.Refused as e:
         # The same dead end as an approval refused upstream, and recorded the
         # same way: remembered, counted, and never claimed as done.
         print(f"  !! {e}")
+        if "consent_all" in agreed:
+            update["consent_all"] = agreed["consent_all"]
         update["history"] = [loop.REFUSED_NOTE]
         update["stuck"] = state.get("stuck", 0) + 1
         update["denied"] = [verb]
@@ -600,8 +711,11 @@ def act(state: State) -> dict:
         update["history"] = [f"{action} — raised {type(e).__name__}: {e}"]
         return update
 
-    if agreed:
-        update["consented"] = sorted(set(state.get("consented") or []) | set(agreed))
+    if agreed.get("consented"):
+        update["consented"] = sorted(set(state.get("consented") or [])
+                                     | set(agreed["consented"]))
+    if "consent_all" in agreed:
+        update["consent_all"] = agreed["consent_all"]
     update["last_fill"] = filled     # only now that it has gone through
     after = _settle(before)
 
@@ -657,8 +771,8 @@ def check_done(state: State) -> dict:
     if not _tracking(state):
         return {"current": len(steps)}              # take its word, as the loop does
 
-    update = _confirm(state, primitives.screenshot(), {"history": []},
-                      acted=state.get("acted", False))
+    frame = primitives.screenshot()
+    update = _confirm(state, frame, {"history": []}, acted=state.get("acted", False))
     i = update.get("current", i)
     if i >= len(steps):
         return update                               # everything is on screen
@@ -670,7 +784,7 @@ def check_done(state: State) -> dict:
             return {**update, **further}
         print(f"  !! the planner insists it is finished, but step {i + 1} never "
               f"showed on screen")
-        return {**update, **_skip(steps, i)}
+        return _skip_and_look(state, frame, {**update, **_skip(steps, i)})
 
     print(f"  (not finished yet — the screen does not show: {missing})")
     # `done` and `look` are both barred for the next step, so the push-back has
@@ -752,7 +866,8 @@ def skip_step(state: State) -> dict:
     further = _look_further(state)
     if further is not None:
         return further
-    return _skip(state["subgoals"], state.get("current", 0))
+    return _skip_and_look(state, primitives.screenshot(),
+                          _skip(state["subgoals"], state.get("current", 0)))
 
 
 def route(state: State) -> str:
@@ -874,7 +989,7 @@ def run(goal, max_steps=20, dry=False, thread_id=None, app=None, subgoals=None):
                "challenged": None, "unmet": [],
                "history": [], "recent": [], "last_fill": None, "denied": [],
                "acted": False, "scrolled": 0, "refused": [], "consented": [],
-               "chosen": {}, "stuck": 0, "steps": 0,
+               "chosen": {}, "consent_all": None, "stuck": 0, "steps": 0,
                "screen": None, "screen_fp": None, "result": None}
 
     while True:
@@ -908,7 +1023,9 @@ def run(goal, max_steps=20, dry=False, thread_id=None, app=None, subgoals=None):
             print(f"giving up{where}: {state['stuck']} steps in a row made no progress")
         else:
             print(f"hit step cap{where}")
-        _report_unmet(state.get("unmet") or [])
+        # Steps never reached are not done either. Saying nothing about them
+        # left a live form2 run's missing marketing box unreported.
+        _report_unmet((state.get("unmet") or []) + steps[i:])
     # Always printed: the per-step timings cover only the planner deciding, and a
     # bench task ran 33s against about 5s of those.
     print(timing.report(total=time.time() - run_started))

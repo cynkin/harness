@@ -471,8 +471,45 @@ def test_a_gated_control_is_refused_before_it_is_clicked(monkeypatch):
 
     gate = loop.control_gate("tick the confirmation checkbox if present")
     with _pytest.raises(primitives.Refused, match="Subscribe to the newsletter"):
-        primitives.click("the confirmation checkbox", Image.new("RGB", (8, 8)), gate)
+        primitives.click("the subscribe checkbox", Image.new("RGB", (8, 8)), gate)
     assert clicked == [], "it must not be clicked and then regretted"
+
+
+def test_a_control_that_is_not_the_one_asked_for_is_not_clicked(monkeypatch):
+    """The long form's Email field was below the fold, so grounding took Name."""
+    import pytest as _pytest
+    from PIL import Image
+
+    class _Element:
+        name, kind, index = "Name", "EditControl", 1
+        center = (10, 10)
+
+    monkeypatch.setattr(primitives, "locate_by_marks",
+                        lambda img, desc: ((10.0, 10.0), _Element()))
+    clicked = []
+    monkeypatch.setattr(primitives, "pyautogui",
+                        type("P", (), {"click": lambda *a, **k: clicked.append(a)})())
+    with _pytest.raises(primitives.NotThere) as caught:
+        primitives.click("the Email field", Image.new("RGB", (8, 8)))
+    assert caught.value.label == "Name"
+    assert clicked == []
+
+
+@pytest.mark.parametrize("description, name, same", [
+    ("the Email field", "Name", False),
+    ("the email field", "Email", True),
+    ("the 'Send me marketing emails' checkbox", "Send me marketing emails", True),
+    ("the checkbox to the left of 'Send me marketing emails'", "Send me marketing emails", True),
+    ("the Reviews tab in the tabbed navigation", "Reviews", True),
+    ("the search input field", "Search", True),
+    ("the confirmation checkbox", "Subscribe to the newsletter", False),
+    # Nothing distinctive to go on, or no name to compare: never turned away.
+    ("the second checkbox", "Subscribe to the newsletter", True),
+    ("the Next button at the bottom of the screen", "Next", True),
+    ("the Save changes button", "", True),
+])
+def test_whether_a_description_could_mean_a_control(description, name, same):
+    assert primitives.names_match(description, name) is same
 
 
 def test_a_screen_check_survives_a_chatty_model(monkeypatch):
@@ -549,16 +586,26 @@ def test_what_the_profile_says_about_a_consent_box():
         assert loop.profile_says("the Subscribe checkbox") == {}
 
 
-def test_only_longer_profile_values_are_worth_asking_about():
+def test_where_a_value_came_from():
     from agent import profile
-    bio = "I am an engineering student who enjoys robotics and coding."
-    with profile.use({"name": "Ana", "bio": bio}):
-        assert loop.profile_text(bio) == "bio"
-        assert loop.profile_text("  " + bio.upper()) == "bio", "spacing and case aside"
-        assert loop.profile_text("Ana") is None, "short values are just filled in"
-        assert loop.profile_text(bio, goal=f"set my bio to {bio}") is None, \
-            "the goal already spelled it out"
-        assert loop.profile_text("Something else entirely that is quite long, really.") is None
+    with profile.use({"name": "Ana", "email": "Ana@gmail.com"}):
+        assert loop.value_source("Ana", "fill the name as 'Ana'") == ("goal", None)
+        assert loop.value_source("ana@gmail.com", "fill in my details") == ("profile", "email")
+        assert loop.value_source(" Ana ", "fill in my details") == ("profile", "name")
+        assert loop.value_source("1234567890", "fill in my details") == ("nowhere", None)
+        assert loop.value_source("", "fill in my details") == ("nowhere", None)
+        assert loop.value_source("an", "fill the name as 'Ana'") == ("nowhere", None), \
+            "part of a word in the goal is not the goal spelling it out"
+
+
+def test_an_unreadable_judgement_asks(monkeypatch):
+    loop.might_differ.cache_clear()
+    monkeypatch.setattr(loop.ollama, "generate", lambda *a, **k: "no idea")
+    assert loop.might_differ("age", "21", "the Age field", "goal") is True
+    loop.might_differ.cache_clear()
+    monkeypatch.setattr(loop.ollama, "generate", lambda *a, **k: '{"likely_different": false}')
+    assert loop.might_differ("age", "21", "the Age field", "goal") is False
+    loop.might_differ.cache_clear()
 
 
 def test_a_refused_control_is_refused_again_however_it_is_described():

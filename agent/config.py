@@ -81,7 +81,6 @@ MARK_MIN_SIZE = 12           # ignore controls smaller than this many pixels
 # looks like a hang and wastes a whole run.
 UNATTENDED = False         # when True, anything needing a person's yes is refused
 NOTIFY_SOUND = True        # play a sound when the agent asks you a question
-ASK_LONGER_THAN = 40       # profile values longer than this are asked about before use
 STUCK_LIMIT = 4
 
 # Sub-goal tracking (graph engine). The goal is split into ordered steps, each an

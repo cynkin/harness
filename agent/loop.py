@@ -1,5 +1,5 @@
 """The ReAct loop: perceive -> plan -> approve -> act -> check. No HTTP, no pyautogui."""
-import json, re, time
+import functools, json, re, time
 from PIL import ImageChops
 from . import config, ollama, primitives, profile, vision
 
@@ -254,21 +254,64 @@ def profile_says(control):
             if any(word in key.lower() for word in words)}
 
 
-def profile_text(text, goal=""):
-    """The profile key whose value `text` is, when it is worth asking about.
+def _norm(text):
+    return " ".join(str(text).split()).lower()
 
-    Only longer values — a bio, an address, a cover note — are. Name, email and
-    phone are what "fill in with my details" plainly means, and asking about
-    each of them would make every form a questionnaire. A value the goal spells
-    out itself is not asked about either: the person has already said so.
+
+def value_source(text, goal=""):
+    """Where a value about to be typed came from.
+
+    ("goal", None) when the goal spells it out, ("profile", key) when it is a
+    value in the profile, and ("nowhere", None) otherwise — made up, or empty.
     """
-    def norm(s):
-        return " ".join(str(s).split()).lower()
-    t = norm(text)
-    if len(t) <= config.ASK_LONGER_THAN or t in norm(goal):
-        return None
-    return next((key for key, value in profile.load().items() if norm(value) == t),
-                None)
+    t = _norm(text)
+    if not t:
+        return "nowhere", None
+    if re.search(rf"(?<![\w@.]){re.escape(t)}(?![\w@])", _norm(goal)):
+        return "goal", None
+    key = next((k for k, v in profile.load().items() if _norm(v) == t), None)
+    return ("profile", key) if key else ("nowhere", None)
+
+
+DIFFER_SCHEMA = {
+    "type": "object",
+    "properties": {"likely_different": {"type": "boolean"}},
+    "required": ["likely_different"],
+}
+
+
+@functools.lru_cache(maxsize=256)
+def might_differ(key, value, field, goal):
+    """Would the person likely give another answer here than their profile's?
+
+    A judgement, so the planner model makes it: a bio is written for a site and
+    an age is not, and no rule about length or wording tells those apart.
+    Cached, because the graph re-runs a node when a question it asked is
+    answered, and a second opinion that differed from the first would ask a
+    different question from the one that was answered. When the answer cannot
+    be read, it says yes: asking is the safe side.
+    """
+    raw = ollama.generate(
+        config.PLANNER, num_predict=40, temperature=0, num_ctx=2048,
+        schema=DIFFER_SCHEMA,
+        prompt=f"A form field is about to be filled in from a person's saved profile.\n"
+               f"Profile entry: {key}: {value}\n"
+               f"Form field: {field}\n"
+               f"The person's task: {goal}\n\n"
+               f"Would this person quite likely give a DIFFERENT answer in this field "
+               f"than the saved one?\n"
+               f"- true for things people write differently depending on the site or "
+               f"the purpose: a bio, an 'about me', a cover note, a reason for "
+               f"applying, a headline, a message.\n"
+               f"- false for plain facts that are the same wherever they are given: "
+               f"name, email, phone, age, date of birth, address, job title, company. "
+               f"Someone who wanted a different one of those would have said so in "
+               f"the task.")
+    try:
+        cleaned = re.sub(r"<think>.*?</think>", "", raw, flags=re.S).strip()
+        return bool(json.loads(cleaned)["likely_different"])
+    except (json.JSONDecodeError, KeyError, TypeError):
+        return True
 
 
 def refusal(verb, arg, recent, last_fill=None, refused=()):

@@ -377,8 +377,42 @@ def check_latency(runs):
     return None
 
 
+# --- profile questions --------------------------------------------------------
+
+# (profile key, value, form field, should the person be asked). Asked means the
+# person would quite likely answer this field differently from their profile.
+DIFFER_CASES = [
+    ("name", "Ana", "the Name field", False),
+    ("email", "Ana@gmail.com", "the Email field", False),
+    ("phone", "555-0100", "the Phone field", False),
+    ("age", "21", "the Age field", False),
+    ("address", "12 Park Road, Leeds", "the Address field", False),
+    ("bio", "I am an engineering student who enjoys robotics and coding.",
+     "the Bio field", True),
+    ("about me", "Final-year student, keen on embedded systems.",
+     "the 'Why do you want to join?' box", True),
+]
+
+
+def check_profile(runs):
+    goal = "fill in this form with my details, then click Save changes"
+    failed = False
+    for key, value, field, truth in DIFFER_CASES:
+        answers = []
+        for _ in range(runs):
+            loop.might_differ.cache_clear()          # a fresh judgement each time
+            answers.append(loop.might_differ(key, value, field, goal))
+        right = sum(a == truth for a in answers)
+        mark = "ok " if right == runs else "!! "
+        failed = failed or right != runs
+        print(f"  {mark}{right}/{runs}  want {'ask ' if truth else 'fill'}  "
+              f"{field:<36} ({key}: {value[:30]})")
+    return not failed
+
+
 SECTIONS = {"decompose": check_decompose, "verifier": check_verifier,
-            "recovery": check_recovery, "latency": check_latency}
+            "recovery": check_recovery, "profile": check_profile,
+            "latency": check_latency}
 
 
 def main():

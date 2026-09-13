@@ -1,4 +1,5 @@
 """Everything that touches the actual machine: grabbing the screen, moving the mouse."""
+import re
 import time
 import pyautogui
 from PIL import ImageGrab
@@ -56,6 +57,57 @@ class Refused(Exception):
         self.label = label
 
 
+class NotThere(Exception):
+    """Grounding found a control, but its name is not the one asked for.
+
+    `label` is the name of the control it did find.
+    """
+
+    def __init__(self, message, label=""):
+        super().__init__(message)
+        self.label = label
+
+
+# Words that say where a control is or what kind it is, not which one it is.
+_GENERIC = """
+a an the this that these those it its of to in on at by for from with and or any
+other one field input box text textbox entry area button link checkbox check tick
+ticked unticked checked unchecked empty radio tab option menu item icon control
+element label labeled labelled called named marked saying say showing show
+contain containing visible current page form screen window section row column
+top bottom left right upper lower middle center centre near next below above
+beside under over side corner first second third last small big large blue red
+green grey gray white black yellow orange could would should which
+""".split()
+
+
+def _stems(text):
+    return {w[:-1] if len(w) > 3 and w.endswith("s") else w
+            for w in re.findall(r"[a-z0-9]+", text.lower())}
+
+
+_GENERIC_WORDS = _stems(" ".join(_GENERIC))
+
+
+def label_words(text):
+    """The words in `text` that could say which control is meant, lightly stemmed."""
+    return _stems(text) - _GENERIC_WORDS
+
+
+def names_match(description, name):
+    """Could `description` be asking for the control called `name`?
+
+    Lenient on purpose: one word in common is enough, and a description with
+    nothing distinctive in it ("the second checkbox") or a control with no name
+    is never turned away. It only catches grounding that settled for whatever
+    was on screen: "the email field" resolving to the Name box.
+    """
+    wanted = label_words(description)
+    if not wanted or not name.strip():
+        return True
+    return bool(wanted & label_words(name))
+
+
 def locate_by_marks(img, description):
     """Set-of-marks grounding. Returns (coords, element), or (None, None).
 
@@ -104,6 +156,13 @@ def click(description, img=None, gate=None):
     if point is None:                    # no marks available, or none matched
         point = to_click_space(*vision.locate(img, description), img)
 
+    if element is not None:
+        # Printed so a transcript says what was really clicked, not only what
+        # was asked for.
+        print(f"  -> found the {element.name!r} {element.kind}")
+        if not names_match(description, element.name):
+            raise NotThere(f"that is the {element.name!r} {element.kind}, not "
+                           f"{description!r}", label=element.name)
     if gate is not None and element is not None:
         reason = gate(element.name, element.kind)
         if reason:
