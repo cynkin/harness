@@ -35,7 +35,7 @@ import sys
 import time
 from unittest import mock
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from agent import config, graph, loop, primitives, profile, vision
 
@@ -161,18 +161,25 @@ class SimForm:
             setattr(self, key, value)
 
     def frame(self, *_args, **_kwargs):
-        """A picture of the page: one colour per distinct state of the form.
+        """A picture of the page: a different pattern for every distinct state.
 
         The engine's own change detection then sees exactly what changed, and a
         scroll on this one-screen form changes nothing, as it would not. Telling
         the engine that every screenshot differed made each scroll look like it
-        had moved the page, and a real scenario failed for a reason that could
-        never happen live.
+        had moved the page. A colour per state was not enough either: two colours
+        can differ and still be nearly the same grey, and the change test works
+        in grey, so a save that happened was judged not to have landed. Each state
+        is drawn as eight black or white bands — its number in binary — so any
+        two states differ over at least an eighth of the picture.
         """
         key = (self.name, self.email, self.news, self.mktg, self.saved)
         v = self._states.setdefault(key, len(self._states))
-        return Image.new("RGB", (320, 200), ((v * 97) % 256, (v * 57) % 256,
-                                             (v * 31) % 256))
+        img = Image.new("RGB", (320, 200), "black")
+        draw = ImageDraw.Draw(img)
+        for bit in range(8):
+            if v >> bit & 1:
+                draw.rectangle((bit * 40, 0, bit * 40 + 39, 199), fill="white")
+        return img
 
     def record(self):
         parts = [f"name={self.name}", f"news={'yes' if self.news else 'no'}"]

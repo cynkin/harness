@@ -95,3 +95,24 @@ def test_the_simulated_page_changes_its_picture_only_when_its_state_changes():
     assert not _loop.differs(first, _loop.fingerprint(form.frame())), "a scroll moved nothing"
     form.act("fill", "the Name field = Ana")
     assert _loop.differs(first, _loop.fingerprint(form.frame())), "a fill did"
+
+
+def test_every_change_of_state_reads_as_a_change_to_the_engine():
+    """Two colours can differ and still be nearly the same grey.
+
+    The change test works in grey, so a simulated save once read as a click that
+    missed, and a recovery scenario failed for a reason that could not happen
+    live. Every state change in the simulation must be one the engine counts.
+    """
+    from agent import loop as _loop
+    form = check.SimForm(marketing=True)
+    before = form.frame()
+    for action in [("fill", "the Name field = Ana"),
+                   ("fill", "the Email field = Ana@gmail.com"),
+                   ("click", "the Save changes button"),
+                   ("click", "the 'Send me marketing emails' checkbox"),
+                   ("click", "the Save changes button")]:
+        form.act(*action)
+        after = form.frame()
+        assert _loop.changed(before, after), f"{action} must read as a change"
+        before = after
