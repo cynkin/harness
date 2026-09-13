@@ -776,3 +776,27 @@ def test_a_record_with_nothing_before_it_is_taken_at_baseline(monkeypatch, harne
     state = drive(subgoals=["the order has been placed"], thread="single-record")
     assert harness["act"] == []
     assert state["result"] == "nothing to do: all 1 step were already true"
+
+
+def test_an_action_that_changes_nothing_does_not_reset_the_stuck_count(monkeypatch, harness):
+    """A live form2 run dodged its own limit.
+
+    Between refused clicks on a box it was never going to be allowed to tick,
+    the planner re-filled a name that was already there. Every action used to
+    reset `stuck`, so the count kept returning to zero and eight steps went on
+    retrying. The field means consecutive steps that changed nothing, and an
+    action that changes nothing is one of those.
+    """
+    monkeypatch.setattr(graph.config, "UNATTENDED", True)
+    monkeypatch.setattr(graph.config, "STUCK_LIMIT", 3)
+    screen_shows(monkeypatch, harness, {("key", "enter"): ["the form is saved"]})
+    box = ("click", "the newsletter checkbox")
+    script(monkeypatch, [box, ("key", "tab"), box, ("key", "shift"), box,
+                         ("key", "enter"), ("done", "ok")])
+    state = drive(goal="subscribe me to marketing emails",
+                  subgoals=["the marketing box is ticked", "the form is saved"],
+                  max_steps=12, thread="noop-stuck")
+
+    assert state.get("unmet") == ["the marketing box is ticked"], \
+        "the refusals ran out the stuck budget despite the no-ops between them"
+    assert ("key", "enter") in harness["act"], "and the rest of the task was done"

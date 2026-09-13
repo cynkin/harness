@@ -321,7 +321,7 @@ def act(state: State) -> dict:
     # Cleared every step and set again only once a fill has gone through: only
     # the fill immediately before counts, so a later `type` of the same text
     # into another field is still allowed.
-    update = {"recent": _remember(state.get("recent", []), action), "stuck": 0,
+    update = {"recent": _remember(state.get("recent", []), action),
               "last_fill": None}
 
     if state.get("dry"):
@@ -375,6 +375,15 @@ def act(state: State) -> dict:
 
     update["history"] = [note]
     update["screen"] = None if moved_on else state["screen"]
+    # Only an action that visibly changed something counts as progress. Every
+    # action used to reset `stuck` whatever it did, which contradicts what the
+    # field means — consecutive steps that changed nothing — and let a run dodge
+    # its own limit. In a live form2 run the planner re-filled a name that was
+    # already there between refusals of a box it was never going to be allowed
+    # to tick; the count went back to zero each time, and eight steps went on
+    # retrying. Ticking an outcome off still resets it, in _confirm.
+    if moved_on:
+        update["stuck"] = 0
 
     # A click that changed nothing cannot have put anything new on screen, so
     # asking the vision model would only cost a round trip.
