@@ -928,3 +928,38 @@ def test_no_error_question_is_asked_where_it_cannot_matter(monkeypatch, harness)
     script(monkeypatch, [("click", "the Reviews tab"), ("done", "x"), ("done", "y")])
     drive(subgoals=["the Reviews tab is open"], max_steps=4, thread="tab-no-errors")
     assert not any("error" in q.lower() for q in asked)
+
+
+def test_a_refused_action_is_still_remembered_after_scrolling(monkeypatch, harness):
+    """A scroll gives the planner a fresh look at the page, not a fresh memory.
+
+    Clearing the repeat memory on a scroll sent the planner straight back to a
+    checkbox the consent gate had already refused. It must be turned away as
+    already tried, not put to the gate all over again.
+    """
+    monkeypatch.setattr(graph.config, "UNATTENDED", True)
+    screen_shows(monkeypatch, harness, {})
+    page = {"img": _img("black"), "scrolls": 0}
+    monkeypatch.setattr(graph.primitives, "screenshot", lambda: page["img"])
+    act = graph.primitives.act
+
+    def scrolling(verb, arg, img=None, gate=None):
+        act(verb, arg, img, gate)
+        if verb == "scroll":
+            page["scrolls"] += 1
+            if page["scrolls"] == 1:
+                page["img"] = _img("white")          # moves once, then the bottom
+
+    monkeypatch.setattr(graph.primitives, "act", scrolling)
+    box = ("click", "the newsletter checkbox")
+    script(monkeypatch, [box, ("done", "a"), ("done", "b"),
+                         box, ("done", "c"), ("done", "d")])
+    state = drive(goal="subscribe me to marketing emails",
+                  subgoals=["the marketing box is ticked"], max_steps=10,
+                  thread="refused-after-scroll")
+
+    notes = state["history"]
+    scrolled = next(n for n, h in enumerate(notes) if h.startswith("Scrolled down"))
+    assert any(h.startswith("That action was already tried") for h in notes[scrolled:]), \
+        "after the scroll the refused click was turned away as already tried"
+    assert state.get("unmet") == ["the marketing box is ticked"]

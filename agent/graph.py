@@ -114,8 +114,11 @@ def _look_further(state):
     if not loop.differs(loop.fingerprint(before), loop.fingerprint(after)):
         return None                                  # already at the bottom
     print(f"  (not on screen yet — scrolled down to look for step {i + 1}: {steps[i]})")
+    # `recent` is deliberately kept. It is how a refused action stays refused:
+    # clearing it here sent the planner straight back to a checkbox the consent
+    # gate had already turned down, and a scroll changes nothing about that.
     update = {"scrolled": state.get("scrolled", 0) + 1, "screen": None,
-              "challenged": None, "stuck": 0, "recent": [], "denied": [],
+              "challenged": None, "stuck": 0, "denied": [],
               "history": ["Scrolled down to look further for what is still "
                           "missing. Read the new screen before deciding it is "
                           "not there."]}

@@ -153,11 +153,26 @@ class SimForm:
     NEWS, MKTG = "Subscribe to the newsletter", "Send me marketing emails"
 
     def __init__(self, marketing=True, **state):
+        self._states = {}
         self.name, self.email = "Old Name", "old@example.com"
         self.news, self.saved = False, None
         self.mktg = False if marketing else None     # None: the page has no such box
         for key, value in state.items():
             setattr(self, key, value)
+
+    def frame(self, *_args, **_kwargs):
+        """A picture of the page: one colour per distinct state of the form.
+
+        The engine's own change detection then sees exactly what changed, and a
+        scroll on this one-screen form changes nothing, as it would not. Telling
+        the engine that every screenshot differed made each scroll look like it
+        had moved the page, and a real scenario failed for a reason that could
+        never happen live.
+        """
+        key = (self.name, self.email, self.news, self.mktg, self.saved)
+        v = self._states.setdefault(key, len(self._states))
+        return Image.new("RGB", (320, 200), ((v * 97) % 256, (v * 57) % 256,
+                                             (v * 31) % 256))
 
     def record(self):
         parts = [f"name={self.name}", f"news={'yes' if self.news else 'no'}"]
@@ -264,21 +279,17 @@ def run_scenario(form, forced=(), max_steps=12):
         except StopIteration:
             return real_plan(goal, screen, history, exclude)
 
-    blank = Image.new("RGB", (1600, 1000), "white")
     log = io.StringIO()
     with contextlib.ExitStack() as stack:
         for obj, attr, value in [
             (loop, "plan", plan),
-            (primitives, "screenshot", lambda *a, **k: blank),
+            (primitives, "screenshot", form.frame),
             (primitives, "act", form.act),
             (vision, "describe", form.describe),
             # The simulated form has no error messages to show.
             (vision, "ask", lambda img, q: ("none" if "error" in q.lower()
                                             else form.describe())),
             (vision, "is_true", form.is_true),
-            (loop, "changed", lambda *a, **k: True),
-            (loop, "changed_near", lambda *a, **k: True),
-            (loop, "differs", lambda *a, **k: True),
             (config, "STEP_PAUSE", 0),
             (config, "SETTLE_MAX", 0),
             (config, "UNATTENDED", True),

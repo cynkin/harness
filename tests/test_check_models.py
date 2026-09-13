@@ -84,3 +84,14 @@ def test_the_simulated_page_answers_field_checks_exactly():
     assert form.is_true(None, "The name field contains exactly 'Ana'")
     assert not form.is_true(None, "The name field contains exactly 'Old Name'")
     assert not form.is_true(None, "The confirmation checkbox is ticked")
+
+
+def test_the_simulated_page_changes_its_picture_only_when_its_state_changes():
+    """So the engine's change detection is honest about a scroll that goes nowhere."""
+    from agent import loop as _loop
+    form = check.SimForm(marketing=True)
+    first = _loop.fingerprint(form.frame())
+    form.act("scroll", "down")
+    assert not _loop.differs(first, _loop.fingerprint(form.frame())), "a scroll moved nothing"
+    form.act("fill", "the Name field = Ana")
+    assert _loop.differs(first, _loop.fingerprint(form.frame())), "a fill did"
