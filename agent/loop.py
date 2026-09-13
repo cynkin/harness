@@ -72,10 +72,22 @@ def named_in_goal(arg, goal):
 _TICKABLE = re.compile(r"\b(check ?box|tick ?box|toggle|radio button)\b", re.I)
 
 
-def needs_approval(verb, arg, goal=""):
-    """Why this action needs a human's yes, or None to go ahead unasked."""
+# What UI Automation calls the controls you tick. Better evidence than the
+# word "checkbox" appearing in a description, which a real control label —
+# "Send me marketing emails" — does not contain.
+TICK_KINDS = frozenset({"CheckBoxControl", "RadioButtonControl"})
+
+
+def needs_approval(verb, arg, goal="", tickable=None):
+    """Why this action needs a human's yes, or None to go ahead unasked.
+
+    `tickable` overrides the guess made from the wording, for callers who have
+    asked the OS what kind of control it really is.
+    """
     consent = verb == "click" and bool(CONSENT.search(arg))
-    if consent and _TICKABLE.search(arg):
+    if tickable is None:
+        tickable = bool(_TICKABLE.search(arg))
+    if consent and tickable:
         # A subscription tick, judged only on whether the person named it.
         return None if named_in_goal(arg, goal) else "CONSENT"
     if RISKY.search(f"{verb} {arg}"):
@@ -308,6 +320,17 @@ def changed_near(before, after, point, radius=(160, 60), threshold=0.01):
     return hot[255] / (a.width * a.height) > threshold
 
 
+def control_gate(goal):
+    """A check for primitives.click, run once the real control is known.
+
+    Named after what it guards: the words the planner chose are what it meant,
+    and this is what it found.
+    """
+    def gate(name, kind):
+        return needs_approval("click", name, goal, tickable=kind in TICK_KINDS)
+    return gate
+
+
 def approve(verb, arg, goal=""):
     """Gate on anything destructive, irreversible, or the person's to decide."""
     reason = needs_approval(verb, arg, goal)
@@ -403,7 +426,15 @@ def run(goal, max_steps=20, dry=False):
 
         before = primitives.screenshot()
         try:
-            point = primitives.act(verb, arg, img=before)   # ground the click on this same frame
+            # Ground the click on this same frame, and let the gate see the
+            # control it resolves to rather than the words used to ask for it.
+            point = primitives.act(verb, arg, img=before, gate=control_gate(goal))
+        except primitives.Refused as e:
+            print(f"  !! {e}")
+            history.append(REFUSED_NOTE)
+            remember(action)
+            exclude = (verb,)
+            continue
         except TimeoutError as e:
             history.append(f"wait failed: {e}")
             remember(action)

@@ -306,7 +306,16 @@ def act(state: State) -> dict:
 
     before = primitives.screenshot()
     try:
-        point = primitives.act(verb, arg, img=before)
+        point = primitives.act(verb, arg, img=before,
+                               gate=loop.control_gate(state.get("goal", "")))
+    except primitives.Refused as e:
+        # The same dead end as an approval refused upstream, and recorded the
+        # same way: remembered, counted, and never claimed as done.
+        print(f"  !! {e}")
+        update["history"] = [loop.REFUSED_NOTE]
+        update["stuck"] = state.get("stuck", 0) + 1
+        update["denied"] = [verb]
+        return update
     except TimeoutError as e:
         update["history"] = [f"wait failed: {e}"]
         return update

@@ -286,7 +286,9 @@ Two strategies, set by `config.GROUNDING`:
 - **`marks`** (default) — Windows UI Automation enumerates the real controls in the
   foreground window, each gets a numbered box drawn on the screenshot, and the VLM
   picks a number. The coordinates come from the OS, so grounding becomes
-  classification instead of pixel regression.
+  classification instead of pixel regression. The chosen element comes back
+  with them, so the consent gate can judge the control's real name and type
+  rather than the words the planner used to ask for it.
 - **`pixels`** — the VLM predicts an (x, y) directly. Used automatically whenever
   UIA exposes nothing usable, so a canvas app or remote desktop still works.
 

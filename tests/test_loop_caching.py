@@ -27,7 +27,7 @@ def harness(monkeypatch):
         calls["ask"] += 1
         return "yes"
 
-    def fake_act(verb, arg, img=None):
+    def fake_act(verb, arg, img=None, gate=None):
         calls["act"].append((verb, arg))
 
     monkeypatch.setattr(loop.vision, "describe", fake_describe)
@@ -179,7 +179,7 @@ def test_a_click_into_a_text_field_counts_as_working(monkeypatch, harness):
                                       outline=(60, 60, 60), width=1)
     frames = iter([plain, plain, focused] + [focused] * 10)
     monkeypatch.setattr(loop.primitives, "screenshot", lambda: next(frames))
-    monkeypatch.setattr(loop.primitives, "act", lambda verb, arg, img=None: (W // 2, H // 2))
+    monkeypatch.setattr(loop.primitives, "act", lambda verb, arg, img=None, gate=None: (W // 2, H // 2))
 
     seen = []
     real_plan = loop.plan
@@ -199,7 +199,7 @@ def test_the_emergency_stop_ends_the_run(monkeypatch, harness):
     Found by the first live bench run: the agent caught it like any other error
     and carried on, so every click was refused and nothing stopped.
     """
-    def corner(verb, arg, img=None):
+    def corner(verb, arg, img=None, gate=None):
         raise loop.primitives.FailSafeException("pointer in a corner")
 
     monkeypatch.setattr(loop.primitives, "act", corner)

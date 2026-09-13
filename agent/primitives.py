@@ -42,39 +42,62 @@ def to_click_space(x, y, img):
             min(max(y * SCREEN_H / img.height, 1), SCREEN_H - 2))
 
 
-def locate_by_marks(img, description):
-    """Set-of-marks grounding. Returns click coords, or None if it cannot be used.
+class Refused(Exception):
+    """The control under the pointer is not one the agent may click."""
 
-    Returns None rather than raising whenever the window exposes no usable
+
+def locate_by_marks(img, description):
+    """Set-of-marks grounding. Returns (coords, element), or (None, None).
+
+    The element comes back with the coordinates because its real name and
+    control type are the only trustworthy description of what is about to be
+    clicked. The words the planner used are what it meant, not what it found.
+
+    (None, None) rather than raising whenever the window exposes no usable
     controls or the model rejects all of them, so the caller can fall back to
     predicting a pixel.
     """
     try:
         elements = marks.enumerate_elements(SCREEN_W, SCREEN_H)
     except Exception:                    # a window that refuses UIA is not an error
-        return None
+        return None, None
     if not elements:
-        return None
+        return None, None
 
     index = vision.pick_mark(marks.annotate(img, elements),
                              marks.describe_elements(elements), description)
     chosen = next((e for e in elements if e.index == index), None)
     if chosen is None:
-        return None
-    return to_click_space(*chosen.center, img)
+        return None, None
+    return to_click_space(*chosen.center, img), chosen
 
 
-def click(description, img=None):
+def click(description, img=None, gate=None):
     """Find `description` on screen and click it.
 
     Pass `img` to ground against a frame you already grabbed — one less round trip,
     and it clicks what the planner actually saw rather than a newer frame.
+
+    `gate(name, kind)` is consulted once the real control is known, and raises
+    Refused if it returns a reason. The approval check upstream only ever sees
+    the planner's words: ask for "the confirmation checkbox" on a page that has
+    none and that sails through, while grounding is free to land on a
+    subscription box. Asking the OS what is actually under the pointer is the
+    only description of it that cannot be wrong. Pixel prediction has no name
+    to offer, so there the gate simply does not apply.
     """
     img = img or screenshot()
 
-    point = locate_by_marks(img, description) if config.GROUNDING == "marks" else None
+    point, element = (locate_by_marks(img, description)
+                      if config.GROUNDING == "marks" else (None, None))
     if point is None:                    # no marks available, or none matched
         point = to_click_space(*vision.locate(img, description), img)
+
+    if gate is not None and element is not None:
+        reason = gate(element.name, element.kind)
+        if reason:
+            raise Refused(f"{reason}: that is the {element.name!r} "
+                          f"{element.kind}, which the goal never named")
 
     x, y = point
     pyautogui.click(x, y)
@@ -150,15 +173,16 @@ def fill(description, text, img=None):
     return point
 
 
-def act(verb, arg, img=None):
+def act(verb, arg, img=None, gate=None):
     """Perform one action. Returns the click point for a click, otherwise None.
 
-    Raises if `verb` has no executor.
+    Raises if `verb` has no executor, and Refused if `gate` turns down the
+    control a click resolved to.
     """
     if verb == "click":
-        return click(arg, img)
+        return click(arg, img, gate)
     elif verb == "fill":
-        return fill(*split_fill(arg), img)
+        return fill(*split_fill(arg), img)      # a text field is nobody's consent
     elif verb == "type":
         pyautogui.write(unquote(arg), interval=0.02)
     elif verb == "key":

@@ -231,8 +231,14 @@ tick without an action behind it.
 - **A run started against a half-saved page** accepts it at baseline, where
   there is no action history to judge the record by. The bench reloads the page
   every run, so it does not arise there.
-- **The consent gate reads the planner's description of a control**, not the
-  control that grounding actually lands on. Closing this means resolving the
-  target and checking its real UIA label before clicking rather than after.
+- ~~**The consent gate reads the planner's description of a control.**~~
+  Fixed. Grounding now hands back the element it chose, and the gate is run
+  against its real name and control type before the click is made. Ask for
+  "the confirmation checkbox" on a page that has none and the description
+  sails through — but the control it resolves to does not. Using the OS's
+  control type rather than the word "checkbox" appearing in a description also
+  fixed a quieter bug: a real label reads "Send me marketing emails", which is
+  not tickable by wording, so it fell through to RISKY on "send" and an
+  unattended run refused the very box it was asked to tick.
 - **`fill` with an empty value** works as a clear, which is how one search run
   emptied the box. Harmless, but it is an accident rather than a design.

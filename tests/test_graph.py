@@ -29,7 +29,7 @@ def harness(monkeypatch):
         calls["ask"] += 1
         return "yes"
 
-    def fake_act(verb, arg, img=None):
+    def fake_act(verb, arg, img=None, gate=None):
         calls["act"].append((verb, arg))
 
     monkeypatch.setattr(graph.vision, "describe", fake_describe)
@@ -300,7 +300,7 @@ def screen_shows(monkeypatch, harness, reveals):
     visible = set()
     fake_act = graph.primitives.act
 
-    def act(verb, arg, img=None):
+    def act(verb, arg, img=None, gate=None):
         fake_act(verb, arg, img)
         visible.update(reveals.get((verb, arg), []))
 
@@ -509,7 +509,7 @@ def test_the_same_action_is_allowed_again_in_a_later_step(monkeypatch, harness):
     typed = []
     tracked_act = graph.primitives.act
 
-    def act(verb, arg, img=None):
+    def act(verb, arg, img=None, gate=None):
         tracked_act(verb, arg, img)
         typed.append(arg)
 
@@ -556,7 +556,7 @@ def test_tracking_can_be_switched_off(monkeypatch, harness):
 
 def test_the_emergency_stop_ends_the_graph_run(monkeypatch, harness):
     """The graph must not swallow the stop either: it has to end the run."""
-    def corner(verb, arg, img=None):
+    def corner(verb, arg, img=None, gate=None):
         raise graph.primitives.FailSafeException("pointer in a corner")
 
     monkeypatch.setattr(graph.primitives, "act", corner)
@@ -587,7 +587,7 @@ def test_a_step_already_true_at_the_start_is_separated_from_the_work(monkeypatch
                         lambda img, claim: harness["verify"].append(claim) or claim in visible)
     stubbed_act = graph.primitives.act
 
-    def act(verb, arg, img=None):
+    def act(verb, arg, img=None, gate=None):
         stubbed_act(verb, arg, img)
         visible.add("the box says x")
 

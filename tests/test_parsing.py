@@ -178,7 +178,8 @@ def test_changed_near_copes_with_a_click_in_the_corner():
 
 def test_act_reports_where_a_click_landed(monkeypatch):
     from agent import primitives
-    monkeypatch.setattr(primitives, "click", lambda description, img=None: (12, 34))
+    monkeypatch.setattr(primitives, "click",
+                        lambda description, img=None, gate=None: (12, 34))
     assert primitives.act("click", "the box") == (12, 34)
 
 
@@ -419,3 +420,56 @@ def test_a_refused_verb_is_removed_from_the_next_schema():
     assert "type" not in barred
     assert "fill" in barred and "key" in barred, "only the refused verb goes"
     assert loop.ACTION_SCHEMA["properties"]["verb"]["enum"] == list(loop.VERBS)
+
+
+# --- the gate sees the control, not the words used to ask for it -----------
+
+def test_the_gate_judges_the_control_grounding_found():
+    """The form3 gap: a description naming nothing the page has.
+
+    "The confirmation checkbox" trips nothing, because no page word matches —
+    but grounding is a classifier over the controls that do exist, and it is
+    free to land on a subscription box. The planner's words are what it meant;
+    the control's own name is what it found.
+    """
+    goal = "fill the name as 'Ana', tick the confirmation checkbox if present, then save"
+    assert loop.needs_approval("click", "the confirmation checkbox", goal) is None, \
+        "the description alone gets through, which is the gap"
+
+    gate = loop.control_gate(goal)
+    assert gate("Subscribe to the newsletter", "CheckBoxControl") == "CONSENT"
+
+
+def test_the_gate_uses_the_control_type_not_the_wording():
+    """A real label does not contain the word "checkbox"; UIA says what it is.
+
+    Judged on wording alone, "Send me marketing emails" is not tickable, so it
+    falls through to RISKY on the word "send" — and unattended that means the
+    agent refuses the very box it was asked to tick.
+    """
+    goal = "fill the name as 'Ana', tick the marketing checkbox if present, then save"
+    gate = loop.control_gate(goal)
+    assert gate("Send me marketing emails", "CheckBoxControl") is None
+    assert gate("Subscribe to the newsletter", "CheckBoxControl") == "CONSENT"
+    assert gate("Save changes", "ButtonControl") is None, "ordinary buttons are not gated"
+
+
+def test_a_gated_control_is_refused_before_it_is_clicked(monkeypatch):
+    """Nothing is clicked, and the caller is told what was actually there."""
+    import pytest as _pytest
+    from PIL import Image
+
+    class _Element:
+        name, kind, index = "Subscribe to the newsletter", "CheckBoxControl", 1
+        center = (10, 10)
+
+    monkeypatch.setattr(primitives, "locate_by_marks",
+                        lambda img, desc: ((10.0, 10.0), _Element()))
+    clicked = []
+    monkeypatch.setattr(primitives, "pyautogui",
+                        type("P", (), {"click": lambda *a, **k: clicked.append(a)})())
+
+    gate = loop.control_gate("tick the confirmation checkbox if present")
+    with _pytest.raises(primitives.Refused, match="Subscribe to the newsletter"):
+        primitives.click("the confirmation checkbox", Image.new("RGB", (8, 8)), gate)
+    assert clicked == [], "it must not be clicked and then regretted"
