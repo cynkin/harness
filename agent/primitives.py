@@ -135,7 +135,7 @@ def unquote(text):
 
 
 def split_fill(arg):
-    """A fill argument as (field, text). Raises ValueError if the text is missing.
+    """A fill argument as (field, text). Raises ValueError if the text is missing or empty.
 
     One place parses this, because the engines need the text too: they refuse a
     `type` that would enter it a second time.
@@ -143,6 +143,13 @@ def split_fill(arg):
     field, sep, text = arg.partition("=")
     if not sep:
         raise ValueError(f"fill needs '<field> = <text>', got {arg!r}")
+    if not unquote(text):
+        # An empty fill clicked the field, selected everything and typed
+        # nothing, which empties it: a clear by accident. One search run did
+        # exactly that and then typed the query separately. Emptying a field is
+        # what `clear` is for, so say so rather than guess.
+        raise ValueError(f"fill needs text to put in the field; to empty a "
+                         f"field, use clear. Got {arg!r}")
     return field.strip(), text
 
 

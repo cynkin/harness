@@ -126,7 +126,8 @@ Notes:
   is already in it and replaces that with your text, all in one action. Use it
   for any form field or search box. Always write both halves — the field, then
   `=`, then the exact text to put in it. `fill: the Name field` on its own is
-  not an action; it has to be `fill: the Name field = Ana`.
+  not an action; it has to be `fill: the Name field = Ana`. An empty fill is
+  not an action either: to empty a field, use `clear`.
 - `type` sends keystrokes to whatever holds the keyboard focus, which is
   nothing at all unless you just clicked into a field. It also appends rather
   than replaces. Only use it when the field is already focused and empty;
@@ -425,7 +426,10 @@ def run(goal, max_steps=20, dry=False):
             continue
 
         before = primitives.screenshot()
+        last_fill = None                # set again below only if a fill goes through
         try:
+            filled = (primitives.unquote(primitives.split_fill(arg)[1])
+                      if verb == "fill" else None)
             # Ground the click on this same frame, and let the gate see the
             # control it resolves to rather than the words used to ask for it.
             point = primitives.act(verb, arg, img=before, gate=control_gate(goal))
@@ -450,8 +454,7 @@ def run(goal, max_steps=20, dry=False):
         remember(action)
         # Only the fill immediately before counts, so this is set or cleared
         # every step, never accumulated.
-        last_fill = primitives.unquote(primitives.split_fill(arg)[1]) \
-            if verb == "fill" else None
+        last_fill = filled
         time.sleep(config.STEP_PAUSE)
         after = primitives.screenshot()
 

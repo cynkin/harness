@@ -721,3 +721,58 @@ def test_a_save_that_predates_the_last_change_is_not_enough(monkeypatch, harness
         "the record has to be remade after the change it missed"
     assert harness["act"].index(("key", "tick")) < 2, "the tick came before the re-save"
     assert state["result"], "and then the run finishes"
+
+
+def test_a_malformed_fill_is_one_failed_step_not_a_crashed_run(monkeypatch, harness):
+    """The fill argument was parsed outside the try.
+
+    So a planner that wrote `fill: the name field Ana`, with no `=`, raised
+    straight out of the node and ended the whole run instead of being told.
+    """
+    script(monkeypatch, [("fill", "the name field Ana"), ("fill", "the box = "),
+                         ("done", "ok")])
+    state = drive(thread="bad-fill")
+    assert state["result"] == "ok", "the run carried on"
+    assert sum("raised ValueError" in h for h in state["history"]) == 2
+    assert harness["act"] == [], "neither bad fill was carried out"
+
+
+# --- a record already on screen at the start -------------------------------
+
+def test_a_record_already_on_screen_is_not_trusted_at_baseline(monkeypatch, harness):
+    """A page left half-saved shows every outcome as true.
+
+    The baseline used to take that at face value and report "nothing to do"
+    over a saved record that predated the tick beside it. With no action history
+    to judge a record by, it is left for the run to make again.
+    """
+    visible = screen_shows(monkeypatch, harness,
+                           {("key", "save"): ["the form has been saved"]})
+    visible.update({"the box is ticked", "the form has been saved"})
+    script(monkeypatch, [("key", "save"), ("done", "ok")])
+    state = drive(subgoals=["the box is ticked", "the form has been saved"],
+                  thread="half-saved")
+    assert state.get("already") == 1, "the tick is taken as it is"
+    assert ("key", "save") in harness["act"], "the record is made again"
+    assert state["result"].startswith("all 2 steps confirmed")
+
+
+def test_steps_that_are_not_records_are_still_taken_at_baseline(monkeypatch, harness):
+    """A page of results already showing has nothing stale about it."""
+    visible = screen_shows(monkeypatch, harness, {})
+    visible.update({"the results are showing", "page 2 is open"})
+    script(monkeypatch, [])
+    state = drive(subgoals=["the results are showing", "page 2 is open"],
+                  thread="nav-done")
+    assert harness["act"] == []
+    assert state["result"] == "nothing to do: all 2 steps were already true"
+
+
+def test_a_record_with_nothing_before_it_is_taken_at_baseline(monkeypatch, harness):
+    """Stale means older than a change beside it, and there is none."""
+    visible = screen_shows(monkeypatch, harness, {})
+    visible.add("the order has been placed")
+    script(monkeypatch, [])
+    state = drive(subgoals=["the order has been placed"], thread="single-record")
+    assert harness["act"] == []
+    assert state["result"] == "nothing to do: all 1 step were already true"

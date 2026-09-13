@@ -250,3 +250,12 @@ def test_the_text_a_fill_entered_is_not_typed_again(monkeypatch, harness):
     assert ("type", "hello world") not in harness["act"], "it would double the text"
     assert ("fill", "the search box = hello world") in harness["act"]
     assert ("key", "enter") in harness["act"], "the run still gets on with the goal"
+
+
+
+def test_the_loop_survives_a_malformed_fill(monkeypatch, harness):
+    """Same as the graph: a bad fill is recorded, not fatal."""
+    monkeypatch.setattr(loop.primitives, "screenshot", lambda: _img("black"))
+    _plan_script(monkeypatch, [("fill", "the name field Ana"), ("done", "finished")])
+    assert loop.run("goal", max_steps=4) == "finished"
+    assert harness["act"] == []

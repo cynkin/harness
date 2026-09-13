@@ -228,9 +228,15 @@ tick without an action behind it.
   that confirmed nothing. It still sometimes splits the one result into two
   near-identical steps, which costs one extra action — worth less than another
   round of prompt tuning.
-- **A run started against a half-saved page** accepts it at baseline, where
-  there is no action history to judge the record by. The bench reloads the page
-  every run, so it does not arise there.
+- ~~**A run started against a half-saved page** accepts it at baseline.~~
+  Fixed. A step that records something — saved, submitted, sent — is not taken
+  on sight at baseline when other steps come before it, because a record can
+  only be stale relative to a change beside it and there is no action history
+  yet to judge that by. It is left for the run to make again. A record with
+  nothing before it, and steps that are not records at all (a tab, a page of
+  results), are taken as they are. Checked with the real planner against a
+  simulated page left with the box ticked after an older save: 3 runs out of 3
+  save again and end with the right record.
 - ~~**The consent gate reads the planner's description of a control.**~~
   Fixed. Grounding now hands back the element it chose, and the gate is run
   against its real name and control type before the click is made. Ask for
@@ -240,5 +246,8 @@ tick without an action behind it.
   fixed a quieter bug: a real label reads "Send me marketing emails", which is
   not tickable by wording, so it fell through to RISKY on "send" and an
   unattended run refused the very box it was asked to tick.
-- **`fill` with an empty value** works as a clear, which is how one search run
-  emptied the box. Harmless, but it is an accident rather than a design.
+- ~~**`fill` with an empty value** works as a clear.~~ Fixed: an empty fill is
+  refused with an error that points at `clear`, and the planner is told so. The
+  same change found a crash — the graph parsed a fill's argument before the step
+  that catches errors, so a malformed fill ended the whole run instead of being
+  recorded as one failed step.

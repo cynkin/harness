@@ -491,3 +491,21 @@ def test_a_screen_check_survives_a_chatty_model(monkeypatch):
     assert vision.is_true(None, "x") is True, "prose fallback, for a server ignoring format"
     assert vision.is_true(None, "x") is False
     assert vision.is_true(None, "x") is True, "a reasoning model's preamble is stripped"
+
+
+# --- an empty fill is a mistake, not a clear -------------------------------
+
+@pytest.mark.parametrize("arg", ["the search box = ", "the search box =   ",
+                                 "the search box = ''", 'the search box = ""'])
+def test_an_empty_fill_is_refused_and_points_at_clear(arg):
+    """One search run emptied the box with `fill: ... = ` and then typed.
+
+    It worked, by accident. Emptying a field is what `clear` is for, and the
+    error says so, because the planner reads it in its history.
+    """
+    with pytest.raises(ValueError, match="use clear"):
+        primitives.split_fill(arg)
+
+
+def test_a_deliberate_space_is_still_text():
+    assert primitives.unquote(primitives.split_fill("the box = ' '")[1]) == " "

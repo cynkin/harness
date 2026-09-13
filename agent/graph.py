@@ -36,6 +36,7 @@ The grounding, the risk gate, the change detection and the planner prompt are
 all reused unchanged from loop.py, vision.py and primitives.py.
 """
 import operator
+import re
 import time
 from typing import Annotated, Optional, TypedDict
 
@@ -119,7 +120,14 @@ def _tracking(state):
     return config.TRACK_SUBGOALS and not state.get("dry")
 
 
-def _confirm(state, frame, update, how="confirmed on screen", acted=False, once=True):
+# Steps that describe a record being made. See _confirm: at baseline these are
+# not taken on sight when other steps come before them.
+RECORD = re.compile(r"\b(saved|submitted|sent|placed|booked|published|posted|"
+                    r"uploaded|registered|ordered|paid|purchased)\b", re.I)
+
+
+def _confirm(state, frame, update, how="confirmed on screen", acted=False, once=True,
+             hold_records=False):
     """Tick off the current outcome if the screen shows it.
 
     At most one outcome per action, which is what `acted` and `once` are for.
@@ -146,12 +154,27 @@ def _confirm(state, frame, update, how="confirmed on screen", acted=False, once=
 
     `once=False` is for the baseline sweep, where nothing has been done yet and
     several outcomes may already be true before the run starts.
+
+    `hold_records` is for that sweep too. A saved or submitted record already on
+    screen proves nothing about the fields around it: a page left half-saved —
+    the right box ticked after an older save — shows every outcome as true, and
+    the baseline used to accept it and report "nothing to do" over a record that
+    did not match. The engine judges a record by its own actions, and at
+    baseline it has none, so a record that comes after other steps is left for
+    the run to make again. A record with nothing before it cannot be stale, and
+    a step that is not a record — a tab, a page of results — is unaffected.
     """
     steps, start = state["subgoals"], state.get("current", 0)
     if once and not acted:
         return update                   # nothing has happened since the last tick
     i, notes = start, []
-    while i < len(steps) and vision.is_true(frame, steps[i]):
+    while i < len(steps):
+        if not vision.is_true(frame, steps[i]):
+            break
+        if hold_records and i > 0 and RECORD.search(steps[i]):
+            print(f"  (step {i + 1}/{len(steps)} looks done already, but a record is "
+                  f"only trusted once this run has made it: {steps[i]})")
+            break
         print(f"  [x] step {i + 1}/{len(steps)} {how}: {steps[i]}")
         notes.append(f"STEP {i + 1} DONE ({how}): {steps[i]}")
         i += 1
@@ -186,7 +209,8 @@ def baseline(state: State) -> dict:
     if not _tracking(state):
         return {}
     update = _confirm(state, primitives.screenshot(), {"history": []},
-                      how="already true before the run", once=False, acted=True)
+                      how="already true before the run", once=False, acted=True,
+                      hold_records=True)
     return {**update, "already": update.get("current", 0)}
 
 
@@ -294,11 +318,11 @@ def act(state: State) -> dict:
     """Carry the action out, judge whether it landed, then look for progress."""
     verb, arg = state["verb"], state["arg"]
     action = f"{verb}: {arg}"
-    # Set or cleared every step: only the fill immediately before counts, so a
-    # later `type` of the same text into another field is still allowed.
+    # Cleared every step and set again only once a fill has gone through: only
+    # the fill immediately before counts, so a later `type` of the same text
+    # into another field is still allowed.
     update = {"recent": _remember(state.get("recent", []), action), "stuck": 0,
-              "last_fill": primitives.unquote(primitives.split_fill(arg)[1])
-                           if verb == "fill" else None}
+              "last_fill": None}
 
     if state.get("dry"):
         update["history"] = [action]
@@ -306,6 +330,11 @@ def act(state: State) -> dict:
 
     before = primitives.screenshot()
     try:
+        # Parsed inside the try, so a malformed fill is recorded as one failed
+        # step. It used to be parsed up front, outside it, and a bad argument
+        # raised straight out of the node and ended the whole run.
+        filled = (primitives.unquote(primitives.split_fill(arg)[1])
+                  if verb == "fill" else None)
         point = primitives.act(verb, arg, img=before,
                                gate=loop.control_gate(state.get("goal", "")))
     except primitives.Refused as e:
@@ -326,6 +355,7 @@ def act(state: State) -> dict:
         update["history"] = [f"{action} — raised {type(e).__name__}: {e}"]
         return update
 
+    update["last_fill"] = filled     # only now that it has gone through
     time.sleep(config.STEP_PAUSE)
     after = primitives.screenshot()
 
