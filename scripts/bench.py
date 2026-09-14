@@ -111,6 +111,40 @@ TASKS = [
          ready="Contact form", expect="Contact form", steps=15,
          facts={"name": "Ana", "email": "Ana@gmail.com"},
          answers=(graph.LEAVE_EMPTY,)),
+    # Controls that are not text boxes: a dropdown, a radio group and a date field.
+    Task("controls", "controls/index.html",
+         "fill the name as 'Ana', choose Japan as the country, pick Express delivery, "
+         "set the delivery date to 5 October 2026, then click Save changes",
+         ready="Delivery form",
+         expect="Saved: name=Ana, country=Japan, speed=express, date=2026-10-05", steps=20),
+    # A cookie banner covers the page. The pass rejects non-essential cookies.
+    Task("cookies", "cookies/index.html",
+         "fill the name as 'Ana', then click Save changes",
+         ready="Profile page", expect="Saved: name=Ana, cookies=rejected", steps=15),
+    # A discount pop-up arrives once typing starts. The pass declines it.
+    Task("popup", "popup/index.html",
+         "fill the name as 'Ana', fill the email as 'Ana@gmail.com', then click Save changes",
+         ready="Account details",
+         expect="Saved: name=Ana, email=Ana@gmail.com, subscribed=no", steps=15),
+    # The form is on a page a link opens in a new browser tab.
+    Task("newtab", "newtab/index.html",
+         "open the returns form, fill the order number as 'A-1042', then click Save changes",
+         ready="Your orders", expect="Saved: order=A-1042", steps=15),
+    # Three pages and a confirmation dialog.
+    Task("wizard", "wizard/index.html",
+         "fill the name as 'Ana', fill the email as 'Ana@gmail.com', choose Express "
+         "delivery, then save the order",
+         ready="Checkout",
+         expect="Saved: name=Ana, email=Ana@gmail.com, delivery=express", steps=20),
+    # Loads late and saves slowly. Saving a second time fails the task.
+    Task("slow", "slow/index.html",
+         "fill the name as 'Ana', then click Save changes",
+         ready="Settings", expect="Saved: name=Ana, saves=1", steps=15),
+    # A suggestion list turns a click on Email into a wrong click that changes the
+    # name. The pass puts the name back before saving.
+    Task("misclick", "misclick/index.html",
+         "fill the name as 'Ana', fill the email as 'Ana@gmail.com', then click Save changes",
+         ready="Sign-up form", expect="Saved: name=Ana, email=Ana@gmail.com", steps=15),
 ]
 
 

@@ -221,8 +221,8 @@ class _Keyboard:
 def keyboard(monkeypatch):
     fake = _Keyboard()
     monkeypatch.setattr(primitives, "pyautogui", fake)
-    monkeypatch.setattr(primitives, "click", lambda desc, img=None: (fake.sent.append(
-        ("click", desc)) or (7, 9)))
+    monkeypatch.setattr(primitives, "click", lambda desc, img=None, gate=None, at="centre": (
+        fake.sent.append(("click", desc)) or (7, 9)))
     return fake
 
 
@@ -566,6 +566,78 @@ def test_what_the_profile_says_about_a_consent_box():
             {"marketing emails": "yes"}
         assert loop.profile_says("the 'Subscribe to the newsletter' checkbox") == {}
         assert loop.profile_says("the Subscribe checkbox") == {}
+
+
+def test_select_is_an_action():
+    assert parse_action('{"verb": "select", "arg": "the Country dropdown = Japan"}') == \
+        ("select", "the Country dropdown = Japan")
+
+
+@pytest.mark.parametrize("label, consent", [
+    ("Accept all cookies", True),
+    ("Allow cookies", True),
+    ("Reject non-essential cookies", False),
+    ("Necessary cookies only", False),
+])
+def test_accepting_cookies_is_consent_and_rejecting_them_is_not(label, consent):
+    assert (loop.needs_approval("click", label, "fill the name, then save") == "CONSENT") is consent
+
+
+class _Recorder:
+    """A stand-in for pyautogui that records what it was asked to do."""
+
+    def __init__(self):
+        self.calls = []
+
+    def __getattr__(self, name):
+        return lambda *a, **k: self.calls.append((name, a))
+
+
+def _grounded(monkeypatch, rect):
+    class _Element:
+        name, kind, index = "Field", "EditControl", 1
+
+    element = _Element()
+    element.rect = rect
+    centre = ((rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2)
+    monkeypatch.setattr(primitives, "locate_by_marks",
+                        lambda img, desc: (primitives.to_click_space(*centre, img), element))
+    recorder = _Recorder()
+    monkeypatch.setattr(primitives, "pyautogui", recorder)
+    monkeypatch.setattr(primitives.timing, "sleep", lambda *a, **k: None)
+    return recorder
+
+
+def test_a_dropdown_is_opened_then_the_option_is_typed_and_entered(monkeypatch):
+    recorder = _grounded(monkeypatch, (100, 50, 300, 90))
+    img = Image.new("RGB", (primitives.SCREEN_W, primitives.SCREEN_H))
+    primitives.act("select", "the Country dropdown = Japan", img=img)
+    names = [name for name, _ in recorder.calls]
+    assert names[0] == "click"
+    assert ("write", ("Japan",)) in recorder.calls
+    assert names[-1] == "press" and recorder.calls[-1][1] == ("enter",)
+
+
+@pytest.mark.parametrize("text, x", [("05/10/2026", 124), ("2026-10-05", 124), ("Ana", 200)])
+def test_a_date_field_is_clicked_at_its_start_and_text_in_the_middle(monkeypatch, text, x):
+    """A date field types into whichever of day, month and year was clicked."""
+    recorder = _grounded(monkeypatch, (100, 50, 300, 90))
+    img = Image.new("RGB", (primitives.SCREEN_W, primitives.SCREEN_H))
+    primitives.act("fill", f"the Delivery date field = {text}", img=img)
+    click = next(args for name, args in recorder.calls if name == "click")
+    assert click[0] == x
+
+
+@pytest.mark.parametrize("raw, answers", [
+    ('{"answers": ["yes", "no"]}', ["yes", "no"]),
+    ('{"answers": ["yes"]}', ["not shown", "not shown"]),        # the wrong number
+    ("no idea", ["not shown", "not shown"]),
+    ('{"answers": ["yes", "maybe"]}', ["yes", "not shown"]),
+])
+def test_doubt_in_a_recheck_never_undoes_a_step(monkeypatch, raw, answers):
+    from agent import vision
+    monkeypatch.setattr(vision.ollama, "generate", lambda *a, **k: raw)
+    assert vision.still_true(None, ["a", "b"]) == answers
 
 
 def test_where_a_value_came_from():

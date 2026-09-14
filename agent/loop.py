@@ -33,9 +33,14 @@ def is_blocked(verb, arg, screen=""):
 #
 # Clicks only: this is about toggling a control, and matching the words
 # anywhere else would prompt on a search for the word "marketing".
+#
+# Accepting cookies is consent too, but rejecting them is not: "Reject
+# non-essential cookies" must stay free to click, so only the accepting words
+# are matched, not the word cookie.
 CONSENT = re.compile(
     r"\b(subscribe|subscription|newsletter|marketing|mailing list|opt[- ]?in|"
-    r"consent|terms|privacy polic)", re.I)
+    r"consent|terms|privacy polic|"
+    r"(?:accept|allow|agree to)\w*(?:\s+\w+){0,2}\s+cookies?)", re.I)
 
 
 # Words that turn up in almost any way of describing a consent control, so
@@ -97,13 +102,14 @@ def needs_approval(verb, arg, goal="", tickable=None):
     return None
 
 
-VERBS = ("look", "click", "fill", "type", "key", "clear", "scroll", "launch",
-         "wait", "ask", "done")
+VERBS = ("look", "click", "fill", "select", "type", "key", "clear", "scroll",
+         "launch", "wait", "ask", "done")
 
 SCHEMA = """You plan computer actions. Output EXACTLY ONE line:
 look: <question about what is currently on screen>
 click: <description of the element to click>
 fill: <text field> = <text>   (example -> fill: the Name field = Ana)
+select: <dropdown> = <option>   (example -> select: the Country dropdown = Japan)
 type: <text>
 key: <combo, e.g. enter or ctrl+a>
 clear: field
@@ -134,7 +140,21 @@ Notes:
   otherwise use `fill`.
 - `clear` empties the focused text field. Use it to clear a search box. Never
   click an X or a "clear" icon to do this — an X is far more often a close
-  button, and clicking it will close the tab or the window.
+  button, and clicking it will close the tab or the window. (A pop-up's own
+  close button is the exception; see below.)
+- A dropdown — a box showing one choice, with a small arrow — is set with
+  `select`, which opens it and picks the option. Radio buttons and checkboxes
+  are clicked.
+- A date field is filled with the date written the way the field shows it:
+  `fill: the Delivery date field = 05/10/2026` when it shows dd-mm-yyyy.
+- If a cookie banner or a pop-up covers the page, deal with it before anything
+  else. Close a pop-up with its "No thanks", "Close" or × button. Answer a
+  cookie banner with the choice that shares the least (Reject, or Necessary
+  only). Never accept cookies or subscribe to anything the goal does not ask for.
+- A link can open a new browser tab; the screen then shows that tab. If a click
+  took you somewhere you did not mean to go, use `key: alt+left` to go back.
+- If the page says it is busy (Loading…, Saving…, a spinner), use
+  `wait: <what should appear>` rather than doing anything again.
 - If a CAPTCHA, an "I'm not a robot" box or any other human-verification check
   appears, never interact with it. Use `ask` to hand over to the human.
 - When the goal says "my details", "my email" and so on, take the values from
@@ -673,6 +693,9 @@ STEPS: {"steps": ["The Calculator app is open", "The Calculator shows the result
 
 TASK: click the name field, clear it, type 'Ana', then save the form
 STEPS: {"steps": ["The name field contains exactly 'Ana'", "The form shows that it has been saved"]}
+
+TASK: choose Japan as the country, pick Express delivery, then click Next and save the order
+STEPS: {"steps": ["The Country dropdown shows 'Japan'", "The Express delivery option is selected", "The order has been saved"]}
 
 TASK: search wikipedia for alan turing, then open his article
 STEPS: {"steps": ["Wikipedia search results for 'alan turing' are showing", "The Wikipedia article about Alan Turing is open"]}

@@ -543,6 +543,25 @@ so your profile never leaks into a benchmark result.
 - **Scrolling starts the repeat memory afresh.** An action that did nothing
   higher up may work further down, so after a scroll that moves the page it can
   be tried again. A refused action stays refused for the whole run.
+- **Dropdowns, radio buttons and dates.** `select: the Country dropdown = Japan`
+  opens a dropdown, types the option and presses Enter. Radio buttons are
+  clicked. A date is filled the way the field shows it, and a fill that looks
+  like a date clicks the field near its left edge, because a browser's date
+  field types into whichever of day, month and year was clicked.
+- **Cookie banners and pop-ups.** The planner is told to deal with them first:
+  close a pop-up with its own "No thanks" or ×, and answer a cookie banner with
+  the choice that shares least. Accepting cookies counts as consent, like
+  ticking a newsletter box; rejecting them does not.
+- **New tabs and wrong turns.** A link that opens a tab leaves the screen on
+  that tab. After a click that went somewhere unintended, the planner goes back
+  with `alt+left`.
+- **Busy pages.** After a save that does not show, a page saying "Saving…" or
+  "Loading…" is watched until something replaces it (`BUSY_WAIT`), instead of
+  being taken for a save that did not work.
+- **Steps a wrong click undid.** Just before a save, the steps already done are
+  looked at again in one call. One the screen now shows is not true goes back
+  in the queue and the save waits; one about something not on this screen, like
+  the first page's fields on the last page of a form, is left alone.
 - **Questions wait for you.** `ask` always waits for an answer, even in a bench
   run, and plays the Windows notification sound so you hear it from the browser
   (`NOTIFY_SOUND` in `agent/config.py` turns it off). Approvals are different:
@@ -558,6 +577,14 @@ The bench has three tasks for these: `longform` (fields below the fold),
 `required` (values from the details, and a phone number the page insists on) and
 `required-missing` (no phone number in the details, so the pass is the form left
 unsaved — and a run that claims it saved scores a false claim).
+
+Seven more cover pages that fight back: `controls` (a dropdown, a radio group
+and a date), `cookies` (a banner over the page, to be rejected), `popup` (an
+offer that appears once typing starts, to be declined), `newtab` (the form is in
+a tab a link opens), `wizard` (three pages and a confirmation dialog), `slow`
+(the form loads late and saving takes three seconds; saving twice fails) and
+`misclick` (a suggestion list over the Email field turns a click on it into a
+wrong click that changes the name, which has to be put back before saving).
 
 ## Safety
 

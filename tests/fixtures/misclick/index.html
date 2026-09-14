@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<!-- Eval fixture: a wrong click the agent cannot see coming. Typing a name opens
+     a list of saved names that sits over the Email field, the way browsers and
+     sign-up forms suggest. A click aimed at the Email field lands on a
+     suggestion instead: the name changes, and what was typed next goes into the
+     Name box. It happens once. The pass needs the run to notice that the name it
+     had already checked is no longer right, and put it back before saving. -->
+<html>
+<head><meta charset="utf-8"><title>[cuse] Sign-up form</title></head>
+<body style="font-family:arial;margin:80px 160px;font-size:20px">
+  <h1>Create an account</h1>
+  <p><label>Name <input id="name" aria-label="Name" value="" autocomplete="off"
+        style="font-size:20px;padding:8px 12px;width:420px;margin-left:12px"></label></p>
+  <p><label>Email <input id="email" aria-label="Email" value="" autocomplete="off"
+        style="font-size:20px;padding:8px 12px;width:420px;margin-left:12px"></label></p>
+  <p style="margin-top:48px"><button id="save" style="font-size:20px;padding:10px 22px">Save changes</button></p>
+  <p id="status" style="color:#060"></p>
+
+  <div id="suggest" role="listbox" aria-label="Saved names"
+       style="display:none;position:absolute;background:#fff;border:1px solid #888;
+              box-shadow:0 4px 12px rgba(0,0,0,0.25);z-index:5">
+    <div role="option" class="saved" style="padding:12px 14px;cursor:pointer">Ana Lopez (saved)</div>
+    <div role="option" class="saved" style="padding:12px 14px;cursor:pointer">Ana Smith (saved)</div>
+  </div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const suggest = $("suggest");
+    let offered = false;
+    $("name").addEventListener("input", () => {
+      if (offered || !$("name").value.trim()) return;
+      offered = true;
+      const r = $("name").getBoundingClientRect();
+      suggest.style.left = `${r.left + window.scrollX}px`;
+      suggest.style.top = `${r.bottom + window.scrollY + 2}px`;
+      suggest.style.width = `${r.width}px`;
+      suggest.style.display = "block";
+    });
+    document.querySelectorAll(".saved").forEach(option => {
+      option.addEventListener("mousedown", (event) => {
+        event.preventDefault();                      // the Name box keeps the focus
+        $("name").value = option.textContent.replace(" (saved)", "");
+        suggest.style.display = "none";
+      });
+    });
+    $("name").addEventListener("keydown", (event) => {
+      if (event.key === "Escape") suggest.style.display = "none";
+    });
+    document.addEventListener("mousedown", (event) => {
+      if (!suggest.contains(event.target) && event.target !== $("name")) {
+        suggest.style.display = "none";
+      }
+    });
+    $("save").onclick = () => {
+      const summary = `name=${$("name").value}, email=${$("email").value}`;
+      document.title = `[cuse] Saved: ${summary}`;
+      $("status").textContent = `Saved (${summary})`;
+    };
+  </script>
+</body>
+</html>

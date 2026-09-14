@@ -78,6 +78,8 @@ class State(TypedDict, total=False):
     consent_all: Optional[bool] # the person's answer for every remaining consent box
     barred: list[str]           # actions a gate or the person refused, for the whole run
     page_said: Optional[str]    # the page's message after a save that did not take
+    reverified: list[int]       # done steps already looked at again before a save
+    still_done: list[int]       # steps still done when an earlier one had to be redone
     stuck: int                  # consecutive steps that changed nothing
     steps: int
     result: Optional[str]
@@ -191,6 +193,24 @@ RECORD = re.compile(r"\b(saved|submitted|sent|placed|booked|published|posted|"
                     r"uploaded|registered|ordered|paid|purchased)\b", re.I)
 
 
+def _pass_still_done(state, steps, i, notes):
+    """Move past steps that were still done when an earlier one had to be redone.
+
+    The steps are ticked off in order, so undoing one before a save puts the
+    ones after it back in the queue too. Those that the same look found still
+    true are passed over instead of each waiting for an action of its own; ones
+    already recorded as not possible are passed over without being ticked.
+    """
+    still = set(state.get("still_done") or [])
+    unmet = set(state.get("unmet") or [])
+    while i < len(steps) and (i in still or steps[i] in unmet):
+        if i in still:
+            print(f"  [x] step {i + 1}/{len(steps)} still done: {steps[i]}")
+            notes.append(f"STEP {i + 1} DONE (still done): {steps[i]}")
+        i += 1
+    return i
+
+
 def _confirm(state, frame, update, how="confirmed on screen", acted=False, once=True,
              hold_records=False):
     """Tick off the current outcome if the screen shows it.
@@ -247,6 +267,7 @@ def _confirm(state, frame, update, how="confirmed on screen", acted=False, once=
             break
     if i == start:
         return update
+    i = _pass_still_done(state, steps, i, notes)
     # Repeat detection restarts once a step is ticked off, because the same
     # action can be right in two steps.
     return {**update, "current": i, "recent": [], "stuck": 0, "challenged": None,
@@ -410,6 +431,70 @@ def _consent_choice(state, control, said):
     return answer in (YES_TICK, YES_ALL), remember
 
 
+def _is_save(verb, arg):
+    """Does this action make a record: a click on a save-like button, or Enter?
+
+    Enter in a form field submits the form as surely as the button does. It was
+    the one way left to make a record with a step still open, and with it a
+    stale record that a later step could be ticked against.
+    """
+    return bool((verb == "click" and SAVE.search(arg) and not loop._TICKABLE.search(arg))
+                or (verb == "key" and arg.strip().lower() in ("enter", "return")))
+
+
+def _recheck_before_save(state, verb, arg):
+    """Look again at the steps already done, just before they are saved. None to go ahead.
+
+    A wrong click can undo a step that was ticked off long ago: on the misclick
+    page, a click aimed at the Email field lands on a suggestion list instead,
+    replaces the name, and the typing meant for Email goes into the Name box.
+    Nothing after that looks at the name again, so the save would record the
+    wrong one and the run would say it was done.
+
+    So once, just before the save, every step ticked off since the start is
+    checked again in a single look. A step the screen shows is no longer true
+    goes back in the queue, and the save waits. "Not shown" is not "no": the
+    fields from the first page of a form are not on its last, and that is fine.
+    Each step is looked at again once per run, so a check that keeps saying no
+    cannot hold a save back for ever.
+    """
+    if not _tracking(state) or not _is_save(verb, arg):
+        return None
+    steps, i = state.get("subgoals") or [], state.get("current", 0)
+    if i >= len(steps) or not RECORD.search(steps[i]):
+        return None
+    unmet = set(state.get("unmet") or [])
+    checked = set(state.get("reverified") or [])
+    done = [j for j in range(i)
+            if j not in checked and steps[j] not in unmet and not RECORD.search(steps[j])]
+    if not done:
+        return None
+    answers = vision.still_true(primitives.screenshot(), [steps[j] for j in done])
+    reverified = sorted(checked | set(done))
+    undone = [j for j, answer in zip(done, answers) if answer == "no"]
+    if not undone:
+        return {"reverified": reverified}
+    j = undone[0]
+    print(f"  !! step {j + 1}/{len(steps)} is no longer true, so not saving yet: {steps[j]}")
+    return {"verb": None, "arg": None, "current": j, "reverified": reverified,
+            "still_done": [k for k, answer in zip(done, answers) if k > j and answer != "no"],
+            "recent": [], "challenged": None, "acted": False,
+            "stuck": state.get("stuck", 0) + 1,
+            "history": [f"STEP {j + 1} IS NOT DONE ANY MORE: the screen shows that "
+                        f"'{steps[j]}' is no longer true. Do it again before saving."]}
+
+
+def _with_recheck(state, update, verb, arg):
+    """`update`, plus whatever looking again before a save found."""
+    merged = {**state, **update,
+              "unmet": list(state.get("unmet") or []) + list(update.get("unmet") or [])}
+    recheck = _recheck_before_save(merged, verb, arg)
+    if not recheck:
+        return update
+    return {**update, **recheck,
+            "history": list(update.get("history") or []) + list(recheck.get("history") or [])}
+
+
 def _saving_early(state, verb, arg):
     """Hold back a save clicked while an earlier step is still open. None lets it through.
 
@@ -421,12 +506,7 @@ def _saving_early(state, verb, arg):
     missing; clicked again, the open steps are recorded as not possible here and
     the save goes ahead.
     """
-    # Enter in a form field submits the form as surely as the button does. It
-    # was the one way left to make a record with a step still open, and with it
-    # a stale record that a later step could be ticked off against.
-    saving = ((verb == "click" and SAVE.search(arg) and not loop._TICKABLE.search(arg))
-              or (verb == "key" and arg.strip().lower() in ("enter", "return")))
-    if not saving or not _tracking(state):
+    if not _is_save(verb, arg) or not _tracking(state):
         return None
     steps, i = state.get("subgoals") or [], state.get("current", 0)
     record = next((j for j in range(i, len(steps)) if RECORD.search(steps[j])), None)
@@ -586,7 +666,7 @@ def approve(state: State) -> dict:
 
     reason = loop.needs_approval(verb, arg, _goal_and_consent(state))
     if not reason:
-        return update
+        return _with_recheck(state, update, verb, arg)
 
     refused = {"verb": None, "arg": None,
                "recent": _remember(state.get("recent", []), f"{verb}: {arg}"),
@@ -613,7 +693,7 @@ def approve(state: State) -> dict:
 
     allowed = interrupt({"kind": "approval", "verb": verb, "arg": arg,
                          "reason": reason})
-    return update if allowed else refused
+    return _with_recheck(state, update, verb, arg) if allowed else refused
 
 
 def _settle(before):
@@ -649,39 +729,72 @@ def _settle(before):
         changed = changed or loop.differs(first, current)
 
 
-ERROR_QUESTION = ("Is there an error or validation message on screen, such as a "
-                  "required field or a value that was not accepted? If there is, "
-                  "quote it exactly. If there is not, answer with the one word: none")
+ERROR_QUESTION = ("Is there an error, validation or progress message on screen, such as "
+                  "a required field, a value that was not accepted, or a notice that the "
+                  "page is saving or loading? If there is, quote it exactly. If there is "
+                  "not, answer with the one word: none")
+
+# A message that says the page is still working, not that anything went wrong.
+BUSY = re.compile(r"\b(saving|loading|processing|submitting|sending|uploading|"
+                  r"please wait|just a moment|one moment)\b", re.I)
+
+
+def _page_message(img):
+    """The error or progress message on screen, quoted, or None."""
+    said = vision.ask(img, ERROR_QUESTION).strip().strip('"').strip()
+    if not said or said.lower().rstrip(".") in ("none", "no", "no error", "nothing"):
+        return None
+    return said
 
 
 def _mention_errors(state, update, verb, after, moved_on):
-    """After a save that did not take, say what the page complained about.
+    """After a save that did not show, wait out a busy page, or say what it complained about.
 
     A form that refuses to save usually says why — "Phone is required" — and a
     planner told only that the save has not shown tries saving again. When an
     action moved the screen but a step that records something is still the
-    outstanding one, the page is asked for an error message, and one that is
-    there goes into the history word for word. Quoting the page is fine; it is
-    the planner's own refused actions that must not be quoted back to it.
+    outstanding one, the page is asked for a message, and one that is there goes
+    into the history word for word. Quoting the page is fine; it is the
+    planner's own refused actions that must not be quoted back to it.
+
+    A page that is still saving says so too, and waiting for the screen to stop
+    changing does not help: "Saving…" sits perfectly still for as long as it
+    takes. Read as a save that did not work, it sends the planner to save again.
+    So a busy message is watched until something replaces it, for up to
+    BUSY_WAIT seconds, and the step is checked again on what appears.
 
     Asked only in that situation, so it costs nothing where it cannot matter.
+    Returns the update, with the step ticked off if waiting showed it.
     """
     steps = state.get("subgoals") or []
     before_i = state.get("current", 0)
     if verb not in ("click", "key") or not moved_on or before_i >= len(steps):
-        return
+        return update
     if update.get("current", before_i) != before_i:
-        return                                       # a step was ticked: it took
+        return update                                # a step was ticked: it took
     if not RECORD.search(steps[before_i]):
-        return
-    said = vision.ask(after, ERROR_QUESTION).strip().strip('"').strip()
-    if not said or said.lower().rstrip(".") in ("none", "no", "no error", "nothing"):
-        return
+        return update
+    said = _page_message(after)
+    if said and BUSY.search(said):
+        print(f"  (the page says: {said} — waiting for it to finish)")
+        frame, deadline = after, time.perf_counter() + config.BUSY_WAIT
+        while time.perf_counter() < deadline:
+            timing.sleep(config.BUSY_POLL, "waiting for a busy page")
+            if loop.changed(frame, primitives.screenshot()):
+                frame = _settle(frame)
+                break
+        ticked = _confirm(state, frame, update, acted=True)
+        if ticked.get("current", before_i) != before_i:
+            return ticked
+        said = _page_message(frame)
+    if not said:
+        return update
     print(f"  (the page says: {said})")
     update["page_said"] = said
     update["history"] = update.get("history", []) + [
         f'After that, the page shows this message: "{said}". If it is an error, '
         f"fix what it asks for before trying again."]
+    return update
 
 
 def act(state: State) -> dict:
@@ -796,7 +909,7 @@ def act(state: State) -> dict:
     update["acted"] = True          # one outcome may now be ticked off
     if _tracking(state) and landed:
         update = _confirm(state, after, update, acted=True)
-        _mention_errors(state, update, verb, after, moved_on)
+        update = _mention_errors(state, update, verb, after, moved_on)
     return update
 
 
@@ -1036,6 +1149,7 @@ def run(goal, max_steps=20, dry=False, thread_id=None, app=None, subgoals=None):
                "history": [], "recent": [], "last_fill": None, "denied": [],
                "acted": False, "scrolled": 0, "refused": [], "consented": [],
                "chosen": {}, "consent_all": None, "barred": [], "page_said": None,
+               "reverified": [], "still_done": [],
                "stuck": 0, "steps": 0,
                "screen": None, "screen_fp": None, "result": None}
 

@@ -53,7 +53,9 @@ _spec.loader.exec_module(bench)
 # goal, not from what the model happens to produce today.
 EXPECT_STEPS = {"search": 3, "form": 4, "form2": 4, "form3": 4, "form4": 4,
                 "tabs": 1, "buttons": 1, "longform": 3,
-                "required": 4, "required-missing": 3}
+                "required": 4, "required-missing": 3,
+                "controls": 5, "cookies": 2, "popup": 3, "newtab": 3,
+                "wizard": 4, "slow": 2, "misclick": 3}
 
 
 def flags(steps, expect=None):
@@ -413,6 +415,36 @@ def check_replies(runs):
     return not failed
 
 
+# --- rechecks -----------------------------------------------------------------
+
+# Looking again at done steps just before a save. The one answer that does harm
+# is a wrong "no": it sends a finished step back to be done again. So a step the
+# screen shows must not come back "no", a step it contradicts must, and a step
+# about something not on this screen must not either — that is the last page of
+# a form, where the first page's fields are gone.
+RECHECK_SHOT = "unsaved-marketing.png"
+RECHECK_CASES = [
+    ("The name field contains exactly 'Ana'", "not no"),
+    ("The email field contains exactly 'Ana@gmail.com'", "not no"),
+    ("The name field contains exactly 'Bob'", "no"),
+    ("The order number field contains exactly 'A-1042'", "not no"),
+]
+
+
+def check_rechecks(runs):
+    img = Image.open(SCREENS / RECHECK_SHOT).convert("RGB")
+    claims = [claim for claim, _ in RECHECK_CASES]
+    replies = [vision.still_true(img, claims) for _ in range(runs)]
+    failed = False
+    for n, (claim, want) in enumerate(RECHECK_CASES):
+        got = [reply[n] for reply in replies]
+        right = sum((g == "no") == (want == "no") for g in got)
+        failed = failed or right != runs
+        print(f"  {'ok ' if right == runs else '!! '}{right}/{runs}  want {want:<6} "
+              f"got {', '.join(dict.fromkeys(got)):<16} {claim}")
+    return not failed
+
+
 # --- profile questions --------------------------------------------------------
 
 # (profile key, value, form field, should the person be asked). Asked means the
@@ -448,7 +480,8 @@ def check_profile(runs):
 
 SECTIONS = {"replies": check_replies,
             "decompose": check_decompose, "verifier": check_verifier,
-            "recovery": check_recovery, "profile": check_profile,
+            "recovery": check_recovery, "rechecks": check_rechecks,
+            "profile": check_profile,
             "latency": check_latency}
 
 

@@ -125,7 +125,7 @@ def locate_by_marks(img, description):
     return to_click_space(*chosen.center, img), chosen
 
 
-def click(description, img=None, gate=None):
+def click(description, img=None, gate=None, at="centre"):
     """Find `description` on screen and click it.
 
     Pass `img` to ground against a frame you already grabbed — one less round trip,
@@ -145,6 +145,10 @@ def click(description, img=None, gate=None):
                       if config.GROUNDING == "marks" else (None, None))
     if point is None:                    # no marks available, or none matched
         point = to_click_space(*vision.locate(img, description), img)
+    elif at == "start":
+        # Near the left edge rather than the middle: see fill() on date fields.
+        left, top, right, bottom = element.rect
+        point = to_click_space(left + min(24, (right - left) / 4), (top + bottom) / 2, img)
 
     if element is not None:
         # Printed so a transcript says what was really clicked, not only what
@@ -196,23 +200,27 @@ def unquote(text):
     return text
 
 
-def split_fill(arg):
-    """A fill argument as (field, text). Raises ValueError if the text is missing or empty.
+def split_fill(arg, verb="fill"):
+    """A fill (or select) argument as (field, text). Raises ValueError if the text is missing or empty.
 
     One place parses this, because the engines need the text too: they refuse a
     `type` that would enter it a second time.
     """
     field, sep, text = arg.partition("=")
     if not sep:
-        raise ValueError(f"fill needs '<field> = <text>', got {arg!r}")
+        raise ValueError(f"{verb} needs '<field> = <text>', got {arg!r}")
     if not unquote(text):
         # An empty fill clicked the field, selected everything and typed
         # nothing, which empties it: a clear by accident. One search run did
         # exactly that and then typed the query separately. Emptying a field is
         # what `clear` is for, so say so rather than guess.
-        raise ValueError(f"fill needs text to put in the field; to empty a "
+        raise ValueError(f"{verb} needs text to put in the field; to empty a "
                          f"field, use clear. Got {arg!r}")
     return field.strip(), text
+
+
+# A date written with separators: 05/10/2026, 2026-10-05, 5.10.26.
+DATE_LIKE = re.compile(r"^\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}$")
 
 
 def fill(description, text, img=None):
@@ -235,11 +243,33 @@ def fill(description, text, img=None):
     tracker, which reads the field and asks whether it contains exactly what
     was wanted.
     """
-    point = click(description, img)
+    # A browser's date field is three boxes in one — day, month, year — and
+    # typing starts in whichever one the click landed on. Clicked in the middle,
+    # 05/10/2026 went into the wrong boxes and the field stayed empty; clicked
+    # at its left edge, the same keystrokes set it, and set it again over an
+    # existing date. A text field does not mind where it is clicked.
+    at = "start" if DATE_LIKE.match(unquote(text)) else "centre"
+    point = click(description, img, at=at)
     pyautogui.hotkey("ctrl", "a")
     pyautogui.press("delete")
     with timing.timed("typing"):
         pyautogui.write(unquote(text), interval=0.02)
+    return point
+
+
+def select(description, option, img=None, gate=None):
+    """Choose `option` in a dropdown: open it, type the option's name, press Enter.
+
+    A native dropdown opens a list the browser draws itself, and that list
+    takes typing: the first option starting with what was typed is highlighted,
+    and Enter picks it. Clicking the option instead would need grounding in a
+    list UI Automation may not show as part of the page. If the typing does not
+    take, Enter keeps the choice that was there, and the step check says so.
+    """
+    point = click(description, img, gate)
+    with timing.timed("typing"):
+        pyautogui.write(unquote(option), interval=0.02)
+    pyautogui.press("enter")
     return point
 
 
@@ -253,6 +283,8 @@ def act(verb, arg, img=None, gate=None):
         return click(arg, img, gate)
     elif verb == "fill":
         return fill(*split_fill(arg), img)      # a text field is nobody's consent
+    elif verb == "select":
+        return select(*split_fill(arg, "select"), img, gate)
     elif verb == "type":
         with timing.timed("typing"):
             pyautogui.write(unquote(arg), interval=0.02)

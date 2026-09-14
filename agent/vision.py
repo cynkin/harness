@@ -27,6 +27,42 @@ TRUTH_SCHEMA = {
 }
 
 
+STILL_SCHEMA = {
+    "type": "object",
+    "properties": {"answers": {"type": "array",
+                               "items": {"type": "string",
+                                         "enum": ["yes", "no", "not shown"]}}},
+    "required": ["answers"],
+}
+
+
+def still_true(img, claims):
+    """For each claim, "yes", "no" or "not shown", in one call.
+
+    Used just before a save, on steps already ticked off: a wrong click can
+    undo one, and saving then records the wrong thing. "not shown" matters as
+    much as the other two — on the last page of a form the fields from the first
+    are not on screen, and that is not the same as being wrong. Anything that
+    cannot be read comes back "not shown", so doubt never undoes a step.
+    """
+    listing = "\n".join(f"{n}. {claim}" for n, claim in enumerate(claims, 1))
+    raw = ollama.generate(
+        config.VLM, image=img, num_predict=12 * len(claims) + 24, schema=STILL_SCHEMA,
+        label="vision: re-checking done steps",
+        prompt=f'Look at this screenshot. For each numbered statement, answer "yes" if '
+               f'the screen shows it is true, "no" if the screen shows it is not true, '
+               f'or "not shown" if what it is about is not on this screen at all.\n\n'
+               f"{listing}\n\nGive exactly {len(claims)} answers, in order.")
+    unsure = ["not shown"] * len(claims)
+    try:
+        answers = json.loads(re.sub(r"<think>.*?</think>", "", raw, flags=re.S).strip())["answers"]
+    except (json.JSONDecodeError, KeyError, TypeError):
+        return unsure
+    if not isinstance(answers, list) or len(answers) != len(claims):
+        return unsure
+    return [a if a in ("yes", "no", "not shown") else "not shown" for a in answers]
+
+
 def is_true(img, claim):
     """Does the screen support `claim` right now?
 

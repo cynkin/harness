@@ -1009,6 +1009,65 @@ def test_a_step_done_but_missed_is_looked_at_again_before_a_save_skips_it(monkey
     assert state["current"] == 2
 
 
+def test_a_busy_page_is_waited_for_instead_of_saved_again(monkeypatch, harness):
+    """"Saving…" sits still, so waiting for the screen to settle ends too soon."""
+    steps = ["The form shows that it has been saved"]
+    screen_shows(monkeypatch, harness, {})
+    changing_screen(monkeypatch)
+    monkeypatch.setattr(graph.config, "BUSY_POLL", 0)
+    monkeypatch.setattr(graph.vision, "ask", lambda img, question: "Saving…")
+    looks = {"n": 0}
+
+    def saved_on_the_second_look(img, claim):
+        looks["n"] += 1
+        return looks["n"] >= 2
+
+    monkeypatch.setattr(graph.vision, "is_true", saved_on_the_second_look)
+    script(monkeypatch, [("click", "the Save changes button"), ("done", "ok")])
+    state = drive(subgoals=steps, thread="busy")
+    assert harness["act"] == [("click", "the Save changes button")], "saved once"
+    assert state["current"] == 1
+    assert not any("page shows this message" in h for h in state["history"])
+
+
+def test_a_step_a_wrong_click_undid_is_redone_before_the_save(monkeypatch, harness):
+    """On the misclick page a click aimed at Email replaces the name that was checked."""
+    steps = ["The name field contains exactly 'Ana'",
+             "The email field contains exactly 'Ana@gmail.com'",
+             "The form shows that it has been saved"]
+    screen_shows(monkeypatch, harness, {("fill", "the Name field = Ana"): [steps[0]],
+                                        ("fill", "the Email field = Ana@gmail.com"): [steps[1]],
+                                        ("click", "the Save changes button"): [steps[2]]})
+    changing_screen(monkeypatch)
+    rechecks = iter([["no", "yes"]])
+    monkeypatch.setattr(graph.vision, "still_true", lambda img, claims: next(rechecks))
+    script(monkeypatch, [("fill", "the Name field = Ana"),
+                         ("fill", "the Email field = Ana@gmail.com"),
+                         ("click", "the Save changes button"),
+                         ("fill", "the Name field = Ana"),
+                         ("click", "the Save changes button"), ("done", "ok")])
+    state = drive(subgoals=steps, thread="undone")
+    assert harness["act"] == [("fill", "the Name field = Ana"),
+                              ("fill", "the Email field = Ana@gmail.com"),
+                              ("fill", "the Name field = Ana"),
+                              ("click", "the Save changes button")], \
+        "the first save waited; the name was put back; the email was not redone"
+    assert state["current"] == 3 and not state.get("unmet")
+
+
+def test_steps_not_on_this_page_are_not_undone(monkeypatch, harness):
+    """On the last page of a form the first page's fields are 'not shown', not wrong."""
+    steps = ["The name field contains exactly 'Ana'", "The order has been saved"]
+    screen_shows(monkeypatch, harness, {("fill", "the Name field = Ana"): [steps[0]],
+                                        ("click", "the Save order button"): [steps[1]]})
+    changing_screen(monkeypatch)
+    monkeypatch.setattr(graph.vision, "still_true", lambda img, claims: ["not shown"])
+    script(monkeypatch, [("fill", "the Name field = Ana"),
+                         ("click", "the Save order button"), ("done", "ok")])
+    state = drive(subgoals=steps, thread="not-shown")
+    assert state["current"] == 2
+
+
 def test_enter_with_a_step_still_open_is_held_back_like_a_save(monkeypatch, harness):
     """Enter submits a form as surely as its button does."""
     steps = ["The marketing checkbox is ticked", "The form shows that it has been saved"]

@@ -47,6 +47,12 @@ SETTLE_MAX = 3.0
 # taller than the screen used to report a field below the fold as one the page
 # did not have.
 SCROLL_TRIES = 3
+
+# After a save, a page that says it is busy ("Saving…") is watched for up to
+# BUSY_WAIT seconds, a look every BUSY_POLL, until it shows something else.
+# Taking "Saving…" for a save that did not work sends the planner to save again.
+BUSY_WAIT = 15
+BUSY_POLL = 1.0
 WAIT_TIMEOUT = 30          # ceiling for a `wait:` condition
 
 # Screenshots are the bulk of the bytes on the wire, and shrinking them matters
