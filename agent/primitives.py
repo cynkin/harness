@@ -114,8 +114,12 @@ def wait_for_window(window, seconds):
 # take it, but a click on one can remove it or leave the page, so its focus
 # proves nothing either way. Nor does a dropdown's: clicking one opens its list
 # and the focus moves into the list, so a live run was told "something is in
-# front of it" about a dropdown that had opened perfectly well.
-_FOCUSES = frozenset({"EditControl", "CheckBoxControl", "RadioButtonControl"})
+# front of it" about a dropdown that had opened perfectly well. Radio buttons and
+# checkboxes are left out too: a live run was told the same about an Express
+# radio button it had selected, twice, even after looking a second time. Every
+# click that really was covered, on the cookie, pop-up and misclick pages, was a
+# click into a text field — the case where typing then goes somewhere else.
+_FOCUSES = frozenset({"EditControl"})
 
 
 def _reached(element):
