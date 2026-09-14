@@ -598,6 +598,20 @@ Measured warm on the host this was built on, with
 | look at something specific | 0.2s |
 | pick which control to click | 0.15s |
 
+Those vision figures flatter a live run. They were measured sending one image
+again and again, and Ollama keeps what it read from an image it has just seen.
+A live run sends a new screenshot almost every call, and reading one costs more
+than the answer does (MAI-UI, checking a step):
+
+| screenshot width | same image again | a new image each call |
+|---|---|---|
+| 1600 (`MAX_IMAGE_WIDTH`) | 0.21s | 0.78s |
+| 1024 | 0.18s | 0.51s |
+
+So the width of the screenshot is the main dial on speed. Whether a narrower one
+still grounds and checks as well is for `check_models.py` and the bench to say
+before the default changes.
+
 Both models fit in memory together, so taking turns costs nothing: a plan
 straight after a describe takes 0.32s, the same as after another plan. A
 screenshot takes 0.07s and encoding it for the model 0.05s.
@@ -637,6 +651,16 @@ swap; the prompts and the models' judgment may not. After changing `PLANNER` or
 ```bash
 python scripts/check_models.py
 ```
+
+To try a model without editing the config, name it:
+`python scripts/check_models.py --vlm qwen3-vl:8b`.
+
+The first check is only whether the vision model's replies can be read at all.
+A model can answer well and still fail it: qwen3-vl is a thinking model, and on
+Ollama it filed every answer under "thinking" and left the reply empty, so a
+live run read every click as "nothing on screen matches". Such answers are now
+read from where they land, and a model that runs out of room while still
+thinking stops the run with that reason instead of failing silently.
 
 It needs the Ollama host and never touches the screen or the mouse. It checks
 how each bench goal is split into steps, the yes/no screen check against

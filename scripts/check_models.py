@@ -377,6 +377,42 @@ def check_latency(runs):
     return None
 
 
+# --- replies ------------------------------------------------------------------
+
+# Whether the vision model answers each kind of call in a form the engine can
+# read at all, before anything about how well. A good model can still be
+# unusable here: qwen3-vl answered correctly into Ollama's `thinking` field and
+# left the reply empty, and a live run read every click as "nothing matches".
+REPLY_SHOT = "unsaved-marketing.png"
+REPLY_LISTING = ("[1] 'Name' EditControl (web page)\n"
+                 "[2] 'Email' EditControl (web page)\n"
+                 "[3] 'Send me marketing emails' CheckBoxControl (web page)\n"
+                 "[4] 'Save changes' ButtonControl (web page)")
+
+
+def check_replies(runs):
+    img = Image.open(SCREENS / REPLY_SHOT).convert("RGB")
+    checks = [
+        ("describe the screen", lambda: vision.describe(img),
+         lambda r: len(r.strip()) >= 20),
+        ("answer a look", lambda: vision.ask(img, "What is typed in the Name field?"),
+         lambda r: "ana" in r.lower()),
+        ("pick a control",
+         lambda: vision.pick_mark(img, REPLY_LISTING, "the Save changes button"),
+         lambda r: r == 4),
+    ]
+    failed = False
+    for name, call, good in checks:
+        try:
+            reply = call()
+            ok = good(reply)
+        except Exception as e:
+            reply, ok = f"{type(e).__name__}: {e}", False
+        failed = failed or not ok
+        print(f"  {'ok ' if ok else '!! '} {name:<20} {str(reply)[:100]!r}")
+    return not failed
+
+
 # --- profile questions --------------------------------------------------------
 
 # (profile key, value, form field, should the person be asked). Asked means the
@@ -410,7 +446,8 @@ def check_profile(runs):
     return not failed
 
 
-SECTIONS = {"decompose": check_decompose, "verifier": check_verifier,
+SECTIONS = {"replies": check_replies,
+            "decompose": check_decompose, "verifier": check_verifier,
             "recovery": check_recovery, "profile": check_profile,
             "latency": check_latency}
 
@@ -420,7 +457,11 @@ def main():
     p.add_argument("--only", action="append", choices=list(SECTIONS),
                    help="run only this section; repeat to pick several")
     p.add_argument("--runs", type=int, default=3, help="repeats per check")
+    p.add_argument("--vlm", help="try this vision model instead of config.VLM")
+    p.add_argument("--planner", help="try this planner instead of config.PLANNER")
     args = p.parse_args()
+    config.VLM = args.vlm or config.VLM
+    config.PLANNER = args.planner or config.PLANNER
 
     print(f"planner: {config.PLANNER}\nvision:  {config.VLM}")
     failed = []

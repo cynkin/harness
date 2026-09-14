@@ -1,5 +1,5 @@
 """The one place that talks HTTP to Ollama."""
-import base64, io, time, requests
+import base64, io, re, time, requests
 from . import config, timing
 
 # Ollama reports how long it spent loading the model for each call. A warm model
@@ -78,7 +78,19 @@ def generate(model, prompt, image=None, num_predict=64, temperature=0.0,
     timing.add(kind, max(elapsed, 0.0))
     if "error" in data:
         raise RuntimeError(f"ollama ({model}): {data['error']}")
-    return data["response"]
+    reply = data.get("response") or ""
+    if not reply.strip() and data.get("thinking"):
+        # A thinking model can put its whole answer in `thinking` even when
+        # asked not to think. qwen3-vl did: every answer was right, and every
+        # `response` was empty, so each click read as "nothing on screen
+        # matches" and each check as no — a model swap that failed silently.
+        if data.get("done_reason") == "length":
+            raise RuntimeError(
+                f"ollama ({model}): the model spent its whole reply thinking and gave "
+                f"no answer. It is a thinking model and ignores being asked not to "
+                f"think; use a variant of it that does not think, or another model.")
+        reply = re.sub(r"</?think>", "", data["thinking"]).strip()
+    return reply
 
 
 def installed_models():
