@@ -838,6 +838,10 @@ def act(state: State) -> dict:
         # field was below the fold, and guessing a pixel instead typed the
         # email into the Name box, and the check passed, reading that box.
         print(f"  !! not on screen: {e}")
+        # Not remembered as tried: nothing was done. A wizard run asked for Save
+        # order on page 2, clicked Next as told, found Save order on page 3 — and
+        # every click on it was then refused as already tried.
+        update["recent"] = list(state.get("recent", []))
         nearest = f": the nearest control is '{e.label}'" if e.label else ""
         update["history"] = [f"That is not on screen{nearest}. If it should be on "
                              f"this page it may be further down, or on the next page "

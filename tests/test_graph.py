@@ -1191,6 +1191,25 @@ def test_what_is_not_on_this_page_points_at_its_next_button(monkeypatch, harness
     assert scrolled == [], "a way on is tried before scrolling"
 
 
+def test_an_action_that_found_nothing_can_be_tried_on_the_next_page(monkeypatch, harness):
+    """A wizard run reached page 3 and was refused Save order as already tried."""
+    act = graph.primitives.act
+    page = {"n": 2}
+
+    def wizard(verb, arg, img=None, gate=None):
+        if arg == "the Save order button" and page["n"] == 2:
+            raise graph.primitives.NotThere("nothing on screen matches", onward="Next")
+        act(verb, arg, img, gate)
+        if arg == "the Next button":
+            page["n"] = 3
+
+    monkeypatch.setattr(graph.primitives, "act", wizard)
+    save = ("click", "the Save order button")
+    script(monkeypatch, [save, ("click", "the Next button"), save, ("done", "ok")])
+    drive(thread="next-page")
+    assert harness["act"] == [("click", "the Next button"), save]
+
+
 def test_a_look_does_not_count_as_progress(monkeypatch, harness):
     """form2 alternated refusals with looks, and each look reset the count."""
     monkeypatch.setattr(graph.config, "UNATTENDED", True)
