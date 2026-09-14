@@ -1167,6 +1167,15 @@ def test_a_run_stops_rather_than_act_on_the_wrong_window(monkeypatch, harness):
     assert harness["act"] == [], "nothing was done after the window was lost"
 
 
+def test_a_pop_ups_subscribe_button_is_not_clicked_unasked(monkeypatch, harness):
+    """A live popup run clicked Subscribe, and the page saved subscribed=yes."""
+    monkeypatch.setattr(graph.config, "UNATTENDED", True)
+    script(monkeypatch, [("click", "the Subscribe button"), ("done", "ok")])
+    drive(goal="fill the name as 'Ana', fill the email as 'Ana@gmail.com', "
+               "then click Save changes", thread="subscribe")
+    assert harness["act"] == []
+
+
 def test_a_look_does_not_count_as_progress(monkeypatch, harness):
     """form2 alternated refusals with looks, and each look reset the count."""
     monkeypatch.setattr(graph.config, "UNATTENDED", True)

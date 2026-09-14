@@ -280,6 +280,9 @@ def test_type_drops_wrapping_quotes_too(keyboard):
     ("click", "the Send button",                           "RISKY"),
     ("click", "the box to opt-in to the mailing list",     "CONSENT"),
     ("click", "the checkbox agreeing to the terms",        "CONSENT"),
+    # A bare Subscribe button says nothing about what it subscribes to. A live
+    # run clicked one on a pop-up and the page saved subscribed=yes.
+    ("click", "the Subscribe button",                      "CONSENT"),
 
     # Destructive still outranks it, and keeps its own name.
     ("click", "the Delete button",                         "RISKY"),
@@ -330,6 +333,12 @@ def test_an_unattended_run_refuses_rather_than_waiting(monkeypatch, capsys):
     # Named, under the person's own words.
     ("the 'Send me marketing emails' checkbox",
      "subscribe me to marketing emails, then save", True),
+
+    # Nothing distinctive in it: asked for only if the goal asks to subscribe.
+    ("the Subscribe button",
+     "fill the name as 'Ana', fill the email as 'Ana@gmail.com', then click Save changes",
+     False),
+    ("the Subscribe button", "subscribe me to the newsletter", True),
 ])
 def test_whether_the_person_named_this_control(arg, goal, named):
     assert loop.named_in_goal(arg, goal) is named

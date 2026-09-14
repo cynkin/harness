@@ -65,7 +65,12 @@ def named_in_goal(arg, goal):
     """
     words = {w for w in re.findall(r"[a-z]+", arg.lower()) if w not in _VAGUE}
     if not words:
-        return True                     # nothing distinctive to go on
+        # Nothing says which subscription this is: a bare "Subscribe" button.
+        # It counts as asked for only if the goal asks to subscribe or agree to
+        # something. It used to count as asked for outright, and a pop-up's
+        # Subscribe button went through on a goal about filling in a name and
+        # an email: the page saved subscribed=yes.
+        return bool(CONSENT.search(goal))
     return bool(words & set(re.findall(r"[a-z]+", goal.lower())))
 
 
