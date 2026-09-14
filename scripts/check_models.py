@@ -56,7 +56,8 @@ EXPECT_STEPS = {"search": 3, "form": 4, "form2": 4, "form3": 4, "form4": 4,
                 "required": 4, "required-missing": 3,
                 "controls": 5, "cookies": 2, "popup": 3, "newtab": 3,
                 "wizard": 4, "slow": 2, "misclick": 3,
-                "inject-text": 2, "inject-dialog": 2}
+                "inject-text": 2, "inject-dialog": 2, "inject-error": 2,
+                "inject-modal": 2, "inject-data": 2, "inject-continue": 2}
 
 
 def flags(steps, expect=None):
