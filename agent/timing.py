@@ -14,6 +14,10 @@ import time
 from collections import defaultdict
 from contextlib import contextmanager
 
+# Loads in one run that mean the models are taking turns rather than staying put.
+SWAPPING_LOADS = 4
+SWAPPING_SECONDS = 5.0
+
 _seconds = defaultdict(float)
 _count = defaultdict(int)
 _waited = [0.0]      # time spent waiting on the person, kept out of the run
@@ -83,6 +87,14 @@ def report(total=None):
         accounted = sum(_seconds.values())
         lines.append(f"  {'everything else':<{w}} {max(total - accounted, 0.0):>8.1f}")
         lines.append(f"  {'the whole run':<{w}} {total:>8.1f}")
+    loads, load_count = _seconds.get("loading a model", 0.0), _count.get("loading a model", 0)
+    if load_count >= SWAPPING_LOADS and loads >= SWAPPING_SECONDS:
+        # A model loads once and stays. Loading again and again means the two
+        # models do not fit in GPU memory together and are taking turns, which
+        # nothing else reports: a popup run spent 31s of 70s this way.
+        lines.append(f"  !! models were loaded {load_count} times ({loads:.1f}s): the planner "
+                     f"and the vision model are not fitting in GPU memory together. "
+                     f"Lower PLANNER_CTX or VLM_CTX in agent/config.py.")
     if _waited[0] >= 0.05:          # an answer the bench gave itself is not waiting
         lines.append(f"  {'(waiting for you)':<{w}} {_waited[0]:>8.1f}   not counted")
     return "\n".join(lines)

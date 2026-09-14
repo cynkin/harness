@@ -56,6 +56,17 @@ def test_model_loading_is_counted_apart_from_the_call(monkeypatch):
     timing.reset()
 
 
+def test_models_taking_turns_are_called_out():
+    """A popup run spent 31s of 70s loading models that no longer fitted together."""
+    timing.reset()
+    timing.add("loading a model", 31.3, count=12)
+    assert "not fitting in GPU memory" in timing.report(total=70.5)
+    timing.reset()
+    timing.add("loading a model", 1.8, count=2)     # each loaded once: normal
+    assert "not fitting" not in timing.report(total=40.0)
+    timing.reset()
+
+
 def test_a_zero_sleep_is_not_counted():
     timing.reset()
     timing.sleep(0)

@@ -639,7 +639,15 @@ So the width of the screenshot is the main dial on speed. Whether a narrower one
 still grounds and checks as well is for `check_models.py` and the bench to say
 before the default changes.
 
-Both models fit in memory together, so taking turns costs nothing: a plan
+The two models have to fit in GPU memory together, and their context sizes
+(`PLANNER_CTX`, `VLM_CTX`) decide whether they do. On the host this was built
+on they fit up to about 13.7 GB: planner at 8192 with the vision model at 4096
+is 13.6 GB and both stay loaded, but the vision model left at its own 8192
+made 14.4 GB, and Ollama swapped them on every call — a popup run spent 31s of
+its 70s loading models. Every call now sends its model's size, and the time
+breakdown says so when models keep being loaded.
+
+When they do fit, taking turns costs nothing: a plan
 straight after a describe takes 0.32s, the same as after another plan. A
 screenshot takes 0.07s and encoding it for the model 0.05s.
 

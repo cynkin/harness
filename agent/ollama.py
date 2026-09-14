@@ -51,6 +51,12 @@ def generate(model, prompt, image=None, num_predict=64, temperature=0.0,
     Ollama answers HTTP 200 with an {"error": ...} body for things like an
     unpulled model, so checking the status code alone is not enough.
     """
+    # Each model gets its one context size on every call, unless the caller
+    # names one. Ollama reloads a model whenever the size changes, and the two
+    # models only fit in GPU memory together at the sizes in config.
+    ctx = {config.PLANNER: config.PLANNER_CTX, config.VLM: config.VLM_CTX}.get(model)
+    if ctx and "num_ctx" not in options:
+        options["num_ctx"] = ctx
     payload = {
         "model": model, "prompt": prompt, "stream": False, "think": False,
         "options": {"num_predict": num_predict, "temperature": temperature, **options},

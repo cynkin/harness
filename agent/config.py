@@ -30,6 +30,14 @@ VLM="hf.co/mradermacher/MAI-UI-8B-GGUF:Q6_K"
 # room for longer goals and histories, at about 0.6 GB more GPU memory.
 PLANNER_CTX = 8192
 
+# The vision model's context window, likewise for every call it gets. Both
+# models have to fit in GPU memory together, or Ollama swaps them on every call:
+# with the planner at 8192 and the vision model left at its own 8192 they came
+# to 14.4 GB, did not fit, and a popup run spent 31s of its 70s loading models.
+# At 4096 the pair is 13.6 GB and both stay loaded. A vision prompt is a
+# screenshot (about 1,600 tokens at 1600px wide) plus the question.
+VLM_CTX = 4096
+
 REQUEST_TIMEOUT = 300      # seconds; a cold model load on the host is slow
 SETTLE = 0.4               # pause after a click, letting the UI react
 STEP_PAUSE = 0.5           # pause after any action, before re-perceiving
