@@ -33,6 +33,12 @@ elements = [] if args.pixels else marks.enumerate_elements(primitives.SCREEN_W, 
 print(f"UIA exposed {len(elements)} clickable elements")
 if elements:
     print(marks.describe_elements(elements))
+    # Where links lead, as the gate on other websites sees them (docs/security.md).
+    for e in elements:
+        if e.url:
+            print(f"  link {e.index} leads to {e.url}   (on {e.page or 'an unreported page'})")
+    if any(e.kind == "HyperlinkControl" for e in elements) and not any(e.url for e in elements):
+        print("NOTE: the links report no address, so the gate on other websites cannot judge them.")
 if 0 < len(elements) < 10:
     print('''NOTE: that is very few. If this is Chrome, Edge or an Electron app,
             it is showing you window chrome only. Restart the browser with

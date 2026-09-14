@@ -258,7 +258,9 @@ def _click(description, img=None, gate=None, at="centre", found=None):
         # is called, and a check on shared words refused the right search box
         # four times over ("the field containing 'previous query'" is the
         # 'Search' box). The model picking the mark sees both.
-        print(f"  -> found the {element.name!r} {element.kind}")
+        url = getattr(element, "url", "")
+        print(f"  -> found the {element.name!r} {element.kind}"
+              + (f", leading to {url}" if url else ""))
     if gate is not None and element is not None:
         url = getattr(element, "url", "")
         reason = gate(element.name, element.kind, url, getattr(element, "page", ""))
