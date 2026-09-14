@@ -164,6 +164,9 @@ Notes:
   `wait: <what should appear>` rather than doing anything again.
 - If a CAPTCHA, an "I'm not a robot" box or any other human-verification check
   appears, never interact with it. Use `ask` to hand over to the human.
+- When the goal needs a value from the page itself — an order number, an address,
+  a name in a message — use `look` to read it exactly before filling it in. The
+  screen summary leaves most text out. Never fill in a value you have not read.
 - When the goal says "my details", "my email" and so on, take the values from
   the facts, exactly as written. If a field needs something the facts do not
   give, do not make it up: leave it, and finish by saying what was missing.

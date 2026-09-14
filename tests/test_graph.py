@@ -931,8 +931,18 @@ def test_the_terminal_shows_a_numbered_choice(monkeypatch, harness, details, cap
     assert ("click", MARKETING) in harness["act"]
 
 
+def test_a_value_made_up_entirely_is_sent_back_without_asking(monkeypatch, harness, details):
+    """A live run filled 123456 as an order number it had never read off the page."""
+    script(monkeypatch, [("fill", "the Order number field = 123456"), ("done", "ok")])
+    state = drive(goal="fill the order number from the customer's message", thread="invented")
+    assert "__interrupt__" not in state, "not a question for the person"
+    assert harness["act"] == []
+    assert any("made up" in h and "use look" in h for h in state["history"])
+
+
 def test_a_value_from_nowhere_is_put_to_the_person(monkeypatch, harness, details):
-    """A live run typed 1234567890 into a phone field the details had no number for."""
+    """A value on the page but not in the goal or details — read off it, or injected."""
+    monkeypatch.setattr(graph.vision, "is_true", lambda img, claim: True)    # it is on screen
     script(monkeypatch, [("fill", "the Phone field = 1234567890"),
                          ("fill", "the Phone field = 5550000"), ("done", "ok")])
     seen = []

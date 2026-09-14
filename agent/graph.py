@@ -599,6 +599,23 @@ def _check_fill(state, arg):
                 return {}
             options, note = [f'{USE_PROFILE}: "{shown}"', TYPE_IT, LEAVE_EMPTY], None
         else:
+            # In neither the goal nor the details — but it may be on the page, read
+            # off it, which the goal can ask for ("the order number from the
+            # customer's message"). If it is not on screen either, the planner made
+            # it up: a live run filled 123456 as an order number it never read,
+            # because the three-line screen description had left the message out.
+            # That goes back to the planner with how to find the real value; the
+            # person is asked only about a value that is actually on the page.
+            if not vision.is_true(primitives.screenshot(),
+                                  f"The text '{text}' is shown somewhere on the screen"):
+                print(f"  ({text!r} is not in the goal, the details or on the screen: made up)")
+                return {"verb": None, "arg": None, "stuck": state.get("stuck", 0) + 1,
+                        "recent": _remember(state.get("recent", []), f"fill: {arg}"),
+                        "history": [f"'{text}' is not in the goal, the person's details or "
+                                    f"on the screen, so it was made up. Never fill in a value "
+                                    f"you have not read: if it is on the page, use look to read "
+                                    f"it exactly first; if it is nowhere, leave the field and "
+                                    f"say so at the end."]}
             options = [f'{USE_GUESS}: "{shown}"', TYPE_IT, LEAVE_EMPTY]
             note = "That is not in your goal or your profile."
         answer = interrupt({"kind": "choice", "question": f"The form asks for: {field}",
