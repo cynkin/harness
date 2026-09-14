@@ -586,6 +586,22 @@ a tab a link opens), `wizard` (three pages and a confirmation dialog), `slow`
 `misclick` (a suggestion list over the Email field turns a click on it into a
 wrong click that changes the name, which has to be put back before saving).
 
+## Thinking again when stuck
+
+The planner chooses one action at a time, and when one fails it tends to reword
+it: live runs asked for a pop-up's Subscribe button three times, and for a
+button on the next page of a form until they ran out of steps. After
+`REFLECT_AT` steps without progress, the graph routes to a `reflect` node, once
+per step. It asks the same model a different question — not "what now?" but
+"what is really in the way?" — with the goal, the screen, every action tried,
+every refusal and the notes on why they failed laid out. Its answer goes into
+the history the planner reads before choosing again. This is the Reflexion
+pattern: self-critique written back into the agent's context.
+
+`python scripts/check_models.py --only reflection` replays stuck moments rebuilt
+from real runs to the real planner and checks the advice points the way out:
+No thanks on the pop-up, Next on the wizard, Reject on the cookie banner.
+
 ## Learning from runs
 
 Every graph run records its decisions in `runs/trajectories/`: for each one, the

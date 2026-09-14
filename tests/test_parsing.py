@@ -578,6 +578,27 @@ def test_what_the_profile_says_about_a_consent_box():
         assert loop.profile_says("the Subscribe checkbox") == {}
 
 
+def test_a_reflection_sees_what_was_tried_and_refused(monkeypatch):
+    seen = {}
+
+    def fake(model, prompt=None, **k):
+        seen["prompt"] = prompt
+        return '{"problem": "A pop-up covers the form.", "next": "Click No thanks."}'
+
+    monkeypatch.setattr(loop.ollama, "generate", fake)
+    said = loop.reflect("fill the email", "The email field contains 'a'", "a pop-up",
+                        ["That did not reach it"], tried=["click: the Subscribe button"],
+                        refused=["click: the Subscribe button"])
+    assert said == ("A pop-up covers the form.", "Click No thanks.")
+    assert "click: the Subscribe button" in seen["prompt"]
+    assert "That did not reach it" in seen["prompt"]
+
+
+def test_an_unreadable_reflection_is_none(monkeypatch):
+    monkeypatch.setattr(loop.ollama, "generate", lambda *a, **k: "hmm")
+    assert loop.reflect("g", "s", "screen", []) is None
+
+
 def test_select_is_an_action():
     assert parse_action('{"verb": "select", "arg": "the Country dropdown = Japan"}') == \
         ("select", "the Country dropdown = Japan")

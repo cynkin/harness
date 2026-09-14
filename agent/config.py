@@ -102,6 +102,10 @@ MARK_MIN_SIZE = 12           # ignore controls smaller than this many pixels
 UNATTENDED = False         # when True, anything needing a person's yes is refused
 NOTIFY_SOUND = True        # play a sound when the agent asks you a question
 STUCK_LIMIT = 4
+# After this many steps without progress, the planner stops to reflect on why
+# before choosing again (graph engine, once per step). Below STUCK_LIMIT, so there
+# is still room to act on what it concludes.
+REFLECT_AT = 2
 
 # Sub-goal tracking (graph engine). The goal is split into ordered steps, each an
 # outcome you can see on screen, and the graph watches for them as it goes. It

@@ -223,6 +223,61 @@ def plan(goal, screen, history, exclude=()):
     return parse_action(out)
 
 
+REFLECT_SCHEMA = {
+    "type": "object",
+    "properties": {"problem": {"type": "string"}, "next": {"type": "string"}},
+    "required": ["problem", "next"],
+}
+
+REFLECT_PROMPT = """An agent operating a computer is stuck: its last few actions made no progress. Work out why, and what it should do instead.
+
+GOAL: {goal}
+STEP IT IS ON: {step}
+
+CURRENT SCREEN:
+{screen}
+
+ACTIONS IT TRIED, most recent last:
+{tried}
+
+REFUSED - not allowed, never suggest these again:
+{refused}
+
+NOTES ON WHAT HAPPENED, most recent last:
+{notes}
+
+Answer with:
+- problem: in one sentence, what is really in the way. The notes say why actions were refused or did not reach their target; believe them over what the agent expected.
+- next: in one sentence, the one different thing to do now, naming a specific control that is on the screen. If something covers the page, get it out of the way with the choice that agrees to nothing (No thanks, Close, Reject). If what the step needs is on another page, go to that page first."""
+
+
+def reflect(goal, step, screen, history, tried=(), refused=()):
+    """Why is the run stuck, and what should it try instead? (problem, next) or None.
+
+    The planner chooses one action at a time from what is in front of it, and
+    when a choice fails it tends to reword the same one: live runs tried a
+    pop-up's Subscribe button three times, and asked for a button on the next
+    page of a form until they ran out of steps. Asking the same model a
+    different question — not "what now?" but "what is going wrong?" — with
+    everything it tried and every refusal laid out, is the Reflexion pattern:
+    a critique written into what it reads before it chooses again.
+    """
+    def lines(items):
+        return "\n".join(f"- {item}" for item in items) or "- (none)"
+    raw = ollama.generate(
+        config.PLANNER, num_predict=200, temperature=0.2, schema=REFLECT_SCHEMA,
+        label="planner: reflecting on being stuck",
+        prompt=REFLECT_PROMPT.format(goal=goal, step=step, screen=screen or "(not described)",
+                                     tried=lines(tried), refused=lines(refused),
+                                     notes=lines(history[-10:])))
+    try:
+        said = json.loads(re.sub(r"<think>.*?</think>", "", raw, flags=re.S).strip())
+        problem, next_ = str(said["problem"]).strip(), str(said["next"]).strip()
+    except (json.JSONDecodeError, KeyError, TypeError):
+        return None
+    return (problem, next_) if problem and next_ else None
+
+
 def plan_prompt(goal, screen, history):
     """Everything the planner is shown to choose its next action, as one prompt.
 

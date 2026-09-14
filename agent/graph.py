@@ -81,6 +81,7 @@ class State(TypedDict, total=False):
     page_said: Optional[str]    # the page's message after a save that did not take
     reverified: list[int]       # done steps already looked at again before a save
     still_done: list[int]       # steps still done when an earlier one had to be redone
+    reflected: Optional[int]    # the step last reflected on, so once per step
     stuck: int                  # consecutive steps that changed nothing
     steps: int
     result: Optional[str]
@@ -1053,7 +1054,27 @@ def check_budget(state: State) -> str:
         # and spend what is left on the rest of the task.
         steps, i = state.get("subgoals") or [], state.get("current", 0)
         return "skip_step" if _tracking(state) and i < len(steps) else "give_up"
+    if (state.get("stuck", 0) >= config.REFLECT_AT
+            and state.get("reflected") != state.get("current", 0)):
+        return "reflect"                    # stalled: think about why before choosing again
     return "plan"
+
+
+def reflect(state: State) -> dict:
+    """Stop and work out why the run is stuck, before planning again. See loop.reflect."""
+    steps, i = state.get("subgoals") or [], state.get("current", 0)
+    step = steps[i] if i < len(steps) else state.get("goal", "")
+    print("  (stuck — asking what is really in the way)")
+    said = loop.reflect(state.get("goal", ""), step, state.get("screen"),
+                        state.get("history", []), tried=state.get("recent", []),
+                        refused=state.get("barred") or [])
+    update = {"reflected": i}
+    if said:
+        problem, next_ = said
+        print(f"  -> the problem: {problem}\n  -> instead: {next_}")
+        update["history"] = [f"THINKING AGAIN, because nothing has worked: {problem} "
+                             f"Do this instead: {next_}"]
+    return update
 
 
 def skip_step(state: State) -> dict:
@@ -1102,7 +1123,7 @@ def build(checkpointer=None):
     """Wire the graph and compile it into a runnable app."""
     g = StateGraph(State)
     for name, fn in [("decompose", decompose), ("baseline", baseline),
-                     ("perceive", perceive), ("plan", plan),
+                     ("perceive", perceive), ("plan", plan), ("reflect", reflect),
                      ("look", look), ("ask_human", ask_human), ("reject", reject),
                      ("throttle_look", throttle_look), ("approve", approve),
                      ("act", act), ("check_done", check_done), ("skip_step", skip_step),
@@ -1114,7 +1135,9 @@ def build(checkpointer=None):
     g.add_conditional_edges("baseline", after_progress,
                             {"finish": "finish", "perceive": "perceive"})
     g.add_conditional_edges("perceive", check_budget,
-                            {"plan": "plan", "skip_step": "skip_step", "give_up": END})
+                            {"plan": "plan", "reflect": "reflect",
+                             "skip_step": "skip_step", "give_up": END})
+    g.add_edge("reflect", "plan")
     g.add_conditional_edges("plan", route, {
         "perceive": "perceive", "check_done": "check_done",
         "ask_human": "ask_human", "reject": "reject", "look": "look",
@@ -1192,7 +1215,7 @@ def run(goal, max_steps=20, dry=False, thread_id=None, app=None, subgoals=None,
                "history": [], "recent": [], "last_fill": None, "denied": [],
                "acted": False, "scrolled": 0, "refused": [], "consented": [],
                "chosen": {}, "consent_all": None, "barred": [], "page_said": None,
-               "reverified": [], "still_done": [],
+               "reverified": [], "still_done": [], "reflected": None,
                "stuck": 0, "steps": 0,
                "screen": None, "screen_fp": None, "result": None}
 

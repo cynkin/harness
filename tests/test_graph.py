@@ -22,6 +22,8 @@ def _img(shade="black"):
 def harness(monkeypatch, tmp_path):
     """Stub the VLM, the planner transport and the OS. Returns a call log."""
     monkeypatch.setattr(graph.config, "RUNS_DIR", tmp_path)     # recorded runs land here
+    # Reflection is a planner call of its own; tests about it put it back.
+    monkeypatch.setattr(graph.loop, "reflect", lambda *a, **k: None)
     calls = {"describe": 0, "ask": 0, "act": [], "verify": []}
 
     def fake_describe(img):
@@ -239,7 +241,7 @@ def test_routing_is_data_and_can_be_drawn():
     names = {n for n in g.nodes if not n.startswith("__")}
     assert names == {"perceive", "plan", "look", "ask_human", "reject",
                      "throttle_look", "approve", "act", "finish", "blocked",
-                     "decompose", "baseline", "check_done", "skip_step"}
+                     "decompose", "baseline", "check_done", "skip_step", "reflect"}
     assert g.draw_mermaid(), "the graph renders as a diagram"
 
 
@@ -1222,6 +1224,22 @@ def test_a_run_records_each_decision_and_what_came_of_it(monkeypatch, harness, t
     assert decisions[0]["verb"] == "fill" and decisions[0]["outcome"] == "progress"
     assert "GOAL: fill the name as 'Ana'" in decisions[0]["prompt"], "exactly what the planner saw"
     assert lines[-1]["type"] == "end"
+
+
+def test_a_stuck_run_reflects_once_and_reads_what_it_concluded(monkeypatch, harness):
+    """Live runs reworded the same failing action until they ran out of steps."""
+    monkeypatch.setattr(graph.config, "UNATTENDED", True)
+    asked = []
+    monkeypatch.setattr(graph.loop, "reflect",
+                        lambda goal, step, screen, history, tried=(), refused=():
+                        asked.append((list(tried), list(refused)))
+                        or ("A pop-up covers the form.", "Click its No thanks button."))
+    script(monkeypatch, [("click", "the Delete button"), ("click", "the Remove button"),
+                         ("click", "the Delete item button"), ("done", "ok")])
+    state = drive(thread="reflect", max_steps=6)
+    assert len(asked) == 1, "once for this step, not on every step after"
+    assert "click: the Delete button" in asked[0][1], "it is told what was refused"
+    assert any(h.startswith("THINKING AGAIN") and "No thanks" in h for h in state["history"])
 
 
 def test_a_look_does_not_count_as_progress(monkeypatch, harness):

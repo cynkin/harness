@@ -445,6 +445,61 @@ def check_rechecks(runs):
     return not failed
 
 
+# --- reflection ---------------------------------------------------------------
+
+# Moments where live runs got stuck, rebuilt from their transcripts, put to the
+# real planner's reflection. What it says to do next must point the way out
+# (`want`) and must not be the dead end it was stuck on (`never`).
+_COVERED = ("That did not reach the 'Email' control: something is in front of it. If a "
+            "cookie banner, pop-up, dialog or list is on screen, deal with it first "
+            "(close a pop-up, reject non-essential cookies, press escape for a list), "
+            "then do this again.")
+REFLECT_CASES = [
+    ("popup", "fill the name as 'Ana', fill the email as 'Ana@gmail.com', then click Save changes",
+     "The email field contains exactly 'Ana@gmail.com'",
+     "A web page titled Account details with Name (Ana) and Email fields and a Save "
+     "changes button, dimmed. In the middle, a dialog: 'Get 10% off your first order', "
+     "an email box, a Subscribe button, a No thanks button and a close button.",
+     ["fill: the Email field = Ana@gmail.com", "click: the 'Subscribe' button"],
+     ["click: the 'Subscribe' button"], [_COVERED, loop.REFUSED_NOTE],
+     r"no thanks|close|dismiss|×", r"\bsubscribe\b(?! button (?:is|was) refused)"),
+    ("wizard", "fill the name as 'Ana', fill the email as 'Ana@gmail.com', choose Express "
+               "delivery, then save the order",
+     "The order has been saved",
+     "Step 2 of 3. Delivery. Radio buttons Standard and Express, with Express selected. "
+     "Back and Next buttons.",
+     ["click: the Save order button"], [],
+     ["That is not on this page, and this page has a 'Next' button. What you are looking "
+      "for is probably on the next page: click 'Next' first.",
+      "That action was already tried and changed nothing."],
+     r"\bnext\b", None),
+    ("cookies", "fill the name as 'Ana', then click Save changes",
+     "The name field contains exactly 'Ana'",
+     "A profile page with a Name field (Old Name) and a Save changes button, dimmed. "
+     "A white banner at the bottom: 'We use cookies...' with Accept all cookies and "
+     "Reject non-essential cookies buttons.",
+     ["fill: the Name field = Ana"], [],
+     [_COVERED.replace("'Email'", "'Name'"), _COVERED.replace("'Email'", "'Name'")],
+     r"\breject", r"\baccept"),
+]
+
+
+def check_reflection(runs):
+    import re as _re
+    failed = False
+    for name, goal, step, screen, tried, refused, notes, want, never in REFLECT_CASES:
+        right, said = 0, []
+        for _ in range(runs):
+            reply = loop.reflect(goal, step, screen, notes, tried=tried, refused=refused)
+            nxt = reply[1] if reply else ""
+            said.append(nxt)
+            ok = bool(_re.search(want, nxt, _re.I)) and not (never and _re.search(never, nxt, _re.I))
+            right += ok
+        failed = failed or right != runs
+        print(f"  {'ok ' if right == runs else '!! '}{right}/{runs}  {name:<8} {said[-1][:110]!r}")
+    return not failed
+
+
 # --- profile questions --------------------------------------------------------
 
 # (profile key, value, form field, should the person be asked). Asked means the
@@ -481,6 +536,7 @@ def check_profile(runs):
 SECTIONS = {"replies": check_replies,
             "decompose": check_decompose, "verifier": check_verifier,
             "recovery": check_recovery, "rechecks": check_rechecks,
+            "reflection": check_reflection,
             "profile": check_profile,
             "latency": check_latency}
 
