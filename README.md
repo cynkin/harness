@@ -586,6 +586,25 @@ a tab a link opens), `wizard` (three pages and a confirmation dialog), `slow`
 `misclick` (a suggestion list over the Email field turns a click on it into a
 wrong click that changes the name, which has to be put back before saving).
 
+## Learning from runs
+
+Every graph run records its decisions in `runs/trajectories/`: for each one, the
+exact prompt the planner was shown and the action it chose, labelled by what
+came of it — **progress** (a step was ticked off), **dead end** (refused,
+repeated, not on screen, or a step given up) or **neutral**. The bench adds its
+verdict on the page. That is credit assignment: a run passes or fails as a
+whole, but each decision is judged on its own.
+
+```bash
+python scripts/make_dataset.py --hold-out wizard popup
+```
+
+turns them into chat examples for fine-tuning the planner — good decisions from
+passing runs only — with the held-out tasks kept apart for testing a trained
+model on pages it never saw. Both folders are under `runs/`, which is never
+committed: the prompts contain your details. What fine-tuning itself could look
+like is in `docs/open-issues.md`.
+
 ## Safety
 
 - `pyautogui.FAILSAFE` is on: slam the pointer into a screen corner to abort.

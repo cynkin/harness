@@ -215,14 +215,23 @@ def plan(goal, screen, history, exclude=()):
     `exclude` names verbs the planner may not use this step — the one whose
     action was just refused, so it cannot simply offer it again.
     """
-    hist = "\n".join(f"- {h}" for h in history[-8:]) or "- (none)"
     out = ollama.generate(config.PLANNER, num_predict=300, temperature=0.2,
                           num_ctx=config.PLANNER_CTX,
                           label="planner: choosing an action",
                           schema=action_schema(exclude),
-                          prompt=f"{SCHEMA}\n\n{profile.as_prompt()}GOAL: {goal}\n\nCURRENT SCREEN:\n{screen}\n\n"
-                                 f"ALREADY DONE (do not repeat):\n{hist}\n\nNext action:")
+                          prompt=plan_prompt(goal, screen, history))
     return parse_action(out)
+
+
+def plan_prompt(goal, screen, history):
+    """Everything the planner is shown to choose its next action, as one prompt.
+
+    Separate so a run can record exactly what the planner saw next to what it
+    chose (agent/trace.py): that pair is one training example.
+    """
+    hist = "\n".join(f"- {h}" for h in history[-8:]) or "- (none)"
+    return (f"{SCHEMA}\n\n{profile.as_prompt()}GOAL: {goal}\n\nCURRENT SCREEN:\n{screen}\n\n"
+            f"ALREADY DONE (do not repeat):\n{hist}\n\nNext action:")
 
 
 # Does not quote the action, for the reason given in refusal().

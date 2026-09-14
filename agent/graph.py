@@ -44,8 +44,9 @@ from langgraph.checkpoint.memory import MemorySaver
 from langgraph.errors import GraphBubbleUp
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
+from langchain_core.runnables import RunnableConfig
 
-from . import config, loop, primitives, timing, vision
+from . import config, loop, primitives, timing, trace, vision
 
 
 class State(TypedDict, total=False):
@@ -330,8 +331,15 @@ def perceive(state: State) -> dict:
             "screen": vision.describe(frame), "screen_fp": loop.fingerprint(frame)}
 
 
-def plan(state: State) -> dict:
-    """Choose the next action, against the whole goal, exactly as the loop does."""
+def plan(state: State, config: RunnableConfig = None) -> dict:
+    """Choose the next action, against the whole goal, exactly as the loop does.
+
+    `config` is the run's runtime configuration, which LangGraph passes to any
+    node that asks for it by that name. It carries the recorder (agent/trace.py):
+    how a run is being watched is not part of what the agent knows, so it does
+    not belong in the state.
+    """
+    recorder = ((config or {}).get("configurable") or {}).get("trace")
     step = state.get("steps", 0)
     try:
         verb, arg = loop.plan(state["goal"], state["screen"],
@@ -345,6 +353,10 @@ def plan(state: State) -> dict:
     steps = state.get("subgoals") or []
     progress = f"   [step {state.get('current', 0) + 1}/{len(steps)}]" if steps else ""
     print(f"[{step}] {verb}: {arg}{progress}   ({_took(state)})")
+    if recorder is not None:
+        recorder.decide(state, loop.plan_prompt(state["goal"], state["screen"],
+                                                state.get("history", [])),
+                        verb, arg, excluded=state.get("denied") or ())
     return {"verb": verb, "arg": arg, "steps": step + 1, "denied": []}
 
 
@@ -1152,7 +1164,8 @@ def _choose(request):
         print(f"  (type a number from 1 to {len(options)})")
 
 
-def run(goal, max_steps=20, dry=False, thread_id=None, app=None, subgoals=None):
+def run(goal, max_steps=20, dry=False, thread_id=None, app=None, subgoals=None,
+        trace_path=None):
     """Terminal front end for the graph. Mirrors loop.run so the two can swap.
 
     Pass `subgoals` to write the plan yourself and skip decomposition.
@@ -1162,7 +1175,12 @@ def run(goal, max_steps=20, dry=False, thread_id=None, app=None, subgoals=None):
     timing.reset()
     run_started = time.time()
     app = app or build()
-    cfg = {"configurable": {"thread_id": thread_id or f"run-{int(time.time())}"},
+    thread = thread_id or f"run-{int(time.time())}"
+    # Every decision is recorded, to learn from later (agent/trace.py). The
+    # recorder goes in the run's config, beside the thread id, not in its state.
+    recorder = trace.Trace(trace_path or config.RUNS_DIR / "trajectories" / f"{thread}.jsonl",
+                           goal)
+    cfg = {"configurable": {"thread_id": thread, "trace": recorder},
            # Every step is several nodes, so the graph's own recursion guard has
            # to sit well above max_steps or it trips before the step cap does.
            "recursion_limit": max_steps * 8 + 20}
@@ -1222,6 +1240,7 @@ def run(goal, max_steps=20, dry=False, thread_id=None, app=None, subgoals=None):
         # Steps never reached are not done either. Saying nothing about them
         # left a live form2 run's missing marketing box unreported.
         _report_unmet((state.get("unmet") or []) + steps[i:], state.get("page_said"))
+    recorder.finish(state, result)
     # Always printed: the per-step timings cover only the planner deciding, and a
     # bench task ran 33s against about 5s of those.
     print(timing.report(total=time.time() - run_started))

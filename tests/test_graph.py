@@ -19,8 +19,9 @@ def _img(shade="black"):
 
 
 @pytest.fixture
-def harness(monkeypatch):
+def harness(monkeypatch, tmp_path):
     """Stub the VLM, the planner transport and the OS. Returns a call log."""
+    monkeypatch.setattr(graph.config, "RUNS_DIR", tmp_path)     # recorded runs land here
     calls = {"describe": 0, "ask": 0, "act": [], "verify": []}
 
     def fake_describe(img):
@@ -1208,6 +1209,19 @@ def test_an_action_that_found_nothing_can_be_tried_on_the_next_page(monkeypatch,
     script(monkeypatch, [save, ("click", "the Next button"), save, ("done", "ok")])
     drive(thread="next-page")
     assert harness["act"] == [("click", "the Next button"), save]
+
+
+def test_a_run_records_each_decision_and_what_came_of_it(monkeypatch, harness, tmp_path):
+    steps = ["The name field contains exactly 'Ana'"]
+    screen_shows(monkeypatch, harness, {("fill", "the Name field = Ana"): steps})
+    script(monkeypatch, [("fill", "the Name field = Ana"), ("done", "ok")])
+    path = tmp_path / "run.jsonl"
+    graph.run("fill the name as 'Ana'", subgoals=steps, app=graph.build(), trace_path=path)
+    lines = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    decisions = [line for line in lines if line["type"] == "decision"]
+    assert decisions[0]["verb"] == "fill" and decisions[0]["outcome"] == "progress"
+    assert "GOAL: fill the name as 'Ana'" in decisions[0]["prompt"], "exactly what the planner saw"
+    assert lines[-1]["type"] == "end"
 
 
 def test_a_look_does_not_count_as_progress(monkeypatch, harness):

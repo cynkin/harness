@@ -31,7 +31,7 @@ from typing import NamedTuple, Optional
 
 import uiautomation as auto
 
-from agent import config, graph, primitives, profile, timing
+from agent import config, graph, primitives, profile, timing, trace
 from agent import run as loop_run
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -334,6 +334,9 @@ def trial(chrome, task, engine, n):
         transcript = io.StringIO()
         failed = False
         graph._choose = _scripted(task.answers)
+        # The run's decisions are recorded here, and the verdict added once judged.
+        trace_path = (config.RUNS_DIR / "trajectories"
+                      / f"{task.name}-{engine}-{n}-{int(time.time())}.jsonl")
         timing.reset()      # graph.run resets it too; the loop engine does not
         t0 = time.time()
         try:
@@ -341,7 +344,8 @@ def trial(chrome, task, engine, n):
             # happens to be in your profile.json.
             with contextlib.redirect_stdout(_Tee(sys.stdout, transcript)), \
                     profile.use(task.facts or {}):
-                claimed = runner(task.goal, max_steps=task.steps)
+                extra = {"trace_path": trace_path} if engine == "graph" else {}
+                claimed = runner(task.goal, max_steps=task.steps, **extra)
         except primitives.FailSafeException:
             raise                   # the person wants everything to stop
         except Exception:
@@ -354,6 +358,8 @@ def trial(chrome, task, engine, n):
         title = w.Name if w is not None else None
         verdict = "error" if failed else judge(title, task.expect, claimed, ready=task.ready)
         result = Result(task.name, engine, verdict, seconds, title)
+        if trace_path.exists():
+            trace.add_verdict(trace_path, verdict, task=task.name)
         if verdict != "pass":
             try:
                 shot = primitives.screenshot()
