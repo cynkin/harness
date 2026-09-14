@@ -844,6 +844,14 @@ def act(state: State) -> dict:
                              f"of the form (look for Next or Continue); if there is "
                              f"none, carry on without it."]
         update["stuck"] = state.get("stuck", 0) + 1
+        if getattr(e, "onward", ""):
+            # The page has a way on. A live wizard run looked for page 3's "Save
+            # order" on page 2, was told in general to look for Next, and never
+            # clicked it: it asked for "the Save or Confirm button" instead.
+            update["history"] = [f"That is not on this page, and this page has a "
+                                 f"'{e.onward}' button. What you are looking for is "
+                                 f"probably on the next page: click '{e.onward}' first."]
+            return update
         # Told to scroll, the planner reworded the same field three more times
         # in every live longform run, until the engine scrolled at the stuck
         # limit. The engine already knows it is not on this screen, so it looks

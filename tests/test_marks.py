@@ -70,6 +70,19 @@ def test_a_page_with_controls_but_not_the_one_asked_for_does_not_fall_back(monke
         primitives.locate_by_marks(img, "a thing that is not there")
 
 
+def test_nothing_matching_on_a_page_with_a_next_button_says_so(monkeypatch):
+    """A wizard run looked for page 3's Save order on page 2 and never clicked Next."""
+    import pytest
+    elements = [marks.Element(1, "Express", "RadioButtonControl", (0, 0, 60, 60), True),
+                marks.Element(2, "Next", "ButtonControl", (0, 100, 60, 160), True)]
+    monkeypatch.setattr(marks, "enumerate_elements", lambda *a, **k: elements)
+    monkeypatch.setattr(primitives.vision, "pick_mark", lambda *a: None)
+    img = Image.new("RGB", (primitives.SCREEN_W, primitives.SCREEN_H))
+    with pytest.raises(primitives.NotThere) as caught:
+        primitives.locate_by_marks(img, "the Save order button")
+    assert caught.value.onward == "Next"
+
+
 def test_marks_path_returns_the_chosen_element_center(monkeypatch):
     monkeypatch.setattr(marks, "enumerate_elements",
                         lambda *a, **k: [el(1, (0, 0, 60, 60)), el(2, (100, 200, 300, 400))])

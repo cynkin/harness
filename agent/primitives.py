@@ -143,11 +143,18 @@ class NotThere(Exception):
     """The page has controls, and none of them is the one asked for.
 
     `label`, when given, names the nearest control that was found instead.
+    `onward` names a Next or Continue button on the page, when there is one: what
+    was asked for may be on the next page of a form.
     """
 
-    def __init__(self, message, label=""):
+    def __init__(self, message, label="", onward=""):
         super().__init__(message)
         self.label = label
+        self.onward = onward
+
+
+# A button that takes a form on to its next page.
+_ONWARD = re.compile(r"^(next|continue|proceed)\b", re.I)
 
 
 # Words that say where a control is or what kind it is, not which one it is.
@@ -203,7 +210,10 @@ def locate_by_marks(img, description):
                              marks.describe_elements(elements), description)
     chosen = next((e for e in elements if e.index == index), None)
     if chosen is None:
-        raise NotThere(f"nothing on screen matches {description!r}")
+        onward = next((e.name.strip() for e in elements
+                       if e.kind in ("ButtonControl", "HyperlinkControl")
+                       and _ONWARD.match(e.name.strip())), "")
+        raise NotThere(f"nothing on screen matches {description!r}", onward=onward)
     return to_click_space(*chosen.center, img), chosen
 
 

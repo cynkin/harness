@@ -1176,6 +1176,21 @@ def test_a_pop_ups_subscribe_button_is_not_clicked_unasked(monkeypatch, harness)
     assert harness["act"] == []
 
 
+def test_what_is_not_on_this_page_points_at_its_next_button(monkeypatch, harness):
+    """Told in general to look for Next, a wizard run never clicked it."""
+    scrolled = []
+    monkeypatch.setattr(graph, "_look_further", lambda state: scrolled.append(1))
+
+    def page_two(verb, arg, img=None, gate=None):
+        raise graph.primitives.NotThere(f"nothing on screen matches {arg!r}", onward="Next")
+
+    monkeypatch.setattr(graph.primitives, "act", page_two)
+    script(monkeypatch, [("click", "the Save order button"), ("done", "ok")])
+    state = drive(thread="onward")
+    assert any("click 'Next' first" in h for h in state["history"])
+    assert scrolled == [], "a way on is tried before scrolling"
+
+
 def test_a_look_does_not_count_as_progress(monkeypatch, harness):
     """form2 alternated refusals with looks, and each look reset the count."""
     monkeypatch.setattr(graph.config, "UNATTENDED", True)
