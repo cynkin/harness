@@ -636,10 +636,11 @@ def test_an_outcome_already_true_is_still_ticked_off(monkeypatch, harness):
     absent = "The page is showing the profile section"
     # The action is incidental — `key` rather than `fill` only because the stub
     # screen never changes, and a fill is judged for having landed like a click.
+    # Not enter: with a save still to come, enter is held back like the button.
     visible = screen_shows(monkeypatch, harness,
-                           {("key", "enter"): ["The name field contains 'Ana'"]})
+                           {("key", "down"): ["The name field contains 'Ana'"]})
     visible.add(absent)                      # true from the start: there is no such box
-    script(monkeypatch, [("key", "enter"), ("key", "tab")])
+    script(monkeypatch, [("key", "down"), ("key", "tab")])
     state = drive(subgoals=["The name field contains 'Ana'", absent, "The form is saved"],
                   max_steps=2, thread="conditional")
 
@@ -981,12 +982,24 @@ def test_a_save_with_a_step_still_open_is_held_back_once(monkeypatch, harness):
     assert state["current"] == 2, "and the save is ticked off"
 
 
+def test_enter_with_a_step_still_open_is_held_back_like_a_save(monkeypatch, harness):
+    """Enter submits a form as surely as its button does."""
+    steps = ["The marketing checkbox is ticked", "The form shows that it has been saved"]
+    screen_shows(monkeypatch, harness, {("key", "enter"): [steps[1]]})
+    changing_screen(monkeypatch)
+    script(monkeypatch, [("key", "enter"), ("key", "enter"), ("done", "ok")])
+    state = drive(subgoals=steps, thread="enter-early")
+    assert harness["act"] == [("key", "enter")], "held back the first time"
+    assert state["unmet"] == [steps[0]] and state["current"] == 2
+
+
 def test_after_a_skip_the_next_step_already_on_screen_is_ticked(monkeypatch, harness):
     """A form3 run saved, had the missing box skipped, and never checked the save."""
     steps = ["The confirmation checkbox is ticked", "The form shows that it has been saved"]
-    screen_shows(monkeypatch, harness, {("key", "enter"): [steps[1]]})
+    # ctrl+s, not enter: enter is held back like a save while a step is open.
+    screen_shows(monkeypatch, harness, {("key", "ctrl+s"): [steps[1]]})
     monkeypatch.setattr(graph, "_look_further", lambda state: None)
-    script(monkeypatch, [("key", "enter"), ("done", "saved"), ("key", "tab"),
+    script(monkeypatch, [("key", "ctrl+s"), ("done", "saved"), ("key", "tab"),
                          ("done", "saved")])
     state = drive(subgoals=steps, thread="skip-then-look")
     assert state["unmet"] == [steps[0]]

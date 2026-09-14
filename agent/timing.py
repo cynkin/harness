@@ -50,6 +50,12 @@ def timed(kind):
         _count[kind] += 1
 
 
+def add(kind, seconds, count=1):
+    """Count time measured some other way, such as the model server's own report."""
+    _seconds[kind] += seconds
+    _count[kind] += count
+
+
 def sleep(seconds, kind="waiting on purpose"):
     """time.sleep, counted."""
     if seconds > 0:
@@ -68,14 +74,15 @@ def report(total=None):
     `total` is wall-clock time; time spent waiting on the person is taken out
     of it and shown on its own line, outside the run.
     """
-    lines = [f"  {'where the time went':<24} {'seconds':>8} {'times':>6}"]
+    w = 34
+    lines = [f"  {'where the time went':<{w}} {'seconds':>8} {'times':>6}"]
     for kind, secs in sorted(_seconds.items(), key=lambda kv: -kv[1]):
-        lines.append(f"  {kind:<24} {secs:>8.1f} {_count[kind]:>6}")
+        lines.append(f"  {kind:<{w}} {secs:>8.1f} {_count[kind]:>6}")
     if total is not None:
         total = max(total - _waited[0], 0.0)
         accounted = sum(_seconds.values())
-        lines.append(f"  {'everything else':<24} {max(total - accounted, 0.0):>8.1f}")
-        lines.append(f"  {'the whole run':<24} {total:>8.1f}")
+        lines.append(f"  {'everything else':<{w}} {max(total - accounted, 0.0):>8.1f}")
+        lines.append(f"  {'the whole run':<{w}} {total:>8.1f}")
     if _waited[0] >= 0.05:          # an answer the bench gave itself is not waiting
-        lines.append(f"  {'(waiting for you)':<24} {_waited[0]:>8.1f}   not counted")
+        lines.append(f"  {'(waiting for you)':<{w}} {_waited[0]:>8.1f}   not counted")
     return "\n".join(lines)

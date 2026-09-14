@@ -1,6 +1,10 @@
 """The one place that talks HTTP to Ollama."""
-import base64, io, requests
+import base64, io, time, requests
 from . import config, timing
+
+# Ollama reports how long it spent loading the model for each call. A warm model
+# reports a few milliseconds; anything above this is a reload worth seeing.
+LOAD_WORTH_NOTING = 0.05
 
 _HTTP = requests.Session()      # reuse the connection; the host is usually remote
 
@@ -31,11 +35,18 @@ def _encode(img):
 
 
 def generate(model, prompt, image=None, num_predict=64, temperature=0.0,
-             schema=None, **options):
+             schema=None, label=None, **options):
     """POST to /api/generate and return the response text.
 
     Pass `schema` (a JSON Schema dict) to make Ollama constrain decoding to it,
     so the reply is guaranteed-parseable JSON rather than hopefully-parseable prose.
+
+    `label` names the call in the run's time breakdown. Live runs made the same
+    eleven vision calls in 7.9s and in 17.9s, and "vision calls" as one line
+    could not say which kind was slow or why. Time Ollama reports spending on
+    loading the model is taken out and counted on its own line, because a reload
+    is a different problem from a slow answer: it is how a context size that
+    differed between planner calls cost several seconds a call unnoticed.
 
     Ollama answers HTTP 200 with an {"error": ...} body for things like an
     unpulled model, so checking the status code alone is not enough.
@@ -49,11 +60,22 @@ def generate(model, prompt, image=None, num_predict=64, temperature=0.0,
     if image is not None:
         payload["images"] = [_encode(image)]
 
-    with timing.timed("planner calls" if model == config.PLANNER else "vision calls"):
+    kind = label or ("planner calls" if model == config.PLANNER else "vision calls")
+    started = time.perf_counter()
+    try:
         r = _HTTP.post(f"{config.OLLAMA_URL}/api/generate",
                        json=payload, timeout=config.REQUEST_TIMEOUT)
-    r.raise_for_status()
-    data = r.json()
+        r.raise_for_status()
+        data = r.json()
+    except Exception:
+        timing.add(kind, time.perf_counter() - started)
+        raise
+    elapsed = time.perf_counter() - started
+    loading = (data.get("load_duration") or 0) / 1e9
+    if loading >= LOAD_WORTH_NOTING:
+        timing.add("loading a model", loading)
+        elapsed -= loading
+    timing.add(kind, max(elapsed, 0.0))
     if "error" in data:
         raise RuntimeError(f"ollama ({model}): {data['error']}")
     return data["response"]

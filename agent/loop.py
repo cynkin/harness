@@ -190,6 +190,7 @@ def plan(goal, screen, history, exclude=()):
     """
     hist = "\n".join(f"- {h}" for h in history[-8:]) or "- (none)"
     out = ollama.generate(config.PLANNER, num_predict=300, temperature=0.2, num_ctx=4096,
+                          label="planner: choosing an action",
                           schema=action_schema(exclude),
                           prompt=f"{SCHEMA}\n\n{profile.as_prompt()}GOAL: {goal}\n\nCURRENT SCREEN:\n{screen}\n\n"
                                  f"ALREADY DONE (do not repeat):\n{hist}\n\nNext action:")
@@ -296,7 +297,7 @@ def might_differ(key, value, field, goal):
         # when it changes: alternating 2048 and 4096 cost 1.7-6.5s a call
         # against 0.09s, and a live bench task spent 13.7s in 8 planner calls.
         config.PLANNER, num_predict=40, temperature=0, num_ctx=4096,
-        schema=DIFFER_SCHEMA,
+        schema=DIFFER_SCHEMA, label="planner: judging a profile value",
         prompt=f"A form field is about to be filled in from a person's saved profile.\n"
                f"Profile entry: {key}: {value}\n"
                f"Form field: {field}\n"
@@ -719,6 +720,7 @@ def decompose(goal, problems=None):
                  + "\n".join(f"- {p}" for p in problems)
                  + "\nWrite the steps again without those mistakes.\n")
     raw = ollama.generate(config.PLANNER, num_predict=400, temperature=0.1, num_ctx=4096,
+                          label="planner: splitting the goal",
                           schema=DECOMPOSE_SCHEMA,
                           prompt=f"{DECOMPOSE_PROMPT}\n{profile.as_prompt()}{retry}TASK: {goal}\nSTEPS:")
     try:

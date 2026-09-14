@@ -4,14 +4,16 @@ from . import config, ollama
 
 
 def describe(img):
-    return ollama.generate(config.VLM, image=img, num_predict=120, prompt=
+    return ollama.generate(config.VLM, image=img, num_predict=120,
+        label="vision: describing the screen", prompt=
         "Describe this screen in at most 3 short lines: which application or page is "
         "open, the main interactive elements, and any text typed into input fields. "
         "Be factual. Do not suggest actions.")
 
 
 def ask(img, question):
-    return ollama.generate(config.VLM, image=img, num_predict=120, prompt=
+    return ollama.generate(config.VLM, image=img, num_predict=120,
+        label="vision: answering a look", prompt=
         f"Answer this question about the screenshot factually and briefly: {question}\n"
         f"Describe only what is actually visible in this image. If you cannot see the "
         f"thing being asked about, say so plainly rather than describing what a page "
@@ -40,7 +42,7 @@ def is_true(img, claim):
     The prose fallback stays for a server that ignores `format`.
     """
     raw = ollama.generate(config.VLM, image=img, num_predict=32,
-                          schema=TRUTH_SCHEMA,
+                          schema=TRUTH_SCHEMA, label="vision: checking a step",
                           prompt=f'Look at this screenshot. Is this true right '
                                  f'now: "{claim}"?')
     try:
@@ -76,7 +78,8 @@ def _extract_xy(raw):
 
 def locate(img, description):
     """Where is `description` in this image? Returns pixel coords within `img`."""
-    raw = ollama.generate(config.VLM, image=img, num_predict=32, prompt=
+    raw = ollama.generate(config.VLM, image=img, num_predict=32,
+        label="vision: guessing a pixel", prompt=
         f'Return ONLY {{"x":<int>,"y":<int>}} for the pixel center of {description}.')
     x, y = _extract_xy(raw)
     if x <= 1000 and y <= 1000:          # MAI-UI answers on a 0-1000 normalized grid
@@ -105,6 +108,7 @@ def pick_mark(marked_img, listing, description):
     """
     raw = ollama.generate(
         config.VLM, image=marked_img, num_predict=32, schema=MARK_SCHEMA,
+        label="vision: picking a control",
         prompt=f"Each interactive element on this screen is outlined and numbered.\n"
                f"{listing}\n\n"
                f"Which number is: {description}?\n"

@@ -602,15 +602,30 @@ Both models fit in memory together, so taking turns costs nothing: a plan
 straight after a describe takes 0.32s, the same as after another plan. A
 screenshot takes 0.07s and encoding it for the model 0.05s.
 
-That accounts for less than half of a run. The form task makes roughly 8s of
-model calls, sleeps about 4s — `SETTLE` after a click, `STEP_PAUSE` after every
-action, and pyautogui's own 0.1s pause after every call it makes — and spends
-well under 2s capturing the screen, against 33s measured. The likeliest home
-for the rest is the UI Automation walk before every click and fill, which reads
-each control's properties across a process boundary and cannot be timed without
-a browser in front. That is the next thing to measure, and the first thing to
-cache if it is the cost: the controls on a page do not change between two
-clicks that left the screen where it was.
+Those figures accounted for less than half of a live run, so every graph run now
+ends with a breakdown of where its time went. Across the live bench runs, a form
+task took 23–45s:
+
+| where | per run |
+|---|---|
+| vision calls | 8–24s, over 11–16 calls |
+| planner calls | 2–8s |
+| screenshots | 2–6s |
+| reading controls through UI Automation | 0.5–3s, about 0.5s a read |
+| settling, pauses and typing | 2–4s |
+| everything else | 4–7s |
+
+Reading controls was the suspect for the missing time, and it is not the cost:
+about half a second a read, one to two and a half seconds of a run. Caching the
+controls would save at most that, and would risk clicking a control where it used
+to be once the page has moved, so they are read fresh for every click.
+
+The cost is the vision calls, and they vary: the same eleven calls took 7.9s in
+one run and 17.9s in another. The breakdown therefore names each kind of call —
+describing the screen, checking a step, picking a control, answering a look, and
+the planner's choosing, splitting and judging — and puts any time Ollama reports
+spending on loading a model on a line of its own. A reload is how a context size
+that differed between planner calls once cost several seconds a call unnoticed.
 
 ## Checking the models
 

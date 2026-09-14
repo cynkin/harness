@@ -421,8 +421,12 @@ def _saving_early(state, verb, arg):
     missing; clicked again, the open steps are recorded as not possible here and
     the save goes ahead.
     """
-    if verb != "click" or not _tracking(state) or not SAVE.search(arg) \
-            or loop._TICKABLE.search(arg):
+    # Enter in a form field submits the form as surely as the button does. It
+    # was the one way left to make a record with a step still open, and with it
+    # a stale record that a later step could be ticked off against.
+    saving = ((verb == "click" and SAVE.search(arg) and not loop._TICKABLE.search(arg))
+              or (verb == "key" and arg.strip().lower() in ("enter", "return")))
+    if not saving or not _tracking(state):
         return None
     steps, i = state.get("subgoals") or [], state.get("current", 0)
     record = next((j for j in range(i, len(steps)) if RECORD.search(steps[j])), None)

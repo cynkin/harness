@@ -35,6 +35,27 @@ def test_an_answer_given_at_once_is_not_shown_as_waiting():
     assert "waiting for you" not in timing.report(total=1.0)
 
 
+def test_model_loading_is_counted_apart_from_the_call(monkeypatch):
+    """A reload is a different problem from a slow answer, so it gets its own line."""
+    from agent import ollama
+
+    class Reply:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"response": "ok", "load_duration": 2_000_000_000}
+
+    monkeypatch.setattr(ollama, "_HTTP",
+                        type("Session", (), {"post": lambda self, *a, **k: Reply()})())
+    timing.reset()
+    assert ollama.generate(config.VLM, "hi", label="vision: describing the screen") == "ok"
+    totals = timing.totals()
+    assert totals["loading a model"] == (2.0, 1)
+    assert totals["vision: describing the screen"][1] == 1
+    timing.reset()
+
+
 def test_a_zero_sleep_is_not_counted():
     timing.reset()
     timing.sleep(0)
