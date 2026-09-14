@@ -14,7 +14,9 @@ def models():
 
 @pytest.mark.parametrize("model", [config.PLANNER, config.VLM])
 def test_model_is_pulled(models, model):
-    assert model in models, f"`ollama pull {model}` on {config.HOST}"
+    # Ollama reads a name with no tag as ":latest", and lists it that way.
+    name = model if ":" in model else f"{model}:latest"
+    assert name in models, f"`ollama pull {model}` on {config.HOST}"
 
 
 def test_planner_answers(models):

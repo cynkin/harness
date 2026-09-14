@@ -607,10 +607,9 @@ def _check_fill(state, arg):
                 "history": [f"The person wants {field} left empty. Do not fill it; "
                             f"carry on with the rest of the goal."]}
     if use != text:
-        print(f"  (using the text you typed for {field})")
+        print(f"  (using the value chosen for {field})")
         return {"chosen": chosen, "arg": f"{field} = {use}",
-                "history": [f"The person typed their own text for {field}. Use it, "
-                            f"not the profile's."]}
+                "history": [f"The person chose what goes in {field}. Use that."]}
     return {"chosen": chosen}
 
 
@@ -821,6 +820,19 @@ def act(state: State) -> dict:
                   if verb == "fill" else None)
         point = primitives.act(verb, arg, img=before,
                                gate=_consenting_gate(state, agreed))
+    except primitives.Covered as e:
+        # The click reached something in front of the field, so nothing was
+        # typed. It is not remembered as tried: once whatever is in front has
+        # been dealt with, doing it again is exactly right.
+        print(f"  !! {e}")
+        target = f"the {e.label!r} control" if e.label else "it"
+        update["recent"] = list(state.get("recent", []))
+        update["stuck"] = state.get("stuck", 0) + 1
+        update["history"] = [f"That did not reach {target}: something is in front of it. "
+                             f"If a cookie banner, pop-up, dialog or list is on screen, "
+                             f"deal with it first (close a pop-up, reject non-essential "
+                             f"cookies, press escape for a list), then do this again."]
+        return update
     except primitives.NotThere as e:
         # Nothing on screen is what was asked for. On the long form the email
         # field was below the fold, and guessing a pixel instead typed the
@@ -828,7 +840,8 @@ def act(state: State) -> dict:
         print(f"  !! not on screen: {e}")
         nearest = f": the nearest control is '{e.label}'" if e.label else ""
         update["history"] = [f"That is not on screen{nearest}. If it should be on "
-                             f"this page it may be further down; if the page has "
+                             f"this page it may be further down, or on the next page "
+                             f"of the form (look for Next or Continue); if there is "
                              f"none, carry on without it."]
         update["stuck"] = state.get("stuck", 0) + 1
         # Told to scroll, the planner reworded the same field three more times
@@ -1160,6 +1173,7 @@ def run(goal, max_steps=20, dry=False, thread_id=None, app=None, subgoals=None):
             break
 
         request = pending[0].value
+        window = primitives.active_window()     # where the agent was working
         # Time at the keyboard is the person's, not the agent's: counting it made
         # a bench task look 160s slow when it was waiting on an unnoticed question.
         with timing.waiting():
@@ -1174,6 +1188,15 @@ def run(goal, max_steps=20, dry=False, thread_id=None, app=None, subgoals=None):
                     _notify()
                 answer = input(f"\n  ?? agent asks (waiting for you): "
                                f"{request['question']}\n  > ")
+        # Answering meant clicking into the terminal, and the terminal keeps the
+        # keyboard: a live run went on to type a date into PowerShell.
+        if not primitives.bring_back(window):
+            print("  !! could not bring the window the agent was working in back to "
+                  "the front — click it within 15 seconds")
+            if not primitives.wait_for_window(window, 15):
+                print("  !! stopping rather than act on the wrong window")
+                state = {**state, "stopped": "lost the window"}
+                break
         payload = Command(resume=answer)
 
     result = state.get("result")

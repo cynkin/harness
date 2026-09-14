@@ -1125,6 +1125,48 @@ def test_what_is_not_on_screen_is_looked_for_further_down(monkeypatch, harness):
     assert state["current"] == 1
 
 
+def test_a_click_something_was_in_front_of_can_be_tried_again(monkeypatch, harness):
+    """Once the pop-up is closed, filling the field again is the right move."""
+    act = graph.primitives.act
+    blocked = {"once": True}
+
+    def popup_in_front(verb, arg, img=None, gate=None):
+        if verb == "fill" and blocked.pop("once", False):
+            raise graph.primitives.Covered("something is in front", label="Email")
+        act(verb, arg, img, gate)
+
+    monkeypatch.setattr(graph.primitives, "act", popup_in_front)
+    fill = ("fill", "the Email field = a@b.c")
+    script(monkeypatch, [fill, ("click", "the No thanks button"), fill, ("done", "ok")])
+    state = drive(thread="covered")
+    assert harness["act"] == [("click", "the No thanks button"), fill]
+    assert any("did not reach" in h and "pop-up" in h for h in state["history"])
+
+
+def test_the_working_window_is_put_back_after_a_question(monkeypatch, harness):
+    """Answering in the terminal left it in front, and a date was typed into it."""
+    windows = []
+    monkeypatch.setattr(graph.primitives, "active_window", lambda: 42)
+    monkeypatch.setattr(graph.primitives, "bring_back",
+                        lambda window: windows.append(window) or True)
+    monkeypatch.setattr("builtins.input", lambda prompt="": "no")
+    monkeypatch.setattr(graph, "_notify", lambda: None)
+    script(monkeypatch, [("ask", "which one?"), ("done", "ok")])
+    graph.run("goal", subgoals=["goal"], app=graph.build())
+    assert windows == [42]
+
+
+def test_a_run_stops_rather_than_act_on_the_wrong_window(monkeypatch, harness):
+    monkeypatch.setattr(graph.primitives, "active_window", lambda: 42)
+    monkeypatch.setattr(graph.primitives, "bring_back", lambda window: False)
+    monkeypatch.setattr(graph.primitives, "wait_for_window", lambda window, seconds: False)
+    monkeypatch.setattr("builtins.input", lambda prompt="": "no")
+    monkeypatch.setattr(graph, "_notify", lambda: None)
+    script(monkeypatch, [("ask", "which one?"), ("click", "the Save button"), ("done", "ok")])
+    assert graph.run("goal", subgoals=["goal"], app=graph.build()) is None
+    assert harness["act"] == [], "nothing was done after the window was lost"
+
+
 def test_a_look_does_not_count_as_progress(monkeypatch, harness):
     """form2 alternated refusals with looks, and each look reset the count."""
     monkeypatch.setattr(graph.config, "UNATTENDED", True)

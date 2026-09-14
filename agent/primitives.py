@@ -1,7 +1,9 @@
 """Everything that touches the actual machine: grabbing the screen, moving the mouse."""
+import ctypes
 import re
 import time
 import pyautogui
+import uiautomation as auto
 from PIL import ImageGrab
 from . import config, marks, timing, vision
 
@@ -55,6 +57,81 @@ class Refused(Exception):
     def __init__(self, message, label=""):
         super().__init__(message)
         self.label = label
+
+
+class Covered(Exception):
+    """A click reached something in front of the control, not the control itself.
+
+    `label` is the name of the control that was aimed at.
+    """
+
+    def __init__(self, message, label=""):
+        super().__init__(message)
+        self.label = label
+
+
+def active_window():
+    """The window in front, as a handle, or None."""
+    try:
+        return ctypes.windll.user32.GetForegroundWindow() or None
+    except Exception:
+        return None
+
+
+def bring_back(window):
+    """Put `window` back in front. True if it is in front afterwards.
+
+    Answering a question means clicking into the terminal, and the terminal
+    keeps the keyboard. A live run carried on acting on it: it found "the ''
+    CustomControl", clicked it and typed a date into PowerShell, which ran it as
+    a sum once the bench had finished.
+    """
+    if not window or active_window() == window:
+        return True
+    try:
+        control = auto.ControlFromHandle(window)
+        if hasattr(control, "SetActive"):
+            control.SetActive()
+        else:
+            ctypes.windll.user32.SetForegroundWindow(window)
+    except Exception:
+        pass
+    timing.sleep(0.3, "bringing the window back")
+    return active_window() == window
+
+
+def wait_for_window(window, seconds):
+    """Wait for `window` to come to the front, say by the person clicking it."""
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        if active_window() == window:
+            return True
+        time.sleep(0.5)
+    return False
+
+
+# Controls that take the keyboard focus when clicked. Buttons and links also
+# do, but a click on one can remove it or leave the page, so its focus proves
+# nothing either way.
+_FOCUSES = frozenset({"EditControl", "ComboBoxControl", "CheckBoxControl",
+                      "RadioButtonControl"})
+
+
+def _reached(element):
+    """Did the keyboard focus land on `element`, or inside it? None when it cannot be told.
+
+    Inside counts: a date field hands the focus to its day, month or year box.
+    Around does not: a click on a backdrop leaves the focus on the whole page,
+    which contains every control on it.
+    """
+    try:
+        r = auto.GetFocusedControl().BoundingRectangle
+        left, top, right, bottom = element.rect
+    except Exception:
+        return None
+    slack = 4
+    return (r.left >= left - slack and r.top >= top - slack
+            and r.right <= right + slack and r.bottom <= bottom + slack)
 
 
 class NotThere(Exception):
@@ -126,6 +203,11 @@ def locate_by_marks(img, description):
 
 
 def click(description, img=None, gate=None, at="centre"):
+    """Find `description` on screen and click it. Returns the point clicked."""
+    return _click(description, img, gate, at)[0]
+
+
+def _click(description, img=None, gate=None, at="centre", found=None):
     """Find `description` on screen and click it.
 
     Pass `img` to ground against a frame you already grabbed — one less round trip,
@@ -141,8 +223,8 @@ def click(description, img=None, gate=None, at="centre"):
     """
     img = img or screenshot()
 
-    point, element = (locate_by_marks(img, description)
-                      if config.GROUNDING == "marks" else (None, None))
+    point, element = found or (locate_by_marks(img, description)
+                               if config.GROUNDING == "marks" else (None, None))
     if point is None:                    # no marks available, or none matched
         point = to_click_space(*vision.locate(img, description), img)
     elif at == "start":
@@ -168,7 +250,16 @@ def click(description, img=None, gate=None, at="centre"):
     x, y = point
     pyautogui.click(x, y)
     timing.sleep(config.SETTLE, "pause after a click")
-    return x, y
+    # A cookie banner's backdrop, a pop-up or a suggestion list can sit in front
+    # of a field that UI Automation still reports, and grounding picks the field.
+    # The click then lands on whatever is in front, and a fill's select-all
+    # selected the whole page and its typing went nowhere: two live runs then
+    # skipped the step as one the page did not have. Where the focus went says
+    # whether the click arrived.
+    if element is not None and element.kind in _FOCUSES and _reached(element) is False:
+        raise Covered(f"the click on the {element.name!r} {element.kind} did not reach "
+                      f"it: something is in front of it", label=element.name)
+    return (x, y), element
 
 
 def wait_until(claim, timeout=None, poll=0.8, confirm=2):
@@ -257,6 +348,11 @@ def fill(description, text, img=None):
     return point
 
 
+_CHOICES = frozenset({"RadioButtonControl", "CheckBoxControl", "ListItemControl",
+                      "TabItemControl", "MenuItemControl", "ButtonControl",
+                      "HyperlinkControl", "TextControl"})
+
+
 def select(description, option, img=None, gate=None):
     """Choose `option` in a dropdown: open it, type the option's name, press Enter.
 
@@ -265,8 +361,24 @@ def select(description, option, img=None, gate=None):
     and Enter picks it. Clicking the option instead would need grounding in a
     list UI Automation may not show as part of the page. If the typing does not
     take, Enter keeps the choice that was there, and the step check says so.
+
+    The planner also reaches for `select` where there is no dropdown. A live
+    run asked to "select the Delivery speed radio button = Express", grounding
+    found the Standard radio button, and the typing and the Enter went to it.
+    So what grounding finds decides: a set of choices has the option clicked
+    instead, and a text field is filled.
     """
-    point = click(description, img, gate)
+    img = img or screenshot()
+    found = (locate_by_marks(img, description) if config.GROUNDING == "marks"
+             else (None, None))
+    element = found[1]
+    if element is not None and element.kind == "EditControl":
+        return fill(description, option, img)
+    if element is not None and element.kind in _CHOICES:
+        print(f"  -> found the {element.name!r} {element.kind}, one of a set of choices; "
+              f"clicking the {unquote(option)!r} one instead")
+        return click(f"the '{unquote(option)}' option", img, gate)
+    point, _ = _click(description, img, gate, found=found if found[0] else None)
     with timing.timed("typing"):
         pyautogui.write(unquote(option), interval=0.02)
     pyautogui.press("enter")

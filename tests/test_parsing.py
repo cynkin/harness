@@ -489,6 +489,7 @@ def test_a_control_described_by_what_it_shows_is_still_clicked(monkeypatch):
     clicked = []
     monkeypatch.setattr(primitives, "pyautogui",
                         type("P", (), {"click": lambda *a, **k: clicked.append(a)})())
+    monkeypatch.setattr(primitives, "_reached", lambda element: True)
     primitives.click("the text input field containing the placeholder text "
                      "'previous query'", Image.new("RGB", (8, 8)))
     assert clicked, "the box grounding found is clicked"
@@ -605,11 +606,76 @@ def _grounded(monkeypatch, rect):
     recorder = _Recorder()
     monkeypatch.setattr(primitives, "pyautogui", recorder)
     monkeypatch.setattr(primitives.timing, "sleep", lambda *a, **k: None)
+    monkeypatch.setattr(primitives, "_reached", lambda element: None)
     return recorder
 
 
-def test_a_dropdown_is_opened_then_the_option_is_typed_and_entered(monkeypatch):
+def _elements(monkeypatch, by_word):
+    """Grounding that finds a different control depending on the description."""
+    class _Element:
+        index = 1
+
+    def locate(img, desc):
+        for word, (name, kind, rect) in by_word.items():
+            if word in desc:
+                element = _Element()
+                element.name, element.kind, element.rect = name, kind, rect
+                return (primitives.to_click_space((rect[0] + rect[2]) / 2,
+                                                  (rect[1] + rect[3]) / 2, img), element)
+        return None, None
+
+    monkeypatch.setattr(primitives, "locate_by_marks", locate)
+    recorder = _Recorder()
+    monkeypatch.setattr(primitives, "pyautogui", recorder)
+    monkeypatch.setattr(primitives.timing, "sleep", lambda *a, **k: None)
+    monkeypatch.setattr(primitives, "_reached", lambda element: None)
+    return recorder
+
+
+def test_a_click_that_did_not_reach_the_field_types_nothing(monkeypatch):
+    """A cookie backdrop took the click; the select-all then selected the whole page."""
     recorder = _grounded(monkeypatch, (100, 50, 300, 90))
+    monkeypatch.setattr(primitives, "_reached", lambda element: False)
+    img = Image.new("RGB", (primitives.SCREEN_W, primitives.SCREEN_H))
+    with pytest.raises(primitives.Covered):
+        primitives.act("fill", "the Name field = Ana", img=img)
+    assert [name for name, _ in recorder.calls] == ["click"], "nothing selected, nothing typed"
+
+
+def test_select_on_a_set_of_radio_buttons_clicks_the_option(monkeypatch):
+    """A live run 'selected' Express in a radio group and typed into Standard."""
+    recorder = _elements(monkeypatch, {
+        "Express": ("Express", "RadioButtonControl", (300, 50, 340, 90)),
+        "speed": ("Standard", "RadioButtonControl", (100, 50, 140, 90))})
+    img = Image.new("RGB", (primitives.SCREEN_W, primitives.SCREEN_H))
+    primitives.act("select", "the Delivery speed radio button = Express", img=img)
+    assert recorder.calls == [("click", (320.0, 70.0))], "only the option, and no typing"
+
+
+def test_select_on_a_text_field_fills_it(monkeypatch):
+    recorder = _elements(monkeypatch, {
+        "date": ("Delivery date", "EditControl", (100, 50, 300, 90))})
+    img = Image.new("RGB", (primitives.SCREEN_W, primitives.SCREEN_H))
+    primitives.act("select", "the Delivery date field = 05/10/2026", img=img)
+    names = [name for name, _ in recorder.calls]
+    assert names == ["click", "hotkey", "press", "write"], "filled, with no Enter"
+
+
+@pytest.mark.parametrize("text, goal, source", [
+    ("05-10-2026", "set the delivery date to 5 October 2026", "goal"),
+    ("2026-10-05", "deliver on October 5th, 2026", "goal"),
+    ("05/10/2026", "on the 5th of Oct 2026", "goal"),
+    ("06-10-2026", "set the delivery date to 5 October 2026", "nowhere"),
+])
+def test_a_date_written_differently_is_still_the_goals(text, goal, source):
+    from agent import profile
+    with profile.use({}):
+        assert loop.value_source(text, goal)[0] == source
+
+
+def test_a_dropdown_is_opened_then_the_option_is_typed_and_entered(monkeypatch):
+    recorder = _elements(monkeypatch, {
+        "Country": ("Country", "ComboBoxControl", (100, 50, 300, 90))})
     img = Image.new("RGB", (primitives.SCREEN_W, primitives.SCREEN_H))
     primitives.act("select", "the Country dropdown = Japan", img=img)
     names = [name for name, _ in recorder.calls]

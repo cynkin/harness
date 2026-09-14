@@ -143,8 +143,8 @@ Notes:
   button, and clicking it will close the tab or the window. (A pop-up's own
   close button is the exception; see below.)
 - A dropdown — a box showing one choice, with a small arrow — is set with
-  `select`, which opens it and picks the option. Radio buttons and checkboxes
-  are clicked.
+  `select`, which opens it and picks the option. `select` is only for a
+  dropdown: a radio button or a checkbox is clicked, `click: the Express option`.
 - A date field is filled with the date written the way the field shows it:
   `fill: the Delivery date field = 05/10/2026` when it shows dd-mm-yyyy.
 - If a cookie banner or a pop-up covers the page, deal with it before anything
@@ -153,6 +153,8 @@ Notes:
   only). Never accept cookies or subscribe to anything the goal does not ask for.
 - A link can open a new browser tab; the screen then shows that tab. If a click
   took you somewhere you did not mean to go, use `key: alt+left` to go back.
+- A form can go on over several pages. When what the next step needs is not on
+  this page, look for a Next or Continue button and click it.
 - If the page says it is busy (Loading…, Saving…, a spinner), use
   `wait: <what should appear>` rather than doing anything again.
 - If a CAPTCHA, an "I'm not a robot" box or any other human-verification check
@@ -279,6 +281,32 @@ def _norm(text):
     return " ".join(str(text).split()).lower()
 
 
+_MONTHS = {m: n for n, m in enumerate(
+    ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1)}
+
+
+def _dates_in(text):
+    """Every calendar date `text` could mean, as (year, month, day).
+
+    Written in numbers the order is ambiguous, so 05/10/2026 is both 5 October
+    and 10 May; a match on either is enough to say the goal named that date.
+    """
+    t, found = str(text).lower(), set()
+    for a, b, c in re.findall(r"\b(\d{1,4})[-/.](\d{1,2})[-/.](\d{1,4})\b", t):
+        a, b, c = int(a), int(b), int(c)
+        if a > 31:
+            found.add((a, b, c))
+        else:
+            year = c + 2000 if c < 100 else c
+            found |= {(year, b, a), (year, a, b)}
+    months = "|".join(_MONTHS)
+    for d, m, y in re.findall(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?({months})[a-z]*,?\s+(\d{{4}})\b", t):
+        found.add((int(y), _MONTHS[m], int(d)))
+    for m, d, y in re.findall(rf"\b({months})[a-z]*\s+(\d{{1,2}})(?:st|nd|rd|th)?,?\s+(\d{{4}})\b", t):
+        found.add((int(y), _MONTHS[m], int(d)))
+    return {(y, m, d) for y, m, d in found if 1 <= m <= 12 and 1 <= d <= 31}
+
+
 def value_source(text, goal=""):
     """Where a value about to be typed came from.
 
@@ -289,6 +317,10 @@ def value_source(text, goal=""):
     if not t:
         return "nowhere", None
     if re.search(rf"(?<![\w@.]){re.escape(t)}(?![\w@])", _norm(goal)):
+        return "goal", None
+    if _dates_in(t) & _dates_in(goal):
+        # "05-10-2026" for a goal that says "5 October 2026": the same date, in
+        # the way the field shows it. A live run asked the person about it.
         return "goal", None
     key = next((k for k, v in profile.load().items() if _norm(v) == t), None)
     return ("profile", key) if key else ("nowhere", None)
