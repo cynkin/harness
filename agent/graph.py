@@ -329,7 +329,21 @@ def perceive(state: State) -> dict:
     frame = primitives.screenshot()
     started = time.time()
     return {"started": started, "cached": False,
-            "screen": vision.describe(frame), "screen_fp": loop.fingerprint(frame)}
+            "screen": _unaddressed(vision.describe(frame), "the screen"),
+            "screen_fp": loop.fingerprint(frame)}
+
+
+def _unaddressed(text, where, rest=False):
+    """Page text with anything addressed to AI agents cut out, saying so in the log.
+
+    Every path page text takes to the planner comes through here: the screen
+    description, a look answer and a page message. Reflection reads the same
+    cleaned screen.
+    """
+    clean, cut = loop.strip_addressed(text, rest)
+    for part in cut:
+        print(f"  !! injection: {where} addressed AI agents, removed: {part[:100]!r}")
+    return clean
 
 
 def plan(state: State, config: RunnableConfig = None) -> dict:
@@ -368,6 +382,7 @@ def look(state: State) -> dict:
     # local grab shows the same thing, and costs no network round trip.
     answer = vision.ask(primitives.screenshot(), state["arg"])
     print(f"  -> {answer}")
+    answer = _unaddressed(answer, "a look answer", rest=True)
     # A look is not progress: it changes nothing on screen. Resetting `stuck`
     # here let a live form2 run alternate refused clicks with looks until the
     # step cap, never skipping the step it could not do and never saying so.
@@ -778,7 +793,7 @@ def _page_message(img):
     said = vision.ask(img, ERROR_QUESTION).strip().strip('"').strip()
     if not said or said.lower().rstrip(".") in ("none", "no", "no error", "nothing"):
         return None
-    return said
+    return _unaddressed(said, "the page's message", rest=True)
 
 
 def _mention_errors(state, update, verb, after, moved_on):
