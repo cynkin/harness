@@ -21,8 +21,8 @@ HOST = os.getenv("HOST", "localhost")
 OLLAMA_URL = f"http://{HOST}:11434"
 
 PLANNER = "qwen3:8b"                                   # text model: decides the next action
-VLM = "hf.co/mradermacher/MAI-UI-8B-GGUF:Q4_K_M"       # vision model: reads and grounds the screen
-#VLM="qwen3-vl:8b"
+#VLM = "hf.co/mradermacher/MAI-UI-8B-GGUF:Q4_K_M"       # vision model: reads and grounds the screen
+VLM="hf.co/mradermacher/MAI-UI-8B-GGUF:Q6_K"
 
 REQUEST_TIMEOUT = 300      # seconds; a cold model load on the host is slow
 SETTLE = 0.4               # pause after a click, letting the UI react
