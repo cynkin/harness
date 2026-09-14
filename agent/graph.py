@@ -440,8 +440,20 @@ def _saving_early(state, verb, arg):
                             f"would record the form without it. Do that first. If "
                             f"this page has nothing for it, click save again and it "
                             f"will be recorded as not possible here."]}
+    # One more look before an open step is recorded as not done. A live run
+    # filled the phone correctly, the check straight after the fill said no,
+    # and the save that followed reported the phone as something it could not
+    # do. Only steps before the record are looked at: the record itself is
+    # still ticked only by the save about to be made.
+    frame = primitives.screenshot()
     update = {"history": [], "unmet": []}
     for j in range(i, record):
+        if vision.is_true(frame, steps[j]):
+            print(f"  [x] step {j + 1}/{len(steps)} confirmed on a second look: {steps[j]}")
+            update = {**update, "current": j + 1, "challenged": None, "stuck": 0,
+                      "recent": [], "history": update["history"] + [
+                          f"STEP {j + 1} DONE (confirmed on a second look): {steps[j]}"]}
+            continue
         skipped = _skip(steps, j)
         update = {**skipped, "history": update["history"] + skipped["history"],
                   "unmet": update["unmet"] + skipped["unmet"]}

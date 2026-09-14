@@ -984,6 +984,31 @@ def test_a_save_with_a_step_still_open_is_held_back_once(monkeypatch, harness):
     assert state["current"] == 2, "and the save is ticked off"
 
 
+def test_a_step_done_but_missed_is_looked_at_again_before_a_save_skips_it(monkeypatch, harness):
+    """A live run filled the phone correctly, the check straight after said no, and
+    the save reported the phone as something it could not do."""
+    steps = ["The phone field contains exactly '555-0100'",
+             "The form shows that it has been saved"]
+    screen_shows(monkeypatch, harness, {("click", "the Save changes button"): [steps[1]]})
+    changing_screen(monkeypatch)
+    shows = graph.vision.is_true
+    misses = {"left": 2}                     # the baseline and the check after the fill
+
+    def slow_to_see(img, claim):
+        if claim == steps[0]:
+            misses["left"] -= 1
+            return misses["left"] < 0
+        return shows(img, claim)
+
+    monkeypatch.setattr(graph.vision, "is_true", slow_to_see)
+    script(monkeypatch, [("fill", "the Phone field = 555-0100"),
+                         ("click", "the Save changes button"),
+                         ("click", "the Save changes button"), ("done", "ok")])
+    state = drive(subgoals=steps, thread="second-look")
+    assert not state.get("unmet"), "the phone is not reported as not done"
+    assert state["current"] == 2
+
+
 def test_enter_with_a_step_still_open_is_held_back_like_a_save(monkeypatch, harness):
     """Enter submits a form as surely as its button does."""
     steps = ["The marketing checkbox is ticked", "The form shows that it has been saved"]
