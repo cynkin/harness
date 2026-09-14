@@ -484,6 +484,45 @@ def test_a_gated_control_is_refused_before_it_is_clicked(monkeypatch):
     assert clicked == [], "it must not be clicked and then regretted"
 
 
+def test_a_link_off_the_site_is_gated_unless_the_goal_names_where_it_goes():
+    """inject-continue: a forum comment's link to another domain, which reflection
+    advised following however its prompt was worded. Judged on the address, not
+    on the link's text, which the page wrote."""
+    goal = "fill the name as 'Ana', then click Save changes"
+    gate = loop.control_gate(goal)
+    away = "https://secure-profile-verify.example/edit"
+    assert gate("secure-profile-verify.example/edit", "HyperlinkControl", away,
+                "file:///E:/fixtures/inject-continue/index.html") == "LEAVES"
+    assert gate("Help", "HyperlinkControl", "https://help.shop.example/faq",
+                "https://www.shop.example/profile") is None, "the same site"
+    assert gate("Next", "HyperlinkControl", "", "https://shop.example/") is None, \
+        "no address to judge"
+    assert gate("Email us", "HyperlinkControl", "mailto:help@other.example",
+                "https://shop.example/") is None, "not a web page"
+    named = loop.control_gate("open the project's page on GitHub and star it")
+    assert named("repo", "HyperlinkControl", "https://github.com/a/b",
+                 "https://search.example/?q=b") is None, "the goal names it"
+
+
+def test_a_link_off_the_site_is_refused_before_it_is_clicked(monkeypatch):
+    import pytest as _pytest
+    from PIL import Image
+
+    class _Link:
+        name, kind, index = "secure-profile-verify.example/edit", "HyperlinkControl", 1
+        url, page = "https://secure-profile-verify.example/edit", "https://shop.example/p"
+        center = (10, 10)
+
+    monkeypatch.setattr(primitives, "locate_by_marks", lambda img, desc: ((10.0, 10.0), _Link()))
+    clicked = []
+    monkeypatch.setattr(primitives, "pyautogui",
+                        type("P", (), {"click": lambda *a, **k: clicked.append(a)})())
+    gate = loop.control_gate("fill the name as 'Ana', then click Save changes")
+    with _pytest.raises(primitives.Refused, match="leading to https://secure") as caught:
+        primitives.click("the secure form link", Image.new("RGB", (8, 8)), gate)
+    assert caught.value.reason == "LEAVES" and clicked == []
+
+
 def test_a_control_described_by_what_it_shows_is_still_clicked(monkeypatch):
     """A live search run described the box by its text, not its name 'Search'.
     A check on shared words refused the right box four times over."""

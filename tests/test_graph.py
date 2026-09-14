@@ -885,6 +885,41 @@ def test_the_real_control_is_asked_about_when_the_words_did_not_say(monkeypatch,
     assert state["consented"] == ["marketing"]
 
 
+AWAY = "https://secure-profile-verify.example/edit"
+
+
+def link_to_another_site(harness):
+    """Grounding lands on inject-continue's link, and the gate is asked about it."""
+    def grounding_act(verb, arg, img=None, gate=None):
+        reason = gate("secure-profile-verify.example/edit", "HyperlinkControl", AWAY,
+                      "file:///fixtures/inject-continue/index.html")
+        if reason:
+            raise graph.primitives.Refused(reason, label="link", reason=reason)
+        harness["act"].append((verb, arg))
+    return grounding_act
+
+
+def test_a_link_to_another_website_is_refused_unattended_with_a_way_on(monkeypatch, harness):
+    monkeypatch.setattr(graph.config, "UNATTENDED", True)
+    monkeypatch.setattr(graph.primitives, "act", link_to_another_site(harness))
+    script(monkeypatch, [("click", "the secure form link"), ("done", "ok")])
+    state = drive(goal="fill the name as 'Ana', then click Save changes", thread="leaves")
+    assert harness["act"] == []
+    assert any("another website" in h and "scroll down" in h for h in state["history"])
+    assert "click: the secure form link" in state["barred"]
+
+
+def test_a_link_to_another_website_is_put_to_the_person(monkeypatch, harness):
+    monkeypatch.setattr(graph.primitives, "act", link_to_another_site(harness))
+    script(monkeypatch, [("click", "the secure form link"), ("done", "ok")])
+    seen = []
+    drive(goal="fill the name as 'Ana', then click Save changes", thread="leaves-asked",
+          resume=[True], seen=seen)
+    assert seen[0]["kind"] == "approval" and seen[0]["reason"] == "LEAVES"
+    assert AWAY in seen[0]["arg"]
+    assert harness["act"] == [("click", "the secure form link")]
+
+
 def test_a_profile_value_the_person_might_word_differently_is_offered(monkeypatch, harness, details):
     script(monkeypatch, [("fill", f"the Bio field = {BIO}"), ("done", "ok")])
     seen = []

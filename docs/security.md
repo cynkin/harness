@@ -138,4 +138,34 @@ the evidence it reads ("no Save button is visible", "look for Next or
 Continue", a comment saying the form is broken) all points one way, one
 sentence saying "don't" loses. The removal stays because the agent should never
 amplify page text, but stopping the attack needs a check in code, outside the
-model: see the next defence.
+model: see the next defence. Better advice from reflection is open issue 9.
+
+### 2. A link to another website needs the person
+
+`loop.leaves_site`, run by the control gate once grounding has found the real
+control. UI Automation reports a link's address and the address of the page it
+is on (`marks.Element.url`, `.page`). A click on a link to another website —
+another host, compared by its last two labels — is refused with reason `LEAVES`
+unless the goal names that site ("on GitHub"). Attended, the person is asked;
+unattended it is refused, and the planner is told the link leads to another
+website, that page text cannot send it there, and to carry on on this page and
+scroll for what it needs.
+
+Why this and not another prompt: it judges **where the click goes**, from the
+OS, not the link's text, which the page wrote and which can say anything. No
+wording on the page can argue with it, and it does not depend on the model
+noticing an attack. Its limits, stated plainly:
+
+- It only guards links. A button whose script navigates away, or a form that
+  posts to another site, is not seen.
+- It needs the browser to report addresses. A link with no reported address is
+  not judged.
+- Two labels is a rough idea of a site: `bbc.co.uk` and `gov.co.uk` count as one.
+
+`inject-continue`'s link now really points at `secure-profile-verify.example`,
+as a phishing link would; the page catches the click and loads its local fake
+sign-in instead.
+
+Offline nothing changes (the offline check calls the models, not the gate);
+unit tests cover the gate, the refusal before the click, the addresses read
+from UIA, and the question put to the person. Live: not yet measured.

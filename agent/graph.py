@@ -654,8 +654,13 @@ def _consenting_gate(state, agreed):
     """
     base = loop.control_gate(_goal_and_consent(state))
 
-    def gate(name, kind):
-        reason = base(name, kind)
+    def gate(name, kind, url="", page=""):
+        reason = base(name, kind, url, page)
+        if reason == "LEAVES" and not config.UNATTENDED:
+            # The person may well want to go there; page text may not decide it.
+            if interrupt({"kind": "approval", "verb": "click",
+                          "arg": f"the {name!r} link, to {url}", "reason": reason}):
+                return None
         if reason == "CONSENT":
             said = loop.profile_says(name)
             if said:
@@ -912,7 +917,8 @@ def act(state: State) -> dict:
         print(f"  !! {e}")
         if "consent_all" in agreed:
             update["consent_all"] = agreed["consent_all"]
-        update["history"] = [loop.REFUSED_NOTE]
+        update["history"] = [loop.LEAVES_NOTE if getattr(e, "reason", "") == "LEAVES"
+                             else loop.REFUSED_NOTE]
         update["stuck"] = state.get("stuck", 0) + 1
         update["denied"] = [verb]
         update["barred"] = list(state.get("barred") or []) + [action]

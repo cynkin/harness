@@ -179,6 +179,29 @@ def test_limit_caps_how_many_marks_come_back():
     assert [e.name for e in picked] == ["b0", "b1", "b2", "b3", "b4"], "keeps the topmost"
 
 
+def test_a_link_carries_where_it_leads_and_the_page_it_is_on():
+    """The gate on links to other websites needs the address, not the link's text."""
+    class Valued(FakeNode):
+        def __init__(self, *a, value="", **k):
+            super().__init__(*a, **k)
+            self._value = value
+
+        def GetValuePattern(self):
+            return type("Pattern", (), {"Value": self._value})()
+
+    root = FakeNode(children=[
+        Valued("DocumentControl", "Edit profile", (0, 0, 1200, 900),
+               value="https://shop.example/profile", children=[
+                   Valued("HyperlinkControl", "help", (10, 10, 200, 40),
+                          value="https://other.example/"),
+                   FakeNode("ButtonControl", "Save", (10, 60, 200, 90))]),
+    ])
+    found = {e.name: e for e in walk(root)}
+    assert found["help"].url == "https://other.example/"
+    assert found["help"].page == "https://shop.example/profile"
+    assert found["Save"].url == "" and found["Save"].page == "https://shop.example/profile"
+
+
 def test_a_broken_node_does_not_abort_the_walk():
     class Exploding(FakeNode):
         @property

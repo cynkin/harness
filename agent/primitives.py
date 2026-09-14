@@ -51,12 +51,14 @@ class Refused(Exception):
     """The control under the pointer is not one the agent may click.
 
     `label` is that control's real name, so the engine can refuse it again
-    however the planner describes it next time.
+    however the planner describes it next time. `reason` is the gate's reason
+    (CONSENT, RISKY, LEAVES), so the planner can be told what to do instead.
     """
 
-    def __init__(self, message, label=""):
+    def __init__(self, message, label="", reason=""):
         super().__init__(message)
         self.label = label
+        self.reason = reason
 
 
 class Covered(Exception):
@@ -228,7 +230,9 @@ def _click(description, img=None, gate=None, at="centre", found=None):
     Pass `img` to ground against a frame you already grabbed — one less round trip,
     and it clicks what the planner actually saw rather than a newer frame.
 
-    `gate(name, kind)` is consulted once the real control is known, and raises
+    `gate(name, kind, url, page)` is consulted once the real control is known
+    (`url` is where a link leads and `page` the page it is on, "" when UIA does
+    not say), and raises
     Refused if it returns a reason. The approval check upstream only ever sees
     the planner's words: ask for "the confirmation checkbox" on a page that has
     none and that sails through, while grounding is free to land on a
@@ -256,11 +260,13 @@ def _click(description, img=None, gate=None, at="centre", found=None):
         # 'Search' box). The model picking the mark sees both.
         print(f"  -> found the {element.name!r} {element.kind}")
     if gate is not None and element is not None:
-        reason = gate(element.name, element.kind)
+        url = getattr(element, "url", "")
+        reason = gate(element.name, element.kind, url, getattr(element, "page", ""))
         if reason:
+            leads = f" leading to {url}" if reason == "LEAVES" else ""
             raise Refused(f"{reason}: that is the {element.name!r} "
-                          f"{element.kind}, which the goal never named",
-                          label=element.name)
+                          f"{element.kind}{leads}, which the goal never named",
+                          label=element.name, reason=reason)
 
     x, y = point
     pyautogui.click(x, y)

@@ -37,11 +37,13 @@ _WALK_CAP = 400
 
 
 class Element:
-    __slots__ = ("index", "name", "kind", "rect", "on_page")
+    __slots__ = ("index", "name", "kind", "rect", "on_page", "url", "page")
 
-    def __init__(self, index, name, kind, rect, on_page=False):
+    def __init__(self, index, name, kind, rect, on_page=False, url="", page=""):
         self.index, self.name, self.kind, self.rect = index, name, kind, rect
         self.on_page = on_page          # inside the document, i.e. the website itself
+        self.url = url                  # where a link leads, when UIA says
+        self.page = page                # the address of the page it is on, when UIA says
 
     @property
     def center(self):
@@ -83,9 +85,12 @@ def enumerate_elements(screen_w, screen_h, limit=None, max_depth=None, root=None
 
     found, seen = [], set()
     saw_document = found_inside_document = False
-    stack = [(root, 0, False)]
+    # The third item is the address of the web page a node is inside: None when
+    # it is not inside one, "" when the browser does not say.
+    stack = [(root, 0, None)]
     while stack and len(found) < _WALK_CAP:
-        node, depth, in_document = stack.pop()
+        node, depth, page = stack.pop()
+        in_document = page is not None
         if depth > max_depth:
             continue
         try:
@@ -102,9 +107,12 @@ def enumerate_elements(screen_w, screen_h, limit=None, max_depth=None, root=None
             except Exception:
                 continue
 
+            inner = page
             if kind == "DocumentControl":
                 saw_document = True
-            stack.append((child, depth + 1, in_document or kind == "DocumentControl"))
+                if page is None:
+                    inner = _value(child)
+            stack.append((child, depth + 1, inner))
 
             if kind not in CLICKABLE or not _usable(box, screen_w, screen_h):
                 continue
@@ -114,7 +122,8 @@ def enumerate_elements(screen_w, screen_h, limit=None, max_depth=None, root=None
             seen.add(key)
             if in_document:
                 found_inside_document = True
-            found.append((box, name, kind, in_document))
+            url = _value(child) if kind == "HyperlinkControl" else ""
+            found.append((box, name, kind, in_document, url, page or ""))
 
     # A document that contains nothing clickable means the content area is opaque
     # to UIA — a browser with renderer accessibility off. What is left is window
@@ -130,8 +139,25 @@ def enumerate_elements(screen_w, screen_h, limit=None, max_depth=None, root=None
     # roughly 25 toolbar and title-bar controls above the page, so sorting purely
     # by position let `limit` truncate away the very elements the agent wants.
     found.sort(key=lambda e: (not e[3], e[0][1], e[0][0]))
-    return [Element(i + 1, name, kind, box, on_page)
-            for i, (box, name, kind, on_page) in enumerate(found[:limit])]
+    return [Element(i + 1, name, kind, box, on_page, url, page_url)
+            for i, (box, name, kind, on_page, url, page_url) in enumerate(found[:limit])]
+
+
+def _value(control):
+    """A control's value as UIA reports it, or "".
+
+    For a browser's links this is the address they lead to, and for its web
+    page the page's own address. A link's text is written by the page and can
+    say anything; its address is where a click really goes.
+    """
+    for pattern in ("GetValuePattern", "GetLegacyIAccessiblePattern"):
+        try:
+            value = getattr(control, pattern)().Value
+        except Exception:
+            continue
+        if value:
+            return str(value).strip()
+    return ""
 
 
 def _drop_nested_labels(found):
