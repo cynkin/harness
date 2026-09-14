@@ -110,11 +110,12 @@ def wait_for_window(window, seconds):
     return False
 
 
-# Controls that take the keyboard focus when clicked. Buttons and links also
-# do, but a click on one can remove it or leave the page, so its focus proves
-# nothing either way.
-_FOCUSES = frozenset({"EditControl", "ComboBoxControl", "CheckBoxControl",
-                      "RadioButtonControl"})
+# Controls that keep the keyboard focus when clicked. Buttons and links also
+# take it, but a click on one can remove it or leave the page, so its focus
+# proves nothing either way. Nor does a dropdown's: clicking one opens its list
+# and the focus moves into the list, so a live run was told "something is in
+# front of it" about a dropdown that had opened perfectly well.
+_FOCUSES = frozenset({"EditControl", "CheckBoxControl", "RadioButtonControl"})
 
 
 def _reached(element):
@@ -256,6 +257,11 @@ def _click(description, img=None, gate=None, at="centre", found=None):
     # selected the whole page and its typing went nowhere: two live runs then
     # skipped the step as one the page did not have. Where the focus went says
     # whether the click arrived.
+    if element is not None and element.kind in _FOCUSES and _reached(element) is False:
+        # Look once more before saying so: the focus can land a moment after
+        # the pause. A radio button that had been clicked correctly was once
+        # reported as covered.
+        timing.sleep(0.3, "pause after a click")
     if element is not None and element.kind in _FOCUSES and _reached(element) is False:
         raise Covered(f"the click on the {element.name!r} {element.kind} did not reach "
                       f"it: something is in front of it", label=element.name)

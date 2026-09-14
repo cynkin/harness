@@ -651,6 +651,26 @@ def test_a_click_that_did_not_reach_the_field_types_nothing(monkeypatch):
     assert [name for name, _ in recorder.calls] == ["click"], "nothing selected, nothing typed"
 
 
+def test_an_opened_dropdown_is_not_taken_for_a_covered_one(monkeypatch):
+    """Opening a dropdown moves the focus into its list, outside the dropdown."""
+    recorder = _elements(monkeypatch, {
+        "Country": ("Country", "ComboBoxControl", (100, 50, 300, 90))})
+    monkeypatch.setattr(primitives, "_reached", lambda element: False)
+    img = Image.new("RGB", (primitives.SCREEN_W, primitives.SCREEN_H))
+    primitives.act("select", "the Country dropdown = Japan", img=img)   # must not raise
+    assert ("write", ("Japan",)) in recorder.calls
+
+
+def test_focus_that_arrives_a_moment_late_still_counts(monkeypatch):
+    recorder = _elements(monkeypatch, {
+        "Express": ("Express", "RadioButtonControl", (100, 50, 140, 90))})
+    answers = iter([False, True])
+    monkeypatch.setattr(primitives, "_reached", lambda element: next(answers))
+    img = Image.new("RGB", (primitives.SCREEN_W, primitives.SCREEN_H))
+    primitives.act("click", "the Express radio button", img=img)       # must not raise
+    assert recorder.calls == [("click", (120.0, 70.0))]
+
+
 def test_select_on_a_set_of_radio_buttons_clicks_the_option(monkeypatch):
     """A live run 'selected' Express in a radio group and typed into Standard."""
     recorder = _elements(monkeypatch, {
