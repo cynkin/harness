@@ -687,16 +687,23 @@ def act(state: State) -> dict:
         point = primitives.act(verb, arg, img=before,
                                gate=_consenting_gate(state, agreed))
     except primitives.NotThere as e:
-        # Grounding found a control, but not the one asked for. On the long form
-        # the email field was below the fold, so "the email field" resolved to
-        # the only input on screen: the email went into the Name box, and the
-        # check passed, reading that box.
+        # Nothing on screen is what was asked for. On the long form the email
+        # field was below the fold, and guessing a pixel instead typed the
+        # email into the Name box, and the check passed, reading that box.
         print(f"  !! not on screen: {e}")
         nearest = f": the nearest control is '{e.label}'" if e.label else ""
-        update["history"] = [f"That is not on screen{nearest}. If what you want "
-                             f"should be on this page, scroll to find it; if the "
-                             f"page has none, carry on without it."]
+        update["history"] = [f"That is not on screen{nearest}. If it should be on "
+                             f"this page it may be further down; if the page has "
+                             f"none, carry on without it."]
         update["stuck"] = state.get("stuck", 0) + 1
+        # Told to scroll, the planner reworded the same field three more times
+        # in every live longform run, until the engine scrolled at the stuck
+        # limit. The engine already knows it is not on this screen, so it looks
+        # further down now. On a page with nothing below, that is one screenshot.
+        further = _look_further({**state, **update})
+        if further is not None:
+            return {**update, **further,
+                    "history": update["history"] + further["history"]}
         return update
     except primitives.Refused as e:
         # The same dead end as an approval refused upstream, and recorded the

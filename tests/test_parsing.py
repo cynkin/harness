@@ -475,13 +475,13 @@ def test_a_gated_control_is_refused_before_it_is_clicked(monkeypatch):
     assert clicked == [], "it must not be clicked and then regretted"
 
 
-def test_a_control_that_is_not_the_one_asked_for_is_not_clicked(monkeypatch):
-    """The long form's Email field was below the fold, so grounding took Name."""
-    import pytest as _pytest
+def test_a_control_described_by_what_it_shows_is_still_clicked(monkeypatch):
+    """A live search run described the box by its text, not its name 'Search'.
+    A check on shared words refused the right box four times over."""
     from PIL import Image
 
     class _Element:
-        name, kind, index = "Name", "EditControl", 1
+        name, kind, index = "Search", "EditControl", 1
         center = (10, 10)
 
     monkeypatch.setattr(primitives, "locate_by_marks",
@@ -489,27 +489,9 @@ def test_a_control_that_is_not_the_one_asked_for_is_not_clicked(monkeypatch):
     clicked = []
     monkeypatch.setattr(primitives, "pyautogui",
                         type("P", (), {"click": lambda *a, **k: clicked.append(a)})())
-    with _pytest.raises(primitives.NotThere) as caught:
-        primitives.click("the Email field", Image.new("RGB", (8, 8)))
-    assert caught.value.label == "Name"
-    assert clicked == []
-
-
-@pytest.mark.parametrize("description, name, same", [
-    ("the Email field", "Name", False),
-    ("the email field", "Email", True),
-    ("the 'Send me marketing emails' checkbox", "Send me marketing emails", True),
-    ("the checkbox to the left of 'Send me marketing emails'", "Send me marketing emails", True),
-    ("the Reviews tab in the tabbed navigation", "Reviews", True),
-    ("the search input field", "Search", True),
-    ("the confirmation checkbox", "Subscribe to the newsletter", False),
-    # Nothing distinctive to go on, or no name to compare: never turned away.
-    ("the second checkbox", "Subscribe to the newsletter", True),
-    ("the Next button at the bottom of the screen", "Next", True),
-    ("the Save changes button", "", True),
-])
-def test_whether_a_description_could_mean_a_control(description, name, same):
-    assert primitives.names_match(description, name) is same
+    primitives.click("the text input field containing the placeholder text "
+                     "'previous query'", Image.new("RGB", (8, 8)))
+    assert clicked, "the box grounding found is clicked"
 
 
 def test_a_screen_check_survives_a_chatty_model(monkeypatch):

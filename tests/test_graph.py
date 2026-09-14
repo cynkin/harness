@@ -1000,7 +1000,30 @@ def test_a_field_that_is_not_on_screen_is_not_typed_into_another(monkeypatch, ha
     script(monkeypatch, [("fill", "the Email field = a@b.c"), ("done", "ok")])
     state = drive(thread="not-there")
     assert state["stuck"] == 1
-    assert any("not on screen" in h and "scroll" in h for h in state["history"])
+    assert any("not on screen" in h and "further down" in h for h in state["history"])
+
+
+def test_what_is_not_on_screen_is_looked_for_further_down(monkeypatch, harness):
+    """Every live longform run spent three steps rewording a field below the fold."""
+    steps = ["The email field contains exactly 'a@b.c'"]
+    fill = ("fill", "the Email field = a@b.c")
+    screen_shows(monkeypatch, harness, {fill: [steps[0]]})
+    page = {"img": _img("black")}
+    monkeypatch.setattr(graph.primitives, "screenshot", lambda: page["img"])
+    act = graph.primitives.act
+
+    def below_the_fold(verb, arg, img=None, gate=None):
+        if verb == "fill" and page["img"].getpixel((0, 0)) == (0, 0, 0):
+            raise graph.primitives.NotThere(f"nothing on screen matches {arg!r}")
+        act(verb, arg, img, gate)
+        if verb == "scroll":
+            page["img"] = _img("white")
+
+    monkeypatch.setattr(graph.primitives, "act", below_the_fold)
+    script(monkeypatch, [fill, fill])
+    state = drive(subgoals=steps, thread="scroll-for-it")
+    assert harness["act"] == [("scroll", "down"), fill], "scrolled at once, then filled"
+    assert state["current"] == 1
 
 
 def test_a_look_does_not_count_as_progress(monkeypatch, harness):

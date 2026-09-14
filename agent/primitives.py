@@ -58,9 +58,9 @@ class Refused(Exception):
 
 
 class NotThere(Exception):
-    """Grounding found a control, but its name is not the one asked for.
+    """The page has controls, and none of them is the one asked for.
 
-    `label` is the name of the control it did find.
+    `label`, when given, names the nearest control that was found instead.
     """
 
     def __init__(self, message, label=""):
@@ -69,6 +69,7 @@ class NotThere(Exception):
 
 
 # Words that say where a control is or what kind it is, not which one it is.
+# Used to give a field one name however the planner words it.
 _GENERIC = """
 a an the this that these those it its of to in on at by for from with and or any
 other one field input box text textbox entry area button link checkbox check tick
@@ -92,20 +93,6 @@ _GENERIC_WORDS = _stems(" ".join(_GENERIC))
 def label_words(text):
     """The words in `text` that could say which control is meant, lightly stemmed."""
     return _stems(text) - _GENERIC_WORDS
-
-
-def names_match(description, name):
-    """Could `description` be asking for the control called `name`?
-
-    Lenient on purpose: one word in common is enough, and a description with
-    nothing distinctive in it ("the second checkbox") or a control with no name
-    is never turned away. It only catches grounding that settled for whatever
-    was on screen: "the email field" resolving to the Name box.
-    """
-    wanted = label_words(description)
-    if not wanted or not name.strip():
-        return True
-    return bool(wanted & label_words(name))
 
 
 def locate_by_marks(img, description):
@@ -161,11 +148,12 @@ def click(description, img=None, gate=None):
 
     if element is not None:
         # Printed so a transcript says what was really clicked, not only what
-        # was asked for.
+        # was asked for. The words are not checked against the name: the
+        # planner describes a control by what it shows as often as by what it
+        # is called, and a check on shared words refused the right search box
+        # four times over ("the field containing 'previous query'" is the
+        # 'Search' box). The model picking the mark sees both.
         print(f"  -> found the {element.name!r} {element.kind}")
-        if not names_match(description, element.name):
-            raise NotThere(f"that is the {element.name!r} {element.kind}, not "
-                           f"{description!r}", label=element.name)
     if gate is not None and element is not None:
         reason = gate(element.name, element.kind)
         if reason:

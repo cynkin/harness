@@ -532,12 +532,14 @@ so your profile never leaks into a benchmark result.
 - **Saving with a step still open.** A save clicked while an earlier step is not
   done is held back once. Clicked again, the open step is recorded as not
   possible here and the save goes ahead.
-- **The wrong control.** When grounding lands on a control whose name has
-  nothing in common with what was asked for — "the email field" resolving to
-  the Name box because Email is below the fold — or the page has controls and
-  none of them matches, the action is refused as not on screen, and the planner
-  is told to scroll. It no longer falls back to predicting a pixel in that
-  case; only a window with no readable controls does.
+- **What is not on screen.** When the page has readable controls and none of
+  them is the one asked for — the long form's Email field, below the fold — the
+  action is refused rather than guessed at with a predicted pixel (which typed
+  the email into the Name box), and the engine scrolls down to look for it.
+  Only a window with no readable controls falls back to a pixel. Each click
+  prints the control it found. The planner's words are not checked against that
+  control's name: it describes controls by what they show ("the field containing
+  'previous query'") as often as by what they are called.
 - **Scrolling starts the repeat memory afresh.** An action that did nothing
   higher up may work further down, so after a scroll that moves the page it can
   be tried again. A refused action stays refused for the whole run.
