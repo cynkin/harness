@@ -462,9 +462,9 @@ def _check_fill(state, arg):
         differently from one form to the next, like a bio or a cover note, which
         the planner model judges. A name or an age is just filled; someone who
         wanted a different one would have put it in the goal;
-      * a value from neither — made up, or left blank because the planner does
-        not know it: always. A live run typed 1234567890 into a required phone
-        field when the person's details had no phone number.
+      * a value from neither — made up: always. A live run typed 1234567890
+        into a required phone field when the person's details had no phone
+        number. An empty fill is not this: it goes back to the planner.
 
     Asked once per field per run; the answer is reused if the planner fills that
     field again. Returns an update that rewrites the fill with the person's own
@@ -474,6 +474,12 @@ def _check_fill(state, arg):
     if not sep:
         return {}                           # malformed: act() reports it as usual
     field, text = field.strip(), primitives.unquote(text)
+    if not text:
+        # An empty fill is a malformed action, not a question for the person. A
+        # live search run sent "the search box =" with 'hello world' right there
+        # in the goal, and asking stopped the run for nothing. act() tells the
+        # planner what is wrong, and a value it then makes up is asked about.
+        return {}
     key = _field_key(field)
 
     chosen = dict(state.get("chosen") or {})
@@ -488,7 +494,7 @@ def _check_fill(state, arg):
                 return {}
             options, note = [f'{USE_PROFILE}: "{shown}"', TYPE_IT, LEAVE_EMPTY], None
         else:
-            options = ([f'{USE_GUESS}: "{shown}"'] if text else []) + [TYPE_IT, LEAVE_EMPTY]
+            options = [f'{USE_GUESS}: "{shown}"', TYPE_IT, LEAVE_EMPTY]
             note = "That is not in your goal or your profile."
         answer = interrupt({"kind": "choice", "question": f"The form asks for: {field}",
                             "note": note, "options": options})

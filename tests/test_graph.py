@@ -942,13 +942,15 @@ def test_a_value_from_nowhere_is_put_to_the_person(monkeypatch, harness, details
     assert state["chosen"] == {"phone": ""}
 
 
-def test_a_blank_the_planner_cannot_fill_is_asked_about(monkeypatch, harness, details):
-    script(monkeypatch, [("fill", "the Phone field ="), ("done", "ok")])
-    seen = []
-    drive(goal="fill in the form with my details", thread="blank",
-          resume=[graph.TYPE_IT, "555-0100"], seen=seen)
-    assert seen[0]["options"] == [graph.TYPE_IT, graph.LEAVE_EMPTY]
-    assert harness["act"] == [("fill", "the Phone field = 555-0100")]
+def test_a_blank_fill_goes_back_to_the_planner_not_to_the_person(monkeypatch, harness, details):
+    """A live search run sent 'the search box =' with 'hello world' in the goal,
+    and asking about it stopped the run for nothing."""
+    script(monkeypatch, [("fill", "the search box ="),
+                         ("fill", "the search box = hello world"), ("done", "ok")])
+    state = drive(goal="type 'hello world' into the search box", thread="blank")
+    assert "__interrupt__" not in state, "no question was asked"
+    assert harness["act"] == [("fill", "the search box = hello world")]
+    assert any("fill needs text" in h for h in state["history"])
 
 
 def test_a_value_the_goal_spells_out_is_not_asked_about(monkeypatch, harness, details):

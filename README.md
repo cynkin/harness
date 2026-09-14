@@ -521,9 +521,9 @@ so your profile never leaks into a benchmark result.
     note — which the planner model judges (`loop.might_differ`) → *Use my
     profile* / *Type it myself* / *Leave it empty*. A name, email or age is just
     filled: a different one would have been in the goal;
-  - a value that is in neither your goal nor your profile, including one the
-    planner left blank because it does not know it → *Use the agent's value* /
-    *Type it myself* / *Leave it empty*.
+  - a value that is in neither your goal nor your profile — one the planner
+    made up → *Use the agent's value* / *Type it myself* / *Leave it empty*. An
+    empty fill is not asked about: it goes back to the planner as a mistake.
 
   Each answer is remembered for the rest of the run, so nothing is asked twice.
   A consent box your profile says nothing about behaves as before: a y/N
