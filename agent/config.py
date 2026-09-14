@@ -20,9 +20,15 @@ PROFILE_PATH = PROJECT_ROOT / "profile.json"
 HOST = os.getenv("HOST", "localhost")
 OLLAMA_URL = f"http://{HOST}:11434"
 
-PLANNER = "qwen3:8b"                                   # text model: decides the next action
+PLANNER = "qwen3-8k"                                   # text model: decides the next action
 #VLM = "hf.co/mradermacher/MAI-UI-8B-GGUF:Q4_K_M"       # vision model: reads and grounds the screen
 VLM="hf.co/mradermacher/MAI-UI-8B-GGUF:Q6_K"
+
+# The planner's context window, for every call it gets. One value everywhere:
+# Ollama reloads the model whenever it changes between calls, which once cost
+# several seconds a call. Prompts measured 850-2,000 tokens at 4096; 8192 leaves
+# room for longer goals and histories, at about 0.6 GB more GPU memory.
+PLANNER_CTX = 8192
 
 REQUEST_TIMEOUT = 300      # seconds; a cold model load on the host is slow
 SETTLE = 0.4               # pause after a click, letting the UI react

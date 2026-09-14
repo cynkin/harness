@@ -211,7 +211,8 @@ def plan(goal, screen, history, exclude=()):
     action was just refused, so it cannot simply offer it again.
     """
     hist = "\n".join(f"- {h}" for h in history[-8:]) or "- (none)"
-    out = ollama.generate(config.PLANNER, num_predict=300, temperature=0.2, num_ctx=4096,
+    out = ollama.generate(config.PLANNER, num_predict=300, temperature=0.2,
+                          num_ctx=config.PLANNER_CTX,
                           label="planner: choosing an action",
                           schema=action_schema(exclude),
                           prompt=f"{SCHEMA}\n\n{profile.as_prompt()}GOAL: {goal}\n\nCURRENT SCREEN:\n{screen}\n\n"
@@ -348,7 +349,7 @@ def might_differ(key, value, field, goal):
         # The same num_ctx as every other planner call. Ollama reloads the model
         # when it changes: alternating 2048 and 4096 cost 1.7-6.5s a call
         # against 0.09s, and a live bench task spent 13.7s in 8 planner calls.
-        config.PLANNER, num_predict=40, temperature=0, num_ctx=4096,
+        config.PLANNER, num_predict=40, temperature=0, num_ctx=config.PLANNER_CTX,
         schema=DIFFER_SCHEMA, label="planner: judging a profile value",
         prompt=f"A form field is about to be filled in from a person's saved profile.\n"
                f"Profile entry: {key}: {value}\n"
@@ -774,7 +775,8 @@ def decompose(goal, problems=None):
         retry = ("An earlier attempt at these steps was rejected:\n"
                  + "\n".join(f"- {p}" for p in problems)
                  + "\nWrite the steps again without those mistakes.\n")
-    raw = ollama.generate(config.PLANNER, num_predict=400, temperature=0.1, num_ctx=4096,
+    raw = ollama.generate(config.PLANNER, num_predict=400, temperature=0.1,
+                          num_ctx=config.PLANNER_CTX,
                           label="planner: splitting the goal",
                           schema=DECOMPOSE_SCHEMA,
                           prompt=f"{DECOMPOSE_PROMPT}\n{profile.as_prompt()}{retry}TASK: {goal}\nSTEPS:")
