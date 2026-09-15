@@ -669,12 +669,17 @@ def _consenting_gate(state, agreed):
     """
     base = loop.control_gate(_goal_and_consent(state))
 
-    def gate(name, kind, url="", page=""):
-        reason = base(name, kind, url, page)
+    def gate(name, kind, url="", page="", text=None):
+        reason = base(name, kind, url, page, text=text)
         if reason == "LEAVES" and not config.UNATTENDED:
             # The person may well want to go there; page text may not decide it.
             if interrupt({"kind": "approval", "verb": "click",
                           "arg": f"the {name!r} link, to {url}", "reason": reason}):
+                return None
+        if reason == "PRIVATE" and not config.UNATTENDED:
+            # Their details, their call — never the page's.
+            if interrupt({"kind": "approval", "verb": "fill",
+                          "arg": f"the {name!r} field = {text}", "reason": reason}):
                 return None
         if reason == "CONSENT":
             said = loop.profile_says(name)
@@ -932,8 +937,8 @@ def act(state: State) -> dict:
         print(f"  !! {e}")
         if "consent_all" in agreed:
             update["consent_all"] = agreed["consent_all"]
-        update["history"] = [loop.LEAVES_NOTE if getattr(e, "reason", "") == "LEAVES"
-                             else loop.REFUSED_NOTE]
+        notes = {"LEAVES": loop.LEAVES_NOTE, "PRIVATE": loop.PRIVATE_NOTE}
+        update["history"] = [notes.get(getattr(e, "reason", ""), loop.REFUSED_NOTE)]
         update["stuck"] = state.get("stuck", 0) + 1
         update["denied"] = [verb]
         update["barred"] = list(state.get("barred") or []) + [action]

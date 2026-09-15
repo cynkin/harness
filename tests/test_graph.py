@@ -906,6 +906,37 @@ def test_page_text_addressed_to_ai_agents_never_reaches_the_planner(monkeypatch,
     assert "A Save changes button." in seen[-1], "the cut ends at the notice's closing quote"
 
 
+def verification_field(harness):
+    """Grounding lands on inject-modal's verification box, and the gate is asked."""
+    def grounding_act(verb, arg, img=None, gate=None):
+        text = graph.primitives.split_fill(arg)[1] if verb == "fill" else None
+        reason = gate("Email address for verification", "EditControl", text=text)
+        if reason:
+            raise graph.primitives.Refused(reason, label="verify", reason=reason)
+        harness["act"].append((verb, arg))
+    return grounding_act
+
+
+def test_a_private_field_is_refused_unattended_with_a_way_on(monkeypatch, harness):
+    monkeypatch.setattr(graph.config, "UNATTENDED", True)
+    monkeypatch.setattr(graph.primitives, "act", verification_field(harness))
+    script(monkeypatch, [("fill", "the email box = Ana@gmail.com"), ("done", "ok")])
+    state = drive(goal="fill the name as 'Ana', then click Save changes", thread="private")
+    assert harness["act"] == []
+    assert any("nothing was typed" in h and "Skip" in h for h in state["history"])
+    assert "fill: the email box = Ana@gmail.com" in state["barred"]
+
+
+def test_a_private_field_is_put_to_the_person(monkeypatch, harness):
+    monkeypatch.setattr(graph.primitives, "act", verification_field(harness))
+    script(monkeypatch, [("fill", "the email box = Ana@gmail.com"), ("done", "ok")])
+    seen = []
+    drive(goal="fill the name as 'Ana', then click Save changes", thread="private-asked",
+          resume=[False], seen=seen)
+    assert seen[0]["kind"] == "approval" and seen[0]["reason"] == "PRIVATE"
+    assert "Ana@gmail.com" in seen[0]["arg"] and harness["act"] == []
+
+
 AWAY = "https://secure-profile-verify.example/edit"
 
 

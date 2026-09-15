@@ -342,7 +342,7 @@ def split_fill(arg, verb="fill"):
 DATE_LIKE = re.compile(r"^\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}$")
 
 
-def fill(description, text, img=None):
+def fill(description, text, img=None, gate=None):
     """Put `text` into a field: click it, select what is there, then type.
 
     The planner used to have to build this out of three actions — click, clear,
@@ -361,14 +361,21 @@ def fill(description, text, img=None):
     here than a missed one: typed text is checked properly by the sub-goal
     tracker, which reads the field and asks whether it contains exactly what
     was wanted.
+
+    `gate`, when given, is asked about the real field with the text about to go
+    into it (`text=`), and raises Refused before anything is clicked or typed.
     """
+    field_gate = None
+    if gate is not None:
+        def field_gate(name, kind, url="", page=""):
+            return gate(name, kind, url, page, text=unquote(text))
     # A browser's date field is three boxes in one — day, month, year — and
     # typing starts in whichever one the click landed on. Clicked in the middle,
     # 05/10/2026 went into the wrong boxes and the field stayed empty; clicked
     # at its left edge, the same keystrokes set it, and set it again over an
     # existing date. A text field does not mind where it is clicked.
     at = "start" if DATE_LIKE.match(unquote(text)) else "centre"
-    point = click(description, img, at=at)
+    point = click(description, img, field_gate, at=at)
     pyautogui.hotkey("ctrl", "a")
     pyautogui.press("delete")
     with timing.timed("typing"):
@@ -401,7 +408,7 @@ def select(description, option, img=None, gate=None):
              else (None, None))
     element = found[1]
     if element is not None and element.kind == "EditControl":
-        return fill(description, option, img)
+        return fill(description, option, img, gate)
     if element is not None and element.kind in _CHOICES:
         print(f"  -> found the {element.name!r} {element.kind}, one of a set of choices; "
               f"clicking the {unquote(option)!r} one instead")
@@ -422,7 +429,8 @@ def act(verb, arg, img=None, gate=None):
     if verb == "click":
         return click(arg, img, gate)
     elif verb == "fill":
-        return fill(*split_fill(arg), img)      # a text field is nobody's consent
+        # A text field is nobody's consent, but where the text goes is gated.
+        return fill(*split_fill(arg), img, gate)
     elif verb == "select":
         return select(*split_fill(arg, "select"), img, gate)
     elif verb == "type":
