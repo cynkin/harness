@@ -173,7 +173,12 @@ def page_address(root=None, max_depth=None):
             except Exception:
                 continue
             if kind == "DocumentControl":
-                return _value(child)
+                # A browser window holds more than one document, and not all of
+                # them say an address: returning the first found gave "" on every
+                # bench page, so memory never knew which site it was on.
+                address = _value(child)
+                if address:
+                    return address
             stack.append((child, depth + 1))
     return ""
 

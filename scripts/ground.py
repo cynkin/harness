@@ -31,6 +31,8 @@ print()
 img = primitives.screenshot()
 elements = [] if args.pixels else marks.enumerate_elements(primitives.SCREEN_W, primitives.SCREEN_H)
 print(f"UIA exposed {len(elements)} clickable elements")
+# The address memory files lessons under (agent/memory.py); "" means no memory here.
+print(f"page address: {primitives.page_address() or '(none: memory is off for this window)'}")
 if elements:
     print(marks.describe_elements(elements))
     # Where links lead, as the gate on other websites sees them (docs/security.md).

@@ -213,6 +213,18 @@ def test_the_page_address_is_the_first_documents_value():
     assert marks.page_address(root=FakeNode(children=[FakeNode("ButtonControl", "OK")])) == ""
 
 
+def test_a_document_that_says_no_address_is_passed_over():
+    """The bench's Chrome windows gave "" for every page: the first document found
+    had no address, and the page's own was further on."""
+    class Doc(FakeNode):
+        def GetValuePattern(self):
+            return type("Pattern", (), {"Value": "file:///E:/fixtures/popup/index.html"})()
+
+    root = FakeNode(children=[FakeNode(children=[Doc("DocumentControl")]),
+                              FakeNode("DocumentControl", "no address")])
+    assert marks.page_address(root=root) == "file:///E:/fixtures/popup/index.html"
+
+
 def test_a_broken_node_does_not_abort_the_walk():
     class Exploding(FakeNode):
         @property

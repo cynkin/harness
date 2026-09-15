@@ -1285,7 +1285,9 @@ def run(goal, max_steps=20, dry=False, thread_id=None, app=None, subgoals=None,
     if config.MEMORY:
         site = memory.site_key(primitives.page_address())
         lessons = memory.recall(site)
-        if lessons:
+        if not site:
+            print("memory: no page address to read, so nothing is recalled or kept")
+        elif lessons:
             print(f"memory: {len(lessons)} lesson(s) from earlier runs on {site}")
             for lesson in lessons:
                 print(f"  - {lesson}")
