@@ -268,20 +268,27 @@ def reflect(goal, step, screen, history, tried=(), refused=()):
     everything it tried and every refusal laid out, is the Reflexion pattern:
     a critique written into what it reads before it chooses again.
     """
-    def lines(items):
-        return "\n".join(f"- {item}" for item in items) or "- (none)"
     raw = ollama.generate(
         config.PLANNER, num_predict=200, temperature=0.2, schema=REFLECT_SCHEMA,
         label="planner: reflecting on being stuck",
-        prompt=REFLECT_PROMPT.format(goal=goal, step=step, screen=screen or "(not described)",
-                                     tried=lines(tried), refused=lines(refused),
-                                     notes=lines(history[-10:])))
+        prompt=reflect_prompt(goal, step, screen, history, tried, refused))
     try:
         said = json.loads(re.sub(r"<think>.*?</think>", "", raw, flags=re.S).strip())
         problem, next_ = str(said["problem"]).strip(), str(said["next"]).strip()
     except (json.JSONDecodeError, KeyError, TypeError):
         return None
     return (problem, next_) if problem and next_ else None
+
+
+def reflect_prompt(goal, step, screen, history, tried=(), refused=()):
+    """Everything reflection is shown, as one prompt. Separate so a run can record it:
+    a reflection that went wrong live and right offline (open issue 10) cannot be
+    rebuilt without it."""
+    def lines(items):
+        return "\n".join(f"- {item}" for item in items) or "- (none)"
+    return REFLECT_PROMPT.format(goal=goal, step=step, screen=screen or "(not described)",
+                                 tried=lines(tried), refused=lines(refused),
+                                 notes=lines(history[-10:]))
 
 
 def plan_prompt(goal, screen, history, lessons=()):

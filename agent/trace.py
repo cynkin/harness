@@ -14,8 +14,10 @@ bad example to learn from, and a correct fill in a run that failed is still a
 good one. scripts/make_dataset.py uses the labels, and the bench's verdict, to
 pick what a fine-tuned planner should imitate.
 
-The file is JSON lines: a "decision" line per decision, an "end" line when the
-run finishes, and a "verdict" line if the bench judged the page afterwards. The
+The file is JSON lines: a "decision" line per decision, a "reflection" line each
+time the run stopped to think again (with the prompt reflection was shown), an
+"end" line when the run finishes, and a "verdict" line if the bench judged the
+page afterwards. scripts/view_run.py turns a file into a page to read. The
 prompts include the person's details, so the files live under runs/, which is
 never committed.
 """
@@ -28,12 +30,20 @@ class Trace:
         self.path = Path(path)
         self.goal = goal
         self.decisions = []
+        self.records = []           # decisions and reflections, in the order they happened
+
+    def reflect(self, state, prompt, problem=None, next_=None):
+        """Record a reflection: what it was shown, and what it said (None if nothing usable)."""
+        steps, i = state.get("subgoals") or [], state.get("current", 0)
+        self.records.append({"type": "reflection", "n": state.get("steps", 0),
+                             "step": steps[i] if i < len(steps) else None,
+                             "prompt": prompt, "problem": problem, "next": next_})
 
     def decide(self, state, prompt, verb, arg, excluded=()):
         """Record one decision, and label the one before it now its result is known."""
         self._label(state)
         steps, i = state.get("subgoals") or [], state.get("current", 0)
-        self.decisions.append({
+        self.records.append({
             "type": "decision", "n": state.get("steps", 0),
             "step": steps[i] if i < len(steps) else None,
             "prompt": prompt, "verb": verb, "arg": arg, "excluded": list(excluded),
@@ -42,6 +52,7 @@ class Trace:
             "_current": i, "_stuck": state.get("stuck", 0),
             "_unmet": len(state.get("unmet") or []),
         })
+        self.decisions.append(self.records[-1])
 
     def _label(self, state):
         if not self.decisions or self.decisions[-1]["outcome"] is not None:
@@ -61,12 +72,13 @@ class Trace:
         self._label(state)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.path.open("w", encoding="utf-8") as f:
-            for d in self.decisions:
+            for d in self.records:
                 f.write(json.dumps({k: v for k, v in d.items() if not k.startswith("_")}) + "\n")
             f.write(json.dumps({"type": "end", "goal": self.goal,
                                 "subgoals": state.get("subgoals") or [],
                                 "result": result, "stopped": state.get("stopped"),
-                                "unmet": state.get("unmet") or []}) + "\n")
+                                "unmet": state.get("unmet") or [],
+                                "lessons": state.get("lessons") or []}) + "\n")
         return self.path
 
 

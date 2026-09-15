@@ -1118,14 +1118,17 @@ def check_budget(state: State) -> str:
     return "plan"
 
 
-def reflect(state: State) -> dict:
+def reflect(state: State, config: RunnableConfig = None) -> dict:
     """Stop and work out why the run is stuck, before planning again. See loop.reflect."""
     steps, i = state.get("subgoals") or [], state.get("current", 0)
     step = steps[i] if i < len(steps) else state.get("goal", "")
     print("  (stuck — asking what is really in the way)")
-    said = loop.reflect(state.get("goal", ""), step, state.get("screen"),
-                        state.get("history", []), tried=state.get("recent", []),
-                        refused=state.get("barred") or [])
+    shown = (state.get("goal", ""), step, state.get("screen"), state.get("history", []),
+             state.get("recent", []), state.get("barred") or [])
+    said = loop.reflect(*shown[:4], tried=shown[4], refused=shown[5])
+    recorder = ((config or {}).get("configurable") or {}).get("trace")
+    if recorder is not None:
+        recorder.reflect(state, loop.reflect_prompt(*shown), *(said or (None, None)))
     update = {"reflected": i}
     if said:
         problem, next_ = said
