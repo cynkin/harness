@@ -420,10 +420,17 @@ def main():
     p.add_argument("--task", action="append", choices=[t.name for t in TASKS],
                    help="run only this task; repeat to pick several")
     p.add_argument("--chrome", help="path to chrome.exe, if it is not found")
+    p.add_argument("--image-width", type=int,
+                   help="shrink screenshots to this width instead of config.MAX_IMAGE_WIDTH, "
+                        "to measure whether a smaller image still grounds and checks correctly")
     p.add_argument("--memory", action="store_true",
                    help="let later runs of a task learn from earlier ones, starting "
                         "from an empty memory (runs/bench-memory.json); use with --reps 2+")
     args = p.parse_args()
+
+    config.MAX_IMAGE_WIDTH = args.image_width or config.MAX_IMAGE_WIDTH
+    if args.image_width:
+        print(f"screenshots shrunk to {config.MAX_IMAGE_WIDTH}px wide")
 
     # Off by default, so every run is independent and the data collected is too.
     # With --memory, run 1 of a task learns and the runs after it can use it.
