@@ -1285,6 +1285,9 @@ def run(goal, max_steps=20, dry=False, thread_id=None, app=None, subgoals=None,
         # a bench task look 160s slow when it was waiting on an unnoticed question.
         with timing.waiting():
             if request.get("kind") == "approval":
+                # Heard like any other question: the link and field gates ask
+                # from here, and a live run sat at "allow?" in silence.
+                _notify()
                 print(f"\n  !! {request.get('reason', 'RISKY')}: "
                       f"{request['verb']}: {request['arg']}")
                 answer = input("  allow? [y/N] > ").strip().lower() == "y"

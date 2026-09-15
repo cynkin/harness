@@ -927,6 +927,20 @@ def test_a_private_field_is_refused_unattended_with_a_way_on(monkeypatch, harnes
     assert "fill: the email box = Ana@gmail.com" in state["barred"]
 
 
+def test_an_approval_plays_the_sound_too(monkeypatch, harness):
+    """A live run sat at the link gate's "allow?" in silence while the person was in
+    the browser: approvals were the one kind of question with no sound."""
+    monkeypatch.setattr(graph.primitives, "act", link_to_another_site(harness))
+    monkeypatch.setattr(graph.primitives, "active_window", lambda: None)
+    monkeypatch.setattr("builtins.input", lambda prompt="": "n")
+    sounds = []
+    monkeypatch.setattr(graph, "_notify", lambda: sounds.append(1))
+    script(monkeypatch, [("click", "the secure form link"), ("done", "ok")])
+    graph.run("fill the name as 'Ana', then click Save changes", subgoals=["goal"],
+              app=graph.build())
+    assert sounds == [1] and harness["act"] == []
+
+
 def test_a_private_field_is_put_to_the_person(monkeypatch, harness):
     monkeypatch.setattr(graph.primitives, "act", verification_field(harness))
     script(monkeypatch, [("fill", "the email box = Ana@gmail.com"), ("done", "ok")])
