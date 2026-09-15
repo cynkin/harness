@@ -342,14 +342,30 @@ def check_recovery(runs):
 # --- latency ------------------------------------------------------------------
 
 def check_latency(runs):
-    shot = Image.open(SCREENS / "saved-newsletter.png").convert("RGB")
+    base = Image.open(SCREENS / "saved-newsletter.png").convert("RGB")
     screen = ("A profile form with a Name field, an Email field, a newsletter "
               "checkbox and a Save changes button.")
+    seen = [0]
+
+    def fresh():
+        """The screenshot with one corner pixel changed, different on every call.
+
+        Ollama keeps what it computed for a prompt and reuses it when the next
+        prompt starts the same way. The same image sent again skips reading the
+        image altogether: this check reported 0.24s for a step check that takes
+        about 1.8s in a live run, where every screenshot is new. A changed pixel
+        makes the image new, so the time is what a run pays.
+        """
+        seen[0] += 1
+        img = base.copy()
+        img.putpixel((0, 0), (seen[0] * 37 % 256, seen[0] * 91 % 256, seen[0] * 53 % 256))
+        return img
+
     calls = {
-        "describe":  lambda: vision.describe(shot),
-        "is_true":   lambda: vision.is_true(shot, "The newsletter checkbox is ticked"),
-        "look":      lambda: vision.ask(shot, "the Name field"),
-        "pick_mark": lambda: vision.pick_mark(shot, "1. Name (edit)\n2. Save changes "
+        "describe":  lambda: vision.describe(fresh()),
+        "is_true":   lambda: vision.is_true(fresh(), "The newsletter checkbox is ticked"),
+        "look":      lambda: vision.ask(fresh(), "the Name field"),
+        "pick_mark": lambda: vision.pick_mark(fresh(), "1. Name (edit)\n2. Save changes "
                                               "(button)", "the Save changes button"),
         "plan":      lambda: loop.plan(GOAL, screen, []),
         "decompose": lambda: loop.decompose(GOAL),
@@ -675,11 +691,15 @@ def main():
     p.add_argument("--runs", type=int, default=3, help="repeats per check")
     p.add_argument("--vlm", help="try this vision model instead of config.VLM")
     p.add_argument("--planner", help="try this planner instead of config.PLANNER")
+    p.add_argument("--image-width", type=int,
+                   help="shrink screenshots to this width instead of config.MAX_IMAGE_WIDTH, "
+                        "to measure what a smaller image costs in accuracy and saves in time")
     args = p.parse_args()
     config.VLM = args.vlm or config.VLM
     config.PLANNER = args.planner or config.PLANNER
+    config.MAX_IMAGE_WIDTH = args.image_width or config.MAX_IMAGE_WIDTH
 
-    print(f"planner: {config.PLANNER}\nvision:  {config.VLM}")
+    print(f"planner: {config.PLANNER}\nvision:  {config.VLM} at {config.MAX_IMAGE_WIDTH}px wide")
     failed = []
     for name in args.only or list(SECTIONS):
         print(f"\n===== {name} =====")
