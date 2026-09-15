@@ -212,17 +212,18 @@ def action_schema(exclude=()):
 ACTION_SCHEMA = action_schema()
 
 
-def plan(goal, screen, history, exclude=()):
+def plan(goal, screen, history, exclude=(), lessons=()):
     """Choose the next action. Returns (verb, arg); raises ValueError on junk.
 
     `exclude` names verbs the planner may not use this step — the one whose
-    action was just refused, so it cannot simply offer it again.
+    action was just refused, so it cannot simply offer it again. `lessons` are
+    what earlier runs on this site learned (agent/memory.py).
     """
     out = ollama.generate(config.PLANNER, num_predict=300, temperature=0.2,
                           num_ctx=config.PLANNER_CTX,
                           label="planner: choosing an action",
                           schema=action_schema(exclude),
-                          prompt=plan_prompt(goal, screen, history))
+                          prompt=plan_prompt(goal, screen, history, lessons))
     return parse_action(out)
 
 
@@ -283,14 +284,19 @@ def reflect(goal, step, screen, history, tried=(), refused=()):
     return (problem, next_) if problem and next_ else None
 
 
-def plan_prompt(goal, screen, history):
+def plan_prompt(goal, screen, history, lessons=()):
     """Everything the planner is shown to choose its next action, as one prompt.
 
     Separate so a run can record exactly what the planner saw next to what it
     chose (agent/trace.py): that pair is one training example.
     """
     hist = "\n".join(f"- {h}" for h in history[-8:]) or "- (none)"
-    return (f"{SCHEMA}\n\n{profile.as_prompt()}GOAL: {goal}\n\nCURRENT SCREEN:\n{screen}\n\n"
+    learned = ""
+    if lessons:
+        learned = ("LEARNED IN EARLIER RUNS ON THIS SITE (what got past a problem "
+                   "before; use it only if the screen shows the same problem):\n"
+                   + "\n".join(f"- {lesson}" for lesson in lessons) + "\n\n")
+    return (f"{SCHEMA}\n\n{profile.as_prompt()}{learned}GOAL: {goal}\n\nCURRENT SCREEN:\n{screen}\n\n"
             f"ALREADY DONE (do not repeat):\n{hist}\n\nNext action:")
 
 

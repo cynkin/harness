@@ -113,3 +113,11 @@ REFLECT_AT = 2
 # accepting the planner's "done".
 MAX_SUBGOALS = 10            # past this, the remaining steps are folded together
 TRACK_SUBGOALS = True        # watch the screen for each step's outcome
+
+# Memory across runs (graph engine, agent/memory.py). What reflection said that got
+# a finished run past a problem is kept per site and shown to the planner on the
+# next run there. The bench turns it off unless given --memory, so runs stay
+# independent of each other.
+MEMORY = True
+MEMORY_PATH = None           # None: runs/memory.json
+MEMORY_LIMIT = 5             # lessons kept per site, the newest

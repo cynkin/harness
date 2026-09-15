@@ -72,6 +72,15 @@ class Covered(Exception):
         self.label = label
 
 
+def page_address():
+    """The address of the web page in front, or "" when there is none to read."""
+    with timing.timed("reading controls (UIA)"):
+        try:
+            return marks.page_address()
+        except Exception:
+            return ""
+
+
 def active_window():
     """The window in front, as a handle, or None."""
     try:

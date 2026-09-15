@@ -143,6 +143,41 @@ def enumerate_elements(screen_w, screen_h, limit=None, max_depth=None, root=None
             for i, (box, name, kind, on_page, url, page_url) in enumerate(found[:limit])]
 
 
+def page_address(root=None, max_depth=None):
+    """The address of the web page in the foreground window, or "".
+
+    "" for a window that is not a browser, or a browser that does not say. Used
+    to tell which site a run is on (agent/memory.py).
+    """
+    if root is None:
+        try:
+            root = auto.GetForegroundControl()
+        except Exception:
+            return ""
+    if root is None:
+        return ""
+    max_depth = max_depth or config.MARK_MAX_DEPTH
+    stack, seen = [(root, 0)], 0
+    while stack and seen < _WALK_CAP * 5:
+        node, depth = stack.pop()
+        if depth > max_depth:
+            continue
+        try:
+            children = node.GetChildren()
+        except Exception:
+            continue
+        for child in children:
+            seen += 1
+            try:
+                kind = child.ControlTypeName
+            except Exception:
+                continue
+            if kind == "DocumentControl":
+                return _value(child)
+            stack.append((child, depth + 1))
+    return ""
+
+
 def _value(control):
     """A control's value as UIA reports it, or "".
 

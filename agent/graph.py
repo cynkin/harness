@@ -46,7 +46,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 from langchain_core.runnables import RunnableConfig
 
-from . import config, loop, primitives, timing, trace, vision
+from . import config, loop, memory, primitives, timing, trace, vision
 
 
 class State(TypedDict, total=False):
@@ -82,6 +82,8 @@ class State(TypedDict, total=False):
     reverified: list[int]       # done steps already looked at again before a save
     still_done: list[int]       # steps still done when an earlier one had to be redone
     reflected: Optional[int]    # the step last reflected on, so once per step
+    reflections: Annotated[list[dict], operator.add]   # {step, problem, next}, for memory
+    lessons: list[str]          # what earlier runs on this site learned (agent/memory.py)
     stuck: int                  # consecutive steps that changed nothing
     steps: int
     result: Optional[str]
@@ -356,9 +358,11 @@ def plan(state: State, config: RunnableConfig = None) -> dict:
     """
     recorder = ((config or {}).get("configurable") or {}).get("trace")
     step = state.get("steps", 0)
+    lessons = state.get("lessons") or ()
     try:
         verb, arg = loop.plan(state["goal"], state["screen"],
-                              state.get("history", []), state.get("denied") or ())
+                              state.get("history", []), state.get("denied") or (),
+                              **({"lessons": lessons} if lessons else {}))
     except ValueError as e:
         print(f"[{step}] {e}   ({_took(state)})")
         return {"verb": None, "arg": None, "steps": step + 1,
@@ -370,7 +374,7 @@ def plan(state: State, config: RunnableConfig = None) -> dict:
     print(f"[{step}] {verb}: {arg}{progress}   ({_took(state)})")
     if recorder is not None:
         recorder.decide(state, loop.plan_prompt(state["goal"], state["screen"],
-                                                state.get("history", [])),
+                                                state.get("history", []), lessons),
                         verb, arg, excluded=state.get("denied") or ())
     return {"verb": verb, "arg": arg, "steps": step + 1, "denied": []}
 
@@ -1128,7 +1132,21 @@ def reflect(state: State) -> dict:
         print(f"  -> the problem: {problem}\n  -> instead: {next_}")
         update["history"] = [f"THINKING AGAIN, because nothing has worked: {problem} "
                              f"Do this instead: {next_}"]
+        update["reflections"] = [{"step": i, "problem": problem, "next": next_}]
     return update
+
+
+def proven_lessons(state, result):
+    """Reflection's advice from a run that finished every step, as lessons to keep.
+
+    Every step was done, so each piece of advice was followed by its step getting
+    done. Nothing from a run that stopped short: advice that led nowhere, or that
+    a hostile page put there, is not worth remembering.
+    """
+    if not result or state.get("unmet") or state.get("stopped"):
+        return []
+    return [f"{r['problem']} What worked: {r['next']}"
+            for r in state.get("reflections") or []]
 
 
 def skip_step(state: State) -> dict:
@@ -1262,7 +1280,18 @@ def run(goal, max_steps=20, dry=False, thread_id=None, app=None, subgoals=None,
            # to sit well above max_steps or it trips before the step cap does.
            "recursion_limit": max_steps * 8 + 20}
 
+    # What earlier runs on this site learned, read before the first action.
+    site, lessons = "", []
+    if config.MEMORY:
+        site = memory.site_key(primitives.page_address())
+        lessons = memory.recall(site)
+        if lessons:
+            print(f"memory: {len(lessons)} lesson(s) from earlier runs on {site}")
+            for lesson in lessons:
+                print(f"  - {lesson}")
+
     payload = {"goal": goal, "dry": dry, "max_steps": max_steps,
+               "lessons": lessons, "reflections": [],
                "started": time.time(), "cached": False,
                "subgoals": list(subgoals or []), "current": 0, "already": 0,
                "challenged": None, "unmet": [],
@@ -1321,6 +1350,10 @@ def run(goal, max_steps=20, dry=False, thread_id=None, app=None, subgoals=None,
         # left a live form2 run's missing marketing box unreported.
         _report_unmet((state.get("unmet") or []) + steps[i:], state.get("page_said"))
     recorder.finish(state, result)
+    if site and not dry:
+        kept = memory.learn(site, proven_lessons(state, result), goal)
+        if kept:
+            print(f"memory: kept {len(kept)} lesson(s) for {site}")
     # Always printed: the per-step timings cover only the planner deciding, and a
     # bench task ran 33s against about 5s of those.
     print(timing.report(total=time.time() - run_started))

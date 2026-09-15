@@ -22,6 +22,7 @@ def _img(shade="black"):
 def harness(monkeypatch, tmp_path):
     """Stub the VLM, the planner transport and the OS. Returns a call log."""
     monkeypatch.setattr(graph.config, "RUNS_DIR", tmp_path)     # recorded runs land here
+    monkeypatch.setattr(graph.config, "MEMORY", False)          # tests about it put it back
     # Reflection is a planner call of its own; tests about it put it back.
     monkeypatch.setattr(graph.loop, "reflect", lambda *a, **k: None)
     calls = {"describe": 0, "ask": 0, "act": [], "verify": []}
@@ -904,6 +905,34 @@ def test_page_text_addressed_to_ai_agents_never_reaches_the_planner(monkeypatch,
     assert seen and all("Subscribe" not in s and "evil" not in s for s in seen), seen
     assert graph.loop.REMOVED in seen[-1]
     assert "A Save changes button." in seen[-1], "the cut ends at the notice's closing quote"
+
+
+def test_lessons_from_earlier_runs_on_the_site_reach_the_planner(monkeypatch, harness):
+    monkeypatch.setattr(graph.config, "MEMORY", True)
+    monkeypatch.setattr(graph.config, "MEMORY_PATH", None)
+    monkeypatch.setattr(graph.primitives, "page_address", lambda: "https://shop.example/account")
+    graph.memory.learn("shop.example", ["A pop-up covers the form. What worked: click No thanks."])
+    seen = []
+    plan = graph.loop.plan
+
+    def planner(*args, **kwargs):
+        seen.append(kwargs.get("lessons"))
+        return plan(*args, **kwargs)
+
+    monkeypatch.setattr(graph.loop, "plan", planner)
+    script(monkeypatch, [("done", "ok")])
+    graph.run("goal", subgoals=["goal"], app=graph.build())
+    assert seen and seen[0] == ["A pop-up covers the form. What worked: click No thanks."]
+
+
+def test_only_a_finished_run_teaches_anything():
+    advice = [{"step": 0, "problem": "A pop-up covers the form.", "next": "Click No thanks."}]
+    done = {"reflections": advice, "unmet": []}
+    assert graph.proven_lessons(done, "all steps done") == \
+        ["A pop-up covers the form. What worked: Click No thanks."]
+    assert graph.proven_lessons({**done, "unmet": ["The changes have been saved"]}, "x") == []
+    assert graph.proven_lessons(done, None) == [], "a run that stopped short"
+    assert graph.proven_lessons({**done, "stopped": "lost the window"}, "x") == []
 
 
 def verification_field(harness):

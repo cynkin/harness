@@ -202,6 +202,17 @@ def test_a_link_carries_where_it_leads_and_the_page_it_is_on():
     assert found["Save"].url == "" and found["Save"].page == "https://shop.example/profile"
 
 
+def test_the_page_address_is_the_first_documents_value():
+    class Doc(FakeNode):
+        def GetValuePattern(self):
+            return type("Pattern", (), {"Value": "https://shop.example/account"})()
+
+    root = FakeNode(children=[FakeNode("PaneControl", "toolbar", children=[
+        FakeNode("ButtonControl", "Back")]), FakeNode(children=[Doc("DocumentControl")])])
+    assert marks.page_address(root=root) == "https://shop.example/account"
+    assert marks.page_address(root=FakeNode(children=[FakeNode("ButtonControl", "OK")])) == ""
+
+
 def test_a_broken_node_does_not_abort_the_walk():
     class Exploding(FakeNode):
         @property
