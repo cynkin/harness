@@ -219,11 +219,16 @@ def plan(goal, screen, history, exclude=(), lessons=()):
     action was just refused, so it cannot simply offer it again. `lessons` are
     what earlier runs on this site learned (agent/memory.py).
     """
+    return plan_from_prompt(plan_prompt(goal, screen, history, lessons), exclude)
+
+
+def plan_from_prompt(prompt, exclude=()):
+    """The planner's action for a prompt already built. Split out so a recorded
+    prompt can be put to the model again exactly as it was (scripts/replay.py)."""
     out = ollama.generate(config.PLANNER, num_predict=300, temperature=0.2,
                           num_ctx=config.PLANNER_CTX,
                           label="planner: choosing an action",
-                          schema=action_schema(exclude),
-                          prompt=plan_prompt(goal, screen, history, lessons))
+                          schema=action_schema(exclude), prompt=prompt)
     return parse_action(out)
 
 
@@ -268,10 +273,14 @@ def reflect(goal, step, screen, history, tried=(), refused=()):
     everything it tried and every refusal laid out, is the Reflexion pattern:
     a critique written into what it reads before it chooses again.
     """
+    return reflect_from_prompt(reflect_prompt(goal, step, screen, history, tried, refused))
+
+
+def reflect_from_prompt(prompt):
+    """Reflection's (problem, next) for a prompt already built, or None."""
     raw = ollama.generate(
         config.PLANNER, num_predict=200, temperature=0.2, schema=REFLECT_SCHEMA,
-        label="planner: reflecting on being stuck",
-        prompt=reflect_prompt(goal, step, screen, history, tried, refused))
+        label="planner: reflecting on being stuck", prompt=prompt)
     try:
         said = json.loads(re.sub(r"<think>.*?</think>", "", raw, flags=re.S).strip())
         problem, next_ = str(said["problem"]).strip(), str(said["next"]).strip()

@@ -29,6 +29,9 @@ CLICKABLE = {
 
 _PALETTE = ["#ff3b30", "#34c759", "#0a84ff", "#ff9f0a", "#bf5af2", "#00c7be"]
 
+# Top-level window classes of browsers: Chrome, Edge and Electron apps, and Firefox.
+_BROWSER_CLASSES = ("Chrome_WidgetWin", "MozillaWindowClass")
+
 # Hard ceiling on how many controls the walk will collect, to bound work on a
 # pathological tree. Kept well above MARK_LIMIT and independent of it: tying
 # it to the limit meant a toolbar could exhaust the budget before the walk
@@ -85,12 +88,21 @@ def enumerate_elements(screen_w, screen_h, limit=None, max_depth=None, root=None
 
     found, seen = [], set()
     saw_document = found_inside_document = False
+    # Documents mean a web page only in a browser. A native app has documents
+    # too — Windows 11 Notepad's text area is one — and there neither the "web
+    # page" tag nor the give-up rule below applies. A window whose class cannot
+    # be read counts as a browser, as it always did.
+    try:
+        window_class = root.ClassName or ""
+    except Exception:
+        window_class = ""
+    browser = not window_class or window_class.startswith(_BROWSER_CLASSES)
     # The third item is the address of the web page a node is inside: None when
     # it is not inside one, "" when the browser does not say.
     stack = [(root, 0, None)]
     while stack and len(found) < _WALK_CAP:
         node, depth, page = stack.pop()
-        in_document = page is not None
+        in_document = browser and page is not None
         if depth > max_depth:
             continue
         try:
@@ -130,7 +142,7 @@ def enumerate_elements(screen_w, screen_h, limit=None, max_depth=None, root=None
     # chrome, so the model would be forced to choose a close button or the address
     # bar when asked for something on the page. That is worse than not using marks
     # at all, so give up and let the caller predict a pixel instead.
-    if saw_document and not found_inside_document:
+    if browser and saw_document and not found_inside_document:
         return []
 
     found = _drop_nested_labels(found)

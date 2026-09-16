@@ -267,6 +267,28 @@ def test_opaque_document_disables_marks_entirely():
     assert walk(root) == []
 
 
+def test_a_native_apps_document_is_neither_a_web_page_nor_a_reason_to_give_up():
+    """Windows 11 Notepad's text area is a DocumentControl. Outside a browser the
+    'accessibility is off' rule must not throw the app's controls away."""
+    class Window(FakeNode):
+        ClassName = "Notepad"
+
+    root = Window(children=[
+        FakeNode("MenuItemControl", "File", (10, 10, 60, 40)),
+        FakeNode("DocumentControl", "Text editor", (0, 100, 1600, 1000)),   # nothing clickable
+    ])
+    got = walk(root)
+    assert [e.name for e in got] == ["File", "Text editor"]
+    assert not any(e.on_page for e in got)
+
+    class Chrome(FakeNode):
+        ClassName = "Chrome_WidgetWin_1"
+
+    browser = Chrome(children=[FakeNode("ButtonControl", "Back", (10, 10, 60, 40)),
+                               FakeNode("DocumentControl", "", (0, 100, 1600, 1000))])
+    assert walk(browser) == [], "a browser with an empty page still gives up"
+
+
 def test_document_with_real_content_keeps_all_the_marks():
     """The same window once --force-renderer-accessibility is on."""
     root = FakeNode(children=[
