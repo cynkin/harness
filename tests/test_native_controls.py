@@ -44,11 +44,13 @@ def screen(monkeypatch):
 
 
 def test_a_native_text_box_that_ignores_ctrl_a_is_still_emptied(monkeypatch, screen):
-    """A live desktop run saved "Old NameAna": WinForms ignores Ctrl+A in one-line boxes."""
+    """A live desktop run saved "Old NameAna": WinForms ignores Ctrl+A in one-line boxes.
+    The fix once depended on reading the field back, which returned nothing on
+    WinForms, and the next run saved "Anald Name": it must not depend on that."""
     keys = Keys()
     monkeypatch.setattr(primitives, "pyautogui", keys)
     monkeypatch.setattr(primitives, "_in_browser", lambda: False)
-    monkeypatch.setattr(primitives, "_focused_value", lambda: "Old Name")
+    monkeypatch.setattr(primitives, "_focused_value", lambda: None)
     screen("EditControl", "Name")
     primitives.fill("the Name field", "Ana", Image.new("RGB", (8, 8)))
     assert keys.log == ["click", "ctrl+a", "delete", "ctrl+end", "ctrl+shift+home",

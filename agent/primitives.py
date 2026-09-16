@@ -387,12 +387,16 @@ def fill(description, text, img=None, gate=None):
     point = click(description, img, field_gate, at=at)
     pyautogui.hotkey("ctrl", "a")
     pyautogui.press("delete")
-    if not _in_browser() and _focused_value():
+    if not _in_browser():
         # A single-line WinForms text box ignores Ctrl+A, so the Delete removed
         # nothing and a live run saved "Old NameAna". Ctrl+End then
         # Ctrl+Shift+Home selects everything in any standard Windows edit box,
-        # one line or many. Browsers are left alone: Ctrl+A works there, and a
-        # date field's value is never empty.
+        # one line or many. Done every time outside a browser, not only when the
+        # field reads back non-empty: the read-back through UI Automation did not
+        # work on WinForms, and the next live run saved "Anald Name". A fill
+        # replaces the whole field either way. Browsers are left alone: Ctrl+A
+        # works there, and the same keys would upset a date field.
+        print("  (native text box: selecting everything with Ctrl+End, Ctrl+Shift+Home)")
         pyautogui.hotkey("ctrl", "end")
         pyautogui.hotkey("ctrl", "shift", "home")
         pyautogui.press("delete")
@@ -480,8 +484,12 @@ def _step_to_choice(option, limit=60):
     choice cannot be read.
     """
     value = _focused_value()
-    if value is None or _same_choice(value, option):
+    if value is None:
+        print("  (native dropdown: its choice cannot be read, so it is left to the step check)")
         return
+    if _same_choice(value, option):
+        return
+    print(f"  (native dropdown: typing left {value!r}; walking the list to {option!r})")
     pyautogui.press("home")
     for _ in range(limit):
         value = _focused_value()
