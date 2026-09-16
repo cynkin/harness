@@ -387,6 +387,15 @@ def fill(description, text, img=None, gate=None):
     point = click(description, img, field_gate, at=at)
     pyautogui.hotkey("ctrl", "a")
     pyautogui.press("delete")
+    if not _in_browser() and _focused_value():
+        # A single-line WinForms text box ignores Ctrl+A, so the Delete removed
+        # nothing and a live run saved "Old NameAna". Ctrl+End then
+        # Ctrl+Shift+Home selects everything in any standard Windows edit box,
+        # one line or many. Browsers are left alone: Ctrl+A works there, and a
+        # date field's value is never empty.
+        pyautogui.hotkey("ctrl", "end")
+        pyautogui.hotkey("ctrl", "shift", "home")
+        pyautogui.press("delete")
     with timing.timed("typing"):
         pyautogui.write(unquote(text), interval=0.02)
     return point
@@ -426,7 +435,61 @@ def select(description, option, img=None, gate=None):
     with timing.timed("typing"):
         pyautogui.write(unquote(option), interval=0.02)
     pyautogui.press("enter")
+    if element is not None and element.kind == "ComboBoxControl" and not _in_browser():
+        _step_to_choice(unquote(option))
     return point
+
+
+def _in_browser():
+    """Is the window in front a browser? True when it cannot be told, so the
+    browser's behaviour is what stays unchanged."""
+    try:
+        return (auto.GetForegroundControl().ClassName or "").startswith(marks._BROWSER_CLASSES)
+    except Exception:
+        return True
+
+
+def _focused_value():
+    """The text or choice in the control that has the keyboard focus, or None."""
+    try:
+        control = auto.GetFocusedControl()
+    except Exception:
+        return None
+    try:
+        return control.GetValuePattern().Value
+    except Exception:
+        pass
+    try:
+        chosen = control.GetSelectionPattern().GetSelection()
+        return chosen[0].Name if chosen else None
+    except Exception:
+        return None
+
+
+def _same_choice(value, option):
+    return (value or "").strip().lower() == option.strip().lower()
+
+
+def _step_to_choice(option, limit=60):
+    """Walk a native dropdown to `option` with the arrow keys, if typing missed it.
+
+    A Windows dropdown jumps on each letter to the next item starting with that
+    letter, not to the word: typing "Express" ended on "Standard", on its
+    s's, and Enter kept it. Home and Down, reading the choice back after each,
+    reach any item. It stops at the end of the list, and never runs where the
+    choice cannot be read.
+    """
+    value = _focused_value()
+    if value is None or _same_choice(value, option):
+        return
+    pyautogui.press("home")
+    for _ in range(limit):
+        value = _focused_value()
+        if value is None or _same_choice(value, option):
+            return
+        pyautogui.press("down")
+        if _focused_value() == value:
+            return                          # the last item: the option is not in the list
 
 
 def act(verb, arg, img=None, gate=None):
