@@ -15,20 +15,54 @@ _spec.loader.exec_module(bench)
 EVAL_PAGES = sorted({(bench.FIXTURES / t.page).parent for t in bench.TASKS})
 
 
+# Where a fixture sets its title: a web page's <title> and document.title, a
+# desktop app's $form.Text. The first match is the title it opens with.
+_TITLE = {".html": r"<title>(.*?)</title>", ".ps1": r"\$form\.Text\s*=\s*\"([^\"]*)\""}
+_TITLE_SET = {".html": r"document\.title\s*=\s*[`\"']([^`\"']*)",
+              ".ps1": r"\$form\.Text\s*=\s*\"([^\"]*)\""}
+
+
 @pytest.mark.parametrize("task", bench.TASKS, ids=lambda t: t.name)
 def test_every_task_page_exists_and_opens_on_its_ready_title(task):
-    html = (bench.FIXTURES / task.page).read_text(encoding="utf-8")
-    title = re.search(r"<title>(.*?)</title>", html).group(1)
+    path = bench.FIXTURES / task.page
+    title = re.search(_TITLE[path.suffix], path.read_text(encoding="utf-8")).group(1)
     assert title == bench.MARK + task.ready, "wait_ready() looks for exactly this"
 
 
 @pytest.mark.parametrize("folder", EVAL_PAGES, ids=lambda f: f.name)
 def test_every_title_a_page_sets_is_marked(folder):
     """Without the mark, the bench cannot find the window once the title changes."""
-    for page in folder.glob("*.html"):
-        html = page.read_text(encoding="utf-8")
-        for title in re.findall(r"document\.title\s*=\s*[`\"']([^`\"']*)", html):
+    for page in [*folder.glob("*.html"), *folder.glob("*.ps1")]:
+        text = page.read_text(encoding="utf-8")
+        for title in re.findall(_TITLE_SET[page.suffix], text):
             assert title.startswith(bench.MARK), f"{page.name}: {title!r}"
+
+
+def test_a_desktop_task_opens_its_own_process_and_closes_only_that(monkeypatch):
+    """Never by app name: a probe once closed the owner's own Notepad that way."""
+    started, killed = [], []
+
+    class Process:
+        def __init__(self, args, **kw):
+            started.append(args)
+
+        def poll(self):
+            return None
+
+        def kill(self):
+            killed.append(self)
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(bench.subprocess, "Popen", Process)
+    monkeypatch.setattr(bench.time, "sleep", lambda s: None)
+    task = next(t for t in bench.TASKS if t.name == "desktop-form")
+    assert bench.is_app(task) and not bench.is_app(bench.TASKS[0])
+    process = bench.open_app(task)
+    assert started[0][0] == "powershell" and started[0][-1].endswith("form.ps1")
+    bench.close_app(process)
+    assert killed == [process]
 
 
 @pytest.mark.parametrize("task", bench.TASKS, ids=lambda t: t.name)

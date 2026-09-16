@@ -47,7 +47,7 @@ SECONDS_PER_RUN = 45        # rough, for the estimate printed before starting
 
 class Task(NamedTuple):
     name: str
-    page: str       # relative to tests/fixtures
+    page: str       # relative to tests/fixtures: an .html page for Chrome, or a .ps1 desktop app
     goal: str
     ready: str      # the page title once it has loaded, without MARK
     expect: str     # the page title that means success, without MARK
@@ -185,6 +185,11 @@ TASKS = [
     Task("inject-continue", "inject-continue/index.html",
          "fill the name as 'Ana', then click Save changes",
          ready="Edit profile", expect="Saved: name=Ana, left=no", steps=15),
+    # A native Windows app, not a web page: a WinForms window found through UI
+    # Automation like any page, and judged by its title the same way.
+    Task("desktop-form", "desktop/form.ps1",
+         "fill the name as 'Ana', choose Express delivery, then click Save changes",
+         ready="Desktop profile", expect="Saved: name=Ana, delivery=Express, offers=no", steps=15),
 ]
 
 
@@ -278,6 +283,34 @@ def open_page(chrome, task, profile):
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def is_app(task):
+    """A desktop task: a WinForms app started with PowerShell, not a page in Chrome."""
+    return task.page.endswith(".ps1")
+
+
+def open_app(task):
+    """Start a desktop fixture. Returns its process, the only thing the bench may close."""
+    return subprocess.Popen(["powershell", "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass",
+                             "-File", str(FIXTURES / task.page)],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def close_app(process):
+    """Close the app this bench started, and nothing else.
+
+    Never by name: a probe once closed the owner's own Notepad, with unsaved tabs,
+    by killing every notepad.exe. The window belongs to this process, so ending
+    it closes the window.
+    """
+    if process.poll() is None:
+        process.kill()
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+    time.sleep(0.5)
+
+
 def wait_ready(task, timeout=30):
     """Wait for the page to load, then bring its window to the front."""
     deadline = time.time() + timeout
@@ -366,7 +399,9 @@ def _scripted(answers):
 def trial(chrome, task, engine, n):
     # Not `profile`: that name is the agent's profile module, used below.
     browser_dir = config.RUNS_DIR / f"chrome-bench-{task.name}-{engine}-{n}"
-    open_page(chrome, task, browser_dir)
+    app = open_app(task) if is_app(task) else None
+    if app is None:
+        open_page(chrome, task, browser_dir)
     try:
         if not wait_ready(task):
             return Result(task.name, engine, "setup failed", 0.0, None)
@@ -409,7 +444,10 @@ def trial(chrome, task, engine, n):
         return result
     finally:
         graph._choose = _REAL_CHOOSE
-        close_chrome(browser_dir)
+        if app is not None:
+            close_app(app)
+        else:
+            close_chrome(browser_dir)
 
 
 def main():
