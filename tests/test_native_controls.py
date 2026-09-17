@@ -299,6 +299,29 @@ def test_locate_by_marks_names_the_dropdown_when_nothing_matches(monkeypatch):
     assert missing("the Japan option in the Country list") == "Country"
 
 
+def test_a_select_with_no_dropdown_clicks_the_option_that_is_there(monkeypatch):
+    """A wizard run asked to select from "the Delivery speed dropdown" on a page of
+    radio buttons, twice, and reached Express only through reflection."""
+    clicked = []
+
+    def no_dropdown(img, desc):
+        raise primitives.NotThere(f"nothing on screen matches {desc!r}")
+
+    monkeypatch.setattr(primitives, "locate_by_marks", no_dropdown)
+    monkeypatch.setattr(primitives, "seen_controls", lambda: [
+        marks.Element(1, "Standard", "RadioButtonControl", (0, 0, 40, 30)),
+        marks.Element(2, "Express", "RadioButtonControl", (50, 0, 90, 30))])
+    monkeypatch.setattr(primitives, "click", lambda desc, img=None, gate=None, at="centre":
+                        clicked.append(desc) or (70.0, 15.0))
+    primitives.select("the Delivery speed dropdown", "Express", IMG)
+    assert clicked == ["the 'Express' option"]
+    # No such option on the page either: the not-on-screen path as before.
+    monkeypatch.setattr(primitives, "seen_controls", lambda: [
+        marks.Element(1, "Standard", "RadioButtonControl", (0, 0, 40, 30))])
+    with pytest.raises(primitives.NotThere):
+        primitives.select("the Delivery speed dropdown", "Overnight", IMG)
+
+
 def test_a_native_dropdown_is_still_put_to_the_gate(monkeypatch, screen):
     """Nothing is clicked on this path, so the gate must be asked before the value is set."""
     native_keys(monkeypatch)

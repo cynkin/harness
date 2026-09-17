@@ -504,8 +504,23 @@ def select(description, option, img=None, gate=None):
     instead, and a text field is filled.
     """
     img = img or screenshot()
-    found = (locate_by_marks(img, description) if config.GROUNDING == "marks"
-             else (None, None))
+    try:
+        found = (locate_by_marks(img, description) if config.GROUNDING == "marks"
+                 else (None, None))
+    except NotThere:
+        # No dropdown by that name, but the option itself may be on the page
+        # as a radio button or a list item. A wizard run asked to select from
+        # "the Delivery speed dropdown" on a page of radio buttons, twice, and
+        # reached Express only through reflection. The option is what was
+        # meant; the control kind was the planner's guess.
+        wanted = unquote(option)
+        choice = next((e for e in seen_controls() or []
+                       if e.kind in _CHOICES and _same_choice(e.name, wanted)), None)
+        if choice is None:
+            raise
+        print(f"  -> no such dropdown, but {wanted!r} is a {choice.kind} on the page; "
+              f"clicking it instead")
+        return click(f"the '{wanted}' option", img, gate)
     element = found[1]
     if element is not None and element.kind == "EditControl":
         return fill(description, option, img, gate)
