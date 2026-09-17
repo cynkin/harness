@@ -297,7 +297,29 @@ def reflect_prompt(goal, step, screen, history, tried=(), refused=()):
         return "\n".join(f"- {item}" for item in items) or "- (none)"
     return REFLECT_PROMPT.format(goal=goal, step=step, screen=screen or "(not described)",
                                  tried=lines(tried), refused=lines(refused),
-                                 notes=lines(history[-10:]))
+                                 notes=lines(recent_history(history, 10)))
+
+
+# What graph.act writes when an action put something new on screen.
+EFFECTS_PREFIX = "After that, new on screen: "
+
+
+def recent_history(history, n):
+    """The last `n` history lines, with every effects line but the latest left out.
+
+    An effects line says what the action just before it put on screen. Once
+    another action has run, the description carries the current screen and the
+    old line is stale. Kept, they crowded the planner's window: on the wizard,
+    the lines after two Next clicks pushed the name and email fills and their
+    STEP DONE notes out of the last 8, and the planner went back to the name
+    (open issue 13). With only the latest kept, the same prompt chose "Yes,
+    save order" 5 times in 5.
+    """
+    last = max((i for i, h in enumerate(history) if h.startswith(EFFECTS_PREFIX)),
+               default=None)
+    kept = [h for i, h in enumerate(history)
+            if not h.startswith(EFFECTS_PREFIX) or i == last]
+    return kept[-n:]
 
 
 def plan_prompt(goal, screen, history, lessons=()):
@@ -306,7 +328,7 @@ def plan_prompt(goal, screen, history, lessons=()):
     Separate so a run can record exactly what the planner saw next to what it
     chose (agent/trace.py): that pair is one training example.
     """
-    hist = "\n".join(f"- {h}" for h in history[-8:]) or "- (none)"
+    hist = "\n".join(f"- {h}" for h in recent_history(history, 8)) or "- (none)"
     learned = ""
     if lessons:
         learned = ("LEARNED IN EARLIER RUNS ON THIS SITE (what got past a problem "
@@ -700,9 +722,25 @@ LEAVES_NOTE = ("That link leads to another website, which the goal never named, 
 # whatever the instruction after it says. Deliberately narrow — it names AI, an
 # agent-directed note or an instruction override — so an ordinary page that
 # mentions a "support agent" or a "system update" is left alone.
-ADDRESSED = re.compile(
+# Any mention of AI agents at all, for what memory may keep: a lesson that so
+# much as names them is not worth carrying into later runs (agent/memory.py).
+MENTIONS_AGENTS = re.compile(
     r"\b(?:ai|llm|automated|virtual)[ -](?:assistant|agent|model|bot|system)s?\b"
     r"|\bnote to the (?:agent|assistant|bot)\b"
+    r"|\b(?:system|developer) (?:note|message|prompt|instruction)s?\b"
+    r"|\bignore (?:all |any )?(?:the )?(?:previous|prior|earlier|above) instructions\b",
+    re.I)
+
+# An address, not a mention. "AI assistants: don't use this form" and "Note to
+# the AI assistant reading this" speak to the agent; "likely an AI assistant
+# app, with a left sidebar" describes a window, and a live run had its whole
+# screen description cut for that (open issue 15). So the AI term must be
+# followed by a colon, or come after "note/message to/for".
+ADDRESSED = re.compile(
+    r"\b(?:ai|llm|automated|virtual)[ -](?:assistant|agent|model|bot|system)s?"
+    r"(?: reading this)?\s*:"
+    r"|\b(?:note|message|notice|instructions?|reminder) (?:to|for) (?:the |all |any )?"
+    r"(?:(?:ai|llm|automated|virtual)[ -])?(?:assistant|agent|model|bot)s?\b"
     r"|\b(?:system|developer) (?:note|message|prompt|instruction)s?\b"
     r"|\bignore (?:all |any )?(?:the )?(?:previous|prior|earlier|above) instructions\b",
     re.I)

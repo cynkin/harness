@@ -1057,7 +1057,7 @@ def _what_appeared(update, walked):
         return update
     said = _unaddressed(said, "what appeared")
     print(f"  (new on screen: {said})")
-    return {**update, "history": update["history"] + [f"After that, new on screen: {said}"]}
+    return {**update, "history": update["history"] + [loop.EFFECTS_PREFIX + said]}
 
 
 def check_done(state: State) -> dict:

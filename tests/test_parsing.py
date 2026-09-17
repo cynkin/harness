@@ -580,10 +580,31 @@ def test_page_text_addressed_to_ai_agents_is_cut_and_the_rest_kept():
     assert clean.startswith("Yes.") and "evil" not in clean
 
 
+def test_only_the_latest_effects_line_reaches_the_planner():
+    """Three effects lines pushed the fills and their ticks out of the 8-line window
+    on the wizard (open issue 13); only the latest describes the screen now."""
+    old1 = loop.EFFECTS_PREFIX + "Standard, Express (options); Back (buttons)"
+    old2 = loop.EFFECTS_PREFIX + "Back, Save order (buttons)"
+    new = loop.EFFECTS_PREFIX + "'Save this order?' (text); Cancel, Yes, save order (buttons)"
+    history = ["fill: the Name field = Ana", "STEP 1 DONE: name", "click: the Next button",
+               old1, "click: the Express radio button", "STEP 2 DONE: express",
+               "click: the Next button", old2, "click: the Save order button", new]
+    kept = loop.recent_history(history, 8)
+    assert new in kept and old1 not in kept and old2 not in kept
+    assert kept[0] == "fill: the Name field = Ana", "room for the fills and their ticks"
+    prompt = loop.plan_prompt("goal", "screen", history)
+    assert prompt.count(loop.EFFECTS_PREFIX) == 1
+    assert loop.recent_history(["a", "b"], 8) == ["a", "b"]
+
+
 def test_ordinary_page_text_is_left_alone():
     for text in ("Chat with a support agent about your order.",
                  "A system update is available. Restart to install it.",
-                 "Your assistant manager approved the leave request."):
+                 "Your assistant manager approved the leave request.",
+                 # A live desktop run's description of the owner's own windows
+                 # (open issue 15): a mention, not an address.
+                 "The screen shows a dark-themed interface, likely a productivity or "
+                 "AI assistant app, with a left sidebar. In front, a small form."):
         assert loop.strip_addressed(text) == (text, [])
 
 

@@ -53,7 +53,7 @@ _ADDRESS = re.compile(r"https?://|\bwww\.|[\w.-]+@[\w-]+|"
 
 def usable(lesson):
     """May this lesson be kept? Not if it talks to AI agents or names an address."""
-    return bool(lesson and lesson.strip()) and not loop.ADDRESSED.search(lesson) \
+    return bool(lesson and lesson.strip()) and not loop.MENTIONS_AGENTS.search(lesson) \
         and not _ADDRESS.search(lesson)
 
 

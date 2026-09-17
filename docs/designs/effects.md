@@ -224,6 +224,17 @@ live. Replay the failure offline first.
 - `docs/open-issues.md`: issues 7 and 8 closed with the run that showed them
   passing. `docs/fable-plan.md` untouched (it is history).
 
+## After the build (round-1 review)
+
+Live, every Next click on the wizard also earned an effects line, and three of
+them in the planner's last 8 lines pushed the fills and their STEP DONE notes
+out (open issue 13). Replayed: with only the latest effects line kept in the
+same window, 5/5 "Yes, save order". So `loop.recent_history` now drops all but
+the latest effects line before taking the window, for the planner and for
+reflection. The replay design here inserted one line into a run that had none
+before it; a design that adds a history line should replay a run where every
+qualifying action gets one.
+
 ## Not in scope, deliberately
 
 - What *disappeared*. Useful later (a dialog closed), not evidenced yet.
