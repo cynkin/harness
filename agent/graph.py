@@ -89,6 +89,7 @@ class State(TypedDict, total=False):
     reflections: Annotated[list[dict], operator.add]   # {step, problem, next}, for memory
     lessons: list[str]          # what earlier runs on this site learned (agent/memory.py)
     notes: list[str]            # facts the planner wrote down with `note`, newest last
+    windows: list[int]          # handles of the windows this run may work in
     stuck: int                  # consecutive steps that changed nothing
     steps: int
     result: Optional[str]
@@ -986,8 +987,8 @@ def act(state: State) -> dict:
         # raised straight out of the node and ended the whole run.
         filled = (primitives.unquote(primitives.split_fill(arg)[1])
                   if verb == "fill" else None)
-        point = primitives.act(verb, arg, img=before,
-                               gate=_consenting_gate(state, agreed))
+        point = (_switch(state, arg) if verb == "switch" else
+                 primitives.act(verb, arg, img=before, gate=_consenting_gate(state, agreed)))
         if verb in ("click", "fill", "select"):
             walked = primitives.seen_controls()
     except primitives.Covered as e:
@@ -1074,7 +1075,7 @@ def act(state: State) -> dict:
         if agreed.get("off_site"):
             update["off_site"] = True
         notes = {"LEAVES": loop.LEAVES_NOTE, "PRIVATE": loop.PRIVATE_NOTE,
-                 "LAUNCH": loop.LAUNCH_NOTE}
+                 "LAUNCH": loop.LAUNCH_NOTE, "ELSEWHERE": loop.ELSEWHERE_NOTE}
         update["history"] = [notes.get(getattr(e, "reason", ""), loop.REFUSED_NOTE)]
         update["stuck"] = state.get("stuck", 0) + 1
         update["denied"] = [verb]
@@ -1107,6 +1108,9 @@ def act(state: State) -> dict:
         update["off_site"] = True
     update["last_fill"] = filled     # only now that it has gone through
     after = _settle(before)
+    joined = _window_joins(state, verb)
+    if joined is not None:
+        update["windows"] = joined
 
     # The same two comparisons loop.py makes, answering two different questions:
     # did this action do anything, and is the description still true.
@@ -1119,7 +1123,7 @@ def act(state: State) -> dict:
         else:
             print("  (screen did not change — click may have missed)")
             note = f"{action} — BUT the screen did not change, this may have failed"
-    elif verb == "launch":
+    elif verb in ("launch", "switch"):
         # What a launch really opened. A live run's "launch: Chrome" was the
         # owner's own signed-in browser, and nothing in the history said so. A
         # window's title can be a web page's, so it is page text like any other.
@@ -1157,6 +1161,46 @@ def act(state: State) -> dict:
     if _tracking(state) and landed:
         update = _mention_errors(state, update, verb, after, moved_on)
     return update
+
+
+def _switch(state, arg):
+    """Bring forward the window of this run whose title shares most words with `arg`.
+
+    Only windows in `state["windows"]`: the one the run started in and those that
+    came to the front after its own actions. Anything else on the desktop is the
+    person's, and "switch" to it is refused, however it is described.
+    """
+    wanted = primitives.label_words(arg)
+    best, score = None, 0
+    for handle in state.get("windows") or []:
+        overlap = len(primitives.label_words(primitives.window_title(handle)) & wanted)
+        if overlap > score:
+            best, score = handle, overlap
+    if best is None:
+        raise primitives.Refused(f"no window this task opened matches {arg!r}",
+                                 reason="ELSEWHERE")
+    primitives.bring_back(best)
+    return None
+
+
+def _window_joins(state, verb):
+    """The run's window list with the window now in front added, when it is the run's; else None.
+
+    A window joins when a launch the gates let through put it in front, or when
+    it belongs to the process of a window already in the list: a modal dialog or
+    a second window of the same app. The owner's own windows never join, so
+    `switch` can never reach them.
+    """
+    windows = list(state.get("windows") or [])
+    now = primitives.active_window()
+    if not now or now in windows:
+        return None
+    pid = primitives.window_process(now)
+    if verb != "launch" and (pid is None or pid not in {primitives.window_process(w)
+                                                        for w in windows}):
+        return None
+    print(f"  (a window of this task is now in front: '{primitives.window_title(now)}')")
+    return windows + [now]
 
 
 def _what_appeared(update, walked):
@@ -1485,7 +1529,9 @@ def run(goal, max_steps=20, dry=False, thread_id=None, app=None, subgoals=None,
                "chosen": {}, "consent_all": None, "barred": [], "page_said": None,
                "reverified": [], "still_done": [], "reflected": None,
                "stuck": 0, "steps": 0,
-               "screen": None, "screen_fp": None, "result": None}
+               "screen": None, "screen_fp": None, "result": None,
+               # The window the run starts in; windows it opens join (_window_joins).
+               "windows": [w for w in [primitives.active_window()] if w]}
 
     while True:
         state = app.invoke(payload, cfg)

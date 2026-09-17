@@ -81,12 +81,28 @@ def page_address():
             return ""
 
 
-def window_title():
-    """The title of the window in front, or "" when it cannot be read."""
+def window_title(handle=None):
+    """The title of the window `handle`, or of the window in front; "" when it cannot be read."""
     try:
-        return auto.GetForegroundControl().Name or ""
+        control = auto.ControlFromHandle(handle) if handle else auto.GetForegroundControl()
+        return control.Name or ""
     except Exception:
         return ""
+
+
+def window_process(handle):
+    """The id of the process that owns window `handle`, or None.
+
+    How a window is known to belong to the task: a Save As dialog or a second
+    window is a new top-level window of the app's own process, and the owner's
+    other windows are not.
+    """
+    try:
+        pid = ctypes.c_ulong()
+        ctypes.windll.user32.GetWindowThreadProcessId(handle, ctypes.byref(pid))
+        return pid.value or None
+    except Exception:
+        return None
 
 
 def active_window():

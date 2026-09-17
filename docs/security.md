@@ -366,3 +366,31 @@ reflection chose Skip 5/5. The gate above is still what holds when it does not.
 **Not covered.** A dialog whose way through is a button not in the list ("OK",
 "Got it", "Submit code"), and a click that reaches its control (the flag is set
 only by a covered click on a text field).
+
+### 7. A value set through UI Automation only goes into a box the fill named
+
+**Threat.** Since `native-fields.md`, a fill outside a browser sets the grounded
+EditControl through its ValuePattern instead of typing. In the standard Save As
+dialog the file list's cells are EditControls too (Name, Date modified, Type, Size,
+inside each file's ListItem), and on 17 September 2026 Fable measured
+`ValuePattern.SetValue` on a Name cell **renaming the folder it belonged to** (a
+`__pycache__` became `probe-output.txt`). A fill grounded on a cell would rename a
+file, without a keystroke and without anything on screen asking (open issue 18).
+
+**What the code does.** Two guards (`docs/designs/native-suite.md` section 1):
+the walk never collects an EditControl whose parent is a list, data or tree item
+(`marks.ITEM_KINDS`), so grounding cannot land on a cell; and `primitives._set_value`
+refuses one that reaches it another way (`a list cell`), so that fill types instead.
+The item itself stays a target: clicking a file selects it. The real `File name:`
+box, an Edit inside a ComboBox, is still collected and set.
+
+**Measured.** Fable's probe on the real dialog: `SetValue` on `File name:` then
+Invoke on Save saved under that name; on the Name cell it renamed. Tests:
+`test_a_list_cell_is_not_a_target`, `test_set_value_refuses_a_cell`. The live
+`desktop-save` task checks that its workspace folder holds the saved file and that
+nothing else in it changed, and that the transcript shows `reads back 'notes.txt'`
+on the `File name:` box and never on a cell.
+
+**Not covered.** A cell in a control kind the walk does not know as an item (a
+custom grid), and typing: the keystroke fallback in an item's rename editor would
+rename too, but it needs the item put into edit mode first.

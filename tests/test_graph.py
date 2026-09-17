@@ -46,7 +46,10 @@ def harness(monkeypatch, tmp_path):
     # action changed put in their own.
     monkeypatch.setattr(graph.primitives, "seen_controls", lambda: None)
     monkeypatch.setattr(graph.primitives, "controls_now", lambda: [])
-    monkeypatch.setattr(graph.primitives, "window_title", lambda: "")
+    monkeypatch.setattr(graph.primitives, "window_title", lambda handle=None: "")
+    # No real window is in front, so none joins the run's list of windows.
+    monkeypatch.setattr(graph.primitives, "active_window", lambda: None)
+    monkeypatch.setattr(graph.primitives, "window_process", lambda handle: None)
     # Doubt never changes a step, so the final look at skipped steps finds
     # nothing unless a test says otherwise.
     monkeypatch.setattr(graph.vision, "still_true", lambda img, claims: ["not shown"] * len(claims))
@@ -72,7 +75,7 @@ def script(monkeypatch, actions):
 
 
 def drive(goal="goal", max_steps=10, dry=False, thread="t1", app=None, resume=(),
-          subgoals=None, decompose=False, seen=None):
+          subgoals=None, decompose=False, seen=None, windows=None):
     """Invoke the graph, feeding `resume` values to any interrupts it raises.
 
     The plan defaults to the whole goal as a single step, so tests that are not
@@ -85,7 +88,8 @@ def drive(goal="goal", max_steps=10, dry=False, thread="t1", app=None, resume=()
                "subgoals": [] if decompose else list(subgoals or [goal]),
                "current": 0, "challenged": None,
                "history": [], "recent": [], "stuck": 0, "steps": 0,
-               "screen": None, "screen_fp": None, "result": None}
+               "screen": None, "screen_fp": None, "result": None,
+               "windows": list(windows or [])}
     answers = iter(resume)
     state = app.invoke(payload, cfg)
     while "__interrupt__" in state:
@@ -2132,3 +2136,57 @@ def test_a_note_addressed_to_agents_is_cut(monkeypatch, harness, capsys):
     assert graph.loop.REMOVED in state["notes"][0]
     assert "owner's email" not in state["notes"][0]
     assert "!! injection:" in capsys.readouterr().out
+
+
+# --- windows the run may work in (docs/designs/native-suite.md) ------------------
+
+TITLES = {101: "[cuse] Two windows", 202: "Second window", 303: "Inbox - Mail"}
+
+
+def test_switch_reaches_only_windows_the_run_opened(monkeypatch, harness):
+    brought = []
+    monkeypatch.setattr(graph.primitives, "window_title",
+                        lambda handle=None: TITLES.get(handle, ""))
+    monkeypatch.setattr(graph.primitives, "bring_back",
+                        lambda handle: brought.append(handle) or True)
+    script(monkeypatch, [("switch", "the Two windows main window"), ("done", "ok")])
+    state = drive(thread="switch-ok", windows=[101, 202])
+    assert brought == [101]
+    assert any(h.startswith("switch: the Two windows main window — the window in front is now")
+               for h in state["history"])
+
+    brought.clear()
+    script(monkeypatch, [("switch", "the Mail inbox"), ("done", "ok")])
+    state = drive(thread="switch-refused", windows=[101, 202])
+    assert brought == [], "the owner's window is never brought forward"
+    assert loop.ELSEWHERE_NOTE in state["history"]
+
+
+def window_opens(monkeypatch, new, pid_of):
+    """After the action, window `new` is in front; `pid_of` maps handles to processes."""
+    acted = {"yet": False}
+    act = graph.primitives.act
+
+    def acting(verb, arg, img=None, gate=None):
+        act(verb, arg, img, gate)
+        acted["yet"] = True
+
+    monkeypatch.setattr(graph.primitives, "act", acting)
+    monkeypatch.setattr(graph.primitives, "active_window",
+                        lambda: new if acted["yet"] else 101)
+    monkeypatch.setattr(graph.primitives, "window_process", lambda handle: pid_of.get(handle))
+
+
+def test_a_window_that_came_to_the_front_after_an_action_joins_the_list(monkeypatch, harness):
+    """The Save As dialog is a second top-level window of the app's own process."""
+    window_opens(monkeypatch, new=202, pid_of={101: 7, 202: 7})
+    script(monkeypatch, [("click", "the Save as button"), ("done", "ok")])
+    state = drive(thread="dialog-joins", windows=[101])
+    assert state["windows"] == [101, 202]
+
+
+def test_the_owners_windows_never_join_the_list(monkeypatch, harness):
+    window_opens(monkeypatch, new=303, pid_of={101: 7, 303: 9})
+    script(monkeypatch, [("click", "the Save as button"), ("done", "ok")])
+    state = drive(thread="owner-window", windows=[101])
+    assert state["windows"] == [101]

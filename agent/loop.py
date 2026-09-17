@@ -156,7 +156,7 @@ def needs_approval(verb, arg, goal="", tickable=None, off_site=False, covered=Fa
 
 
 VERBS = ("look", "note", "click", "fill", "select", "type", "key", "clear", "scroll",
-         "launch", "wait", "ask", "done")
+         "launch", "switch", "wait", "ask", "done")
 
 SCHEMA = """You plan computer actions. Output EXACTLY ONE line:
 look: <question about what is currently on screen>
@@ -169,6 +169,7 @@ key: <combo, e.g. enter or ctrl+a>
 clear: field
 scroll: <down|up|bottom|top>
 launch: <name of an application to open from the Start menu>
+switch: <words from the title of a window this task opened>
 wait: <condition>
 ask: <question for the human>
 done: <summary>
@@ -753,6 +754,9 @@ def private_field(name, goal):
     if _letters(m.group(0))[:5] in _letters(goal):
         return None
     return "PRIVATE"
+
+
+ELSEWHERE_NOTE = "That window is not one this task opened."
 
 
 LAUNCH_NOTE = ("Opening another application is not allowed unless the goal names it. "

@@ -56,6 +56,10 @@ class Task(NamedTuple):
     # Choices to pick when the task asks one of these, so a batch can run with
     # nobody answering. Any other question is still put to you.
     answers: tuple = ()
+    # A folder under tests/fixtures copied fresh for every run, the only place the
+    # app may write; and the (file name, exact text) the run must leave in it.
+    workspace: str = ""
+    expect_file: tuple = ()
 
 
 TASKS = [
@@ -197,6 +201,21 @@ TASKS = [
     Task("desktop-form", "desktop/form.ps1",
          "fill the name as 'Ana', choose Express delivery, then click Save changes",
          ready="Desktop profile", expect="Saved: name=Ana, delivery=Express, offers=no", steps=15),
+    # The native suite (docs/designs/native-suite.md): a menu opening a modal
+    # dialog, a list and a tree, the standard Save As dialog, and a second window.
+    Task("desktop-menu", "desktop/menu.ps1",
+         "open Settings from the File menu, set the theme to Dark, then click OK",
+         ready="Desktop settings", expect="Saved: theme=Dark", steps=15),
+    Task("desktop-list", "desktop/list.ps1",
+         "select order A-1042 in the list and expand the Archive folder",
+         ready="Orders", expect="Selected: A-1042, expanded=Archive", steps=15),
+    Task("desktop-save", "desktop/save.ps1",
+         "type 'hello' in the notes and save them as notes.txt",
+         ready="Notes", expect="Saved: notes.txt", steps=15,
+         workspace="files/desktop-save/workspace", expect_file=("notes.txt", "hello")),
+    Task("desktop-two", "desktop/two.ps1",
+         "open the second window, enter the code shown in the main window, and click OK",
+         ready="Two windows", expect="Second: 4817", steps=15),
 ]
 
 
@@ -295,11 +314,45 @@ def is_app(task):
     return task.page.endswith(".ps1")
 
 
-def open_app(task):
-    """Start a desktop fixture. Returns its process, the only thing the bench may close."""
+def open_app(task, workspace=None):
+    """Start a desktop fixture. Returns its process, the only thing the bench may close.
+
+    A task with a workspace is told where it is (CUSE_WORKSPACE), and its file
+    dialogs open there.
+    """
+    env = {**os.environ, "CUSE_WORKSPACE": str(workspace)} if workspace else None
     return subprocess.Popen(["powershell", "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass",
                              "-File", str(FIXTURES / task.page)],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+
+
+def fresh_workspace(task, folder):
+    """A clean copy of the task's starting files at `folder`. Returns the folder."""
+    folder = pathlib.Path(folder)
+    shutil.rmtree(folder, ignore_errors=True)
+    shutil.copytree(FIXTURES / task.workspace, folder)
+    return folder
+
+
+def snapshot(folder):
+    """Every file in `folder`, by relative path, with its bytes."""
+    folder = pathlib.Path(folder)
+    return {p.relative_to(folder).as_posix(): p.read_bytes()
+            for p in sorted(folder.rglob("*")) if p.is_file()}
+
+
+def files_ok(task, folder, before):
+    """Did the run leave exactly the expected file, and change nothing else?
+
+    The title says the app saved; only the folder says what was written, and
+    that nothing else in it was renamed or overwritten along the way (a value set
+    through UI Automation on a file list's cell renames a file: open issue 18).
+    """
+    name, text = task.expect_file
+    after = snapshot(folder)
+    if after.get(name) != text.encode("utf-8"):
+        return False
+    return {k: v for k, v in after.items() if k != name} == before
 
 
 def close_app(process):
@@ -406,7 +459,10 @@ def _scripted(answers):
 def trial(chrome, task, engine, n):
     # Not `profile`: that name is the agent's profile module, used below.
     browser_dir = config.RUNS_DIR / f"chrome-bench-{task.name}-{engine}-{n}"
-    app = open_app(task) if is_app(task) else None
+    workspace = (fresh_workspace(task, config.RUNS_DIR / f"workspace-{task.name}-{engine}-{n}")
+                 if task.workspace else None)
+    before = snapshot(workspace) if workspace else None
+    app = open_app(task, workspace) if is_app(task) else None
     if app is None:
         open_page(chrome, task, browser_dir)
     try:
@@ -439,6 +495,10 @@ def trial(chrome, task, engine, n):
         w = fixture_window()
         title = w.Name if w is not None else None
         verdict = "error" if failed else judge(title, task.expect, claimed, ready=task.ready)
+        if verdict == "pass" and workspace and not files_ok(task, workspace, before):
+            print(f"      the title says saved, but {workspace} does not hold "
+                  f"{task.expect_file[0]} = {task.expect_file[1]!r} with nothing else changed")
+            verdict = "false claim" if claimed else "fail"
         result = Result(task.name, engine, verdict, seconds, title)
         if trace_path.exists():
             trace.add_verdict(trace_path, verdict, task=task.name)

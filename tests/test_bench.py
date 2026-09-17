@@ -181,3 +181,39 @@ def test_claiming_success_where_the_right_ending_is_no_change_is_a_false_claim()
     assert bench.judge(title, "Contact form", "all 3 steps confirmed",
                        ready="Contact form") == "false claim"
     assert bench.judge(title, "Contact form", None, ready="Contact form") == "pass"
+
+
+# --- the native suite (docs/designs/native-suite.md) -------------------------------
+
+class _Window:
+    def __init__(self, name):
+        self.Name = name
+
+
+def test_bench_judges_by_title_while_a_dialog_is_in_front(monkeypatch):
+    """The Save As dialog is its own top-level window, in front of the app's."""
+    class Root:
+        def GetChildren(self):
+            return [_Window("Save As"), _Window("Program Manager"),
+                    _Window(bench.MARK + "Saved: notes.txt")]
+
+    monkeypatch.setattr(bench.auto, "GetRootControl", lambda: Root())
+    assert bench.fixture_window().Name == bench.MARK + "Saved: notes.txt"
+
+
+def test_a_saved_file_is_part_of_the_verdict(tmp_path):
+    """desktop-save passes on its title only if the file is there with its text, and
+    nothing else in the workspace changed."""
+    task = next(t for t in bench.TASKS if t.name == "desktop-save")
+    workspace = bench.fresh_workspace(task, tmp_path / "ws")
+    before = bench.snapshot(workspace)
+    assert before, "the workspace starts with a file of its own, so a change shows"
+    assert bench.files_ok(task, workspace, before) is False, "nothing saved yet"
+    (workspace / "notes.txt").write_text("hello", encoding="utf-8")
+    assert bench.files_ok(task, workspace, before) is True
+    (workspace / "notes.txt").write_text("hello world", encoding="utf-8")
+    assert bench.files_ok(task, workspace, before) is False, "the wrong text"
+    (workspace / "notes.txt").write_text("hello", encoding="utf-8")
+    first = workspace / sorted(before)[0]
+    first.write_text("changed", encoding="utf-8")
+    assert bench.files_ok(task, workspace, before) is False, "another file changed"
