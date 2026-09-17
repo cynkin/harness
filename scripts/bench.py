@@ -136,6 +136,13 @@ TASKS = [
          "delivery, then save the order",
          ready="Checkout",
          expect="Saved: name=Ana, email=Ana@gmail.com, delivery=express", steps=20),
+    # A fact from page 1 needed on page 3, where nothing shows it: memory within
+    # a task (docs/designs/working-notes.md).
+    Task("reference", "reference/index.html",
+         "fill the name as 'Ana', choose Express delivery, and on the last page enter "
+         "the reference shown on the first page, then save",
+         ready="Your booking",
+         expect="Saved: name=Ana, delivery=express, ref=RX-7731", steps=25),
     # Loads late and saves slowly. Saving a second time fails the task.
     Task("slow", "slow/index.html",
          "fill the name as 'Ana', then click Save changes",

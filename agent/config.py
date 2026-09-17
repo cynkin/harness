@@ -36,6 +36,10 @@ VLM="hf.co/mradermacher/MAI-UI-8B-GGUF:Q6_K"
 # 1,957 at the most measured.
 PLANNER_CTX = 4096
 VLM_CTX = 8192
+# The most a planner prompt may be, in tokens: 300 for the reply and 100 margin.
+# Past PLANNER_CTX a prompt is cut from the front without an error, taking the
+# rules with it. Measured with scripts/prompt_sizes.py, not guessed.
+PLANNER_PROMPT_BUDGET = PLANNER_CTX - 400
 
 REQUEST_TIMEOUT = 300      # seconds; a cold model load on the host is slow
 SETTLE = 0.4               # pause after a click, letting the UI react

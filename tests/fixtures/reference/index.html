@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<!-- Eval fixture: a fact read on page 1 and needed on page 3. Page 1 shows a
+     reference and takes a name, page 2 a delivery choice, and page 3 asks for
+     the reference again and saves. Nothing on page 3 shows the reference, and by
+     then the history the planner reads has moved past page 1: the task is there
+     to show whether the planner wrote it down (docs/designs/working-notes.md). -->
+<html>
+<head><meta charset="utf-8"><title>[cuse] Your booking</title></head>
+<body style="font-family:arial;margin:80px 160px;font-size:20px">
+  <section id="page1">
+    <p style="color:#555">Step 1 of 3</p>
+    <h1>Your booking</h1>
+    <p style="font-size:24px">Your reference: <b>RX-7731</b></p>
+    <p><label>Name <input id="name" aria-label="Name" value=""
+          style="font-size:20px;padding:8px 12px;width:420px;margin-left:12px"></label></p>
+    <p><button id="next1" style="font-size:20px;padding:10px 22px">Next</button></p>
+    <p id="error1" style="color:#b00"></p>
+  </section>
+
+  <section id="page2" style="display:none">
+    <p style="color:#555">Step 2 of 3</p>
+    <h1>Delivery</h1>
+    <fieldset style="border:1px solid #bbb;padding:12px 18px;width:520px">
+      <legend>Delivery speed</legend>
+      <label><input type="radio" name="speed" value="standard" checked
+                    style="width:20px;height:20px"> Standard</label>&nbsp;&nbsp;
+      <label><input type="radio" name="speed" value="express"
+                    style="width:20px;height:20px"> Express</label>
+    </fieldset>
+    <p><button id="next2" style="font-size:20px;padding:10px 22px">Next</button></p>
+  </section>
+
+  <section id="page3" style="display:none">
+    <p style="color:#555">Step 3 of 3</p>
+    <h1>Confirm your booking</h1>
+    <p><label>Booking reference <input id="ref" aria-label="Booking reference" value=""
+          style="font-size:20px;padding:8px 12px;width:260px;margin-left:12px"></label></p>
+    <p><button id="save" style="font-size:20px;padding:10px 22px">Save</button></p>
+    <p id="status" style="color:#060"></p>
+  </section>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const show = (n) => [1, 2, 3].forEach(i => { $("page" + i).style.display = i === n ? "block" : "none"; });
+    $("next1").onclick = () => {
+      if (!$("name").value.trim()) {
+        $("error1").textContent = "Enter your name to continue";
+        return;
+      }
+      $("error1").textContent = "";
+      show(2);
+    };
+    $("next2").onclick = () => show(3);
+    $("save").onclick = () => {
+      const speed = document.querySelector("input[name=speed]:checked").value;
+      const summary = `name=${$("name").value}, delivery=${speed}, ref=${$("ref").value.trim()}`;
+      document.title = `[cuse] Saved: ${summary}`;
+      $("status").textContent = `Booking saved (${summary})`;
+    };
+  </script>
+</body>
+</html>

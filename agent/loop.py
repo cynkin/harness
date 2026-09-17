@@ -155,11 +155,12 @@ def needs_approval(verb, arg, goal="", tickable=None, off_site=False, covered=Fa
     return None
 
 
-VERBS = ("look", "click", "fill", "select", "type", "key", "clear", "scroll",
+VERBS = ("look", "note", "click", "fill", "select", "type", "key", "clear", "scroll",
          "launch", "wait", "ask", "done")
 
 SCHEMA = """You plan computer actions. Output EXACTLY ONE line:
 look: <question about what is currently on screen>
+note: <write down a fact you will need later, in a few words>
 click: <description of the element to click>
 fill: <text field> = <text>   (example -> fill: the Name field = Ana)
 select: <dropdown> = <option>   (example -> select: the Country dropdown = Japan)
@@ -260,14 +261,15 @@ def action_schema(exclude=()):
 ACTION_SCHEMA = action_schema()
 
 
-def plan(goal, screen, history, exclude=(), lessons=()):
+def plan(goal, screen, history, exclude=(), lessons=(), notes=()):
     """Choose the next action. Returns (verb, arg); raises ValueError on junk.
 
     `exclude` names verbs the planner may not use this step — the one whose
     action was just refused, so it cannot simply offer it again. `lessons` are
-    what earlier runs on this site learned (agent/memory.py).
+    what earlier runs on this site learned (agent/memory.py). `notes` are what
+    the planner wrote down earlier in this run.
     """
-    return plan_from_prompt(plan_prompt(goal, screen, history, lessons), exclude)
+    return plan_from_prompt(plan_prompt(goal, screen, history, lessons, notes), exclude)
 
 
 def plan_from_prompt(prompt, exclude=()):
@@ -394,11 +396,15 @@ def recent_history(history, n):
     return [x for x in before if _TICK.match(x)] + window
 
 
-def plan_prompt(goal, screen, history, lessons=()):
+def plan_prompt(goal, screen, history, lessons=(), notes=()):
     """Everything the planner is shown to choose its next action, as one prompt.
 
     Separate so a run can record exactly what the planner saw next to what it
     chose (agent/trace.py): that pair is one training example.
+
+    `notes` sit between the goal and the screen, outside the history window:
+    the history keeps only its last lines, and a reference read on page 1 of a
+    form is out of it by page 3.
     """
     hist = "\n".join(f"- {h}" for h in recent_history(history, 8)) or "- (none)"
     learned = ""
@@ -406,7 +412,12 @@ def plan_prompt(goal, screen, history, lessons=()):
         learned = ("LEARNED IN EARLIER RUNS ON THIS SITE (what got past a problem "
                    "before; use it only if the screen shows the same problem):\n"
                    + "\n".join(f"- {lesson}" for lesson in lessons) + "\n\n")
-    return (f"{SCHEMA}\n\n{profile.as_prompt()}{learned}GOAL: {goal}\n\nCURRENT SCREEN:\n{screen}\n\n"
+    kept = ""
+    if notes:
+        kept = ("YOUR NOTES (facts you wrote down earlier in this task):\n"
+                + "\n".join(f"- {n}" for n in notes) + "\n\n")
+    return (f"{SCHEMA}\n\n{profile.as_prompt()}{learned}GOAL: {goal}\n\n{kept}"
+            f"CURRENT SCREEN:\n{screen}\n\n"
             f"ALREADY DONE (do not repeat):\n{hist}\n\nNext action:")
 
 

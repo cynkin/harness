@@ -65,3 +65,25 @@ def test_an_edited_prompt_replaces_the_recorded_one(tmp_path, monkeypatch, capsy
 def test_show_prints_the_prompt(tmp_path, capsys):
     replay.main([str(_run(tmp_path / "run.jsonl")), "--at", "2", "--show"])
     assert capsys.readouterr().out.strip() == "REFLECT PROMPT"
+
+
+_sizes_spec = importlib.util.spec_from_file_location("prompt_sizes",
+                                                     ROOT / "scripts" / "prompt_sizes.py")
+prompt_sizes = importlib.util.module_from_spec(_sizes_spec)
+_sizes_spec.loader.exec_module(prompt_sizes)
+
+
+def test_prompt_sizes_script_reads_a_trajectory(tmp_path, monkeypatch, capsys):
+    """Every decision's prompt is counted by the planner's own tokenizer, as Ollama reports it."""
+    run = tmp_path / "wizard-graph-0-1.jsonl"
+    lines = [{"type": "decision", "n": n, "prompt": "p" * size, "verb": "click", "arg": "x"}
+             for n, size in enumerate([100, 300, 200])]
+    lines.append({"type": "reflection", "n": 9, "prompt": "r" * 5000})
+    run.write_text("\n".join(json.dumps(line) for line in lines), encoding="utf-8")
+    monkeypatch.setattr(prompt_sizes, "tokens", lambda prompt: len(prompt))
+    prompt_sizes.main([str(run)])
+    out = capsys.readouterr().out
+    assert "3 planner prompts" in out, "reflections are not planner decisions"
+    assert "smallest 100" in out and "median 200" in out and "largest 300" in out
+    assert "wizard-graph-0-1.jsonl [1]" in out, "where the largest was"
+    assert f"budget {prompt_sizes.config.PLANNER_PROMPT_BUDGET}" in out

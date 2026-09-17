@@ -88,6 +88,7 @@ class State(TypedDict, total=False):
     reflected: Optional[int]    # the step last reflected on, so once per step
     reflections: Annotated[list[dict], operator.add]   # {step, problem, next}, for memory
     lessons: list[str]          # what earlier runs on this site learned (agent/memory.py)
+    notes: list[str]            # facts the planner wrote down with `note`, newest last
     stuck: int                  # consecutive steps that changed nothing
     steps: int
     result: Optional[str]
@@ -414,10 +415,12 @@ def plan(state: State, config: RunnableConfig = None) -> dict:
     recorder = ((config or {}).get("configurable") or {}).get("trace")
     step = state.get("steps", 0)
     lessons = state.get("lessons") or ()
+    notes = state.get("notes") or ()
     try:
         verb, arg = loop.plan(state["goal"], state["screen"],
                               state.get("history", []), state.get("denied") or (),
-                              **({"lessons": lessons} if lessons else {}))
+                              **({"lessons": lessons} if lessons else {}),
+                              **({"notes": notes} if notes else {}))
     except ValueError as e:
         print(f"[{step}] {e}   ({_took(state)})")
         return {"verb": None, "arg": None, "steps": step + 1,
@@ -429,7 +432,7 @@ def plan(state: State, config: RunnableConfig = None) -> dict:
     print(f"[{step}] {verb}: {arg}{progress}   ({_took(state)})")
     if recorder is not None:
         recorder.decide(state, loop.plan_prompt(state["goal"], state["screen"],
-                                                state.get("history", []), lessons),
+                                                state.get("history", []), lessons, notes),
                         verb, arg, excluded=state.get("denied") or ())
     return {"verb": verb, "arg": arg, "steps": step + 1, "denied": [], "allowed": None}
 
@@ -446,6 +449,27 @@ def look(state: State) -> dict:
     # here let a live form2 run alternate refused clicks with looks until the
     # step cap, never skipping the step it could not do and never saying so.
     return {"history": [f"looked: '{state['arg']}' -> {answer}"],
+            "recent": _remember(state.get("recent", []), action)}
+
+
+# A note is a few words, and there are few of them: 8 x 120 characters is about
+# 250 tokens against the planner's budget (config.PLANNER_PROMPT_BUDGET).
+NOTE_CHARS, NOTES_KEPT = 120, 8
+
+
+def note(state: State) -> dict:
+    """Write down a fact the planner will need later in this task.
+
+    Memory within a task. The history the planner reads keeps its last lines
+    only, so a reference shown on page 1 of a form is gone by page 3 unless it
+    was written down. Not progress: the screen is unchanged, so `stuck` is not
+    reset, and notes count with looks towards the throttle. The planner copies
+    page text into its notes, so they are cleaned like a look answer.
+    """
+    action = f"{state['verb']}: {state['arg']}"
+    text = _unaddressed(state["arg"], "a note", rest=True).strip()[:NOTE_CHARS]
+    print(f"  (noted: {text})")
+    return {"notes": (list(state.get("notes") or []) + [text])[-NOTES_KEPT:],
             "recent": _remember(state.get("recent", []), action)}
 
 
@@ -1325,14 +1349,15 @@ def route(state: State) -> str:
         return "check_done"
     if verb == "ask":
         return "ask_human"
-    if verb != "look" and loop.is_blocked(verb, arg, state.get("screen")):
+    if verb not in ("look", "note") and loop.is_blocked(verb, arg, state.get("screen")):
         return "blocked"                    # looking at one is fine; acting is not
     if loop.refusal(verb, arg, state.get("recent", []), state.get("last_fill"),
                     state.get("refused", []), state.get("barred") or []):
         return "reject"
-    if verb == "look":
-        taken = sum(1 for a in state.get("recent", []) if a.startswith("look:"))
-        return "throttle_look" if taken >= 2 else "look"
+    if verb in ("look", "note"):
+        # Neither changes the screen: two of either in a row, then a real action.
+        taken = sum(1 for a in state.get("recent", []) if a.startswith(("look:", "note:")))
+        return "throttle_look" if taken >= 2 else verb
     return "approve"
 
 
@@ -1353,7 +1378,8 @@ def build(checkpointer=None):
     g = StateGraph(State)
     for name, fn in [("decompose", decompose), ("baseline", baseline),
                      ("perceive", perceive), ("plan", plan), ("reflect", reflect),
-                     ("look", look), ("ask_human", ask_human), ("reject", reject),
+                     ("look", look), ("note", note), ("ask_human", ask_human),
+                     ("reject", reject),
                      ("throttle_look", throttle_look), ("approve", approve),
                      ("act", act), ("check_done", check_done), ("skip_step", skip_step),
                      ("finish", finish), ("blocked", blocked)]:
@@ -1369,7 +1395,7 @@ def build(checkpointer=None):
     g.add_edge("reflect", "plan")
     g.add_conditional_edges("plan", route, {
         "perceive": "perceive", "check_done": "check_done",
-        "ask_human": "ask_human", "reject": "reject", "look": "look",
+        "ask_human": "ask_human", "reject": "reject", "look": "look", "note": "note",
         "throttle_look": "throttle_look", "approve": "approve", "blocked": "blocked",
     })
     g.add_conditional_edges("approve", after_approve,
@@ -1377,7 +1403,7 @@ def build(checkpointer=None):
     for node in ("act", "check_done", "skip_step"):
         g.add_conditional_edges(node, after_progress,
                                 {"finish": "finish", "perceive": "perceive"})
-    for node in ("look", "ask_human", "reject", "throttle_look"):
+    for node in ("look", "note", "ask_human", "reject", "throttle_look"):
         g.add_edge(node, "perceive")
     g.add_edge("finish", END)
     g.add_edge("blocked", END)
