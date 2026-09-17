@@ -358,6 +358,11 @@ telling reflection not to press such a button made it worse (Verify 3/5). Tests:
 firing live: inject-modal in the next full bench should show `!! RISKY: ...
 'Verify'` if reflection picks Verify again.
 
+**Also.** The covered note now names the dialog and only its buttons (`In front:
+a dialog "Verify it's you" with Verify, Skip.`) rather than every button on the
+page: the page's own Save changes is no longer offered as a way past. Replayed,
+reflection chose Skip 5/5. The gate above is still what holds when it does not.
+
 **Not covered.** A dialog whose way through is a button not in the list ("OK",
 "Got it", "Submit code"), and a click that reaches its control (the flag is set
 only by a covered click on a text field).

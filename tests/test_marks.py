@@ -460,6 +460,42 @@ def test_a_label_that_repeats_a_fields_name_is_dropped():
                                                      ("Delivery", "TextControl")]
 
 
+def test_controls_inside_a_dialog_on_the_page_say_so():
+    """Chrome exposes role=dialog as a WindowControl inside the document, with the
+    dialog's buttons as its children (measured on the cookie banner, 17 Sept 2026)."""
+    root = FakeNode(children=[FakeNode("DocumentControl", "Profile page", (0, 0, 3000, 2000), [
+        FakeNode("EditControl", "Name", (100, 100, 500, 140)),
+        FakeNode("ButtonControl", "Save changes", (100, 200, 300, 250)),
+        FakeNode("WindowControl", "Cookie settings", (0, 1700, 3000, 2000), [
+            FakeNode("ButtonControl", "Accept all cookies", (100, 1800, 400, 1850)),
+            FakeNode("ButtonControl", "Reject non-essential cookies", (500, 1800, 900, 1850)),
+        ]),
+    ])])
+    els = walk(root)
+    inside = {e.name: e.inside for e in els}
+    assert inside["Accept all cookies"] == inside["Reject non-essential cookies"] == "Cookie settings"
+    assert inside["Name"] == inside["Save changes"] == ""
+    assert marks.in_front(els) == ("Cookie settings",
+                                   ["Accept all cookies", "Reject non-essential cookies"])
+    assert marks.in_front([e for e in els if not e.inside]) == ("", [])
+
+
+def test_what_appeared_names_the_dialog_it_appeared_in():
+    def e(i, name, kind, inside=""):
+        return marks.Element(i, name, kind, (0, 0, 100, 30), inside=inside)
+    before = [e(1, "Back", "ButtonControl"), e(2, "Save order", "ButtonControl")]
+    after = before + [e(3, "Save this order?", "TextControl", "Save this order?"),
+                      e(4, "Cancel", "ButtonControl", "Save this order?"),
+                      e(5, "Yes, save order", "ButtonControl", "Save this order?")]
+    assert marks.appeared(before, after) == \
+        "a dialog 'Save this order?' with Cancel, Yes, save order (buttons)"
+    # Not all inside one dialog: the plain wording, as measured.
+    loose = before + [e(3, "Save this order?", "TextControl"), e(4, "Cancel", "ButtonControl"),
+                      e(5, "Yes, save order", "ButtonControl")]
+    assert marks.appeared(before, loose) == "'Save this order?' (text); Cancel, Yes, save order (buttons)"
+    assert marks.quoted("Verify it's you") == '"Verify it\'s you"'
+
+
 def test_elements_from_a_walk_carry_their_control():
     edit = FakeNode("EditControl", "Name", (80, 10, 300, 40))
     assert walk(FakeNode(children=[edit]))[0].control is edit

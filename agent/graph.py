@@ -985,8 +985,16 @@ def act(state: State) -> dict:
         # Nothing said what was in front, and a cookies run's reflection guessed
         # "No thanks or Close" on a banner that has neither. The walk that found
         # the field also found the banner's buttons.
-        buttons = marks.buttons_on_page(primitives.seen_controls() or [])
-        if buttons:
+        seen = primitives.seen_controls() or []
+        dialog, inside = marks.in_front(seen)
+        buttons = marks.buttons_on_page(seen)
+        if dialog and inside:
+            # The dialog itself, and only its buttons: the way past it is one of
+            # them, and a button of the page behind is not (open issue 17).
+            named = _unaddressed(", ".join(inside), "the dialog's buttons")
+            print(f"  (in front: a dialog {marks.quoted(dialog)} with {named})")
+            note += f" In front: a dialog {marks.quoted(dialog)} with {named}."
+        elif buttons:
             named = _unaddressed(", ".join(buttons), "the buttons on the page")
             print(f"  (buttons on the page now: {named})")
             note += f" Buttons on the page now: {named}."
@@ -1142,7 +1150,7 @@ def _what_appeared(update, walked):
     """
     if not walked:
         return update
-    said = marks.describe_new(marks.new_elements(walked, primitives.controls_now()))
+    said = marks.appeared(walked, primitives.controls_now())
     if not said:
         return update
     said = _unaddressed(said, "what appeared")

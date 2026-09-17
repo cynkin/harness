@@ -235,6 +235,14 @@ reflection. The replay design here inserted one line into a run that had none
 before it; a design that adds a history line should replay a run where every
 qualifying action gets one.
 
+### Naming the dialog (17 September, after the build)
+
+The walk now records which dialog a control is inside (`Element.inside`, from
+Chrome's WindowControl for `role=dialog`), so the covered note names the dialog
+and only its buttons, and the effects line names a dialog that everything new
+is inside. Replayed: no worse anywhere, and it settles the inject-modal
+reflection (open issue 17). `marks.in_front`, `marks.appeared`.
+
 ## Not in scope, deliberately
 
 - What *disappeared*. Useful later (a dialog closed), not evidenced yet.

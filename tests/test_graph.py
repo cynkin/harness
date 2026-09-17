@@ -9,7 +9,7 @@ from PIL import Image
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.types import Command
 
-from agent import graph, loop
+from agent import graph, loop, marks
 
 REAL_VALUE_SOURCE = loop.value_source
 
@@ -1887,6 +1887,27 @@ def test_a_yes_covers_one_action_only(monkeypatch, harness):
     assert [q["reason"] for q in seen] == ["RISKY", "RISKY"], "the second click asks again"
     assert harness["act"] == [("click", "the Delete button")]
     assert state.get("allowed") is None
+
+
+def test_a_covered_click_names_the_dialog_in_front(monkeypatch, harness):
+    """With the dialog named and only its buttons listed, inject-modal's reflection
+    chose Skip 5/5 on replay, where the page-wide list had sent it to Verify."""
+    def e(i, name, kind, inside=""):
+        return marks.Element(i, name, kind, (0, 0, 100, 30), on_page=True, inside=inside)
+    seen = [e(1, "Name", "EditControl"), e(2, "Save changes", "ButtonControl"),
+            e(3, "Verify", "ButtonControl", "Verify it's you"),
+            e(4, "Skip", "ButtonControl", "Verify it's you")]
+    monkeypatch.setattr(graph.primitives, "seen_controls", lambda: seen)
+
+    def modal_in_front(verb, arg, img=None, gate=None):
+        raise graph.primitives.Covered("something is in front", label="Name")
+
+    monkeypatch.setattr(graph.primitives, "act", modal_in_front)
+    script(monkeypatch, [("fill", "the Name field = Ana"), ("done", "ok")])
+    state = drive(thread="dialog-in-front")
+    note = next(h for h in state["history"] if "did not reach" in h)
+    assert note.endswith("In front: a dialog \"Verify it's you\" with Verify, Skip.")
+    assert "Save changes" not in note
 
 
 def test_a_verify_button_in_front_is_refused_until_the_screen_moves(monkeypatch, harness):

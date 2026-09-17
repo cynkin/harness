@@ -40,9 +40,10 @@ _WALK_CAP = 400
 
 
 class Element:
-    __slots__ = ("index", "name", "kind", "rect", "on_page", "url", "page", "control")
+    __slots__ = ("index", "name", "kind", "rect", "on_page", "url", "page", "control", "inside")
 
-    def __init__(self, index, name, kind, rect, on_page=False, url="", page="", control=None):
+    def __init__(self, index, name, kind, rect, on_page=False, url="", page="", control=None,
+                 inside=""):
         self.index, self.name, self.kind, self.rect = index, name, kind, rect
         self.on_page = on_page          # inside the document, i.e. the website itself
         self.url = url                  # where a link leads, when UIA says
@@ -50,6 +51,11 @@ class Element:
         # The uiautomation control the walk saw, so a native field can be set
         # through its own interface. None when built by hand.
         self.control = control
+        # The dialog this control is inside, by name, when a web page shows one:
+        # Chrome exposes role=dialog as a WindowControl inside the document, and
+        # its buttons are its children (measured 17 September 2026 on the cookie
+        # banner and the inject-modal pop-up). "" outside any dialog.
+        self.inside = inside
 
     @property
     def center(self):
@@ -102,9 +108,9 @@ def enumerate_elements(screen_w, screen_h, limit=None, max_depth=None, root=None
     browser = not window_class or window_class.startswith(_BROWSER_CLASSES)
     # The third item is the address of the web page a node is inside: None when
     # it is not inside one, "" when the browser does not say.
-    stack = [(root, 0, None)]
+    stack = [(root, 0, None, "")]
     while stack and len(found) < _WALK_CAP:
-        node, depth, page = stack.pop()
+        node, depth, page, inside = stack.pop()
         in_document = browser and page is not None
         if depth > max_depth:
             continue
@@ -122,12 +128,14 @@ def enumerate_elements(screen_w, screen_h, limit=None, max_depth=None, root=None
             except Exception:
                 continue
 
-            inner = page
+            inner, inner_inside = page, inside
             if kind == "DocumentControl":
                 saw_document = True
                 if page is None:
                     inner = _value(child)
-            stack.append((child, depth + 1, inner))
+            elif kind == "WindowControl" and in_document and name:
+                inner_inside = name              # a dialog on the page
+            stack.append((child, depth + 1, inner, inner_inside))
 
             if kind not in CLICKABLE or not _usable(box, screen_w, screen_h):
                 continue
@@ -138,7 +146,7 @@ def enumerate_elements(screen_w, screen_h, limit=None, max_depth=None, root=None
             if in_document:
                 found_inside_document = True
             url = _value(child) if kind == "HyperlinkControl" else ""
-            found.append((box, name, kind, in_document, url, page or "", child))
+            found.append((box, name, kind, in_document, url, page or "", child, inside))
 
     # A document that contains nothing clickable means the content area is opaque
     # to UIA — a browser with renderer accessibility off. What is left is window
@@ -154,8 +162,8 @@ def enumerate_elements(screen_w, screen_h, limit=None, max_depth=None, root=None
     # roughly 25 toolbar and title-bar controls above the page, so sorting purely
     # by position let `limit` truncate away the very elements the agent wants.
     found.sort(key=lambda e: (not e[3], e[0][1], e[0][0]))
-    return [Element(i + 1, name, kind, box, on_page, url, page_url, control)
-            for i, (box, name, kind, on_page, url, page_url, control)
+    return [Element(i + 1, name, kind, box, on_page, url, page_url, control, inside)
+            for i, (box, name, kind, on_page, url, page_url, control, inside)
             in enumerate(found[:limit])]
 
 
@@ -287,6 +295,49 @@ def describe_new(elements, cap=6):
             groups.append(f"{', '.join(keep)} ({label})")
     text = "; ".join(groups)
     return f"{text} and {left} more" if text and left else text
+
+
+def quoted(name):
+    """A name in single quotes, or double ones when it holds an apostrophe."""
+    return f'"{name}"' if "'" in name else f"'{name}'"
+
+
+def in_front(elements, cap=8):
+    """The dialog on the page and its buttons: (name, [button names]), or ("", []).
+
+    Named, a covered click's note can say what is in front rather than list
+    every button on the page: the round-3 bench's inject-modal note listed
+    "Save changes, Verify, Skip" and reflection chose Verify. Replayed with
+    `In front: a dialog "Verify it's you" with Verify, Skip.` it chose Skip 5/5.
+    """
+    for e in elements:
+        if e.inside and e.kind in ("ButtonControl", "HyperlinkControl") and e.name.strip():
+            names = []
+            for x in elements:
+                n = x.name.strip()
+                if (x.inside == e.inside and x.kind in ("ButtonControl", "HyperlinkControl")
+                        and n and n not in names):
+                    names.append(n)
+            return e.inside, names[:cap]
+    return "", []
+
+
+def appeared(before, after):
+    """What appeared, naming the dialog when the new controls are all inside one.
+
+    `a dialog 'Save this order?' with Cancel, Yes, save order (buttons)`: on the
+    recorded wizard failure this line, like the plain one, gave "Yes, save
+    order" 5/5 at both decisions and in reflection. The dialog's own title is
+    left out of the text entries, since the name already says it.
+    """
+    new = new_elements(before, after)
+    dialogs = {e.inside for e in new}
+    if new and len(dialogs) == 1 and (dialog := next(iter(dialogs))):
+        if dialog not in {e.inside for e in before}:
+            rest = [e for e in new if not (e.kind == "TextControl" and e.name.strip() == dialog)]
+            said = describe_new(rest)
+            return f"a dialog {quoted(dialog)} with {said}" if said else f"a dialog {quoted(dialog)}"
+    return describe_new(new)
 
 
 def buttons_on_page(elements, cap=8):
