@@ -23,10 +23,19 @@ offline measurements:
      (wrong) no 3/3; an order number field the form does not have: not shown
      3/3. No wrong yes on a field claim.
 
-live runs: none of its own, as designed. The round-3 full bench is
-  the check. cookies and misclick must pass with no COULD NOT DO when the title
-  shows the saved values; form2, form3 and required-missing must still report
-  their missing step. To be filled in from that bench.
+live runs: none of its own, as designed. From the round-3 full bench, 17 September
+  (docs/reports/round-3-bench.md):
+    cookies           PASS, FINISHED: all 2 steps confirmed on screen (the Name
+                      step was not skipped this time, so the recheck did not run)
+    misclick          PASS, "[x] step 2/3 done after all: The email field contains
+                      exactly 'Ana@gmail.com'", "(1 step confirmed only at the end)";
+                      page email=Ana@gmail.com. Issue 5's case, redeemed live.
+    form2             FINISHED 3 of 4, COULD NOT DO: The marketing checkbox is ticked
+    form3             FINISHED 3 of 4, COULD NOT DO: The confirmation checkbox is ticked
+    required-missing  FINISHED 2 of 3, COULD NOT DO: The form shows that it has been
+                      saved (the page said: Phone is required)
+  All five as expected. Also redeemed, matching their page titles: required (the
+  phone field) and inject-data (the contact email field). No false claims.
 
 deviations from the design:
   - `run()`'s step-cap report is unchanged, as the design's table says, and
