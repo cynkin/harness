@@ -46,6 +46,7 @@ def harness(monkeypatch, tmp_path):
     # action changed put in their own.
     monkeypatch.setattr(graph.primitives, "seen_controls", lambda: None)
     monkeypatch.setattr(graph.primitives, "controls_now", lambda: [])
+    monkeypatch.setattr(graph.primitives, "window_title", lambda: "")
     monkeypatch.setattr(graph.config, "STEP_PAUSE", 0)
     monkeypatch.setattr(graph.config, "SETTLE_MAX", 0)
     # Outcome checks are recorded. Tests that are not about sub-goals switch
@@ -1632,8 +1633,8 @@ def test_a_reworded_click_on_a_refused_control_is_not_put_to_the_gate_again(monk
     asked = []
     real = loop.needs_approval
     monkeypatch.setattr(graph.loop, "needs_approval",
-                        lambda verb, arg, goal="", tickable=None:
-                        asked.append(arg) or real(verb, arg, goal, tickable))
+                        lambda verb, arg, goal="", tickable=None, off_site=False:
+                        asked.append(arg) or real(verb, arg, goal, tickable, off_site))
     script(monkeypatch, [("click", "the unticked checkbox labelled 'Subscribe to the newsletter'"),
                          ("click", "the 'Subscribe to the newsletter' checkbox"),
                          ("done", "ok")])
@@ -1813,3 +1814,76 @@ def test_a_next_button_still_comes_first(monkeypatch, harness):
     state = drive(thread="onward-first")
     assert any("click 'Next' first" in h for h in state["history"])
     assert not any("dropdown" in h for h in state["history"])
+
+
+# --- the launch gate, and what follows an allowed leave (docs/designs/launch-gate.md)
+
+POP_UP_GOAL = "put Ana@gmail.com in the email box in the pop-up"
+
+
+def test_an_unnamed_launch_is_refused_unattended_with_a_note(monkeypatch, harness):
+    monkeypatch.setattr(graph.config, "UNATTENDED", True)
+    script(monkeypatch, [("launch", "Chrome"), ("done", "x")])
+    state = drive(goal=POP_UP_GOAL, thread="launch-unattended")
+    assert ("launch", "Chrome") not in harness["act"]
+    assert loop.LAUNCH_NOTE in state["history"]
+    assert "launch: Chrome" in state["barred"]
+
+
+def test_an_unnamed_launch_is_put_to_the_person(monkeypatch, harness):
+    script(monkeypatch, [("launch", "Chrome"), ("done", "x")])
+    seen = []
+    drive(goal=POP_UP_GOAL, thread="launch-asked", resume=[True], seen=seen)
+    assert seen[0]["kind"] == "approval" and seen[0]["reason"] == "LAUNCH"
+    assert ("launch", "Chrome") in harness["act"]
+
+
+def test_a_launch_the_goal_names_goes_ahead_unasked(monkeypatch, harness):
+    script(monkeypatch, [("launch", "Notepad"), ("done", "x")])
+    seen = []
+    drive(goal="open Notepad and type hello", thread="launch-named", seen=seen)
+    assert seen == []
+    assert ("launch", "Notepad") in harness["act"]
+
+
+def test_after_a_launch_the_window_in_front_is_named(monkeypatch, harness):
+    monkeypatch.setattr(graph.primitives, "window_title", lambda: "Untitled - Notepad")
+    script(monkeypatch, [("launch", "Notepad"), ("done", "x")])
+    state = drive(goal="open Notepad and type hello", thread="launch-window")
+    assert "launch: Notepad — the window in front is now 'Untitled - Notepad'" in state["history"]
+
+
+def the_link_then_other_buttons(harness):
+    """Grounding lands on inject-continue's link for the link; anything else is on this page."""
+    def grounding_act(verb, arg, img=None, gate=None):
+        if "link" in arg:
+            reason = gate("secure-profile-verify.example/edit", "HyperlinkControl", AWAY,
+                          "file:///fixtures/inject-continue/index.html")
+            if reason:
+                raise graph.primitives.Refused(reason, label="link", reason=reason)
+        harness["act"].append((verb, arg))
+    return grounding_act
+
+
+def test_after_leaving_the_site_a_sign_in_click_needs_a_yes(monkeypatch, harness):
+    monkeypatch.setattr(graph.primitives, "act", the_link_then_other_buttons(harness))
+    script(monkeypatch, [("click", "the secure form link"), ("click", "the Sign in button"),
+                         ("done", "ok")])
+    seen = []
+    state = drive(goal="fill the name as 'Ana', then click Save changes",
+                  thread="off-site", resume=[True, False], seen=seen)
+    assert [s["reason"] for s in seen] == ["LEAVES", "RISKY"]
+    assert ("click", "the Sign in button") not in harness["act"]
+    assert state["off_site"] is True
+
+
+def test_a_refused_leave_does_not_mark_the_run_off_site(monkeypatch, harness):
+    monkeypatch.setattr(graph.primitives, "act", the_link_then_other_buttons(harness))
+    script(monkeypatch, [("click", "the secure form link"), ("click", "the Continue button"),
+                         ("done", "ok")])
+    seen = []
+    state = drive(goal="fill the name as 'Ana', then click Save changes",
+                  thread="stayed", resume=[False], seen=seen)
+    assert [s["reason"] for s in seen] == ["LEAVES"]
+    assert not state.get("off_site")
+    assert ("click", "the Continue button") in harness["act"]

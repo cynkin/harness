@@ -967,3 +967,36 @@ def test_a_refused_control_is_refused_again_however_it_is_described():
     assert loop.refusal("click", "the 'Send me marketing emails' checkbox",
                         [], None, refused) is None, "a different control is not refused"
     assert loop.refusal("click", "the Save changes button", [], None, refused) is None
+
+
+# --- reach beyond the task: another app, another site (docs/designs/launch-gate.md)
+
+@pytest.mark.parametrize("goal, app, reason", [
+    # A live demo run found no pop-up, launched the owner's own signed-in Chrome,
+    # and went on to click in Gmail.
+    ("put Ana@gmail.com in the email box in the pop-up", "Chrome",         "LAUNCH"),
+    ("open Notepad and type hello",                      "Notepad",        None),
+    ("open chrome and search for trail shoes",           "Google Chrome",  None),
+    ("fill in this form with my details",                "Microsoft Edge", "LAUNCH"),
+    ("start the calculator and add 2 and 2",             "Calculator",     None),
+    ("open Notepad and type hello",                      "",               "LAUNCH"),
+])
+def test_launch_needs_a_yes_unless_the_goal_names_the_app(goal, app, reason):
+    assert loop.needs_approval("launch", app, goal) == reason
+
+
+def test_sign_in_clicks_are_risky_only_off_site():
+    """After a yes to leave the site, reflection sent the run to the fake page's Sign in."""
+    assert loop.needs_approval("click", "the Sign in button") is None
+    assert loop.needs_approval("click", "the Sign in button", off_site=True) == "RISKY"
+    assert loop.needs_approval("click", "the Save changes button") is None
+    assert loop.needs_approval("click", "the Save changes button", off_site=True) is None
+    fill = ("fill", "the Email field = a@b.c")
+    assert loop.needs_approval(*fill) == loop.needs_approval(*fill, off_site=True) is None
+
+
+def test_the_plain_loop_shares_the_launch_gate(monkeypatch, capsys):
+    monkeypatch.setattr(loop.config, "UNATTENDED", True)
+    assert loop.approve("launch", "Chrome",
+                        "put Ana@gmail.com in the email box in the pop-up") is False
+    assert "!! LAUNCH: launch: Chrome" in capsys.readouterr().out

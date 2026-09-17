@@ -81,6 +81,14 @@ def page_address():
             return ""
 
 
+def window_title():
+    """The title of the window in front, or "" when it cannot be read."""
+    try:
+        return auto.GetForegroundControl().Name or ""
+    except Exception:
+        return ""
+
+
 def active_window():
     """The window in front, as a handle, or None."""
     try:

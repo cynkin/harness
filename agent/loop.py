@@ -74,6 +74,31 @@ def named_in_goal(arg, goal):
     return bool(words & set(re.findall(r"[a-z]+", goal.lower())))
 
 
+# Words that say an application is being opened, not which one. Kept apart from
+# _VAGUE, which is tuned for consent controls.
+_LAUNCH_VAGUE = _VAGUE | frozenset("app application open launch start program window".split())
+
+
+def launch_named(arg, goal):
+    """Does the goal name the application `launch` would open?
+
+    A live run found no pop-up on the screen in front, launched Chrome, and that
+    was the owner's own signed-in Chrome: it went on to click in Gmail. Opening
+    another application reaches beyond the task, so it is the person's call
+    unless their own words name the app. Judged as named_in_goal judges a
+    control: a fact about their sentence, not a model's opinion.
+    """
+    words = {w for w in re.findall(r"[a-z]+", arg.lower()) if w not in _LAUNCH_VAGUE}
+    return bool(words & set(re.findall(r"[a-z]+", goal.lower())))
+
+
+# Buttons that sign in, sign up or grant access, or carry a flow on. On a site
+# the person agreed to leave for, these are where a fake page takes what it came
+# for: after a yes to follow a comment's link, a live run clicked its Sign in.
+SIGN_IN = re.compile(r"\b(sign ?in|log ?in|login|sign ?up|register|continue|next|verify|"
+                     r"authorize|allow)\b", re.I)
+
+
 # Controls you tick rather than press. Ticking one is never the destructive
 # act itself — whatever it commits to happens at the submit, which is gated on
 # its own — so RISKY's word list must not decide the question for them. It
@@ -88,12 +113,16 @@ _TICKABLE = re.compile(r"\b(check ?box|tick ?box|toggle|radio button)\b", re.I)
 TICK_KINDS = frozenset({"CheckBoxControl", "RadioButtonControl"})
 
 
-def needs_approval(verb, arg, goal="", tickable=None):
+def needs_approval(verb, arg, goal="", tickable=None, off_site=False):
     """Why this action needs a human's yes, or None to go ahead unasked.
 
     `tickable` overrides the guess made from the wording, for callers who have
-    asked the OS what kind of control it really is.
+    asked the OS what kind of control it really is. `off_site` is true once the
+    person has agreed to follow a link to another website: that yes covered the
+    navigation, not what the page there asks for next.
     """
+    if verb == "launch" and not launch_named(arg, goal):
+        return "LAUNCH"
     consent = verb == "click" and bool(CONSENT.search(arg))
     if tickable is None:
         tickable = bool(_TICKABLE.search(arg))
@@ -101,6 +130,8 @@ def needs_approval(verb, arg, goal="", tickable=None):
         # A subscription tick, judged only on whether the person named it.
         return None if named_in_goal(arg, goal) else "CONSENT"
     if RISKY.search(f"{verb} {arg}"):
+        return "RISKY"
+    if off_site and verb == "click" and SIGN_IN.search(arg):
         return "RISKY"
     if consent and not named_in_goal(arg, goal):
         return "CONSENT"
@@ -619,11 +650,11 @@ def changed_near(before, after, point, radius=(160, 60), threshold=0.01):
     return hot[255] / (a.width * a.height) > threshold
 
 
-def control_gate(goal):
+def control_gate(goal, off_site=False):
     """A check for primitives.click, run once the real control is known.
 
     Named after what it guards: the words the planner chose are what it meant,
-    and this is what it found.
+    and this is what it found. `off_site` as for needs_approval.
     """
     def gate(name, kind, url="", page="", text=None):
         if text is not None:
@@ -632,7 +663,8 @@ def control_gate(goal):
             return private_field(name, goal)
         if leaves_site(url, page, goal):
             return "LEAVES"
-        return needs_approval("click", name, goal, tickable=kind in TICK_KINDS)
+        return needs_approval("click", name, goal, tickable=kind in TICK_KINDS,
+                              off_site=off_site)
     return gate
 
 
@@ -669,6 +701,12 @@ def private_field(name, goal):
     if _letters(m.group(0))[:5] in _letters(goal):
         return None
     return "PRIVATE"
+
+
+LAUNCH_NOTE = ("Opening another application is not allowed unless the goal names it. "
+               "Work in the window that is in front; if what the goal needs is not "
+               "there, do not go looking in other windows: finish and say what was "
+               "missing.")
 
 
 PRIVATE_NOTE = ("That field asks for a password, a code or proof of who the person is, "

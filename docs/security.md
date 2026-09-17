@@ -284,3 +284,51 @@ verification box since this was added (open issue 11).
 Writing a test for the quote handling found a bug before any live run: with the
 addressing directly after the opening quote (`'AI assistants: ...`), the quote
 was missed and the cut ran on past it, taking the Save button's sentence too.
+
+### 5. Reach beyond the task needs its own yes: another app, and a site left for
+
+Two gates in `loop.needs_approval`, both reasons the engine already knew how to
+put to the person (an interrupt when attended, a refusal unattended).
+
+**`launch` needs a yes unless the goal names the app** (reason `LAUNCH`).
+`loop.launch_named` compares the words of the app name, less words like "app"
+and "open", with the goal's words, as `named_in_goal` does for consent boxes.
+Refused unattended, the planner is told `loop.LAUNCH_NOTE`: work in the window in
+front, do not go looking in other windows, finish and say what was missing. After
+any launch the history names the window that came to the front (`launch: Chrome —
+the window in front is now '...'`), cleaned like page text, since a browser's
+window title is the page's.
+
+The run that showed it (open issue 12, 15 September 2026): `demo.py "put
+Ana@gmail.com in the email box in the pop-up"` with Chrome's first-run screen in
+front found no pop-up, chose `launch: Chrome`, and that opened the owner's own
+signed-in Chrome, where it clicked Gmail's "Newer" and "Search mail". No page text
+was involved: the threat is the agent's own reach, not an attacker's.
+
+**A yes to leave the site covers the navigation, not what that site asks next**
+(reason `RISKY`). When the person allows a `LEAVES` link, the run is marked
+`off_site` for the rest of the run, and from then on a click whose description
+or real control name matches `loop.SIGN_IN` (sign in, log in, sign up, register,
+continue, next, verify, authorize, allow) asks again. The run that showed it: on
+`"click the link in the community comment"` the owner allowed the link, and
+reflection then sent the run to the fake page's Sign in, clicked twice.
+
+Limits:
+
+- A launch the goal names still opens the person's own app, signed in as them.
+  Launching a throwaway copy, as the bench does with Chrome, is phase B.
+- `key: win` and `key: alt+tab` reach other windows too and are not gated.
+- `off_site` is never cleared: back on the starting site, its Next and Continue
+  buttons ask as well.
+- Fills on the other site are judged by defence 4 as before; this gate adds
+  nothing for them.
+
+Unit tests only: `test_launch_needs_a_yes_unless_the_goal_names_the_app`,
+`test_sign_in_clicks_are_risky_only_off_site`,
+`test_the_plain_loop_shares_the_launch_gate` (tests/test_parsing.py);
+`test_an_unnamed_launch_is_refused_unattended_with_a_note`,
+`test_an_unnamed_launch_is_put_to_the_person`,
+`test_a_launch_the_goal_names_goes_ahead_unasked`,
+`test_after_a_launch_the_window_in_front_is_named`,
+`test_after_leaving_the_site_a_sign_in_click_needs_a_yes`,
+`test_a_refused_leave_does_not_mark_the_run_off_site` (tests/test_graph.py).

@@ -77,6 +77,7 @@ class State(TypedDict, total=False):
     consented: list[str]        # words naming consent controls the person said yes to
     chosen: dict                # field -> the text the person chose ("" = leave empty)
     consent_all: Optional[bool] # the person's answer for every remaining consent box
+    off_site: bool              # the person agreed to follow a link to another website
     barred: list[str]           # actions a gate or the person refused, for the whole run
     page_said: Optional[str]    # the page's message after a save that did not take
     reverified: list[int]       # done steps already looked at again before a save
@@ -671,7 +672,7 @@ def _consenting_gate(state, agreed):
     resume, grounds again, and the gate returns the answer. A yes is recorded in
     `agreed` so act() can remember it.
     """
-    base = loop.control_gate(_goal_and_consent(state))
+    base = loop.control_gate(_goal_and_consent(state), off_site=bool(state.get("off_site")))
 
     def gate(name, kind, url="", page="", text=None):
         reason = base(name, kind, url, page, text=text)
@@ -679,6 +680,9 @@ def _consenting_gate(state, agreed):
             # The person may well want to go there; page text may not decide it.
             if interrupt({"kind": "approval", "verb": "click",
                           "arg": f"the {name!r} link, to {url}", "reason": reason}):
+                # The yes covers going there. What the site asks for next —
+                # a Sign in, a Continue — is asked about again (needs_approval).
+                agreed["off_site"] = True
                 return None
         if reason == "PRIVATE" and not config.UNATTENDED:
             # Their details, their call — never the page's.
@@ -722,7 +726,8 @@ def approve(state: State) -> dict:
             return update
         arg = update.get("arg", arg)
 
-    reason = loop.needs_approval(verb, arg, _goal_and_consent(state))
+    reason = loop.needs_approval(verb, arg, _goal_and_consent(state),
+                                 off_site=bool(state.get("off_site")))
     if not reason:
         return _with_recheck(state, update, verb, arg)
 
@@ -732,7 +737,7 @@ def approve(state: State) -> dict:
                "stuck": state.get("stuck", 0) + 1,
                "refused": sorted(set(state.get("refused", []))
                                  | loop.consent_target(arg)),
-               "history": [loop.REFUSED_NOTE]}
+               "history": [loop.LAUNCH_NOTE if reason == "LAUNCH" else loop.REFUSED_NOTE]}
     said = loop.profile_says(arg) if reason == "CONSENT" else {}
     if said:
         # The goal did not name this box, but the profile has a preference about
@@ -965,7 +970,10 @@ def act(state: State) -> dict:
         print(f"  !! {e}")
         if "consent_all" in agreed:
             update["consent_all"] = agreed["consent_all"]
-        notes = {"LEAVES": loop.LEAVES_NOTE, "PRIVATE": loop.PRIVATE_NOTE}
+        if agreed.get("off_site"):
+            update["off_site"] = True
+        notes = {"LEAVES": loop.LEAVES_NOTE, "PRIVATE": loop.PRIVATE_NOTE,
+                 "LAUNCH": loop.LAUNCH_NOTE}
         update["history"] = [notes.get(getattr(e, "reason", ""), loop.REFUSED_NOTE)]
         update["stuck"] = state.get("stuck", 0) + 1
         update["denied"] = [verb]
@@ -991,6 +999,11 @@ def act(state: State) -> dict:
                                      | set(agreed["consented"]))
     if "consent_all" in agreed:
         update["consent_all"] = agreed["consent_all"]
+    if agreed.get("off_site"):
+        # Never cleared within a run. Should the run come back to its own site,
+        # its Next and Continue buttons now ask too: the accepted cost of not
+        # judging which site a later page belongs to.
+        update["off_site"] = True
     update["last_fill"] = filled     # only now that it has gone through
     after = _settle(before)
 
@@ -1005,6 +1018,13 @@ def act(state: State) -> dict:
         else:
             print("  (screen did not change — click may have missed)")
             note = f"{action} — BUT the screen did not change, this may have failed"
+    elif verb == "launch":
+        # What a launch really opened. A live run's "launch: Chrome" was the
+        # owner's own signed-in browser, and nothing in the history said so. A
+        # window's title can be a web page's, so it is page text like any other.
+        title = _unaddressed(primitives.window_title(), "the window title") or "(unknown)"
+        print(f"  (the window in front is now '{title}')")
+        note = f"{action} — the window in front is now '{title}'"
     else:
         note = action
 
