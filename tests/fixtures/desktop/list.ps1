@@ -45,7 +45,6 @@ $form.Controls.Add($treeLabel)
 
 $tree = New-Object System.Windows.Forms.TreeView
 $tree.Left = 600; $tree.Top = 60; $tree.Width = 340; $tree.Height = 300
-$tree.AccessibleName = "Folders"
 $current = $tree.Nodes.Add("Current")
 [void]$current.Nodes.Add("This week")
 $archive = $tree.Nodes.Add("Archive")
