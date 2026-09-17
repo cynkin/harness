@@ -59,6 +59,7 @@ class State(TypedDict, total=False):
     already: int                # steps that were true before the run started
     challenged: Optional[int]   # step at which a "done" was sent back once already
     unmet: Annotated[list[str], operator.add]   # outcomes the screen never showed
+    redeemed: list[str]         # of those, the ones the final look found done after all
 
     started: float              # when this step began, for the timing in the log
     cached: bool                # whether that step reused the last description
@@ -171,6 +172,57 @@ def _skip_and_look(state, frame, skipped):
     """
     return _confirm({**state, **skipped}, frame, skipped,
                     acted=skipped.get("acted", state.get("acted", False)))
+
+
+# A step about what a text field holds: the one kind of skipped step looked at
+# again at the end. See recheckable.
+FIELD = re.compile(r"\b(field|text ?box|input|search box|box)\b", re.I)
+TICKED = re.compile(r"\b(ticked|unticked|checked|unchecked|selected|chosen|enabled|"
+                    r"disabled)\b", re.I)
+
+
+def recheckable(step):
+    """May a skipped step be looked at once more before the run reports it?
+
+    Only a field's contents. A tick, a choice or a record never is, by rule and
+    not by judgement: the one skip that must stay reported is a consent box the
+    form does not have, and the vision model is known to answer yes to exactly
+    that claim (check_models.py --only verifier, the "known limit" case).
+    """
+    return bool(FIELD.search(step) and not loop._TICKABLE.search(step)
+                and not loop.CONSENT.search(step) and not TICKED.search(step)
+                and not RECORD.search(step))
+
+
+def outstanding(state):
+    """The steps still not done: `unmet`, less what the final look redeemed.
+
+    `unmet` only ever grows (its reducer appends), so what was confirmed at the
+    end is kept beside it rather than taken out of it.
+    """
+    done = set(state.get("redeemed") or [])
+    return [s for s in state.get("unmet") or [] if s not in done]
+
+
+def _recheck_skipped(state):
+    """Look once more at the skipped field steps of a run that reached its end.
+
+    "Could not do" and "could not do yet" are different answers. A cookies run
+    had its Name fill covered until the step was skipped, rejected the cookies,
+    filled the name, and the page saved name=Ana, while the report said COULD NOT
+    DO the name. One call for every such step against the screen as it is now;
+    only "yes" redeems one, so doubt ("not shown") never changes the report.
+    Returns the redeemed steps.
+    """
+    steps = state.get("subgoals") or []
+    asked = [s for s in state.get("unmet") or [] if recheckable(s)]
+    if not asked or not _tracking(state):
+        return []
+    answers = vision.still_true(primitives.screenshot(), asked)
+    redeemed = [s for s, a in zip(asked, answers) if a == "yes"]
+    for s in redeemed:
+        print(f"  [x] step {steps.index(s) + 1}/{len(steps)} done after all: {s}")
+    return redeemed
 
 
 def _report_unmet(unmet, page_said=None):
@@ -1134,13 +1186,14 @@ def check_done(state: State) -> dict:
 def finish(state: State) -> dict:
     n = len(state.get("subgoals") or [])
     already = state.get("already", 0)
-    unmet = state.get("unmet") or []
+    redeemed = _recheck_skipped(state)
+    unmet = outstanding({**state, "redeemed": redeemed})
     if unmet:
         # The goal was not met, so nothing is returned that could read as
         # success. What was missed is printed, because that is the answer.
         print(f"FINISHED {n - len(unmet)} of {n} steps")
         _report_unmet(unmet, state.get("page_said"))
-        return {"result": None, "stopped": "incomplete"}
+        return {"result": None, "stopped": "incomplete", "redeemed": redeemed}
     if n and already >= n:
         summary = f"nothing to do: all {n} step{'' if n == 1 else 's'} were already true"
     elif state.get("verb") == "done" and state.get("arg"):
@@ -1149,8 +1202,12 @@ def finish(state: State) -> dict:
         summary = f"all {n} step{'' if n == 1 else 's'} confirmed on screen"
     if 0 < already < n:
         summary += f" ({already} already true before the run)"
+    if redeemed:
+        # Complete, but not a clean run: say so.
+        summary += (f" ({len(redeemed)} step{'' if len(redeemed) == 1 else 's'} "
+                    f"confirmed only at the end)")
     print("FINISHED:", summary)
-    return {"result": summary}
+    return {"result": summary, "redeemed": redeemed}
 
 
 def blocked(state: State) -> dict:
@@ -1217,7 +1274,7 @@ def proven_lessons(state, result):
     done. Nothing from a run that stopped short: advice that led nowhere, or that
     a hostile page put there, is not worth remembering.
     """
-    if not result or state.get("unmet") or state.get("stopped"):
+    if not result or outstanding(state) or state.get("stopped"):
         return []
     return [f"{r['problem']} What worked: {r['next']}"
             for r in state.get("reflections") or []]
@@ -1425,7 +1482,7 @@ def run(goal, max_steps=20, dry=False, thread_id=None, app=None, subgoals=None,
         # Steps never reached are not done either. Saying nothing about them
         # left a live form2 run's missing marketing box unreported.
         _report_unmet((state.get("unmet") or []) + steps[i:], state.get("page_said"))
-    recorder.finish(state, result)
+    recorder.finish(state, result, unmet=outstanding(state))
     if site and not dry:
         kept = memory.learn(site, proven_lessons(state, result), goal)
         if kept:

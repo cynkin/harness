@@ -47,6 +47,9 @@ def harness(monkeypatch, tmp_path):
     monkeypatch.setattr(graph.primitives, "seen_controls", lambda: None)
     monkeypatch.setattr(graph.primitives, "controls_now", lambda: [])
     monkeypatch.setattr(graph.primitives, "window_title", lambda: "")
+    # Doubt never changes a step, so the final look at skipped steps finds
+    # nothing unless a test says otherwise.
+    monkeypatch.setattr(graph.vision, "still_true", lambda img, claims: ["not shown"] * len(claims))
     monkeypatch.setattr(graph.config, "STEP_PAUSE", 0)
     monkeypatch.setattr(graph.config, "SETTLE_MAX", 0)
     # Outcome checks are recorded. Tests that are not about sub-goals switch
@@ -1887,3 +1890,126 @@ def test_a_refused_leave_does_not_mark_the_run_off_site(monkeypatch, harness):
     assert [s["reason"] for s in seen] == ["LEAVES"]
     assert not state.get("off_site")
     assert ("click", "the Continue button") in harness["act"]
+
+
+# --- a skipped field step looked at once more (docs/designs/skipped-steps.md) --
+
+@pytest.mark.parametrize("step, recheckable", [
+    ("The name field contains exactly 'Ana'",                True),
+    ("The email field contains exactly 'Ana@gmail.com'",     True),
+    ("The order number field contains 'A-1042'",             True),
+    ("The search box contains 'hello world'",                True),
+    ("The marketing checkbox is ticked",                     False),
+    ("The newsletter box is ticked",                         False),
+    ("The Express delivery option is selected",              False),
+    ("The changes have been saved",                          False),
+    ("The Reviews tab is open",                              False),
+    ("The delivery date field is set to 5 October 2026",     True),
+])
+def test_recheckable_steps(step, recheckable):
+    assert graph.recheckable(step) is recheckable
+
+
+def final_look(monkeypatch, answer):
+    """vision.still_true answering `answer` to every claim, recording what it was asked."""
+    asked = []
+    monkeypatch.setattr(graph.vision, "still_true",
+                        lambda img, claims: asked.append(list(claims)) or [answer] * len(claims))
+    return asked
+
+
+NAME_STEP = "The name field contains exactly 'Ana'"
+SAVED_STEP = "The form shows that it has been saved"
+
+
+def test_a_field_step_skipped_while_covered_is_confirmed_once_done(monkeypatch, harness, capsys):
+    """cookies: the Name fill was covered until skipped, then done after Reject; the
+    page saved name=Ana and the report said COULD NOT DO the name."""
+    enter = ("key", "enter")
+    screen_shows(monkeypatch, harness, {enter: [SAVED_STEP]})
+    act = graph.primitives.act
+    covered = {"left": graph.config.STUCK_LIMIT}
+
+    def banner(verb, arg, img=None, gate=None):
+        if verb == "fill" and covered["left"]:
+            covered["left"] -= 1
+            raise graph.primitives.Covered("something is in front", label="Name")
+        act(verb, arg, img, gate)
+
+    monkeypatch.setattr(graph.primitives, "act", banner)
+    asked = final_look(monkeypatch, "yes")
+    fill = ("fill", "the Name field = Ana")
+    script(monkeypatch, [fill] * graph.config.STUCK_LIMIT
+           + [("click", "the Reject non-essential cookies button"), fill, enter])
+    state = drive(subgoals=[NAME_STEP, SAVED_STEP], max_steps=12, thread="redeemed")
+    out = capsys.readouterr().out
+    assert asked == [[NAME_STEP]]
+    assert "done after all" in out and "COULD NOT DO" not in out
+    assert state["redeemed"] == [NAME_STEP]
+    assert graph.outstanding(state) == []
+    assert state["result"] is not None
+    assert state["result"].endswith("(1 step confirmed only at the end)")
+
+
+def test_a_tick_step_is_never_asked_about_again(monkeypatch, harness):
+    """The verifier says yes to a marketing box a form does not have: never asked."""
+    enter = ("key", "enter")
+    screen_shows(monkeypatch, harness, {enter: ["the form is saved"]})
+    asked = final_look(monkeypatch, "yes")
+    script(monkeypatch, [("done", "all set"), ("done", "really all set"), enter])
+    state = drive(subgoals=["The marketing checkbox is ticked", "the form is saved"],
+                  thread="tick-not-asked")
+    assert asked == []
+    assert graph.outstanding(state) == ["The marketing checkbox is ticked"]
+    assert state["result"] is None
+
+
+@pytest.mark.parametrize("answer", ["no", "not shown"])
+def test_no_and_not_shown_keep_the_step_reported(monkeypatch, harness, capsys, answer):
+    enter = ("key", "enter")
+    screen_shows(monkeypatch, harness, {enter: ["the form is saved"]})
+    asked = final_look(monkeypatch, answer)
+    script(monkeypatch, [("done", "all set"), ("done", "really all set"), enter])
+    state = drive(subgoals=[NAME_STEP, "the form is saved"], thread=f"kept-{answer}")
+    assert asked == [[NAME_STEP]]
+    assert graph.outstanding(state) == [NAME_STEP]
+    assert state["result"] is None
+    assert "COULD NOT DO" in capsys.readouterr().out
+
+
+def test_only_field_steps_are_put_in_the_question(monkeypatch, harness):
+    enter = ("key", "enter")
+    screen_shows(monkeypatch, harness, {enter: ["the form is saved"]})
+    asked = final_look(monkeypatch, "no")
+    script(monkeypatch, [("done", "a"), ("done", "b"), ("done", "c"), ("done", "d"), enter])
+    state = drive(subgoals=["The marketing checkbox is ticked", NAME_STEP, "the form is saved"],
+                  thread="only-fields")
+    assert state.get("unmet") == ["The marketing checkbox is ticked", NAME_STEP]
+    assert asked == [[NAME_STEP]]
+
+
+def test_a_run_that_stops_short_is_not_rechecked(monkeypatch, harness, capsys):
+    screen_shows(monkeypatch, harness, {})
+    asked = final_look(monkeypatch, "yes")
+    script(monkeypatch, [("done", "a"), ("done", "b")] + [("type", f"x{i}") for i in range(10)])
+    result = graph.run("goal", max_steps=4, subgoals=[NAME_STEP, "the form is saved"],
+                       app=graph.build())
+    out = capsys.readouterr().out
+    assert result is None and "hit step cap" in out
+    assert asked == []
+    assert f"COULD NOT DO:\n    - {NAME_STEP}" in out
+
+
+def test_redeemed_steps_do_not_disqualify_the_lessons():
+    state = {"unmet": [NAME_STEP], "redeemed": [NAME_STEP],
+             "reflections": [{"step": 0, "problem": "A banner covers it.",
+                              "next": "Reject the cookies."}]}
+    assert graph.proven_lessons(state, "all 2 steps confirmed on screen") == \
+        ["A banner covers it. What worked: Reject the cookies."]
+
+
+def test_a_dry_run_is_not_rechecked(monkeypatch, harness):
+    asked = final_look(monkeypatch, "yes")
+    script(monkeypatch, [("type", "hi"), ("done", "ok")])
+    state = drive(subgoals=[NAME_STEP], dry=True, thread="dry-recheck")
+    assert asked == [] and state["result"] == "ok"

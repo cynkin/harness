@@ -90,3 +90,12 @@ def test_the_bench_verdict_is_added_to_a_recorded_run(tmp_path):
     trace.add_verdict(path, "pass", task="form")
     last = json.loads(path.read_text(encoding="utf-8").splitlines()[-1])
     assert last == {"type": "verdict", "verdict": "pass", "task": "form"}
+
+
+def test_the_end_line_records_what_is_still_unmet(tmp_path):
+    """A step confirmed only at the end stays in state["unmet"]; the record says what is left."""
+    t = trace.Trace(tmp_path / "run.jsonl", "goal")
+    t.decide(_state(0, 0), "p1", "fill", "the Name field = Ana")
+    path = t.finish(_state(2, 0, unmet=["a", "b"]), "done", unmet=["b"])
+    end = json.loads(path.read_text(encoding="utf-8").splitlines()[-1])
+    assert end["type"] == "end" and end["unmet"] == ["b"]

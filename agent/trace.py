@@ -67,8 +67,13 @@ class Trace:
         else:
             last["outcome"] = "neutral"
 
-    def finish(self, state, result):
-        """Label the last decision and write the whole run out. Returns the path."""
+    def finish(self, state, result, unmet=None):
+        """Label the last decision and write the whole run out. Returns the path.
+
+        `unmet` is what the run still had not done at the end, which can be less
+        than `state["unmet"]`: a skipped step the final look found done is kept
+        there (it only grows) and left out here. Defaults to `state["unmet"]`.
+        """
         self._label(state)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.path.open("w", encoding="utf-8") as f:
@@ -77,7 +82,8 @@ class Trace:
             f.write(json.dumps({"type": "end", "goal": self.goal,
                                 "subgoals": state.get("subgoals") or [],
                                 "result": result, "stopped": state.get("stopped"),
-                                "unmet": state.get("unmet") or [],
+                                "unmet": (state.get("unmet") or []) if unmet is None
+                                         else list(unmet),
                                 "lessons": state.get("lessons") or []}) + "\n")
         return self.path
 
