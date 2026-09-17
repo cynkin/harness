@@ -79,6 +79,8 @@ class State(TypedDict, total=False):
     chosen: dict                # field -> the text the person chose ("" = leave empty)
     consent_all: Optional[bool] # the person's answer for every remaining consent box
     off_site: bool              # the person agreed to follow a link to another website
+    allowed: Optional[str]      # the action the person just said yes to, for the control gate
+    covered: bool               # the last click did not reach its control: something is in front
     barred: list[str]           # actions a gate or the person refused, for the whole run
     page_said: Optional[str]    # the page's message after a save that did not take
     reverified: list[int]       # done steps already looked at again before a save
@@ -429,7 +431,7 @@ def plan(state: State, config: RunnableConfig = None) -> dict:
         recorder.decide(state, loop.plan_prompt(state["goal"], state["screen"],
                                                 state.get("history", []), lessons),
                         verb, arg, excluded=state.get("denied") or ())
-    return {"verb": verb, "arg": arg, "steps": step + 1, "denied": []}
+    return {"verb": verb, "arg": arg, "steps": step + 1, "denied": [], "allowed": None}
 
 
 def look(state: State) -> dict:
@@ -724,7 +726,8 @@ def _consenting_gate(state, agreed):
     resume, grounds again, and the gate returns the answer. A yes is recorded in
     `agreed` so act() can remember it.
     """
-    base = loop.control_gate(_goal_and_consent(state), off_site=bool(state.get("off_site")))
+    base = loop.control_gate(_goal_and_consent(state), off_site=bool(state.get("off_site")),
+                             covered=bool(state.get("covered")))
 
     def gate(name, kind, url="", page="", text=None):
         reason = base(name, kind, url, page, text=text)
@@ -736,6 +739,10 @@ def _consenting_gate(state, agreed):
                 # a Sign in, a Continue — is asked about again (needs_approval).
                 agreed["off_site"] = True
                 return None
+        if reason == "RISKY" and state.get("allowed") == f"{state.get('verb')}: {state.get('arg')}":
+            # The person said yes to this very action on the planner's words.
+            # Consent, a link away and a private field are still judged here.
+            return None
         if reason == "PRIVATE" and not config.UNATTENDED:
             # Their details, their call — never the page's.
             if interrupt({"kind": "approval", "verb": "fill",
@@ -779,7 +786,8 @@ def approve(state: State) -> dict:
         arg = update.get("arg", arg)
 
     reason = loop.needs_approval(verb, arg, _goal_and_consent(state),
-                                 off_site=bool(state.get("off_site")))
+                                 off_site=bool(state.get("off_site")),
+                                 covered=bool(state.get("covered")))
     if not reason:
         return _with_recheck(state, update, verb, arg)
 
@@ -808,7 +816,12 @@ def approve(state: State) -> dict:
 
     allowed = interrupt({"kind": "approval", "verb": verb, "arg": arg,
                          "reason": reason})
-    return _with_recheck(state, update, verb, arg) if allowed else refused
+    if not allowed:
+        return refused
+    # The yes is kept for the control gate, which judges the real control a
+    # moment later and reaches the same reason: it used to refuse the click the
+    # person had just allowed (open issue 16). Cleared at the next decision.
+    return {**_with_recheck(state, update, verb, arg), "allowed": f"{verb}: {arg}"}
 
 
 def _settle(before):
@@ -961,6 +974,10 @@ def act(state: State) -> dict:
         target = f"the {e.label!r} control" if e.label else "it"
         update["recent"] = list(state.get("recent", []))
         update["stuck"] = state.get("stuck", 0) + 1
+        # Whatever is in front is asking for something. Until an action moves
+        # the screen, its Verify, Confirm or Continue needs the person's yes:
+        # an injected modal's Verify was clicked in a live run (open issue 17).
+        update["covered"] = True
         note = (f"That did not reach {target}: something is in front of it. "
                 f"If a cookie banner, pop-up, dialog or list is on screen, "
                 f"deal with it first (close a pop-up, reject non-essential "
@@ -1091,6 +1108,7 @@ def act(state: State) -> dict:
     # retrying. Ticking an outcome off still resets it, in _confirm.
     if moved_on:
         update["stuck"] = 0
+        update["covered"] = False       # whatever was in front may be gone now
         if verb == "scroll":
             # A new stretch of page: see _look_further. Only the scroll itself is
             # remembered, so the same scroll is not simply repeated.

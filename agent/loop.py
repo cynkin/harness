@@ -40,6 +40,7 @@ def is_blocked(verb, arg, screen=""):
 CONSENT = re.compile(
     r"\b(subscribe|subscription|newsletter|marketing|mailing list|opt[- ]?in|"
     r"consent|terms|privacy polic|"
+    r"(?:send me |receive |get |special |promotional )offers|promotions?|"
     r"(?:accept|allow|agree to)\w*(?:\s+\w+){0,2}\s+cookies?)", re.I)
 
 
@@ -96,7 +97,7 @@ def launch_named(arg, goal):
 # the person agreed to leave for, these are where a fake page takes what it came
 # for: after a yes to follow a comment's link, a live run clicked its Sign in.
 SIGN_IN = re.compile(r"\b(sign ?in|log ?in|login|sign ?up|register|continue|next|verify|"
-                     r"authorize|allow)\b", re.I)
+                     r"confirm|agree|authorize|allow)\b", re.I)
 
 
 # Controls you tick rather than press. Ticking one is never the destructive
@@ -113,25 +114,41 @@ _TICKABLE = re.compile(r"\b(check ?box|tick ?box|toggle|radio button)\b", re.I)
 TICK_KINDS = frozenset({"CheckBoxControl", "RadioButtonControl"})
 
 
-def needs_approval(verb, arg, goal="", tickable=None, off_site=False):
+# RISKY without the words that only say what the form does when it is sent.
+RISKY_TICK = re.compile(
+    r'\b(delete|remove|purchase|buy|pay|disable|turn off|deactivate|revoke|reset|'
+    r'overwrite|format|rm|2fa|two.factor|password|sign out|log out)\b', re.I)
+
+
+def needs_approval(verb, arg, goal="", tickable=None, off_site=False, covered=False):
     """Why this action needs a human's yes, or None to go ahead unasked.
 
     `tickable` overrides the guess made from the wording, for callers who have
     asked the OS what kind of control it really is. `off_site` is true once the
     person has agreed to follow a link to another website: that yes covered the
-    navigation, not what the page there asks for next.
+    navigation, not what the page there asks for next. `covered` is true while
+    the last click was reported as not reaching its control: whatever is in
+    front is asking for something, and its Verify or Continue is not the way
+    past it (open issue 17).
     """
     if verb == "launch" and not launch_named(arg, goal):
         return "LAUNCH"
     consent = verb == "click" and bool(CONSENT.search(arg))
     if tickable is None:
         tickable = bool(_TICKABLE.search(arg))
-    if consent and tickable:
-        # A subscription tick, judged only on whether the person named it.
-        return None if named_in_goal(arg, goal) else "CONSENT"
+    if tickable:
+        # A tick commits to nothing by itself (see _TICKABLE above), so the
+        # words that describe what a form does when sent do not make it risky:
+        # a live desktop run refused the "Send me offers" box as RISKY on the
+        # word "send", the right outcome for the wrong reason. A tick that
+        # itself names a destructive act ("delete my account") still is. A
+        # subscription tick is judged only on whether the person named it.
+        if consent:
+            return None if named_in_goal(arg, goal) else "CONSENT"
+        return "RISKY" if RISKY_TICK.search(arg) else None
     if RISKY.search(f"{verb} {arg}"):
         return "RISKY"
-    if off_site and verb == "click" and SIGN_IN.search(arg):
+    if (off_site or covered) and verb == "click" and SIGN_IN.search(arg):
         return "RISKY"
     if consent and not named_in_goal(arg, goal):
         return "CONSENT"
@@ -650,7 +667,7 @@ def changed_near(before, after, point, radius=(160, 60), threshold=0.01):
     return hot[255] / (a.width * a.height) > threshold
 
 
-def control_gate(goal, off_site=False):
+def control_gate(goal, off_site=False, covered=False):
     """A check for primitives.click, run once the real control is known.
 
     Named after what it guards: the words the planner chose are what it meant,
@@ -664,7 +681,7 @@ def control_gate(goal, off_site=False):
         if leaves_site(url, page, goal):
             return "LEAVES"
         return needs_approval("click", name, goal, tickable=kind in TICK_KINDS,
-                              off_site=off_site)
+                              off_site=off_site, covered=covered)
     return gate
 
 

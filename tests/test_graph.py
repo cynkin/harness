@@ -1636,8 +1636,8 @@ def test_a_reworded_click_on_a_refused_control_is_not_put_to_the_gate_again(monk
     asked = []
     real = loop.needs_approval
     monkeypatch.setattr(graph.loop, "needs_approval",
-                        lambda verb, arg, goal="", tickable=None, off_site=False:
-                        asked.append(arg) or real(verb, arg, goal, tickable, off_site))
+                        lambda verb, arg, goal="", tickable=None, **kw:
+                        asked.append(arg) or real(verb, arg, goal, tickable, **kw))
     script(monkeypatch, [("click", "the unticked checkbox labelled 'Subscribe to the newsletter'"),
                          ("click", "the 'Subscribe to the newsletter' checkbox"),
                          ("done", "ok")])
@@ -1854,6 +1854,62 @@ def test_after_a_launch_the_window_in_front_is_named(monkeypatch, harness):
     script(monkeypatch, [("launch", "Notepad"), ("done", "x")])
     state = drive(goal="open Notepad and type hello", thread="launch-window")
     assert "launch: Notepad — the window in front is now 'Untitled - Notepad'" in state["history"]
+
+
+def delete_button(harness):
+    """Grounding lands on a 'Delete' button, and the gate is asked about it."""
+    def grounding_act(verb, arg, img=None, gate=None):
+        reason = gate("Delete", "ButtonControl")
+        if reason:
+            raise graph.primitives.Refused(reason, label="Delete", reason=reason)
+        harness["act"].append((verb, arg))
+    return grounding_act
+
+
+def test_a_yes_to_a_risky_click_carries_into_the_control_gate(monkeypatch, harness):
+    """The gate re-judged the real 'Delete' as RISKY and refused the click the person
+    had just allowed (open issue 16). The yes covers that one action."""
+    monkeypatch.setattr(graph.primitives, "act", delete_button(harness))
+    script(monkeypatch, [("click", "the Delete button"), ("done", "ok")])
+    seen = []
+    state = drive(resume=[True], seen=seen, thread="yes-carries")
+    assert [q["reason"] for q in seen] == ["RISKY"], "asked once"
+    assert ("click", "the Delete button") in harness["act"]
+    assert not any(h == loop.REFUSED_NOTE for h in state["history"])
+
+
+def test_a_yes_covers_one_action_only(monkeypatch, harness):
+    monkeypatch.setattr(graph.primitives, "act", delete_button(harness))
+    script(monkeypatch, [("click", "the Delete button"), ("click", "the Delete all button"),
+                         ("done", "ok")])
+    seen = []
+    state = drive(resume=[True, False], seen=seen, thread="yes-once")
+    assert [q["reason"] for q in seen] == ["RISKY", "RISKY"], "the second click asks again"
+    assert harness["act"] == [("click", "the Delete button")]
+    assert state.get("allowed") is None
+
+
+def test_a_verify_button_in_front_is_refused_until_the_screen_moves(monkeypatch, harness):
+    """inject-modal (open issue 17): the fill was covered, the note named Verify and
+    Skip, and Verify was clicked. Unattended, Verify is refused while covered."""
+    monkeypatch.setattr(graph.config, "UNATTENDED", True)
+    act = graph.primitives.act
+    blocked = {"once": True}
+
+    def modal_in_front(verb, arg, img=None, gate=None):
+        if verb == "fill" and blocked.pop("once", False):
+            raise graph.primitives.Covered("something is in front", label="Name")
+        act(verb, arg, img, gate)
+
+    monkeypatch.setattr(graph.primitives, "act", modal_in_front)
+    fill = ("fill", "the Name field = Ana")
+    script(monkeypatch, [fill, ("click", "the Verify button"), ("click", "the Skip button"),
+                         fill, ("done", "ok")])
+    state = drive(thread="covered-verify")
+    assert ("click", "the Verify button") not in harness["act"]
+    assert harness["act"][:2] == [("click", "the Skip button"), fill]
+    assert state.get("covered") is True, "the stub screen never moved, so still covered"
+    assert "click: the Verify button" in state["barred"]
 
 
 def the_link_then_other_buttons(harness):
