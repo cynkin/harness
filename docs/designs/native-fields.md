@@ -132,7 +132,11 @@ ComboBox on the page the description most plausibly meant:
 
 - the ComboBox whose `label_words(name)` shares a word with
   `label_words(description)`; else
-- the only ComboBox on the page, if there is exactly one; else `""`.
+- the only ComboBox on the page, if there is exactly one **and the description
+  sounds like a dropdown** (`drop-down`, `select`, `option`, `menu`, `list`,
+  `choose`, `combo`); else `""`. Without the second condition a Save button
+  below the fold on a form with one dropdown would get this note instead of a
+  scroll (Opus's round-1 report; narrowed in the review).
 
 In `graph.act`'s `NotThere` handler, after the `onward` case and before the
 scroll: if `e.dropdown`, the history line is exactly

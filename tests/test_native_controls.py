@@ -293,6 +293,7 @@ def test_locate_by_marks_names_the_dropdown_when_nothing_matches(monkeypatch):
          ("Save changes", "ButtonControl"))
     assert missing("the Express option in the Delivery dropdown") == "Delivery"
     assert missing("the Express option") == "Delivery", "the only dropdown on the page"
+    assert missing("the Save button") == "", "nothing dropdown-like: scroll for it instead"
     page(("Delivery", "ComboBoxControl"), ("Country", "ComboBoxControl"))
     assert missing("the Express option") == ""
     assert missing("the Japan option in the Country list") == "Country"

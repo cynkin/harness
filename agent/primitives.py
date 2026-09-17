@@ -266,7 +266,15 @@ def _dropdown_meant(elements, description):
     named = next((e.name.strip() for e in combos if label_words(e.name) & wanted), "")
     if named:
         return named
-    return combos[0].name.strip() if len(combos) == 1 else ""
+    # The only dropdown on the page counts only when the description sounds
+    # like one. Without that, a Save button below the fold on a long form
+    # with one dropdown would get this note instead of a scroll.
+    if len(combos) == 1 and _DROPDOWNISH.search(description):
+        return combos[0].name.strip()
+    return ""
+
+
+_DROPDOWNISH = re.compile(r"\b(drop-?down|select|option|menu|list|choose|combo)\b", re.I)
 
 
 def click(description, img=None, gate=None, at="centre"):
