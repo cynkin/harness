@@ -352,22 +352,46 @@ def reflect_prompt(goal, step, screen, history, tried=(), refused=()):
 EFFECTS_PREFIX = "After that, new on screen: "
 
 
-def recent_history(history, n):
-    """The last `n` history lines, with every effects line but the latest left out.
+# Notes about a moment: why the last action did not work, or what to try
+# instead. Once a step has been ticked off after one, the moment has passed.
+MOMENT_NOTES = ("THINKING AGAIN", "That action was already tried", "Too many look actions",
+                "Not finished yet:", "That is not on screen", "That did not reach",
+                "Scrolled down to look further")
+_TICK = re.compile(r"^STEP \d+ DONE")
 
-    An effects line says what the action just before it put on screen. Once
-    another action has run, the description carries the current screen and the
-    old line is stale. Kept, they crowded the planner's window: on the wizard,
-    the lines after two Next clicks pushed the name and email fills and their
-    STEP DONE notes out of the last 8, and the planner went back to the name
-    (open issue 13). With only the latest kept, the same prompt chose "Yes,
-    save order" 5 times in 5.
+
+def recent_history(history, n):
+    """What the planner reads of the history: the last `n` lines, compressed by rule.
+
+    Three rules, each from a recorded wizard run replayed with qwen3:8b, 5 asks:
+
+      * only the latest effects line ("After that, new on screen") stays. An
+        effects line describes the screen after one action; after the next, the
+        description carries the screen. Kept, three of them pushed the fills
+        and their ticks out of the window (open issue 13): 4/5 "look: the Name
+        field"; with only the latest, 5/5 "Yes, save order".
+      * a note about a moment (reflection's advice, "already tried", "not on
+        screen", a push-back) is dropped once a step has been ticked off after
+        it: the advice was followed and the moment has passed. Left in, a stale
+        "click Next" beside the dialog line gave 5/5 "click: the Save order
+        button" even with the ticks present.
+      * STEP DONE lines never leave: those that fell out of the window are put
+        back, verbatim, at its top. A summary ("steps done: 1, 2") is not read
+        as done by an 8B model: 5/5 "look: for the Name field". The lines
+        themselves, with the stale advice gone: 5/5 "click: the Yes, save order
+        button" on the hardest recorded decision.
     """
-    last = max((i for i, h in enumerate(history) if h.startswith(EFFECTS_PREFIX)),
-               default=None)
-    kept = [h for i, h in enumerate(history)
-            if not h.startswith(EFFECTS_PREFIX) or i == last]
-    return kept[-n:]
+    last_fx = max((i for i, h in enumerate(history) if h.startswith(EFFECTS_PREFIX)),
+                  default=None)
+    kept = []
+    for i, h in enumerate(history):
+        if h.startswith(EFFECTS_PREFIX) and i != last_fx:
+            continue
+        if h.startswith(MOMENT_NOTES) and any(_TICK.match(x) for x in history[i + 1:]):
+            continue
+        kept.append(h)
+    window, before = kept[-n:], kept[:-n]
+    return [x for x in before if _TICK.match(x)] + window
 
 
 def plan_prompt(goal, screen, history, lessons=()):

@@ -39,7 +39,17 @@ either in a row before a real action is required). A note is remembered in
 Notes go through `_unaddressed` like a look answer: the planner copies page
 text into them.
 
-### 2. A history that keeps the steps
+### 2. A history that keeps the steps — **built, 17 September**, differently
+
+Measured on the hardest recorded wizard decision, a summary line ("steps done
+there: 1, 2") is not read as done by the 8B planner (5/5 "look for the Name
+field"), while the STEP DONE lines themselves, put back verbatim at the top of
+the window with stale advice dropped, give 5/5 "Yes, save order".
+`loop.recent_history` now does exactly that (its docstring has the table), so
+this section is done and the EARLIER line below is **not** to be built. Notes
+(section 1) and the budget script (section 3) stand.
+
+### 2 (as designed, superseded). A history that keeps the steps
 
 `loop.plan_prompt` today: `history[-8:]`. After: `loop.compress_history(history, keep=8)`
 returns the last 8 lines unchanged, preceded by one line

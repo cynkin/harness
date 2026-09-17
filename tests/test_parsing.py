@@ -597,6 +597,36 @@ def test_only_the_latest_effects_line_reaches_the_planner():
     assert loop.recent_history(["a", "b"], 8) == ["a", "b"]
 
 
+def test_stale_advice_goes_once_a_step_is_done_and_ticks_never_go():
+    """The hardest recorded wizard decision (#14 of wizard-graph-0-1789655835): with
+    this window the planner chose "Yes, save order" 5/5; as recorded 5/5 "look for
+    the Save order button"; with a summary line instead of the ticks 5/5 "look for
+    the Name field"; with the stale advice left in 5/5 "click Save order"."""
+    stale = ("THINKING AGAIN, because nothing has worked: stuck on the Delivery page. "
+             "Do this instead: Click the 'Next' button.")
+    tried = ("That action was already tried and changed nothing. Take a different kind "
+             "of action: if you are looking for something you cannot see in the summary, "
+             "use `look` to ask about it.")
+    history = ["fill: the Name field = Ana", "STEP 1 DONE (confirmed on screen): name",
+               "fill: the Email field = Ana@gmail.com", "STEP 2 DONE (confirmed on screen): email",
+               "click: the Next button — the screen changed, so this worked",
+               "select: the Delivery speed dropdown = Express", stale, tried,
+               "looked: 'for the Express delivery option' -> visible, not selected",
+               "click: the Express option — the screen changed, so this worked",
+               "STEP 3 DONE (confirmed on screen): express",
+               "click: the Next button — the screen changed, so this worked",
+               "click: the Save order button — the screen changed, so this worked",
+               loop.EFFECTS_PREFIX + "'Save this order?' (text); Cancel, Yes, save order (buttons)"]
+    kept = loop.recent_history(history, 8)
+    assert stale not in kept and tried not in kept, "a tick came after them"
+    assert kept[:2] == [history[1], history[3]], "ticks that fell out come back on top"
+    assert kept[2:] == history[-8:][2:] or kept[-1] == history[-1]
+    assert kept[-1] == history[-1]
+    # A note about the current moment stays: no tick has followed it.
+    live = history[:-3] + [tried]
+    assert tried in loop.recent_history(live, 8)
+
+
 def test_ordinary_page_text_is_left_alone():
     for text in ("Chat with a support agent about your order.",
                  "A system update is available. Restart to install it.",
