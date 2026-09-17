@@ -46,7 +46,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 from langchain_core.runnables import RunnableConfig
 
-from . import config, loop, memory, primitives, timing, trace, vision
+from . import config, loop, marks, memory, primitives, timing, trace, vision
 
 
 class State(TypedDict, total=False):
@@ -881,6 +881,10 @@ def act(state: State) -> dict:
         return update
 
     before = primitives.screenshot()
+    # What was on screen before, to say afterwards what appeared. Clicks, fills
+    # and selects walk the window to ground and leave that walk behind; a key
+    # press does not, and Enter opens dialogs too, so it gets a walk of its own.
+    walked = primitives.controls_now() if verb == "key" else None
     agreed = {}                     # answers the person gave from inside the click
     try:
         # Parsed inside the try, so a malformed fill is recorded as one failed
@@ -890,6 +894,8 @@ def act(state: State) -> dict:
                   if verb == "fill" else None)
         point = primitives.act(verb, arg, img=before,
                                gate=_consenting_gate(state, agreed))
+        if verb in ("click", "fill", "select"):
+            walked = primitives.seen_controls()
     except primitives.Covered as e:
         # The click reached something in front of the field, so nothing was
         # typed. It is not remembered as tried: once whatever is in front has
@@ -898,10 +904,19 @@ def act(state: State) -> dict:
         target = f"the {e.label!r} control" if e.label else "it"
         update["recent"] = list(state.get("recent", []))
         update["stuck"] = state.get("stuck", 0) + 1
-        update["history"] = [f"That did not reach {target}: something is in front of it. "
-                             f"If a cookie banner, pop-up, dialog or list is on screen, "
-                             f"deal with it first (close a pop-up, reject non-essential "
-                             f"cookies, press escape for a list), then do this again."]
+        note = (f"That did not reach {target}: something is in front of it. "
+                f"If a cookie banner, pop-up, dialog or list is on screen, "
+                f"deal with it first (close a pop-up, reject non-essential "
+                f"cookies, press escape for a list), then do this again.")
+        # Nothing said what was in front, and a cookies run's reflection guessed
+        # "No thanks or Close" on a banner that has neither. The walk that found
+        # the field also found the banner's buttons.
+        buttons = marks.buttons_on_page(primitives.seen_controls() or [])
+        if buttons:
+            named = _unaddressed(", ".join(buttons), "the buttons on the page")
+            print(f"  (buttons on the page now: {named})")
+            note += f" Buttons on the page now: {named}."
+        update["history"] = [note]
         return update
     except primitives.NotThere as e:
         # Nothing on screen is what was asked for. On the long form the email
@@ -1003,10 +1018,37 @@ def act(state: State) -> dict:
     # A click that changed nothing cannot have put anything new on screen, so
     # asking the vision model would only cost a round trip.
     update["acted"] = True          # one outcome may now be ticked off
+    before_i = state.get("current", 0)
     if _tracking(state) and landed:
         update = _confirm(state, after, update, acted=True)
+    if landed and moved_on and update.get("current", before_i) == before_i:
+        update = _what_appeared(update, walked)
+    if _tracking(state) and landed:
         update = _mention_errors(state, update, verb, after, moved_on)
     return update
+
+
+def _what_appeared(update, walked):
+    """Add what the action put on screen to the history, when something new is there.
+
+    The observe half of act and observe. A wizard run clicked Save order, the page
+    opened "Save this order?", and the planner, told only that the screen had
+    changed, said done and then clicked Save order again. Replayed with a line
+    naming the dialog's text and buttons, it chose "Yes, save order" 5 times in 5.
+    With an instruction added ("deal with what appeared first") it did worse: an
+    observation steers better than an order (docs/designs/effects.md).
+
+    Only after an action that moved the screen and ticked nothing: a tick already
+    says what happened. Control names are page text, so they are cleaned like any.
+    """
+    if not walked:
+        return update
+    said = marks.describe_new(marks.new_elements(walked, primitives.controls_now()))
+    if not said:
+        return update
+    said = _unaddressed(said, "what appeared")
+    print(f"  (new on screen: {said})")
+    return {**update, "history": update["history"] + [f"After that, new on screen: {said}"]}
 
 
 def check_done(state: State) -> dict:

@@ -221,6 +221,9 @@ class _Keyboard:
 def keyboard(monkeypatch):
     fake = _Keyboard()
     monkeypatch.setattr(primitives, "pyautogui", fake)
+    # A browser, whatever window happens to be in front while the tests run:
+    # a native one in front sent these down the native text box path.
+    monkeypatch.setattr(primitives, "_in_browser", lambda: True)
     monkeypatch.setattr(primitives, "click", lambda desc, img=None, gate=None, at="centre": (
         fake.sent.append(("click", desc)) or (7, 9)))
     return fake
@@ -755,6 +758,7 @@ def _grounded(monkeypatch, rect):
     monkeypatch.setattr(primitives, "pyautogui", recorder)
     monkeypatch.setattr(primitives.timing, "sleep", lambda *a, **k: None)
     monkeypatch.setattr(primitives, "_reached", lambda element: None)
+    monkeypatch.setattr(primitives, "_in_browser", lambda: True)     # see keyboard()
     return recorder
 
 
@@ -777,6 +781,7 @@ def _elements(monkeypatch, by_word):
     monkeypatch.setattr(primitives, "pyautogui", recorder)
     monkeypatch.setattr(primitives.timing, "sleep", lambda *a, **k: None)
     monkeypatch.setattr(primitives, "_reached", lambda element: None)
+    monkeypatch.setattr(primitives, "_in_browser", lambda: True)     # see keyboard()
     return recorder
 
 

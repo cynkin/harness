@@ -382,3 +382,66 @@ def test_screenshot_gives_up_after_the_last_attempt(monkeypatch):
     monkeypatch.setattr(primitives.time, "sleep", lambda s: None)
     with pytest.raises(OSError):
         primitives.screenshot(attempts=2)
+
+
+# --- what an action changed ----------------------------------------------
+
+def page(name, kind="ButtonControl", rect=(0, 0, 60, 30), on_page=True):
+    return marks.Element(1, name, kind, rect, on_page)
+
+
+WIZARD_DIALOG = [page("Save this order?", "TextControl"), page("Cancel"),
+                 page("Yes, save order")]
+
+
+def test_new_elements_are_those_not_there_before():
+    before = [page("Save order"), page("Back")]
+    after = before + WIZARD_DIALOG
+    assert marks.new_elements(before, after) == WIZARD_DIALOG
+
+
+def test_new_elements_ignore_position():
+    """A reflow moves things; the same control somewhere else is not new."""
+    before = [page("Save order", rect=(0, 0, 60, 30))]
+    after = [page("Save order", rect=(0, 200, 60, 230))]
+    assert marks.new_elements(before, after) == []
+
+
+def test_new_elements_keep_only_page_controls_in_a_browser():
+    reload = page("Reload", on_page=False)
+    cancel = page("Cancel")
+    assert marks.new_elements([], [reload, cancel]) == [cancel]
+
+
+def test_blank_and_duplicate_names_are_dropped():
+    after = [page(""), page("  "), page("Cancel"), page("Cancel", rect=(0, 90, 60, 120))]
+    assert [e.name for e in marks.new_elements([], after)] == ["Cancel"]
+
+
+def test_describe_new_matches_the_measured_wording():
+    """W2 in docs/designs/effects.md: replayed 5/5 'Yes, save order' at both
+    wizard decisions and at reflection. Do not reword."""
+    assert (marks.describe_new(WIZARD_DIALOG)
+            == "'Save this order?' (text); Cancel, Yes, save order (buttons)")
+
+
+def test_describe_new_caps_and_counts_the_rest():
+    buttons = [page(f"B{i}") for i in range(1, 10)]
+    assert marks.describe_new(buttons) == "B1, B2, B3, B4, B5, B6 (buttons) and 3 more"
+
+
+def test_describe_new_leaves_out_kinds_it_does_not_name():
+    assert marks.describe_new([page("frame", "PaneControl"),
+                               page("logo", "ImageControl")]) == ""
+
+
+def test_buttons_on_page_names_buttons_and_links_only():
+    found = [page("Name", "EditControl"), page("Accept all cookies"),
+             page("Privacy policy", "HyperlinkControl"), page("Accept all cookies"),
+             page("", "ButtonControl"), page("Reload", on_page=False)]
+    assert marks.buttons_on_page(found) == ["Accept all cookies", "Privacy policy"]
+    many = [page(f"B{i}") for i in range(12)]
+    assert len(marks.buttons_on_page(many)) == 8
+    native = [page("Save changes", on_page=False), page("Close", on_page=False)]
+    assert marks.buttons_on_page(native) == ["Save changes", "Close"]
+    assert marks.buttons_on_page([page("Name", "EditControl")]) == []

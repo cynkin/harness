@@ -195,6 +195,25 @@ def label_words(text):
     return _stems(text) - _GENERIC_WORDS
 
 
+# The controls the last grounding walk found, or None when it found none. The
+# engine compares them with a walk after the action to say what appeared.
+_seen = None
+
+
+def seen_controls():
+    """The controls the last grounding walk found, or None."""
+    return _seen
+
+
+def controls_now():
+    """A fresh walk of the window in front; [] when it cannot be read."""
+    with timing.timed("reading controls (UIA)"):
+        try:
+            return marks.enumerate_elements(SCREEN_W, SCREEN_H)
+        except Exception:
+            return []
+
+
 def locate_by_marks(img, description):
     """Set-of-marks grounding. Returns (coords, element), or (None, None).
 
@@ -209,11 +228,14 @@ def locate_by_marks(img, description):
     Email field was below the fold, the predicted pixel landed in the Name box,
     and the email was typed there.
     """
+    global _seen
+    _seen = None                         # never a walk from an earlier step
     try:
         with timing.timed("reading controls (UIA)"):
             elements = marks.enumerate_elements(SCREEN_W, SCREEN_H)
     except Exception:                    # a window that refuses UIA is not an error
         return None, None
+    _seen = elements or None
     if not elements:
         return None, None
 
@@ -506,6 +528,8 @@ def act(verb, arg, img=None, gate=None):
     Raises if `verb` has no executor, and Refused if `gate` turns down the
     control a click resolved to.
     """
+    global _seen
+    _seen = None            # set again only by this action's own grounding walk
     if verb == "click":
         return click(arg, img, gate)
     elif verb == "fill":

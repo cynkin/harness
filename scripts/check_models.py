@@ -298,6 +298,10 @@ def run_scenario(form, forced=(), max_steps=12):
             (loop, "plan", plan),
             (primitives, "screenshot", form.frame),
             (primitives, "act", form.act),
+            # The simulated form has no controls to walk, and the window really
+            # in front must not reach the planner as what appeared.
+            (primitives, "seen_controls", lambda: None),
+            (primitives, "controls_now", lambda: []),
             (vision, "describe", form.describe),
             # The simulated form has no error messages to show.
             (vision, "ask", lambda img, q: ("none" if "error" in q.lower()

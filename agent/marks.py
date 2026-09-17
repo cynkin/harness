@@ -229,6 +229,79 @@ def _drop_nested_labels(found):
     return [e for e in found if e[2] != "TextControl" or not covered(e[0])]
 
 
+def new_elements(before, after):
+    """The elements of `after` that were not in `before`, by name and kind.
+
+    Positions are ignored: a dialog opening reflows the page, and the same
+    button a little lower is not something new. In a browser only the page
+    counts, so a tab strip redrawing is never reported as an effect.
+    """
+    if any(e.on_page for e in after):
+        after = [e for e in after if e.on_page]
+    had = {(e.name.strip(), e.kind) for e in before}
+    found, seen = [], set()
+    for e in after:
+        key = (e.name.strip(), e.kind)
+        if not key[0] or key in had or key in seen:
+            continue
+        seen.add(key)
+        found.append(e)
+    return found
+
+
+# How describe_new names each kind, in the order it lists them. The labels stay
+# the same whatever the count, so the wording the replay measured stays pinned.
+_NEW_GROUPS = [
+    (("TextControl",), "text"),
+    (("ButtonControl",), "buttons"),
+    (("HyperlinkControl",), "links"),
+    (("EditControl",), "fields"),
+    (("CheckBoxControl",), "check boxes"),
+    (("RadioButtonControl",), "options"),
+    (("ComboBoxControl",), "dropdowns"),
+    (("ListItemControl", "MenuItemControl", "TabItemControl", "TreeItemControl"), "items"),
+]
+
+
+def describe_new(elements, cap=6):
+    """What appeared, as the planner reads it: `'Save this order?' (text); Cancel, Yes, save order (buttons)`.
+
+    A plain observation with no advice attached. Replayed on the wizard run, this
+    line got "Yes, save order" 5 times in 5 at both decisions and at reflection;
+    the same line plus "Deal with what appeared before anything else." did worse
+    at both decisions (docs/designs/effects.md).
+    """
+    groups, taken, left = [], 0, 0
+    for kinds, label in _NEW_GROUPS:
+        names = [e.name.strip()[:60] for e in elements if e.kind in kinds]
+        keep = names[:max(cap - taken, 0)]
+        left += len(names) - len(keep)
+        taken += len(keep)
+        if keep:
+            if label == "text":
+                keep = [f"'{name}'" for name in keep]
+            groups.append(f"{', '.join(keep)} ({label})")
+    text = "; ".join(groups)
+    return f"{text} and {left} more" if text and left else text
+
+
+def buttons_on_page(elements, cap=8):
+    """The names of the buttons and links on the page, for a click something was in front of.
+
+    A cookies run was told only that "something is in front", and reflection
+    guessed at "No thanks or Close" on a banner offering "Reject non-essential
+    cookies". Real names give it something true to choose from.
+    """
+    if any(e.on_page for e in elements):
+        elements = [e for e in elements if e.on_page]
+    names = []
+    for e in elements:
+        name = e.name.strip()
+        if e.kind in ("ButtonControl", "HyperlinkControl") and name and name not in names:
+            names.append(name)
+    return names[:cap]
+
+
 def annotate(img, elements):
     """Draw a numbered box over each element. Returns a new image."""
     marked = img.copy()
