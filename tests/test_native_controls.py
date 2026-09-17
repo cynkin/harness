@@ -131,8 +131,9 @@ class Pattern:
 
 
 class Control:
-    def __init__(self, pattern=None, runtime_id=(1,), parent=None):
+    def __init__(self, pattern=None, runtime_id=(1,), parent=None, kind="EditControl"):
         self.pattern, self.runtime_id, self.parent = pattern, runtime_id, parent
+        self.ControlTypeName = kind
 
     def GetValuePattern(self):
         if self.pattern is None:
@@ -320,6 +321,19 @@ def test_a_select_with_no_dropdown_clicks_the_option_that_is_there(monkeypatch):
         marks.Element(1, "Standard", "RadioButtonControl", (0, 0, 40, 30))])
     with pytest.raises(primitives.NotThere):
         primitives.select("the Delivery speed dropdown", "Overnight", IMG)
+
+
+def test_set_value_refuses_a_cell(monkeypatch, screen, capsys):
+    """A cell of a list item is the rename editor: the fill types instead, and the
+    keystrokes go to the selected item, which does not rename it."""
+    keys = native_keys(monkeypatch)
+    pattern = Pattern("notes.txt")
+    cell = Control(pattern, parent=Control(None, kind="ListItemControl"))
+    screen("EditControl", "Name", cell)
+    primitives.fill("the Name field", "probe.txt", IMG)
+    assert pattern.set == [], "never set through the pattern"
+    assert keys.log[0] == "click" and keys.log[-1] == "type:probe.txt"
+    assert "could not set it (a list cell)" in capsys.readouterr().out
 
 
 def test_a_native_dropdown_is_still_put_to_the_gate(monkeypatch, screen):

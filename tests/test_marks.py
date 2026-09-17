@@ -460,6 +460,26 @@ def test_a_label_that_repeats_a_fields_name_is_dropped():
                                                      ("Delivery", "TextControl")]
 
 
+def test_a_list_cell_is_not_a_target():
+    """The Save As dialog lists each file's Name, Date modified, Type and Size as
+    EditControls inside its ListItem; SetValue on the Name cell renamed a folder."""
+    root = FakeNode(children=[
+        FakeNode("ListControl", "Items View", (0, 0, 800, 600), [
+            FakeNode("ListItemControl", "notes.txt", (0, 0, 800, 40), [
+                FakeNode("EditControl", "Name", (0, 0, 300, 40)),
+                FakeNode("EditControl", "Date modified", (300, 0, 500, 40)),
+            ]),
+        ]),
+        FakeNode("ComboBoxControl", "File name:", (0, 500, 600, 540), [
+            FakeNode("EditControl", "File name:", (0, 500, 560, 540)),
+        ]),
+    ])
+    names = [(e.name, e.kind.replace("Control", "")) for e in walk(root)]
+    assert ("Name", "Edit") not in names and ("Date modified", "Edit") not in names
+    assert ("notes.txt", "ListItem") in names, "the item itself is the target"
+    assert ("File name:", "Edit") in names, "an Edit inside a ComboBox is a real box"
+
+
 def test_controls_inside_a_dialog_on_the_page_say_so():
     """Chrome exposes role=dialog as a WindowControl inside the document, with the
     dialog's buttons as its children (measured on the cookie banner, 17 Sept 2026)."""

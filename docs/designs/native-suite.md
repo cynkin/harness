@@ -27,7 +27,7 @@ Started and closed by its own process handle; no mouse.
 
 ## Design
 
-### 1. A cell is never a fill target
+### 1. A cell is never a fill target — **built, 17 September** (open issue 18)
 
 `marks.enumerate_elements`: an `EditControl` whose parent is a
 `ListItemControl`, `DataItemControl` or `TreeItemControl` is not collected.

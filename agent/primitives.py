@@ -568,6 +568,12 @@ def _set_value(control, text):
     if control is None:
         return None, "no control from the walk"
     try:
+        parent = control.GetParentControl()
+        if parent is not None and parent.ControlTypeName in marks.ITEM_KINDS:
+            return None, "a list cell"      # setting it would rename the item
+    except Exception:
+        pass
+    try:
         pattern = control.GetValuePattern()
     except Exception:
         pattern = None

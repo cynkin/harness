@@ -32,6 +32,12 @@ _PALETTE = ["#ff3b30", "#34c759", "#0a84ff", "#ff9f0a", "#bf5af2", "#00c7be"]
 # Top-level window classes of browsers: Chrome, Edge and Electron apps, and Firefox.
 _BROWSER_CLASSES = ("Chrome_WidgetWin", "MozillaWindowClass")
 
+# Items whose Edit children are cells: the rename editor and the column values
+# of a file in Explorer's list, a row in a grid, a node in a tree. The item is
+# the target; a value set on a cell renames the file (measured 17 September
+# 2026 in the Save As dialog: SetValue on a Name cell renamed a folder).
+ITEM_KINDS = frozenset({"ListItemControl", "DataItemControl", "TreeItemControl"})
+
 # Hard ceiling on how many controls the walk will collect, to bound work on a
 # pathological tree. Kept well above MARK_LIMIT and independent of it: tying
 # it to the limit meant a toolbar could exhaust the budget before the walk
@@ -139,6 +145,8 @@ def enumerate_elements(screen_w, screen_h, limit=None, max_depth=None, root=None
 
             if kind not in CLICKABLE or not _usable(box, screen_w, screen_h):
                 continue
+            if kind == "EditControl" and node.ControlTypeName in ITEM_KINDS:
+                continue                    # a cell of the item above it
             key = (box, name)
             if key in seen:
                 continue
