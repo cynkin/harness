@@ -1779,3 +1779,37 @@ def test_reflection_reads_what_appeared(monkeypatch, harness):
                          ("fill", "the Name field = Ana"), ("done", "ok")])
     drive(thread="effects-reflect")
     assert seen and EFFECTS_LINE in seen[0][-10:]
+
+
+# --- a dropdown's options (docs/designs/native-fields.md) --------------------
+
+def test_a_missing_option_of_a_dropdown_on_the_page_points_at_select(monkeypatch, harness):
+    """Told to look for Next, reflection invented one 4 times in 5 on replay."""
+    scrolled = []
+    monkeypatch.setattr(graph, "_look_further", lambda state: scrolled.append(1))
+
+    def closed_dropdown(verb, arg, img=None, gate=None):
+        raise graph.primitives.NotThere(f"nothing on screen matches {arg!r}",
+                                        dropdown="Delivery")
+
+    monkeypatch.setattr(graph.primitives, "act", closed_dropdown)
+    script(monkeypatch, [("click", "the Express option in the Delivery dropdown"),
+                         ("done", "ok")])
+    state = drive(thread="dropdown")
+    assert ("That is not on screen, but this page has a 'Delivery' dropdown. A dropdown's "
+            "options are chosen with select, not clicked.") in state["history"]
+    assert scrolled == [], "the field is on this page"
+    assert not any("Scrolled" in h for h in state["history"])
+
+
+def test_a_next_button_still_comes_first(monkeypatch, harness):
+    monkeypatch.setattr(graph, "_look_further", lambda state: None)
+
+    def page_two(verb, arg, img=None, gate=None):
+        raise graph.primitives.NotThere("nothing matches", onward="Next", dropdown="Delivery")
+
+    monkeypatch.setattr(graph.primitives, "act", page_two)
+    script(monkeypatch, [("click", "the Express option"), ("done", "ok")])
+    state = drive(thread="onward-first")
+    assert any("click 'Next' first" in h for h in state["history"])
+    assert not any("dropdown" in h for h in state["history"])

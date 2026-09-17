@@ -40,13 +40,16 @@ _WALK_CAP = 400
 
 
 class Element:
-    __slots__ = ("index", "name", "kind", "rect", "on_page", "url", "page")
+    __slots__ = ("index", "name", "kind", "rect", "on_page", "url", "page", "control")
 
-    def __init__(self, index, name, kind, rect, on_page=False, url="", page=""):
+    def __init__(self, index, name, kind, rect, on_page=False, url="", page="", control=None):
         self.index, self.name, self.kind, self.rect = index, name, kind, rect
         self.on_page = on_page          # inside the document, i.e. the website itself
         self.url = url                  # where a link leads, when UIA says
         self.page = page                # the address of the page it is on, when UIA says
+        # The uiautomation control the walk saw, so a native field can be set
+        # through its own interface. None when built by hand.
+        self.control = control
 
     @property
     def center(self):
@@ -135,7 +138,7 @@ def enumerate_elements(screen_w, screen_h, limit=None, max_depth=None, root=None
             if in_document:
                 found_inside_document = True
             url = _value(child) if kind == "HyperlinkControl" else ""
-            found.append((box, name, kind, in_document, url, page or ""))
+            found.append((box, name, kind, in_document, url, page or "", child))
 
     # A document that contains nothing clickable means the content area is opaque
     # to UIA — a browser with renderer accessibility off. What is left is window
@@ -145,14 +148,15 @@ def enumerate_elements(screen_w, screen_h, limit=None, max_depth=None, root=None
     if browser and saw_document and not found_inside_document:
         return []
 
-    found = _drop_nested_labels(found)
+    found = _drop_duplicate_labels(_drop_nested_labels(found))
 
     # Page content first, then reading order within each group. A browser stacks
     # roughly 25 toolbar and title-bar controls above the page, so sorting purely
     # by position let `limit` truncate away the very elements the agent wants.
     found.sort(key=lambda e: (not e[3], e[0][1], e[0][0]))
-    return [Element(i + 1, name, kind, box, on_page, url, page_url)
-            for i, (box, name, kind, on_page, url, page_url) in enumerate(found[:limit])]
+    return [Element(i + 1, name, kind, box, on_page, url, page_url, control)
+            for i, (box, name, kind, on_page, url, page_url, control)
+            in enumerate(found[:limit])]
 
 
 def page_address(root=None, max_depth=None):
@@ -300,6 +304,18 @@ def buttons_on_page(elements, cap=8):
         if e.kind in ("ButtonControl", "HyperlinkControl") and name and name not in names:
             names.append(name)
     return names[:cap]
+
+
+def _drop_duplicate_labels(found):
+    """Remove Text entries that repeat the name of a control in the same walk.
+
+    A native form lists a field's label beside the field under the same name,
+    and a live desktop run grounded "the Name text box" on the 'Name' label:
+    the click went to the label and the typing nowhere. A label with a name of
+    its own is kept; it may be the only thing on screen that says it.
+    """
+    named = {e[1] for e in found if e[2] != "TextControl" and e[1]}
+    return [e for e in found if e[2] != "TextControl" or e[1] not in named]
 
 
 def annotate(img, elements):

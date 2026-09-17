@@ -2,7 +2,7 @@
 import pytest
 from PIL import Image
 
-from agent import primitives
+from agent import marks, primitives
 
 
 class Keys:
@@ -29,15 +29,15 @@ class _Field:
     index, rect, center = 1, (0, 0, 100, 30), (50, 15)
     url = page = ""
 
-    def __init__(self, name, kind):
-        self.name, self.kind = name, kind
+    def __init__(self, name, kind, control=None):
+        self.name, self.kind, self.control = name, kind, control
 
 
 @pytest.fixture
 def screen(monkeypatch):
-    def ground(kind, name):
+    def ground(kind, name, control=None):
         monkeypatch.setattr(primitives, "locate_by_marks",
-                            lambda img, desc: ((50.0, 15.0), _Field(name, kind)))
+                            lambda img, desc: ((50.0, 15.0), _Field(name, kind, control)))
     monkeypatch.setattr(primitives, "_reached", lambda element: True)
     monkeypatch.setattr(primitives.timing, "sleep", lambda s, why=None: None)
     return ground
@@ -107,3 +107,204 @@ def test_a_dropdown_already_on_the_option_is_left_alone(monkeypatch, screen):
     screen("ComboBoxControl", "Delivery")
     primitives.select("the Delivery dropdown", "Express", Image.new("RGB", (8, 8)))
     assert "home" not in keys.log and "down" not in keys.log
+
+
+# --- setting a native control through UI Automation (docs/designs/native-fields.md)
+
+class Pattern:
+    """A ValuePattern. `accepts=None` takes any value; a list takes only its
+    items, matched case-insensitively, the way the fixture's dropdown did.
+    `stores` is what it keeps instead of what it was given."""
+    def __init__(self, value="", accepts=None, read_only=False, stores=None):
+        self.Value, self.IsReadOnly = value, read_only
+        self.accepts, self.stores, self.set = accepts, stores, []
+
+    def SetValue(self, value):
+        self.set.append(value)
+        if self.stores is not None:
+            self.Value = self.stores
+        elif self.accepts is None:
+            self.Value = value
+        else:
+            self.Value = next((item for item in self.accepts
+                               if item.lower() == value.lower()), self.Value)
+
+
+class Control:
+    def __init__(self, pattern=None, runtime_id=(1,), parent=None):
+        self.pattern, self.runtime_id, self.parent = pattern, runtime_id, parent
+
+    def GetValuePattern(self):
+        if self.pattern is None:
+            raise LookupError("no ValuePattern")
+        return self.pattern
+
+    def GetRuntimeId(self):
+        return self.runtime_id
+
+    def GetParentControl(self):
+        return self.parent
+
+
+IMG = Image.new("RGB", (8, 8))
+TYPED = ["click", "ctrl+a", "delete", "ctrl+end", "ctrl+shift+home", "delete", "type:Ana"]
+
+
+def native_keys(monkeypatch):
+    keys = Keys()
+    monkeypatch.setattr(primitives, "pyautogui", keys)
+    monkeypatch.setattr(primitives, "_in_browser", lambda: False)
+    monkeypatch.setattr(primitives, "_focused_value", lambda: None)
+    return keys
+
+
+def test_a_native_text_box_is_set_through_ui_automation(monkeypatch, screen, capsys):
+    """Keystrokes that select all in a browser did nothing in a WinForms box."""
+    keys = native_keys(monkeypatch)
+    pattern = Pattern("Old Name")
+    screen("EditControl", "Name", Control(pattern))
+    primitives.fill("the Name field", "Ana", IMG)
+    assert keys.log == ["click"]
+    assert pattern.Value == "Ana"
+    assert "set through UI Automation, reads back 'Ana'" in capsys.readouterr().out
+
+
+def test_a_native_text_box_without_a_value_pattern_is_typed_into(monkeypatch, screen, capsys):
+    keys = native_keys(monkeypatch)
+    screen("EditControl", "Name", Control(None))
+    primitives.fill("the Name field", "Ana", IMG)
+    assert keys.log == TYPED
+    assert "could not set it (no value pattern); typing instead" in capsys.readouterr().out
+
+
+def test_a_read_back_that_differs_falls_back_to_typing(monkeypatch, screen, capsys):
+    keys = native_keys(monkeypatch)
+    screen("EditControl", "Name", Control(Pattern("Old Name", stores="An")))
+    primitives.fill("the Name field", "Ana", IMG)
+    assert keys.log == TYPED
+    assert "could not set it (reads back 'An')" in capsys.readouterr().out
+
+
+def test_a_read_only_field_is_typed_into(monkeypatch, screen, capsys):
+    keys = native_keys(monkeypatch)
+    pattern = Pattern("Old Name", read_only=True)
+    screen("EditControl", "Name", Control(pattern))
+    primitives.fill("the Name field", "Ana", IMG)
+    assert keys.log == TYPED and pattern.set == []
+    assert "could not set it (read-only)" in capsys.readouterr().out
+
+
+def test_a_browser_field_is_never_set_through_ui_automation(monkeypatch, screen):
+    """A value set that way skips the page's own input events."""
+    keys = Keys()
+    monkeypatch.setattr(primitives, "pyautogui", keys)
+    monkeypatch.setattr(primitives, "_in_browser", lambda: True)
+    pattern = Pattern("Old Name")
+    screen("EditControl", "Name", Control(pattern))
+    primitives.fill("the Name field", "Ana", IMG)
+    assert keys.log == ["click", "ctrl+a", "delete", "type:Ana"]
+    assert pattern.set == []
+
+
+def combo(value="Standard"):
+    return Pattern(value, accepts=["Standard", "Express"])
+
+
+def test_a_native_dropdown_is_set_without_opening_it(monkeypatch, screen, capsys):
+    """A clicked dropdown stayed open and covered the next fill."""
+    keys = native_keys(monkeypatch)
+    monkeypatch.setattr(primitives, "_in_front", lambda element: True)
+    pattern = combo()
+    screen("ComboBoxControl", "Delivery", Control(pattern))
+    primitives.select("the Delivery dropdown", "Express", IMG)
+    assert keys.log == [] and pattern.Value == "Express"
+    assert ("native dropdown: set through UI Automation, reads back 'Express'"
+            in capsys.readouterr().out)
+    pattern = combo()
+    screen("ComboBoxControl", "Delivery", Control(pattern))
+    primitives.select("the Delivery dropdown", "express", IMG)
+    assert keys.log == [] and pattern.Value == "Express"
+
+
+def test_an_option_the_dropdown_does_not_have_opens_it_instead(monkeypatch, screen, capsys):
+    items = ["Standard", "Express"]
+    keys, _ = _dropdown(monkeypatch, items, start="Standard")
+    monkeypatch.setattr(primitives, "_in_front", lambda element: True)
+    screen("ComboBoxControl", "Delivery", Control(combo()))
+    primitives.select("the Delivery dropdown", "Overnight", IMG)
+    assert keys.log[:3] == ["click", "type:Overnight", "enter"], "the old path, unchanged"
+    assert ("native dropdown: UI Automation could not set it (reads back 'Standard'); "
+            "opening it instead") in capsys.readouterr().out
+
+
+def test_a_native_dropdown_with_something_in_front_is_reported_covered(monkeypatch, screen):
+    """A value set behind a modal dialog is something a person cannot do."""
+    keys = native_keys(monkeypatch)
+    monkeypatch.setattr(primitives, "_in_front", lambda element: False)
+    pattern = combo()
+    screen("ComboBoxControl", "Delivery", Control(pattern))
+    with pytest.raises(primitives.Covered) as raised:
+        primitives.select("the Delivery dropdown", "Express", IMG)
+    assert raised.value.label == "Delivery"
+    assert pattern.set == [] and keys.log == []
+
+
+def test_a_dropdown_the_hit_test_cannot_judge_is_still_set(monkeypatch, screen):
+    keys = native_keys(monkeypatch)
+    monkeypatch.setattr(primitives, "_in_front", lambda element: None)
+    pattern = combo()
+    screen("ComboBoxControl", "Delivery", Control(pattern))
+    primitives.select("the Delivery dropdown", "Express", IMG)
+    assert pattern.Value == "Express" and keys.log == []
+
+
+def test_in_front_walks_up_from_the_control_under_the_pointer(monkeypatch):
+    field = _Field("Delivery", "ComboBoxControl", Control(runtime_id=(42, 7)))
+    inner = Control(runtime_id=(42, 9),
+                    parent=Control(runtime_id=(42, 8), parent=Control(runtime_id=(42, 7))))
+    monkeypatch.setattr(primitives.auto, "ControlFromPoint", lambda x, y: inner)
+    assert primitives._in_front(field) is True
+    other = Control(runtime_id=(5, 1), parent=Control(runtime_id=(5, 2)))
+    monkeypatch.setattr(primitives.auto, "ControlFromPoint", lambda x, y: other)
+    assert primitives._in_front(field) is False
+
+    def broken(x, y):
+        raise OSError("UIA went away")
+
+    monkeypatch.setattr(primitives.auto, "ControlFromPoint", broken)
+    assert primitives._in_front(field) is None
+
+
+def test_locate_by_marks_names_the_dropdown_when_nothing_matches(monkeypatch):
+    """Asked to click an option of a closed dropdown, a run was told to look for Next."""
+    def page(*controls):
+        found = [marks.Element(i + 1, name, kind, (0, 40 * i, 100, 40 * i + 30))
+                 for i, (name, kind) in enumerate(controls)]
+        monkeypatch.setattr(marks, "enumerate_elements", lambda *a, **k: found)
+
+    def missing(description):
+        img = Image.new("RGB", (primitives.SCREEN_W, primitives.SCREEN_H))
+        with pytest.raises(primitives.NotThere) as raised:
+            primitives.locate_by_marks(img, description)
+        return raised.value.dropdown
+
+    monkeypatch.setattr(primitives.vision, "pick_mark", lambda *a: 99)
+    page(("Name", "EditControl"), ("Delivery", "ComboBoxControl"),
+         ("Save changes", "ButtonControl"))
+    assert missing("the Express option in the Delivery dropdown") == "Delivery"
+    assert missing("the Express option") == "Delivery", "the only dropdown on the page"
+    page(("Delivery", "ComboBoxControl"), ("Country", "ComboBoxControl"))
+    assert missing("the Express option") == ""
+    assert missing("the Japan option in the Country list") == "Country"
+
+
+def test_a_native_dropdown_is_still_put_to_the_gate(monkeypatch, screen):
+    """Nothing is clicked on this path, so the gate must be asked before the value is set."""
+    native_keys(monkeypatch)
+    monkeypatch.setattr(primitives, "_in_front", lambda element: True)
+    pattern = combo()
+    screen("ComboBoxControl", "Delivery", Control(pattern))
+    with pytest.raises(primitives.Refused):
+        primitives.select("the Delivery dropdown", "Express", IMG,
+                          gate=lambda name, kind, url="", page="": "CONSENT")
+    assert pattern.set == []

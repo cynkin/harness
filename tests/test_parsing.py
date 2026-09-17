@@ -224,8 +224,9 @@ def keyboard(monkeypatch):
     # A browser, whatever window happens to be in front while the tests run:
     # a native one in front sent these down the native text box path.
     monkeypatch.setattr(primitives, "_in_browser", lambda: True)
-    monkeypatch.setattr(primitives, "click", lambda desc, img=None, gate=None, at="centre": (
-        fake.sent.append(("click", desc)) or (7, 9)))
+    monkeypatch.setattr(primitives, "_click",
+                        lambda desc, img=None, gate=None, at="centre", found=None: (
+                            fake.sent.append(("click", desc)) or ((7, 9), None)))
     return fake
 
 

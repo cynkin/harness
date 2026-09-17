@@ -941,6 +941,15 @@ def act(state: State) -> dict:
                                  f"'{e.onward}' button. What you are looking for is "
                                  f"probably on the next page: click '{e.onward}' first."]
             return update
+        if getattr(e, "dropdown", ""):
+            # An option of a closed dropdown. Told to look for Next, a desktop
+            # run's reflection invented a Next button 4 times in 5 on replay;
+            # with this line the planner chose select 5 times in 5. The field is
+            # on this page, so there is nothing to scroll to.
+            update["history"] = [f"That is not on screen, but this page has a "
+                                 f"'{e.dropdown}' dropdown. A dropdown's options are "
+                                 f"chosen with select, not clicked."]
+            return update
         # Told to scroll, the planner reworded the same field three more times
         # in every live longform run, until the engine scrolled at the stuck
         # limit. The engine already knows it is not on this screen, so it looks

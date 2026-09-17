@@ -445,3 +445,22 @@ def test_buttons_on_page_names_buttons_and_links_only():
     native = [page("Save changes", on_page=False), page("Close", on_page=False)]
     assert marks.buttons_on_page(native) == ["Save changes", "Close"]
     assert marks.buttons_on_page([page("Name", "EditControl")]) == []
+
+
+# --- native fields (docs/designs/native-fields.md) -------------------------
+
+def test_a_label_that_repeats_a_fields_name_is_dropped():
+    """Grounding picked the 'Name' label for "the Name text box" on the desktop form."""
+    root = FakeNode(children=[
+        FakeNode("TextControl", "Name", (10, 10, 60, 40)),
+        FakeNode("EditControl", "Name", (80, 10, 300, 40)),
+        FakeNode("TextControl", "Delivery", (10, 60, 60, 90)),
+    ])
+    assert [(e.name, e.kind) for e in walk(root)] == [("Name", "EditControl"),
+                                                     ("Delivery", "TextControl")]
+
+
+def test_elements_from_a_walk_carry_their_control():
+    edit = FakeNode("EditControl", "Name", (80, 10, 300, 40))
+    assert walk(FakeNode(children=[edit]))[0].control is edit
+    assert el(1, (0, 0, 10, 10)).control is None

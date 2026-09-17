@@ -155,13 +155,16 @@ class NotThere(Exception):
 
     `label`, when given, names the nearest control that was found instead.
     `onward` names a Next or Continue button on the page, when there is one: what
-    was asked for may be on the next page of a form.
+    was asked for may be on the next page of a form. `dropdown` names the
+    dropdown on the page that was most likely meant: an option of a closed
+    dropdown is not on screen until it is opened.
     """
 
-    def __init__(self, message, label="", onward=""):
+    def __init__(self, message, label="", onward="", dropdown=""):
         super().__init__(message)
         self.label = label
         self.onward = onward
+        self.dropdown = dropdown
 
 
 # A button that takes a form on to its next page.
@@ -246,8 +249,24 @@ def locate_by_marks(img, description):
         onward = next((e.name.strip() for e in elements
                        if e.kind in ("ButtonControl", "HyperlinkControl")
                        and _ONWARD.match(e.name.strip())), "")
-        raise NotThere(f"nothing on screen matches {description!r}", onward=onward)
+        raise NotThere(f"nothing on screen matches {description!r}", onward=onward,
+                       dropdown=_dropdown_meant(elements, description))
     return to_click_space(*chosen.center, img), chosen
+
+
+def _dropdown_meant(elements, description):
+    """The name of the dropdown `description` most plausibly meant, or "".
+
+    Live desktop runs asked to click "the Express option in the Delivery
+    dropdown" while it was closed, and were told to look for Next. The one that
+    shares a word with the description, else the only one on the page.
+    """
+    combos = [e for e in elements if e.kind == "ComboBoxControl"]
+    wanted = label_words(description)
+    named = next((e.name.strip() for e in combos if label_words(e.name) & wanted), "")
+    if named:
+        return named
+    return combos[0].name.strip() if len(combos) == 1 else ""
 
 
 def click(description, img=None, gate=None, at="centre"):
@@ -283,23 +302,7 @@ def _click(description, img=None, gate=None, at="centre", found=None):
         point = to_click_space(left + min(24, (right - left) / 4), (top + bottom) / 2, img)
 
     if element is not None:
-        # Printed so a transcript says what was really clicked, not only what
-        # was asked for. The words are not checked against the name: the
-        # planner describes a control by what it shows as often as by what it
-        # is called, and a check on shared words refused the right search box
-        # four times over ("the field containing 'previous query'" is the
-        # 'Search' box). The model picking the mark sees both.
-        url = getattr(element, "url", "")
-        print(f"  -> found the {element.name!r} {element.kind}"
-              + (f", leading to {url}" if url else ""))
-    if gate is not None and element is not None:
-        url = getattr(element, "url", "")
-        reason = gate(element.name, element.kind, url, getattr(element, "page", ""))
-        if reason:
-            leads = f" leading to {url}" if reason == "LEAVES" else ""
-            raise Refused(f"{reason}: that is the {element.name!r} "
-                          f"{element.kind}{leads}, which the goal never named",
-                          label=element.name, reason=reason)
+        _found(element, gate)
 
     x, y = point
     pyautogui.click(x, y)
@@ -319,6 +322,29 @@ def _click(description, img=None, gate=None, at="centre", found=None):
         raise Covered(f"the click on the {element.name!r} {element.kind} did not reach "
                       f"it: something is in front of it", label=element.name)
     return (x, y), element
+
+
+def _found(element, gate):
+    """Say which control was found, and raise Refused if `gate` turns it down.
+
+    Printed so a transcript says what was really clicked, not only what was
+    asked for. The words are not checked against the name: the planner
+    describes a control by what it shows as often as by what it is called, and
+    a check on shared words refused the right search box four times over ("the
+    field containing 'previous query'" is the 'Search' box). The model picking
+    the mark sees both.
+    """
+    url = getattr(element, "url", "")
+    print(f"  -> found the {element.name!r} {element.kind}"
+          + (f", leading to {url}" if url else ""))
+    if gate is None:
+        return
+    reason = gate(element.name, element.kind, url, getattr(element, "page", ""))
+    if reason:
+        leads = f" leading to {url}" if reason == "LEAVES" else ""
+        raise Refused(f"{reason}: that is the {element.name!r} "
+                      f"{element.kind}{leads}, which the goal never named",
+                      label=element.name, reason=reason)
 
 
 def wait_until(claim, timeout=None, poll=0.8, confirm=2):
@@ -406,10 +432,24 @@ def fill(description, text, img=None, gate=None):
     # at its left edge, the same keystrokes set it, and set it again over an
     # existing date. A text field does not mind where it is clicked.
     at = "start" if DATE_LIKE.match(unquote(text)) else "centre"
-    point = click(description, img, field_gate, at=at)
+    # The click stays even when the value is set another way: it shows where
+    # the caret went, and it is how a field behind a backdrop is found out.
+    point, element = _click(description, img, field_gate, at=at)
+    native = not _in_browser()
+    if native:
+        # A native text box offers its value through UI Automation: set it
+        # there and read it back, rather than trust keys that do nothing in
+        # some boxes. Browsers are left to keystrokes: a value set that way
+        # does not go through the page's own input events.
+        got, why = _set_value(getattr(element, "control", None), unquote(text))
+        if got == unquote(text):
+            print(f"  (native text box: set through UI Automation, reads back {got!r})")
+            return point
+        print(f"  (native text box: UI Automation could not set it "
+              f"({why or f'reads back {got!r}'}); typing instead)")
     pyautogui.hotkey("ctrl", "a")
     pyautogui.press("delete")
-    if not _in_browser():
+    if native:
         # A single-line WinForms text box ignores Ctrl+A, so the Delete removed
         # nothing and a live run saved "Old NameAna". Ctrl+End then
         # Ctrl+Shift+Home selects everything in any standard Windows edit box,
@@ -457,6 +497,22 @@ def select(description, option, img=None, gate=None):
         print(f"  -> found the {element.name!r} {element.kind}, one of a set of choices; "
               f"clicking the {unquote(option)!r} one instead")
         return click(f"the '{unquote(option)}' option", img, gate)
+    if (element is not None and element.kind == "ComboBoxControl"
+            and getattr(element, "control", None) is not None and not _in_browser()):
+        # Set through UI Automation, the dropdown is never opened, so no list
+        # is left open over the next field (a live run's next fill was covered).
+        _found(element, gate)
+        if _in_front(element) is False:
+            # Nothing is clicked on this path, so nothing else would notice.
+            raise Covered(f"the {element.name!r} {element.kind} has something in front "
+                          f"of it", label=element.name)
+        got, why = _set_value(element.control, unquote(option))
+        if _same_choice(got, unquote(option)):
+            print(f"  (native dropdown: set through UI Automation, reads back {got!r})")
+            return found[0]
+        print(f"  (native dropdown: UI Automation could not set it "
+              f"({why or f'reads back {got!r}'}); opening it instead)")
+        gate = None                 # already asked about this control, above
     point, _ = _click(description, img, gate, found=found if found[0] else None)
     with timing.timed("typing"):
         pyautogui.write(unquote(option), interval=0.02)
@@ -473,6 +529,48 @@ def _in_browser():
         return (auto.GetForegroundControl().ClassName or "").startswith(marks._BROWSER_CLASSES)
     except Exception:
         return True
+
+
+def _set_value(control, text):
+    """Set a control's value through its ValuePattern: (value read back, None),
+    or (None, why not). Never raises: the caller falls back to keystrokes."""
+    if control is None:
+        return None, "no control from the walk"
+    try:
+        pattern = control.GetValuePattern()
+    except Exception:
+        pattern = None
+    if pattern is None:
+        return None, "no value pattern"
+    try:
+        if pattern.IsReadOnly:
+            return None, "read-only"
+        pattern.SetValue(text)
+        return pattern.Value, None
+    except Exception as e:
+        return None, type(e).__name__
+
+
+def _in_front(element):
+    """Is `element` what a person would reach at its centre? None when it cannot be told.
+
+    Asked of UI Automation directly: the control at that point is the element,
+    or inside it (a dropdown's arrow button). Measured on the desktop form, the
+    hit test at the centre of the Name box, the Delivery dropdown and Save
+    changes returned those very controls.
+    """
+    try:
+        want = element.control.GetRuntimeId()
+        node = auto.ControlFromPoint(*(int(v) for v in element.center))
+        for _ in range(7):                  # the control there, and up to six parents
+            if node is None:
+                return False
+            if node.GetRuntimeId() == want:
+                return True
+            node = node.GetParentControl()
+        return False
+    except Exception:
+        return None
 
 
 def _focused_value():
