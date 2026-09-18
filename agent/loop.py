@@ -1195,6 +1195,29 @@ def plan_problems(steps):
     return found
 
 
+# A value the goal says is shown somewhere the run is about to leave. The subject
+# starts at the nearest "the": "on the last page enter the reference shown on the
+# first page" is about "the reference".
+READ_FIRST = re.compile(r"\b(the (?:(?!\bthe\b)[\w' -]){2,40}?) (shown|displayed|listed|given) "
+                        r"(on|in) the (first|opening|previous|earlier|main|other) "
+                        r"(page|window|screen|tab)\b", re.I)
+
+
+def reads_first(goal):
+    """The step that reads a value before the run leaves where it is shown, or None.
+
+    Code, not a decomposer rule (open issue 30): the rule that wrote this step
+    fixed reference and desktop-two and broke four other plans, and every goal
+    it should fire on says where the value is: "shown on the first page",
+    "shown in the main window".
+    """
+    m = READ_FIRST.search(goal)
+    if not m:
+        return None
+    return (f"{m.group(1).capitalize()} shown {m.group(3)} the {m.group(4)} {m.group(5)} "
+            f"has been written down")
+
+
 def decompose(goal, problems=None):
     """Split a task into ordered sub-goals, each phrased as a checkable outcome.
 

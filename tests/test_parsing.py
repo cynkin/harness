@@ -1,4 +1,7 @@
 """Offline unit tests — no Ollama host, no screen access, no mouse."""
+import importlib.util
+import pathlib
+
 import pytest
 from PIL import Image
 
@@ -1116,3 +1119,30 @@ def test_the_schema_drops_ask_when_nobody_answers():
 def test_a_step_about_a_control_not_an_outcome_is_flagged(step, flagged):
     assert bool(loop.plan_problems([step])) is flagged
 
+
+
+_spec = importlib.util.spec_from_file_location(
+    "bench", pathlib.Path(__file__).resolve().parents[1] / "scripts" / "bench.py")
+_bench = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_bench)
+READ_FIRST_GOALS = {
+    "fill the name as 'Ana', choose Express delivery, and on the last page enter the "
+    "reference shown on the first page, then save":
+        "The reference shown on the first page has been written down",
+    "open the second window, enter the code shown in the main window, and click OK":
+        "The code shown in the main window has been written down",
+}
+
+
+@pytest.mark.parametrize("goal", sorted(
+    set(READ_FIRST_GOALS) | {t.goal for t in _bench.TASKS}
+    | {"fill the order number from the customer's message",
+       "save the support address shown on this page"}))
+def test_reads_first_matches_only_a_named_earlier_page(goal):
+    """docs/designs/several-windows.md, section 3: the step is added by code, not a prompt rule.
+
+    The subject starts at the nearest "the": the design's pattern, taken as
+    written, made reference's step "The last page enter the reference shown on
+    the first page ...".
+    """
+    assert loop.reads_first(goal) == READ_FIRST_GOALS.get(goal)

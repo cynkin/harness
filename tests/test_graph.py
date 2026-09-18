@@ -2595,3 +2595,24 @@ def test_a_written_down_step_is_read_from_another_task_window(monkeypatch, harne
         in capsys.readouterr().out
 
 
+
+
+def decomposed(monkeypatch, goal, steps):
+    monkeypatch.setattr(graph.loop, "decompose", lambda goal, problems=None: list(steps))
+    monkeypatch.setattr(graph.loop, "plan_problems", lambda steps: [])
+    return graph.decompose({"goal": goal, "subgoals": []})["subgoals"]
+
+
+def test_a_read_first_step_is_put_before_the_decomposers_steps(monkeypatch):
+    steps = decomposed(monkeypatch, "open the second window, enter the code shown in the main "
+                       "window, and click OK", ["The second window is open",
+                                                "The Code field contains the code"])
+    assert steps == ["The code shown in the main window has been written down",
+                     "The second window is open", "The Code field contains the code"]
+
+
+def test_no_read_first_step_when_the_plan_already_has_one(monkeypatch):
+    plan = ["The code in the main window has been noted", "The Code field contains the code"]
+    steps = decomposed(monkeypatch, "open the second window, enter the code shown in the main "
+                       "window, and click OK", plan)
+    assert steps == plan

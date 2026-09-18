@@ -370,10 +370,20 @@ def decompose(state: State) -> dict:
             if loop.plan_problems(steps):
                 print("still not checkable, so the goal itself is the one step")
                 steps = [state["goal"]]
+        steps = read_first(state["goal"], steps)
     print("plan:")
     for i, step in enumerate(steps):
         print(f"  {i + 1}. {step}")
     return {"subgoals": steps, "current": state.get("current", 0)}
+
+
+def read_first(goal, steps):
+    """`steps` with a step reading the goal's value first, when the goal names where
+    it is shown and the plan does not read it already (loop.reads_first)."""
+    step = loop.reads_first(goal)
+    if step is None or any(WRITTEN_DOWN.search(s) for s in steps):
+        return steps
+    return [step] + list(steps)
 
 
 def baseline(state: State) -> dict:

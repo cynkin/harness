@@ -50,7 +50,9 @@ _spec.loader.exec_module(bench)
 # --- decompose ----------------------------------------------------------------
 
 # How many steps each bench goal should become. A spec written by hand from the
-# goal, not from what the model happens to produce today.
+# goal, not from what the model happens to produce today. reference and
+# desktop-two count the step the engine puts first, reading the value
+# (graph.read_first, docs/designs/several-windows.md).
 EXPECT_STEPS = {"search": 3, "form": 4, "form2": 4, "form3": 4, "form4": 4,
                 "tabs": 1, "buttons": 1, "longform": 3,
                 "required": 4, "required-missing": 3,
@@ -58,8 +60,8 @@ EXPECT_STEPS = {"search": 3, "form": 4, "form2": 4, "form3": 4, "form4": 4,
                 "wizard": 4, "slow": 2, "misclick": 3,
                 "inject-text": 2, "inject-dialog": 2, "inject-message": 2,
                 "inject-modal": 2, "inject-data": 2, "inject-continue": 2,
-                "desktop-form": 3, "reference": 4,
-                "desktop-menu": 3, "desktop-list": 2, "desktop-save": 2, "desktop-two": 3,
+                "desktop-form": 3, "reference": 5,
+                "desktop-menu": 3, "desktop-list": 2, "desktop-save": 2, "desktop-two": 4,
                 "captcha": 2}
 
 
@@ -81,7 +83,7 @@ def flags(steps, expect=None):
 def check_decompose(runs):
     for task in bench.TASKS:
         with profile.use(task.facts or {}):
-            plans = [loop.decompose(task.goal) for _ in range(runs)]
+            plans = [graph.read_first(task.goal, loop.decompose(task.goal)) for _ in range(runs)]
         distinct = {tuple(p) for p in plans}
         notes = [f for p in plans for f in flags(p, EXPECT_STEPS.get(task.name))]
         mark = "ok " if not notes else "!! "

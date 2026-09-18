@@ -179,11 +179,10 @@ class _BitmapInfo(ctypes.Structure):
                 ("biClrImportant", ctypes.c_uint32)]
 
 
-def _printed(handle):
-    """PrintWindow(PW_RENDERFULLCONTENT): (image of GetWindowRect, its top-left), or None."""
-    from PIL import Image
-    u, g = ctypes.windll.user32, ctypes.windll.gdi32
-    p = ctypes.c_void_p
+def _gdi():
+    """user32 and gdi32 loaded privately, so the pointer-sized types set here do not
+    change the shared ctypes.windll functions uiautomation calls too."""
+    u, g, p = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32"), ctypes.c_void_p
     u.GetDC.restype = g.CreateCompatibleDC.restype = g.CreateCompatibleBitmap.restype = p
     u.GetDC.argtypes, u.ReleaseDC.argtypes = [p], [p, p]
     g.CreateCompatibleDC.argtypes, g.DeleteDC.argtypes, g.DeleteObject.argtypes = [p], [p], [p]
@@ -191,6 +190,13 @@ def _printed(handle):
     g.SelectObject.argtypes, g.SelectObject.restype = [p, p], p
     u.PrintWindow.argtypes = [p, p, ctypes.c_uint]
     g.GetDIBits.argtypes = [p, p, ctypes.c_uint, ctypes.c_uint, p, p, ctypes.c_uint]
+    return u, g
+
+
+def _printed(handle):
+    """PrintWindow(PW_RENDERFULLCONTENT): (image of GetWindowRect, its top-left), or None."""
+    from PIL import Image
+    u, g = _gdi()
     outer = _outer_rect(handle)
     if outer is None:
         return None
