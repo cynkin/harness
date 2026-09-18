@@ -660,7 +660,7 @@ def parse_action(text):
         obj = json.loads(text)
         verb, arg = str(obj["verb"]).lower().strip(), str(obj["arg"]).strip()
         if verb in VERBS:
-            return verb, _drop_echoed_verb(verb, arg)
+            return _select_as_click(verb, _drop_echoed_verb(verb, arg))
     except (json.JSONDecodeError, KeyError, TypeError):
         pass
 
@@ -668,7 +668,21 @@ def parse_action(text):
     if not m:
         raise ValueError(f"unparseable: {text!r}")
     verb = m.group(1).lower()
-    return verb, _drop_echoed_verb(verb, m.group(2))
+    return _select_as_click(verb, _drop_echoed_verb(verb, m.group(2)))
+
+
+def _select_as_click(verb, arg):
+    """A `select` that names no option is a click on the control it names.
+
+    Reflection advised closing a cookie dialog "by selecting 'Reject non-essential
+    cookies'", and the planner wrote `select:` for that button 5 times in 5; with
+    "clicking" in the advice it wrote `click:` 5 in 5 (open issue 28). A select
+    with no `=` was a malformed action, so the banner was never answered. Read as
+    a click, it goes through every gate a click does, consent included.
+    """
+    if verb == "select" and "=" not in arg:
+        return "click", arg
+    return verb, arg
 
 
 _FP_SIZE = (160, 90)

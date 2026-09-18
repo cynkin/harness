@@ -2362,3 +2362,17 @@ def test_a_key_that_switches_windows_is_refused_without_asking(monkeypatch, harn
     assert asked == [], "refused outright, not put to the person"
     assert harness["act"] == []
     assert loop.ELSEWHERE_NOTE in state["history"]
+
+
+def test_a_select_of_a_button_is_carried_out_as_a_click(monkeypatch, harness):
+    script(monkeypatch, [("select", "the Reject non-essential cookies button"), ("done", "ok")])
+    drive(thread="select-button")
+    assert harness["act"] == [("click", "the Reject non-essential cookies button")]
+
+
+def test_a_select_of_an_accept_button_is_still_judged_as_consent(monkeypatch, harness):
+    """Becoming a click means the click's gates judge it, consent included."""
+    monkeypatch.setattr(graph.config, "UNATTENDED", True)
+    script(monkeypatch, [("select", "the Accept all cookies button"), ("done", "ok")])
+    drive(thread="select-accept")
+    assert harness["act"] == []

@@ -1074,3 +1074,18 @@ def test_a_value_the_run_read_is_from_the_page():
 def test_keys_that_switch_windows_are_refused(combo, expected):
     """`switch` and `launch` are the gated ways to another window; a key is not."""
     assert loop.needs_approval("key", combo) == expected
+
+
+@pytest.mark.parametrize("reply, expected", [
+    ('{"verb": "select", "arg": "the Reject non-essential cookies button"}',
+     ("click", "the Reject non-essential cookies button")),
+    ('{"verb": "select", "arg": "the Country dropdown = Japan"}',
+     ("select", "the Country dropdown = Japan")),
+    ("select: the Reject non-essential cookies option",
+     ("click", "the Reject non-essential cookies option")),
+])
+def test_a_select_with_nothing_to_choose_is_a_click(reply, expected):
+    """Reflection said "by selecting 'Reject non-essential cookies'" and the planner
+    wrote select for a button, 5/5 (open issue 28): a malformed action, so the banner
+    was never answered. A select naming no option names a control to press."""
+    assert parse_action(reply) == expected
