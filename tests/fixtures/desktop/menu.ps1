@@ -2,6 +2,9 @@
 # dropdown and OK / Cancel (docs/designs/native-suite.md). The dialog is a second
 # top-level window of this process; the main window keeps its title, which the
 # bench reads: "[cuse] Desktop settings" when ready, "[cuse] Saved: theme=..." after OK.
+# After OK the main window says "Settings saved (theme=...)": the planner's last step is
+# "The Settings window shows that changes have been saved", looked for once the dialog
+# has closed, so the words it looks for are on the window that is left.
 #
 # Every control, the dialog included, is made here in script scope. A handler that
 # builds a window and then handles that window's own events cannot see its own
@@ -71,7 +74,7 @@ $dialog.CancelButton = $cancel
 $settingsItem.Add_Click({
     if ($dialog.ShowDialog($form) -eq [System.Windows.Forms.DialogResult]::OK) {
         $form.Text = "[cuse] Saved: theme=$($theme.SelectedItem)"
-        $status.Text = "Saved (theme=$($theme.SelectedItem))"
+        $status.Text = "Settings saved (theme=$($theme.SelectedItem))"
     }
 })
 
