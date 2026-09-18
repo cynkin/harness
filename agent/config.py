@@ -107,6 +107,9 @@ UNATTENDED = False         # when True, anything needing a person's yes is refus
 # Someone stands in for the person on a handover even when unattended: the bench,
 # for a task that declares what to do (scripts/bench.py, Task.handover).
 STAND_IN = False
+# Input this recent, and after the agent's own last action, is a person at the
+# keyboard: a window of theirs in front is not sent back (graph._at_keyboard).
+PERSON_SECONDS = 30
 NOTIFY_SOUND = True        # play a sound when the agent asks you a question
 STUCK_LIMIT = 4
 # After this many steps without progress, the planner stops to reflect on why

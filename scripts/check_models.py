@@ -306,6 +306,9 @@ def run_scenario(form, forced=(), max_steps=12):
             # in front must not reach the planner as what appeared.
             (primitives, "seen_controls", lambda: None),
             (primitives, "controls_now", lambda: []),
+            # Nor has it a window: the one really in front must never be
+            # brought back, or taken for the person at work in it.
+            (primitives, "active_window", lambda: None),
             (vision, "describe", form.describe),
             # The simulated form has no error messages to show.
             (vision, "ask", lambda img, q: ("none" if "error" in q.lower()

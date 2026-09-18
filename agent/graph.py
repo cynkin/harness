@@ -95,6 +95,7 @@ class State(TypedDict, total=False):
     handing_over: Optional[str] # why the person is about to be handed the run, if they are
     handed_back: Optional[str]  # what the history says once they hand back, if not the usual
     handovers: list[str]        # why each handover so far was made
+    acted_at: float             # when the agent last sent input (time.time())
     nobody: bool                # an `ask` was answered by nobody, so it is not offered again
     stuck: int                 # consecutive steps that changed nothing
     steps: int
@@ -145,6 +146,7 @@ def _look_further(state):
     # Save once scrolling had finally brought Save on screen. A refused action
     # stays refused all the same — that is `barred` and `refused`, not `recent`.
     update = {"scrolled": state.get("scrolled", 0) + 1, "screen": None,
+              "acted_at": time.time(),
               "challenged": None, "stuck": 0, "denied": [], "recent": [],
               "history": ["Scrolled down to look further for what is still "
                           "missing. Read the new screen before deciding it is "
@@ -501,6 +503,19 @@ def _someone_there():
     return not config.UNATTENDED or config.STAND_IN
 
 
+def _at_keyboard(state):
+    """Has someone clicked or typed since the agent last did, in the last 30 seconds?
+
+    What tells a person from a notification. Both put a window in front; only a
+    person gives input. The OS counts the agent's own clicks and keys as input
+    too, so only input after the agent's last action counts as theirs.
+    """
+    acted_at, idle = state.get("acted_at"), primitives.idle_seconds()
+    if acted_at is None or idle is None:
+        return False
+    return idle < min(time.time() - acted_at, config.PERSON_SECONDS)
+
+
 def _foreground(state):
     """Make sure the window in front is the task's before looking. An update, maybe empty.
 
@@ -510,6 +525,11 @@ def _foreground(state):
     the owner at work in another window. It is sent back behind the task's
     window, and nothing is ever clicked or typed in it. If it will not go, the
     person is handed the run (`hand_over`); with nobody there, the run stops.
+
+    Except when the person is using it: the task-window runs put Chrome back
+    over the owner as he typed in his terminal. Then the run is handed to them
+    at once, and with nobody to hand it to it stops; either way the window they
+    are using stays where they put it.
     """
     windows = list(state.get("windows") or [])
     front = primitives.active_window()
@@ -519,6 +539,14 @@ def _foreground(state):
     if title is None:                       # the task's own app raised it
         print(f"  (a window of this task is now in front: '{primitives.window_title(front)}')")
         return {"windows": windows + [front], "screen": None}
+    if _at_keyboard(state):
+        if not _someone_there():
+            print(f"  !! the person is using '{title}' — stopping rather than take "
+                  f"the screen back")
+            return {"stopped": STOPPED_ELSEWHERE, "result": None}
+        print(f"  (the person is using '{title}'; waiting)")
+        return {"handing_over": f"you are working in '{title}'; press Enter when the task "
+                                f"may carry on"}
     if primitives.bring_back(task_window(state)):
         print(f"  (another window, '{title}', had come to the front; brought the task's back)")
         return {"screen": None, "history": [
@@ -557,8 +585,10 @@ def hand_over(state: State) -> dict:
     # planner (the week of 17 September measured it three times).
     said = (state.get("handed_back")
             or f"The person took over for a moment ({why}) and has handed back.")
+    # The person's Enter is input; what they do after it is new.
     return {"handing_over": None, "handed_back": None, "handovers": done + [why],
-            "screen": None, "stuck": 0, "covered": False, "history": [said]}
+            "screen": None, "stuck": 0, "covered": False, "history": [said],
+            "acted_at": time.time()}
 
 
 # A step the decomposer writes for a value needed later (docs/designs/replanning.md).
@@ -1263,8 +1293,13 @@ def act(state: State) -> dict:
         # raised straight out of the node and ended the whole run.
         filled = (primitives.unquote(primitives.split_fill(arg)[1])
                   if verb == "fill" else None)
-        point = (_switch(state, arg) if verb == "switch" else
-                 primitives.act(verb, arg, img=before, gate=_consenting_gate(state, agreed)))
+        try:
+            point = (_switch(state, arg) if verb == "switch" else
+                     primitives.act(verb, arg, img=before, gate=_consenting_gate(state, agreed)))
+        finally:
+            # After the input, whatever came of it: the idle counter counts the
+            # agent's own clicks, and a person's input is only what comes after.
+            update["acted_at"] = time.time()
         if verb in ("click", "fill", "select"):
             walked = primitives.seen_controls()
     except primitives.Covered as e:
@@ -1841,7 +1876,9 @@ def run(goal, max_steps=20, dry=False, thread_id=None, app=None, subgoals=None,
                "stuck": 0, "steps": 0,
                "screen": None, "screen_fp": None, "result": None,
                # The window the run starts in; windows it opens join (_window_joins).
-               "windows": [w for w in [primitives.active_window()] if w]}
+               "windows": [w for w in [primitives.active_window()] if w],
+               # Input before now is the person starting the run, not using a window.
+               "acted_at": time.time()}
 
     while True:
         state = app.invoke(payload, cfg)

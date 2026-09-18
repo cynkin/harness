@@ -258,6 +258,29 @@ def window_image(handle, frame):
     return frame.crop((round(left * sx), round(top * sy), round(right * sx), round(bottom * sy)))
 
 
+class _LastInput(ctypes.Structure):
+    _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_uint32)]
+
+
+def idle_seconds():
+    """Seconds since anyone last clicked, typed or moved the mouse; None if unknown.
+
+    The OS's own counter (GetLastInputInfo). The agent's clicks and keys count
+    as input too (measured: a pyautogui click took it from 80.88s to 0.06s, a
+    key press from 2.06s to 0.05s) and its pointer moves do not (SetCursorPos),
+    so it is only read against when the agent last acted (graph._at_keyboard).
+    """
+    try:
+        info = _LastInput(ctypes.sizeof(_LastInput))
+        if not ctypes.windll.user32.GetLastInputInfo(ctypes.byref(info)):
+            return None
+        ctypes.windll.kernel32.GetTickCount.restype = ctypes.c_uint32
+        now = ctypes.windll.kernel32.GetTickCount()
+        return ((now - info.dwTime) & 0xFFFFFFFF) / 1000     # the tick count wraps
+    except Exception:
+        return None
+
+
 def bring_back(window):
     """Put `window` back in front. True if it is in front afterwards.
 

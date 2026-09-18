@@ -54,8 +54,9 @@ def harness(monkeypatch, tmp_path):
     # real window is ever brought forward.
     monkeypatch.setattr(graph.primitives, "window_rect", lambda handle: None)
     monkeypatch.setattr(graph.primitives, "bring_back", lambda window: True)
-    # No other window of the task is drawn.
+    # No other window of the task is drawn, and nobody has touched the keyboard.
     monkeypatch.setattr(graph.primitives, "window_image", lambda handle, frame: None)
+    monkeypatch.setattr(graph.primitives, "idle_seconds", lambda: 3600.0)
     # Doubt never changes a step, so the final look at skipped steps finds
     # nothing unless a test says otherwise.
     monkeypatch.setattr(graph.vision, "still_true", lambda img, claims: ["not shown"] * len(claims))
@@ -2616,3 +2617,66 @@ def test_no_read_first_step_when_the_plan_already_has_one(monkeypatch):
     steps = decomposed(monkeypatch, "open the second window, enter the code shown in the main "
                        "window, and click OK", plan)
     assert steps == plan
+
+
+
+
+def someone_in(monkeypatch, idle):
+    """The owner's Mail window is in front; the last input was `idle` seconds ago."""
+    brought = foreign_in_front(monkeypatch, comes_back=True)
+    monkeypatch.setattr(graph.primitives, "idle_seconds", lambda: idle)
+    return brought
+
+
+def test_a_foreign_window_the_person_is_using_hands_over_without_being_sent_back(
+        monkeypatch, harness, capsys):
+    """The task-window report: Chrome was put back over the owner as he typed in his terminal."""
+    import time
+    brought = someone_in(monkeypatch, idle=2.0)
+    script(monkeypatch, [("done", "ok")])
+    asked = []
+    drive(thread="person", windows=[101], acted_at=time.time() - 10, resume=[""], seen=asked)
+    assert asked[0]["kind"] == "handover"
+    assert asked[0]["why"] == ("you are working in 'Inbox - Mail'; press Enter when the task "
+                               "may carry on")
+    assert brought == [101], "sent back only once the person has handed back"
+    assert "(the person is using 'Inbox - Mail'; waiting)" in capsys.readouterr().out
+
+
+def test_a_foreign_window_with_no_input_since_the_action_is_sent_back(monkeypatch, harness):
+    import time
+    brought = someone_in(monkeypatch, idle=12.0)
+    script(monkeypatch, [("done", "ok")])
+    asked = []
+    state = drive(thread="notification", windows=[101], acted_at=time.time() - 10, seen=asked)
+    assert asked == [] and brought == [101]
+    assert any(h.startswith("Another window ('Inbox - Mail') had come to the front")
+               for h in state["history"])
+
+
+def test_input_more_than_30_seconds_ago_is_not_a_person_at_the_keyboard(monkeypatch, harness):
+    import time
+    brought = someone_in(monkeypatch, idle=40.0)
+    script(monkeypatch, [("done", "ok")])
+    asked = []
+    drive(thread="long-idle", windows=[101], acted_at=time.time() - 100, seen=asked)
+    assert asked == [] and brought == [101]
+
+
+def test_the_person_at_the_keyboard_with_nobody_to_hand_to_stops_the_run(monkeypatch, harness):
+    """Unattended, the window is still not pulled out from under the person."""
+    import time
+    monkeypatch.setattr(graph.config, "UNATTENDED", True)
+    brought = someone_in(monkeypatch, idle=2.0)
+    script(monkeypatch, [("click", "the OK button"), ("done", "ok")])
+    state = drive(thread="person-unattended", windows=[101], acted_at=time.time() - 10)
+    assert state["stopped"] == "another window is in front"
+    assert brought == [] and harness["act"] == []
+
+
+def test_an_action_records_when_the_agent_last_sent_input(monkeypatch, harness):
+    import time
+    script(monkeypatch, [("click", "the OK button"), ("done", "ok")])
+    started = time.time()
+    state = drive(thread="acted-at")
+    assert state["acted_at"] >= started
