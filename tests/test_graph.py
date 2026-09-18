@@ -54,6 +54,8 @@ def harness(monkeypatch, tmp_path):
     # real window is ever brought forward.
     monkeypatch.setattr(graph.primitives, "window_rect", lambda handle: None)
     monkeypatch.setattr(graph.primitives, "bring_back", lambda window: True)
+    # No other window of the task is drawn.
+    monkeypatch.setattr(graph.primitives, "window_image", lambda handle, frame: None)
     # Doubt never changes a step, so the final look at skipped steps finds
     # nothing unless a test says otherwise.
     monkeypatch.setattr(graph.vision, "still_true", lambda img, claims: ["not shown"] * len(claims))
@@ -79,7 +81,7 @@ def script(monkeypatch, actions):
 
 
 def drive(goal="goal", max_steps=10, dry=False, thread="t1", app=None, resume=(),
-          subgoals=None, decompose=False, seen=None, windows=None):
+          subgoals=None, decompose=False, seen=None, windows=None, **extra):
     """Invoke the graph, feeding `resume` values to any interrupts it raises.
 
     The plan defaults to the whole goal as a single step, so tests that are not
@@ -93,7 +95,7 @@ def drive(goal="goal", max_steps=10, dry=False, thread="t1", app=None, resume=()
                "current": 0, "challenged": None,
                "history": [], "recent": [], "stuck": 0, "steps": 0,
                "screen": None, "screen_fp": None, "result": None,
-               "windows": list(windows or [])}
+               "windows": list(windows or []), **extra}
     answers = iter(resume)
     state = app.invoke(payload, cfg)
     while "__interrupt__" in state:
@@ -2286,11 +2288,13 @@ def test_grounding_keeps_the_full_frame(monkeypatch, harness):
 
 
 def test_no_vision_call_takes_a_raw_screenshot():
-    """Every image the graph gives the vision model goes through `seen`, by reading the code.
+    """Every image the graph gives the vision model goes through `seen` or `views`, by
+    reading the code.
 
     The first argument of each call is `seen(...)`, or a name the same function
-    assigned from `seen(...)`. A new call that forgets it would describe the
-    owner's desktop again, which is the leak this rule closes.
+    assigned from `seen(...)`, or a name a loop takes from `views(...)`: the
+    task's own windows (docs/designs/several-windows.md). A new call that forgets
+    it would describe the owner's desktop again, which is the leak this rule closes.
     """
     import ast
     import inspect
@@ -2306,6 +2310,10 @@ def test_no_vision_call_takes_a_raw_screenshot():
             continue
         cropped = {t.id for a in ast.walk(fn) if isinstance(a, ast.Assign) and from_seen(a.value)
                    for t in a.targets if isinstance(t, ast.Name)}
+        cropped |= {n.id for each in ast.walk(fn) if isinstance(each, (ast.For, ast.comprehension))
+                    and isinstance(each.iter, ast.Call) and isinstance(each.iter.func, ast.Name)
+                    and each.iter.func.id == "views"
+                    for n in ast.walk(each.target) if isinstance(n, ast.Name)}
         for call in ast.walk(fn):
             if (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
                     and isinstance(call.func.value, ast.Name) and call.func.value.id == "vision"):
@@ -2511,3 +2519,79 @@ def test_a_written_down_step_is_never_rechecked_at_the_end():
     assert not graph.recheckable(WRITTEN)
     assert graph.recheckable("The Booking reference field contains the reference")
     assert not graph.recheckable("The reference field value has been written down")
+
+
+# --- every window of the task (docs/designs/several-windows.md) --------------
+
+MAIN, SECOND = _img("white"), _img("black")      # what each window shows
+
+
+def two_windows(monkeypatch, asked):
+    """The second window (202) is in front of the main one (101), which shows the code."""
+    monkeypatch.setattr(graph.primitives, "active_window", lambda: 202)
+    monkeypatch.setattr(graph.primitives, "window_title",
+                        lambda handle=None: TITLES.get(handle, ""))
+    monkeypatch.setattr(graph.primitives, "window_image",
+                        lambda handle, frame: MAIN if handle == 101 else None)
+    monkeypatch.setattr(graph.primitives, "screenshot", lambda: SECOND)
+
+    def ask(img, question):
+        asked.append(img.getpixel((0, 0)))
+        return "Code: 4817" if img.getpixel((0, 0)) == (255, 255, 255) else \
+            "There is no code shown in this window."
+
+    monkeypatch.setattr(graph.vision, "ask", ask)
+
+
+def test_a_look_not_shown_in_front_is_answered_from_another_task_window(
+        monkeypatch, harness, capsys):
+    """desktop-two run 3: four looks for the code were answered from the second window."""
+    asked = []
+    two_windows(monkeypatch, asked)
+    script(monkeypatch, [("look", "the code shown in the main window"), ("done", "ok")])
+    state = drive(thread="look-behind", windows=[101, 202])
+    assert asked == [(0, 0, 0), (255, 255, 255)], "the front first, then the one behind"
+    assert ("looked: 'the code shown in the main window' -> in the window "
+            "'[cuse] Two windows': Code: 4817") in state["history"]
+    assert "  -> in the window '[cuse] Two windows': Code: 4817" in capsys.readouterr().out
+
+
+def test_a_look_shown_in_front_asks_no_other_window(monkeypatch, harness):
+    asked = []
+    two_windows(monkeypatch, asked)
+    monkeypatch.setattr(graph.primitives, "screenshot", lambda: MAIN)   # the code is in front
+    script(monkeypatch, [("look", "the code shown in the main window"), ("done", "ok")])
+    state = drive(thread="look-front", windows=[101, 202])
+    assert len(asked) == 1
+    assert "looked: 'the code shown in the main window' -> Code: 4817" in state["history"]
+
+
+def test_the_made_up_check_looks_in_every_task_window(monkeypatch, harness, details):
+    """4817 is behind the second window: on the screen, so the fill is not made up."""
+    two_windows(monkeypatch, [])
+    claims = []
+    monkeypatch.setattr(graph.vision, "is_true", lambda img, claim: (
+        "shown somewhere" in claim and claims.append(img.getpixel((0, 0))))
+        or img.getpixel((0, 0)) == (255, 255, 255))
+    script(monkeypatch, [("fill", "the Code field = 4817"), ("done", "ok")])
+    asked = []
+    state = drive(goal="enter the code shown in the main window", thread="made-up-behind",
+                  windows=[101, 202], resume=[f'{graph.USE_GUESS}: "4817"'], seen=asked)
+    assert claims[:2] == [(0, 0, 0), (255, 255, 255)], "front first; again on resume"
+    assert not any("made up" in h for h in state["history"])
+    assert asked and asked[0]["kind"] == "choice", "on the screen, so put to the person"
+
+
+def test_a_written_down_step_is_read_from_another_task_window(monkeypatch, harness, capsys):
+    two_windows(monkeypatch, [])
+    monkeypatch.setattr(graph.config, "TRACK_SUBGOALS", True)
+    monkeypatch.setattr(graph.config, "SCROLL_TRIES", 0)
+    script(monkeypatch, [("done", "ok")] * 6)
+    step = "The code shown in the main window has been written down"
+    state = drive(thread="read-behind", subgoals=[step, "The OK button is clicked"],
+                  windows=[101, 202], max_steps=3)
+    assert state["notes"] == ["The code shown in the main window: Code: 4817"]
+    assert "(read off the screen and noted: The code shown in the main window: Code: 4817)" \
+        in capsys.readouterr().out
+
+

@@ -422,6 +422,47 @@ def seen(state, img):
     return img.crop((round(left * sx), round(top * sy), round(right * sx), round(bottom * sy)))
 
 
+def views(state, frame):
+    """(handle, title, image) for each window of the task, the one in front first.
+
+    The one in front is `seen`: what describe got. The others are drawn by the
+    OS even where covered (primitives.window_image), and only as a caller asks
+    for them, so a question answered in front costs nothing more. A task is a
+    set of windows, not the one in front: desktop-two's code is in the window
+    behind the one it is typed into.
+    """
+    front = task_window(state)
+    yield front, None, seen(state, frame)
+    for window in state.get("windows") or []:
+        if window != front:
+            image = primitives.window_image(window, frame)
+            if image is not None:
+                yield window, primitives.window_title(window), image
+
+
+def _ask_views(state, frame, question):
+    """Ask the window in front, then each other task window while the answer is
+    "not shown". (the title it was answered in, or None for the front; the answer)
+
+    desktop-two run 3 looked four times for "the code shown in the main window"
+    and was told four times there was none: the question went to the second
+    window, in front. Replayed with a line naming the task's windows, the planner
+    still made the code up 5 times in 5, so the engine asks where the thing is.
+    """
+    first = None
+    for _, title, image in views(state, frame):
+        answer = vision.ask(image, question)
+        if answer and not loop.NOT_SHOWN.search(answer):
+            return title, answer
+        first = answer if first is None else first
+    return None, first
+
+
+def _shown_anywhere(state, frame, claim):
+    """Does any window of the task show `claim`? The front first; the first yes wins."""
+    return any(vision.is_true(image, claim) for _, _, image in views(state, frame))
+
+
 def _foreign_title(state):
     """The title of the window in front when it is not the task's and not the
     task's app's, or None."""
@@ -533,10 +574,9 @@ def _read_step(state, frame, fp):
         return {}
     asked[i] = fp
     subject = steps[i][:m.start()].strip()
-    view = seen(state, frame)
-    answer = _unaddressed(vision.ask(view, f"What is {subject.lower()}? Answer with the exact "
-                                           f"text shown, or say that it is not shown."),
-                          "a read value", rest=True).strip()
+    _, answer = _ask_views(state, frame, f"What is {subject.lower()}? Answer with the exact "
+                                         f"text shown, or say that it is not shown.")
+    answer = _unaddressed(answer or "", "a read value", rest=True).strip()
     if not answer or loop.NOT_SHOWN.search(answer):
         return {"asked_for": asked}
     kept = f"{subject}: {answer}"[:NOTE_CHARS]
@@ -641,7 +681,9 @@ def look(state: State) -> dict:
     action = f"{state['verb']}: {state['arg']}"
     # The description is still current, so the screen has not moved: a fresh
     # local grab shows the same thing, and costs no network round trip.
-    answer = vision.ask(seen(state, primitives.screenshot()), state["arg"])
+    where, answer = _ask_views(state, primitives.screenshot(), state["arg"])
+    if where is not None:
+        answer = f"in the window '{where}': {answer}"
     print(f"  -> {answer}")
     answer = _unaddressed(answer, "a look answer", rest=True)
     # A look is not progress: it changes nothing on screen. Resetting `stuck`
@@ -915,8 +957,10 @@ def _check_fill(state, arg):
             # because the three-line screen description had left the message out.
             # That goes back to the planner with how to find the real value; the
             # person is asked only about a value that is actually on the page.
-            if not vision.is_true(seen(state, primitives.screenshot()),
-                                  f"The text '{text}' is shown somewhere on the screen"):
+            # Every window of the task: the code desktop-two types into the
+            # second window is shown in the first, behind it.
+            if not _shown_anywhere(state, primitives.screenshot(),
+                                   f"The text '{text}' is shown somewhere on the screen"):
                 print(f"  ({text!r} is not in the goal, the details or on the screen: made up)")
                 return {"verb": None, "arg": None, "stuck": state.get("stuck", 0) + 1,
                         "recent": _remember(state.get("recent", []), f"fill: {arg}"),

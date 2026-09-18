@@ -161,6 +161,97 @@ def window_rect(handle):
     return left, top, right, bottom
 
 
+def _shown(handle):
+    """Is window `handle` still there, shown and not minimised?"""
+    u = ctypes.windll.user32
+    try:
+        return bool(u.IsWindow(handle) and u.IsWindowVisible(handle) and not u.IsIconic(handle))
+    except Exception:
+        return False
+
+
+class _BitmapInfo(ctypes.Structure):
+    _fields_ = [("biSize", ctypes.c_uint32), ("biWidth", ctypes.c_long),
+                ("biHeight", ctypes.c_long), ("biPlanes", ctypes.c_uint16),
+                ("biBitCount", ctypes.c_uint16), ("biCompression", ctypes.c_uint32),
+                ("biSizeImage", ctypes.c_uint32), ("biXPelsPerMeter", ctypes.c_long),
+                ("biYPelsPerMeter", ctypes.c_long), ("biClrUsed", ctypes.c_uint32),
+                ("biClrImportant", ctypes.c_uint32)]
+
+
+def _printed(handle):
+    """PrintWindow(PW_RENDERFULLCONTENT): (image of GetWindowRect, its top-left), or None."""
+    from PIL import Image
+    u, g = ctypes.windll.user32, ctypes.windll.gdi32
+    p = ctypes.c_void_p
+    u.GetDC.restype = g.CreateCompatibleDC.restype = g.CreateCompatibleBitmap.restype = p
+    u.GetDC.argtypes, u.ReleaseDC.argtypes = [p], [p, p]
+    g.CreateCompatibleDC.argtypes, g.DeleteDC.argtypes, g.DeleteObject.argtypes = [p], [p], [p]
+    g.CreateCompatibleBitmap.argtypes = [p, ctypes.c_int, ctypes.c_int]
+    g.SelectObject.argtypes, g.SelectObject.restype = [p, p], p
+    u.PrintWindow.argtypes = [p, p, ctypes.c_uint]
+    g.GetDIBits.argtypes = [p, p, ctypes.c_uint, ctypes.c_uint, p, p, ctypes.c_uint]
+    outer = _outer_rect(handle)
+    if outer is None:
+        return None
+    w, h = outer[2] - outer[0], outer[3] - outer[1]
+    screen = u.GetDC(None)
+    dc = g.CreateCompatibleDC(screen)
+    bitmap = g.CreateCompatibleBitmap(screen, w, h)
+    try:
+        g.SelectObject(dc, bitmap)
+        if not u.PrintWindow(handle, dc, 2):
+            return None
+        info = _BitmapInfo(ctypes.sizeof(_BitmapInfo), w, -h, 1, 32, 0)   # top-down BGRX
+        buf = ctypes.create_string_buffer(w * h * 4)
+        g.GetDIBits(dc, bitmap, 0, h, buf, ctypes.byref(info), 0)
+        return Image.frombuffer("RGB", (w, h), buf.raw, "raw", "BGRX", 0, 1), outer[:2]
+    finally:
+        g.DeleteObject(bitmap)
+        g.DeleteDC(dc)
+        u.ReleaseDC(None, screen)
+
+
+def _dpi_scale(handle):
+    """The window's DPI over the screen's: 96/144 for a DPI-unaware window here, else 1."""
+    try:
+        own, screen = (ctypes.windll.user32.GetDpiForWindow(handle),
+                       ctypes.windll.user32.GetDpiForSystem())
+        return own / screen if own and screen else 1
+    except Exception:
+        return 1
+
+
+def window_image(handle, frame):
+    """What window `handle` shows, even where another window covers it, at `frame`'s
+    scale; None when it is gone, hidden or minimised.
+
+    A task can have two windows, and the one behind holds what the one in front
+    needs: desktop-two's code. The screenshot's crop of the main window was the
+    second window 3 times in 3 ("There is no code shown"); PrintWindow drew the
+    main window itself and MAI-UI read 4817 3 times in 3 (scripts/probe_window.py
+    covered). A DPI-unaware window, like the WinForms fixtures under PowerShell
+    5.1, is drawn at its own 96 DPI, two thirds of the screen's size with the rest
+    of the bitmap black, so it is cut out and scaled back up. An app PrintWindow
+    cannot draw (it returns 0, or one colour) gets the crop, overlap and all.
+    """
+    rect = window_rect(handle) if _shown(handle) else None
+    if rect is None:
+        return None
+    left, top, right, bottom = rect
+    sx, sy = frame.width / SCREEN_W, frame.height / SCREEN_H
+    size = (round((right - left) * sx), round((bottom - top) * sy))
+    printed = _printed(handle)
+    if printed is not None:
+        image, (ox, oy) = printed
+        if image.getcolors(1) is None:               # more than one colour: it drew
+            k = _dpi_scale(handle)
+            box = (round((left - ox) * k), round((top - oy) * k),
+                   round((right - ox) * k), round((bottom - oy) * k))
+            return image.crop(box).resize(size)
+    return frame.crop((round(left * sx), round(top * sy), round(right * sx), round(bottom * sy)))
+
+
 def bring_back(window):
     """Put `window` back in front. True if it is in front afterwards.
 
