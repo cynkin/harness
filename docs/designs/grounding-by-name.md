@@ -48,16 +48,22 @@ element whose name has no words is never a candidate. A candidate is an element
 which is what went wrong in desktop-save's `Save as…`). Whole words only: 'OK' is
 not in "the Cookies button".
 
-**Choosing.** Among candidates, the ones with the most name words ("the Company
-name field": 'Company name' over 'Name'). If exactly one is left, that is it.
-If several share the top count (a 'Notes' TextControl label beside a 'Notes'
-EditControl), a kind word in the description decides: button → ButtonControl;
-field, box, area, input → EditControl; label → TextControl; dropdown →
-ComboBoxControl; checkbox → CheckBoxControl; radio → RadioButtonControl; link →
-HyperlinkControl; menu → MenuItemControl. If that leaves exactly one, that is it.
-Otherwise None, and the vision model picks as today. Two 'OK' buttons, "the Name
-field in the dialog" with a Name field on the page behind, "the second checkbox":
-all None.
+**Choosing.** A kind word in the description filters the candidates **first**:
+button → ButtonControl; field, box, area, input → EditControl; label → TextControl;
+dropdown → ComboBoxControl; checkbox → CheckBoxControl; radio →
+RadioButtonControl; link → HyperlinkControl; menu → MenuItemControl. A
+TextControl is a candidate only when the description says label (or text): a
+label is rarely what the planner wants clicked, and the words often quote one.
+Then, among what is left, the ones with the most name words ("the Company name
+field": 'Company name' over 'Name'). If exactly one is left, that is it; otherwise
+None, and the vision model picks as today. Two 'OK' buttons, "the Name field in
+the dialog" with a Name field on the page behind, "the second checkbox": all None.
+
+The kind filter comes first because the words quote places as well as controls.
+"the Skip button in the 'Verify it's you' dialog" contains every word of the
+dialog's title, and the title is a TextControl with four words against Skip's one:
+longest-first would click the title. With the filter, Skip is the only button
+named, and Verify (a ButtonControl in that dialog too) is not named at all.
 
 **What does not change.** `_found` prints and gates the element exactly as before,
 so a 'Subscribe' checkbox found by its name is judged by the consent gate the same
@@ -90,7 +96,10 @@ words carry the control's name: 60 of 68 in the bench above.
 7. `test_the_gate_still_judges_a_control_found_by_name`: a 'Subscribe to
    offers' CheckBoxControl found by name with a goal that does not name it →
    Refused CONSENT.
-8. `test_replay_grounding_script_reads_the_bench_logs`
+8. `test_a_quoted_dialog_title_does_not_outrank_the_button`: 'Verify it's you'
+   TextControl, 'Verify' ButtonControl, 'Skip' ButtonControl; "the Skip button in
+   the 'Verify it's you' dialog" → 'Skip'.
+9. `test_replay_grounding_script_reads_the_bench_logs`
    (`tests/test_replay.py`): the script's numbers over a two-log fixture.
 
 ## Measurement offline

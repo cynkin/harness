@@ -2741,3 +2741,71 @@ def test_tried_on_is_dropped_with_recent(monkeypatch, harness):
     state = drive(thread="tick-clears", subgoals=steps)
     assert state["current"] == 1
     assert state["recent"] == [] and state["tried_on"] == {}
+
+
+def window_comes_forward_after_planning(monkeypatch, actions, comes_back=True, handle=303):
+    """The task's window is in front while the screen is read; `handle` comes to the
+    front as the planner answers, before the action. Returns bring_back's log."""
+    brought = foreign_in_front(monkeypatch, comes_back=comes_back)
+    front = {"now": 101}
+    monkeypatch.setattr(graph.primitives, "active_window", lambda: front["now"])
+    monkeypatch.setattr(graph.primitives, "window_process",
+                        lambda h: {101: 7, 404: 7}.get(h, 9))
+
+    def bring_back(window):
+        brought.append(window)
+        if comes_back:
+            front["now"] = window
+        return comes_back
+    monkeypatch.setattr(graph.primitives, "bring_back", bring_back)
+    seq = iter(actions)
+
+    def generate(*a, **k):
+        verb, arg = next(seq)
+        if verb != "done":
+            front["now"] = handle
+        return json.dumps({"verb": verb, "arg": arg})
+    monkeypatch.setattr(loop.ollama, "generate", generate)
+    return brought
+
+
+def test_an_action_is_not_taken_when_another_window_came_to_the_front_after_the_screen_was_read(
+        monkeypatch, harness, capsys):
+    """Open issue 33: `select` grounded on the owner's chat window, which had come
+    forward between the screen being read and the action."""
+    brought = window_comes_forward_after_planning(
+        monkeypatch, [("click", "the OK button"), ("done", "ok")])
+    state = drive(thread="forward-before-act", windows=[101])
+    assert harness["act"] == [], "nothing is done in a window the task did not open"
+    assert brought == [101]
+    assert "click: the OK button" not in state["recent"]
+    assert any(h.startswith("Another window ('Inbox - Mail') had come to the front")
+               for h in state["history"])
+    assert "(the window in front changed after the screen was read; not acting)"         in capsys.readouterr().out
+
+
+def test_a_key_press_is_held_like_a_click_when_the_window_changed(monkeypatch, harness):
+    """Keys go to whatever has the keyboard, so the check covers every verb."""
+    brought = window_comes_forward_after_planning(
+        monkeypatch, [("key", "ctrl+s"), ("done", "ok")])
+    drive(thread="forward-before-key", windows=[101])
+    assert harness["act"] == [] and brought == [101]
+
+
+def test_the_act_check_stops_the_run_unattended_when_the_window_will_not_go(monkeypatch, harness):
+    monkeypatch.setattr(graph.config, "UNATTENDED", True)
+    window_comes_forward_after_planning(
+        monkeypatch, [("click", "the OK button"), ("done", "ok")], comes_back=False)
+    state = drive(thread="forward-stays", windows=[101])
+    assert state["stopped"] == graph.STOPPED_ELSEWHERE
+    assert harness["act"] == [] and state["result"] is None
+
+
+def test_a_dialog_of_the_task_raised_before_acting_joins_and_the_action_waits(monkeypatch, harness):
+    """The app's own dialog (same process) is the task's: it joins, and the planner
+    is asked again with it in view rather than the action landing blind."""
+    brought = window_comes_forward_after_planning(
+        monkeypatch, [("click", "the OK button"), ("done", "ok")], handle=404)
+    state = drive(thread="own-dialog-before-act", windows=[101])
+    assert 404 in state["windows"]
+    assert harness["act"] == [] and brought == []

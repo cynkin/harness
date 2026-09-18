@@ -1,6 +1,7 @@
 # Design: two facts checked before an action is taken
 
-**Status: for later, first.** No Fable review (Fable's last session, 18 September
+**Status: section 1 built by Fable, 18 September evening (four tests, 685 passed);
+section 2 for later, first.** No Fable review (Fable's last session, 18 September
 evening); the acceptance is the review. Model: **Opus, high effort** (both sections
 are in the act path). Two commits, one per section, one report
 `docs/reports/before-acting.md`. Open issues 33 and 32.

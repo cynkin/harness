@@ -1295,6 +1295,19 @@ def act(state: State) -> dict:
         update["history"] = [action]
         return update
 
+    # The window in front, checked once more at the moment it matters. perceive
+    # checks it before the screen is read, but a window can come forward between
+    # that and the action: in a live desktop-form run the owner's chat window did,
+    # and `select` grounded on a field of his (open issue 33). Grounding walks
+    # whatever is in front, and keys go to it. `_foreground` decides what to do
+    # about it, as it does for perceive; whatever it decides, this action is not
+    # taken and not remembered as tried, and the run reads the screen again.
+    windows = state.get("windows") or []
+    front = primitives.active_window()
+    if front and windows and front not in windows:
+        print("  (the window in front changed after the screen was read; not acting)")
+        return _foreground(state)
+
     before = primitives.screenshot()
     # What was on screen before, to say afterwards what appeared. Clicks, fills
     # and selects walk the window to ground and leave that walk behind; a key
