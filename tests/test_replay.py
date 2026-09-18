@@ -87,3 +87,41 @@ def test_prompt_sizes_script_reads_a_trajectory(tmp_path, monkeypatch, capsys):
     assert "smallest 100" in out and "median 200" in out and "largest 300" in out
     assert "wizard-graph-0-1.jsonl [1]" in out, "where the largest was"
     assert f"budget {prompt_sizes.config.PLANNER_PROMPT_BUDGET}" in out
+
+
+_refusals_spec = importlib.util.spec_from_file_location(
+    "replay_refusals", ROOT / "scripts" / "replay_refusals.py")
+replay_refusals = importlib.util.module_from_spec(_refusals_spec)
+_refusals_spec.loader.exec_module(replay_refusals)
+
+
+def test_replay_refusals_script_reads_a_trajectory(tmp_path, capsys):
+    """Each "already tried" refusal, judged again by whether the screen had moved since."""
+    tried = ("That action was already tried and changed nothing. Take a different kind "
+             "of action.")
+
+    def prompt(screen, *history):
+        return (f"GOAL: g\n\nCURRENT SCREEN:\n{screen}\n\nALREADY DONE (do not repeat):\n"
+                + "\n".join(f"- {h}" for h in history or ["(none)"]) + "\n\nNext action:")
+
+    empty, named = "A Save As dialog; File name is empty.", "A Save As dialog; File name: notes.txt."
+    decisions = [
+        (empty, (), "click", "the Save button"),
+        (empty, ("click: the Save button",), "click", "the Save button"),
+        (empty, ("click: the Save button", tried), "fill", "the File name field = notes.txt"),
+        (named, (tried, "fill: the File name field = notes.txt"), "click", "the Save button"),
+        (named, ("fill: the File name field = notes.txt", tried), "done", "saved"),
+    ]
+    lines = [{"type": "decision", "n": n, "prompt": prompt(screen, *history), "verb": verb,
+              "arg": arg} for n, (screen, history, verb, arg) in enumerate(decisions)]
+    lines += [{"type": "end"}, {"type": "verdict", "verdict": "fail", "task": "desktop-save"}]
+    run = tmp_path / "desktop-save-graph-1-1.jsonl"
+    run.write_text("\n".join(json.dumps(line) for line in lines), encoding="utf-8")
+    (tmp_path / "unjudged.jsonl").write_text(json.dumps(lines[0]), encoding="utf-8")
+    replay_refusals.main([str(tmp_path / "unjudged.jsonl"), str(run)])
+    out = capsys.readouterr().out
+    assert "desktop-save-graph-1-1.jsonl  fail  [1] click: the Save button  refused -> refused" in out
+    assert ("desktop-save-graph-1-1.jsonl  fail  [3] click: the Save button  refused -> allowed"
+            " (the screen differs from [0])") in out
+    assert "2 refusals as already tried in 1 judged run(s): 1 would now be allowed" in out
+    assert "unjudged" not in out, "only runs with a bench verdict"

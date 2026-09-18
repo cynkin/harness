@@ -2680,3 +2680,64 @@ def test_an_action_records_when_the_agent_last_sent_input(monkeypatch, harness):
     started = time.time()
     state = drive(thread="acted-at")
     assert state["acted_at"] >= started
+
+
+# --- "already tried" means tried on this screen (docs/designs/tried-on-this-screen.md) ---
+
+SAVE, NAME = ("click", "the Save button"), ("fill", "the File name field = notes.txt")
+
+
+def test_a_repeat_on_the_same_screen_is_refused(monkeypatch, harness):
+    """A search run spent 7 of 17 steps repeating a click that did nothing."""
+    script(monkeypatch, [SAVE, SAVE, ("done", "ok")])
+    state = drive(thread="same-screen")
+    assert harness["act"] == [SAVE]
+    assert any(h.startswith("That action was already tried and changed nothing")
+               for h in state["history"])
+
+
+def test_a_repeat_after_the_screen_moved_goes_ahead(monkeypatch, harness):
+    """desktop-save run 2: Save with the File name box empty did nothing; the box was
+    filled and read back, and the Save that would have worked was refused."""
+    shade = {"now": "black"}
+    act = graph.primitives.act
+
+    def acting(verb, arg, img=None, gate=None):
+        act(verb, arg, img, gate)
+        if verb == "fill":
+            shade["now"] = "white"                  # the name is in the box
+
+    monkeypatch.setattr(graph.primitives, "act", acting)
+    monkeypatch.setattr(graph.primitives, "screenshot", lambda: _img(shade["now"]))
+    script(monkeypatch, [SAVE, NAME, SAVE, SAVE, ("done", "ok")])
+    state = drive(thread="moved-on")
+    assert harness["act"] == [SAVE, NAME, SAVE], "allowed once, then remembered again"
+    assert state["tried_on"]["click: the Save button"][-1] == state["screen_fp"]
+
+
+def test_a_click_that_toggles_the_screen_is_refused_on_a_screen_it_was_tried_on(
+        monkeypatch, harness):
+    """A menu that one click opens and the next closes: every click moves the screen, so
+    judged against the last screen only, it would be clicked until the step cap."""
+    shade = {"now": "black"}
+    act = graph.primitives.act
+
+    def toggling(verb, arg, img=None, gate=None):
+        act(verb, arg, img, gate)
+        shade["now"] = "white" if shade["now"] == "black" else "black"
+
+    monkeypatch.setattr(graph.primitives, "act", toggling)
+    monkeypatch.setattr(graph.primitives, "screenshot", lambda: _img(shade["now"]))
+    menu = ("click", "the File menu")
+    script(monkeypatch, [menu] * 5 + [("done", "ok")])
+    drive(thread="toggle")
+    assert harness["act"] == [menu, menu], "back on the screen it was first tried on"
+
+
+def test_tried_on_is_dropped_with_recent(monkeypatch, harness):
+    steps = ["The name field contains exactly 'Ana'"]
+    screen_shows(monkeypatch, harness, {("fill", "the Name field = Ana"): steps})
+    script(monkeypatch, [("fill", "the Name field = Ana"), ("done", "ok")])
+    state = drive(thread="tick-clears", subgoals=steps)
+    assert state["current"] == 1
+    assert state["recent"] == [] and state["tried_on"] == {}

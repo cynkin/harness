@@ -1146,3 +1146,21 @@ def test_reads_first_matches_only_a_named_earlier_page(goal):
     the first page ...".
     """
     assert loop.reads_first(goal) == READ_FIRST_GOALS.get(goal)
+
+
+def test_refusal_judges_tried_on_this_screen():
+    """docs/designs/tried-on-this-screen.md: a repeat is refused only on the screen it was
+    tried on. A refusal for good (`barred`) is about the action, wherever the page is."""
+    black, white = (loop.fingerprint(Image.new("RGB", (320, 200), c)) for c in ("black", "white"))
+    save = "click: the Save button"
+    assert loop.refusal("click", "the Save button", [save],
+                        tried_on={save: [black]}, screen_fp=black), "the same screen"
+    assert loop.refusal("click", "the Save button", [save],
+                        tried_on={save: [black]}, screen_fp=white) is None, "the screen moved"
+    assert loop.refusal("click", "the Save button", [save]), "not told where: as before"
+    assert loop.refusal("click", "the Save button", [save], tried_on={},
+                        screen_fp=white), "tried where, unknown: as before"
+    assert loop.refusal("click", "the Save button", [save], tried_on={save: [black, white]},
+                        screen_fp=black), "tried on this screen before, then another"
+    assert loop.refusal("click", "the Save button", [], barred=[save],
+                        tried_on={save: [black]}, screen_fp=white)

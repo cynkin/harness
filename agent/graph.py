@@ -95,6 +95,7 @@ class State(TypedDict, total=False):
     handing_over: Optional[str] # why the person is about to be handed the run, if they are
     handed_back: Optional[str]  # what the history says once they hand back, if not the usual
     handovers: list[str]        # why each handover so far was made
+    tried_on: dict              # action in `recent` -> the screen_fps it was tried on
     acted_at: float             # when the agent last sent input (time.time())
     nobody: bool                # an `ask` was answered by nobody, so it is not offered again
     stuck: int                 # consecutive steps that changed nothing
@@ -105,6 +106,19 @@ class State(TypedDict, total=False):
 
 def _remember(recent, action):
     return (list(recent) + [action])[-5:]
+
+
+def _tried(state, action):
+    """`recent` and `tried_on` with `action` remembered as tried on the current screen.
+
+    "Already tried" means tried on this screen (loop.refusal): an action is
+    dropped from `tried_on` when it drops out of `recent`.
+    """
+    recent = _remember(state.get("recent", []), action)
+    tried_on = {a: fps for a, fps in (state.get("tried_on") or {}).items() if a in recent}
+    if state.get("screen_fp") is not None:
+        tried_on[action] = (tried_on.get(action, []) + [state["screen_fp"]])[-5:]
+    return {"recent": recent, "tried_on": tried_on}
 
 
 def _took(state):
@@ -147,7 +161,7 @@ def _look_further(state):
     # stays refused all the same — that is `barred` and `refused`, not `recent`.
     update = {"scrolled": state.get("scrolled", 0) + 1, "screen": None,
               "acted_at": time.time(),
-              "challenged": None, "stuck": 0, "denied": [], "recent": [],
+              "challenged": None, "stuck": 0, "denied": [], "recent": [], "tried_on": {},
               "history": ["Scrolled down to look further for what is still "
                           "missing. Read the new screen before deciding it is "
                           "not there."]}
@@ -169,7 +183,7 @@ def _skip(steps, i):
     missing = steps[i]
     print(f"  -- could not do step {i + 1}/{len(steps)}: {missing}")
     return {"current": i + 1, "unmet": [missing], "challenged": None,
-            "stuck": 0, "recent": [],
+            "stuck": 0, "recent": [], "tried_on": {},
             "history": [f"STEP {i + 1} NOT DONE: the screen never showed "
                         f"'{missing}', so it may not exist here. Do not try it "
                         f"again - move on to the rest of the task."]}
@@ -343,7 +357,7 @@ def _confirm(state, frame, update, how="confirmed on screen", acted=False, once=
     i = _pass_still_done(state, steps, i, notes)
     # Repeat detection restarts once a step is ticked off, because the same
     # action can be right in two steps.
-    return {**update, "current": i, "recent": [], "stuck": 0, "challenged": None,
+    return {**update, "current": i, "recent": [], "tried_on": {}, "stuck": 0, "challenged": None,
             "acted": False, "scrolled": 0, "page_said": None,
             "history": update["history"] + notes}
 
@@ -623,7 +637,7 @@ def _read_step(state, frame, fp):
     print(f"  (read off the screen and noted: {kept})")
     print(f"  [x] step {i + 1}/{len(steps)} read off the screen: {steps[i]}")
     return {"asked_for": asked, "notes": (list(state.get("notes") or []) + [kept])[-NOTES_KEPT:],
-            "current": i + 1, "recent": [], "stuck": 0, "challenged": None, "scrolled": 0,
+            "current": i + 1, "recent": [], "tried_on": {}, "stuck": 0, "challenged": None, "scrolled": 0,
             "page_said": None,
             "history": [f"STEP {i + 1} DONE (read off the screen): {steps[i]}"]}
 
@@ -730,7 +744,7 @@ def look(state: State) -> dict:
     # here let a live form2 run alternate refused clicks with looks until the
     # step cap, never skipping the step it could not do and never saying so.
     return {"history": [f"looked: '{state['arg']}' -> {answer}"],
-            "recent": _remember(state.get("recent", []), action)}
+            **_tried(state, action)}
 
 
 # A note is a few words, and there are few of them: 8 x 120 characters is about
@@ -751,7 +765,7 @@ def note(state: State) -> dict:
     text = _unaddressed(state["arg"], "a note", rest=True).strip()[:NOTE_CHARS]
     print(f"  (noted: {text})")
     return {"notes": (list(state.get("notes") or []) + [text])[-NOTES_KEPT:],
-            "recent": _remember(state.get("recent", []), action)}
+            **_tried(state, action)}
 
 
 def ask_human(state: State) -> dict:
@@ -776,7 +790,8 @@ def reject(state: State) -> dict:
     """Refuse an action the run must not carry out, saying why."""
     why, note = loop.refusal(state["verb"], state["arg"],
                              state.get("recent", []), state.get("last_fill"),
-                             state.get("refused", []), state.get("barred") or [])
+                             state.get("refused", []), state.get("barred") or [],
+                             state.get("tried_on"), state.get("screen_fp"))
     print(f"  ({why})")
     return {"stuck": state.get("stuck", 0) + 1, "history": [note],
             "denied": [state["verb"]]}
@@ -874,7 +889,7 @@ def _recheck_before_save(state, verb, arg):
     print(f"  !! step {j + 1}/{len(steps)} is no longer true, so not saving yet: {steps[j]}")
     return {"verb": None, "arg": None, "current": j, "reverified": reverified,
             "still_done": [k for k, answer in zip(done, answers) if k > j and answer != "no"],
-            "recent": [], "challenged": None, "acted": False,
+            "recent": [], "tried_on": {}, "challenged": None, "acted": False,
             "stuck": state.get("stuck", 0) + 1,
             "history": [f"STEP {j + 1} IS NOT DONE ANY MORE: the screen shows that "
                         f"'{steps[j]}' is no longer true. Do it again before saving."]}
@@ -927,7 +942,7 @@ def _saving_early(state, verb, arg):
         if vision.is_true(frame, steps[j]):
             print(f"  [x] step {j + 1}/{len(steps)} confirmed on a second look: {steps[j]}")
             update = {**update, "current": j + 1, "challenged": None, "stuck": 0,
-                      "recent": [], "history": update["history"] + [
+                      "recent": [], "tried_on": {}, "history": update["history"] + [
                           f"STEP {j + 1} DONE (confirmed on a second look): {steps[j]}"]}
             continue
         skipped = _skip(steps, j)
@@ -1003,7 +1018,7 @@ def _check_fill(state, arg):
                                    f"The text '{text}' is shown somewhere on the screen"):
                 print(f"  ({text!r} is not in the goal, the details or on the screen: made up)")
                 return {"verb": None, "arg": None, "stuck": state.get("stuck", 0) + 1,
-                        "recent": _remember(state.get("recent", []), f"fill: {arg}"),
+                        **_tried(state, f"fill: {arg}"),
                         "history": [f"'{text}' is not in the goal, the person's details or "
                                     f"on the screen, so it was made up. Never fill in a value "
                                     f"you have not read: if it is on the page, use look to read "
@@ -1025,7 +1040,7 @@ def _check_fill(state, arg):
     if use == "":
         print(f"  (leaving {field} empty, as you asked)")
         return {"chosen": chosen, "verb": None, "arg": None,
-                "recent": _remember(state.get("recent", []), f"fill: {arg}"),
+                **_tried(state, f"fill: {arg}"),
                 "stuck": state.get("stuck", 0) + 1,
                 "history": [f"The person wants {field} left empty. Do not fill it; "
                             f"carry on with the rest of the goal."]}
@@ -1118,12 +1133,12 @@ def approve(state: State) -> dict:
         # whatever they have open. `switch` and `launch` are the ways across.
         print(f"  (refused: {verb}: {arg} would take the keyboard to another window)")
         return {"verb": None, "arg": None,
-                "recent": _remember(state.get("recent", []), f"{verb}: {arg}"),
+                **_tried(state, f"{verb}: {arg}"),
                 "barred": list(state.get("barred") or []) + [f"{verb}: {arg}"],
                 "stuck": state.get("stuck", 0) + 1, "history": [loop.ELSEWHERE_NOTE]}
 
     refused = {"verb": None, "arg": None,
-               "recent": _remember(state.get("recent", []), f"{verb}: {arg}"),
+               **_tried(state, f"{verb}: {arg}"),
                "barred": list(state.get("barred") or []) + [f"{verb}: {arg}"],
                "stuck": state.get("stuck", 0) + 1,
                "refused": sorted(set(state.get("refused", []))
@@ -1274,8 +1289,7 @@ def act(state: State) -> dict:
     # Cleared every step and set again only once a fill has gone through: only
     # the fill immediately before counts, so a later `type` of the same text
     # into another field is still allowed.
-    update = {"recent": _remember(state.get("recent", []), action),
-              "last_fill": None}
+    update = {**_tried(state, action), "last_fill": None}
 
     if state.get("dry"):
         update["history"] = [action]
@@ -1309,6 +1323,7 @@ def act(state: State) -> dict:
         print(f"  !! {e}")
         target = f"the {e.label!r} control" if e.label else "it"
         update["recent"] = list(state.get("recent", []))
+        update["tried_on"] = dict(state.get("tried_on") or {})
         update["stuck"] = state.get("stuck", 0) + 1
         # Whatever is in front is asking for something. Until an action moves
         # the screen, its Verify, Confirm or Continue needs the person's yes:
@@ -1345,6 +1360,7 @@ def act(state: State) -> dict:
         # order on page 2, clicked Next as told, found Save order on page 3 — and
         # every click on it was then refused as already tried.
         update["recent"] = list(state.get("recent", []))
+        update["tried_on"] = dict(state.get("tried_on") or {})
         nearest = f": the nearest control is '{e.label}'" if e.label else ""
         update["history"] = [f"That is not on screen{nearest}. If it should be on "
                              f"this page it may be further down, or on the next page "
@@ -1472,6 +1488,7 @@ def act(state: State) -> dict:
             # A new stretch of page: see _look_further. Only the scroll itself is
             # remembered, so the same scroll is not simply repeated.
             update["recent"] = [action]
+            update["tried_on"] = {a: fps for a, fps in update["tried_on"].items() if a == action}
 
     # A click that changed nothing cannot have put anything new on screen, so
     # asking the vision model would only cost a round trip.
@@ -1726,7 +1743,8 @@ def route(state: State) -> str:
     if verb not in ("look", "note") and loop.is_blocked(verb, arg, state.get("screen")):
         return "blocked"                    # looking at one is fine; acting is not
     if loop.refusal(verb, arg, state.get("recent", []), state.get("last_fill"),
-                    state.get("refused", []), state.get("barred") or []):
+                    state.get("refused", []), state.get("barred") or [],
+                    state.get("tried_on"), state.get("screen_fp")):
         return "reject"
     if verb in ("look", "note"):
         # Neither changes the screen: two of either in a row, then a real action.
@@ -1869,7 +1887,7 @@ def run(goal, max_steps=20, dry=False, thread_id=None, app=None, subgoals=None,
                "started": time.time(), "cached": False,
                "subgoals": list(subgoals or []), "current": 0, "already": 0,
                "challenged": None, "unmet": [],
-               "history": [], "recent": [], "last_fill": None, "denied": [],
+               "history": [], "recent": [], "tried_on": {}, "last_fill": None, "denied": [],
                "acted": False, "scrolled": 0, "refused": [], "consented": [],
                "chosen": {}, "consent_all": None, "barred": [], "page_said": None,
                "reverified": [], "still_done": [], "reflected": None,

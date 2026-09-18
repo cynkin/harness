@@ -599,7 +599,8 @@ def might_differ(key, value, field, goal):
         return True
 
 
-def refusal(verb, arg, recent, last_fill=None, refused=(), barred=()):
+def refusal(verb, arg, recent, last_fill=None, refused=(), barred=(), tried_on=None,
+            screen_fp=None):
     """Why this action must not be carried out: (what to print, what to say).
 
     None means go ahead. Shared so both engines refuse the same things for the
@@ -630,12 +631,28 @@ def refusal(verb, arg, recent, last_fill=None, refused=(), barred=()):
         return ("that text is already in the field",
                 "That text is already in the field from the earlier fill; typing "
                 "it again would duplicate it. Move on to the next part of the goal.")
-    if f"{verb}: {arg}" in recent:
+    if f"{verb}: {arg}" in recent and not _moved_since(f"{verb}: {arg}", tried_on, screen_fp):
         return ("already tried — forcing a different approach",
                 "That action was already tried and changed nothing. Take a "
                 "different kind of action: if you are looking for something you "
                 "cannot see in the summary, use `look` to ask about it.")
     return None
+
+
+def _moved_since(action, tried_on, screen_fp):
+    """Is this a screen `action` has not been tried on? False when that is not known.
+
+    "Already tried" guards against a click that did nothing, repeated on the
+    screen it did nothing on. On another screen it is another action in effect:
+    desktop-save pressed Save with the File name box empty, filled the box, and
+    the Save that would have worked was refused (open issue 26). `tried_on` maps
+    each action in `recent` to the screens' fingerprints where it was tried:
+    every one, not only the last, or a click that opens a menu and the next that
+    closes it would each count as a new screen, and go on until the step cap.
+    """
+    where = (tried_on or {}).get(action)
+    return (bool(where) and screen_fp is not None
+            and all(differs(fp, screen_fp) for fp in where))
 
 
 def _drop_echoed_verb(verb, arg):
