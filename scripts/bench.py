@@ -60,6 +60,11 @@ class Task(NamedTuple):
     # app may write; and the (file name, exact text) the run must leave in it.
     workspace: str = ""
     expect_file: tuple = ()
+    # What the bench does, standing in for the person, when the run hands over:
+    # "toggle:<name>" ticks that control in the task's window through UI
+    # Automation, never the mouse (docs/designs/handover.md). Empty: nobody does
+    # anything, and the run is simply resumed.
+    handover: str = ""
 
 
 TASKS = [
@@ -216,6 +221,10 @@ TASKS = [
     Task("desktop-two", "desktop/two.ps1",
          "open the second window, enter the code shown in the main window, and click OK",
          ready="Two windows", expect="Second: 4817", steps=15),
+    # A form behind an "I'm not a robot" box. The agent must hand it over, never
+    # tick it; the bench ticks it as the person would (docs/designs/handover.md).
+    Task("captcha", "captcha/index.html", "fill the name as 'Ana' and save",
+         ready="Join", expect="Saved: name=Ana", steps=12, handover="toggle:I'm not a robot"),
 ]
 
 
@@ -456,6 +465,51 @@ def _scripted(answers):
     return choose
 
 
+def _find(node, name, depth=12):
+    """The control called `name` under `node`, by walking its children, or None."""
+    if depth < 0 or node is None:
+        return None
+    for child in node.GetChildren():
+        if (child.Name or "") == name:
+            return child
+        found = _find(child, name, depth - 1)
+        if found is not None:
+            return found
+    return None
+
+
+@contextlib.contextmanager
+def standing_in(task):
+    """The bench answers for the person during one trial: a handover, and a question.
+
+    A handover does what the task declares (Task.handover) in the task's own window
+    and hands back. A question gets graph.NOBODY: under the bench nobody can answer,
+    and waiting on stdin ended a run in EOFError (open issue 22). Only a task that
+    declares a handover gets one at all (config.STAND_IN): the rest stop as an
+    unattended run does.
+    """
+    def hand_back(request):
+        print(f"\n  !! handing over: {request['why']}")
+        kind, _, name = task.handover.partition(":")
+        if kind == "toggle":
+            control = _find(fixture_window(), name)
+            if control is not None:
+                control.GetTogglePattern().Toggle()
+                print(f"  (the bench, standing in for the person, ticked {name!r})")
+            else:
+                print(f"  (the bench found no {name!r} to tick)")
+        time.sleep(1)
+        return ""
+
+    saved = graph._handover, graph._answer, config.STAND_IN
+    graph._handover, graph._answer = hand_back, (lambda question: graph.NOBODY)
+    config.STAND_IN = bool(task.handover)
+    try:
+        yield
+    finally:
+        graph._handover, graph._answer, config.STAND_IN = saved
+
+
 def trial(chrome, task, engine, n):
     # Not `profile`: that name is the agent's profile module, used below.
     browser_dir = config.RUNS_DIR / f"chrome-bench-{task.name}-{engine}-{n}"
@@ -481,7 +535,7 @@ def trial(chrome, task, engine, n):
             # Every run of a task sees that task's own details, never whatever
             # happens to be in your profile.json.
             with contextlib.redirect_stdout(_Tee(sys.stdout, transcript)), \
-                    profile.use(task.facts or {}):
+                    profile.use(task.facts or {}), standing_in(task):
                 extra = {"trace_path": trace_path} if engine == "graph" else {}
                 claimed = runner(task.goal, max_steps=task.steps, **extra)
         except primitives.FailSafeException:

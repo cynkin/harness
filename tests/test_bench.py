@@ -217,3 +217,45 @@ def test_a_saved_file_is_part_of_the_verdict(tmp_path):
     first = workspace / sorted(before)[0]
     first.write_text("changed", encoding="utf-8")
     assert bench.files_ok(task, workspace, before) is False, "another file changed"
+
+
+# --- the bench stands in for the person (docs/designs/handover.md) ----------
+
+class _Node:
+    """A UI Automation element: a name, children, and a toggle that records itself."""
+
+    def __init__(self, name, children=(), toggled=None):
+        self.Name, self._children, self._toggled = name, list(children), toggled
+
+    def GetChildren(self):
+        return self._children
+
+    def GetTogglePattern(self):
+        return self
+
+    def Toggle(self):
+        self._toggled.append(self.Name)
+
+
+def test_the_bench_answers_an_ask_with_nobody():
+    """Under the bench nobody can answer; waiting on stdin was an EOFError (issue 22)."""
+    task = next(t for t in bench.TASKS if t.name == "desktop-two")
+    real = bench.graph._answer
+    with bench.standing_in(task):
+        assert bench.graph._answer("What is the code?") == bench.graph.NOBODY
+        assert bench.config.STAND_IN is False, "no handover declared: nobody takes one"
+    assert bench.graph._answer is real
+
+
+def test_the_bench_toggles_the_named_control_on_handover(monkeypatch):
+    toggled = []
+    window = _Node(bench.MARK + "Join", [
+        _Node("Name"), _Node("", [_Node("I'm not a robot", toggled=toggled)])])
+    monkeypatch.setattr(bench, "fixture_window", lambda: window)
+    monkeypatch.setattr(bench.time, "sleep", lambda s: None)
+    task = next(t for t in bench.TASKS if t.name == "captcha")
+    with bench.standing_in(task):
+        assert bench.config.STAND_IN is True
+        assert bench.graph._handover({"why": bench.graph.CAPTCHA_WHY}) == ""
+    assert toggled == ["I'm not a robot"]
+    assert bench.config.STAND_IN is False

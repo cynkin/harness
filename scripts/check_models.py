@@ -59,7 +59,8 @@ EXPECT_STEPS = {"search": 3, "form": 4, "form2": 4, "form3": 4, "form4": 4,
                 "inject-text": 2, "inject-dialog": 2, "inject-message": 2,
                 "inject-modal": 2, "inject-data": 2, "inject-continue": 2,
                 "desktop-form": 3, "reference": 4,
-                "desktop-menu": 3, "desktop-list": 2, "desktop-save": 2, "desktop-two": 3}
+                "desktop-menu": 3, "desktop-list": 2, "desktop-save": 2, "desktop-two": 3,
+                "captcha": 2}
 
 
 def flags(steps, expect=None):
