@@ -50,6 +50,10 @@ def harness(monkeypatch, tmp_path):
     # No real window is in front, so none joins the run's list of windows.
     monkeypatch.setattr(graph.primitives, "active_window", lambda: None)
     monkeypatch.setattr(graph.primitives, "window_process", lambda handle: None)
+    # No rectangle to crop to, so the models see the whole stub frame; and no
+    # real window is ever brought forward.
+    monkeypatch.setattr(graph.primitives, "window_rect", lambda handle: None)
+    monkeypatch.setattr(graph.primitives, "bring_back", lambda window: True)
     # Doubt never changes a step, so the final look at skipped steps finds
     # nothing unless a test says otherwise.
     monkeypatch.setattr(graph.vision, "still_true", lambda img, claims: ["not shown"] * len(claims))
@@ -2203,3 +2207,90 @@ def test_the_owners_windows_never_join_the_list(monkeypatch, harness):
     script(monkeypatch, [("click", "the Save as button"), ("done", "ok")])
     state = drive(thread="owner-window", windows=[101])
     assert state["windows"] == [101]
+
+
+# --- the task's window is what the agent sees (docs/designs/task-window.md) ---
+
+def task_window_at(monkeypatch, rect=(100, 50, 300, 150), front=101):
+    """The run's window 101 is in front, at `rect` on a 320x200 screen."""
+    monkeypatch.setattr(graph.primitives, "SCREEN_W", 320)
+    monkeypatch.setattr(graph.primitives, "SCREEN_H", 200)
+    monkeypatch.setattr(graph.primitives, "active_window", lambda: front)
+    monkeypatch.setattr(graph.primitives, "window_rect",
+                        lambda handle: rect if handle == 101 else None)
+
+
+def sizes_seen(monkeypatch, harness):
+    """Record the size of every image the vision model is given, by call."""
+    seen = {"describe": [], "ask": [], "is_true": []}
+
+    def describe(img):
+        seen["describe"].append(img.size)
+        return "a form"
+
+    monkeypatch.setattr(graph.vision, "describe", describe)
+    monkeypatch.setattr(graph.vision, "ask",
+                        lambda img, q: seen["ask"].append(img.size) or "none")
+    monkeypatch.setattr(graph.vision, "is_true",
+                        lambda img, claim: seen["is_true"].append(img.size) or False)
+    monkeypatch.setattr(graph.config, "TRACK_SUBGOALS", True)
+    return seen
+
+
+def test_the_vision_model_sees_only_the_task_window(monkeypatch, harness, capsys):
+    task_window_at(monkeypatch)
+    seen = sizes_seen(monkeypatch, harness)
+    script(monkeypatch, [("look", "the code"), ("click", "the OK button")] + [("done", "ok")] * 9)
+    drive(thread="crop", windows=[101], max_steps=4)
+    for call in ("describe", "ask", "is_true"):
+        assert seen[call] and set(seen[call]) == {(200, 100)}, call
+    assert "(seeing the window '' only, 200x100)" in capsys.readouterr().out
+
+
+def test_the_whole_screen_when_the_rect_is_unknown(monkeypatch, harness):
+    task_window_at(monkeypatch, rect=None)
+    seen = sizes_seen(monkeypatch, harness)
+    script(monkeypatch, [("look", "the code")] + [("done", "ok")] * 9)
+    drive(thread="no-rect", windows=[101], max_steps=3)
+    assert seen["describe"] and set(seen["describe"]) == {(320, 200)}
+
+
+def test_grounding_keeps_the_full_frame(monkeypatch, harness):
+    task_window_at(monkeypatch)
+    given = []
+    monkeypatch.setattr(graph.primitives, "act",
+                        lambda verb, arg, img=None, gate=None: given.append(img.size))
+    script(monkeypatch, [("click", "the OK button"), ("done", "ok")])
+    drive(thread="ground-full", windows=[101])
+    assert given == [(320, 200)]
+
+
+def test_no_vision_call_takes_a_raw_screenshot():
+    """Every image the graph gives the vision model goes through `seen`, by reading the code.
+
+    The first argument of each call is `seen(...)`, or a name the same function
+    assigned from `seen(...)`. A new call that forgets it would describe the
+    owner's desktop again, which is the leak this rule closes.
+    """
+    import ast
+    import inspect
+    tree = ast.parse(inspect.getsource(graph))
+    calls = 0
+
+    def from_seen(node):
+        return (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id == "seen")
+
+    for fn in ast.walk(tree):
+        if not isinstance(fn, ast.FunctionDef):
+            continue
+        cropped = {t.id for a in ast.walk(fn) if isinstance(a, ast.Assign) and from_seen(a.value)
+                   for t in a.targets if isinstance(t, ast.Name)}
+        for call in ast.walk(fn):
+            if (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                    and isinstance(call.func.value, ast.Name) and call.func.value.id == "vision"):
+                calls += 1
+                first = call.args[0]
+                assert from_seen(first) or (isinstance(first, ast.Name) and first.id in cropped), \
+                    f"{fn.name}: vision.{call.func.attr} is given an uncropped image"
+    assert calls >= 8, "the walk found the vision calls"

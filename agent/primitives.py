@@ -113,6 +113,54 @@ def active_window():
         return None
 
 
+class _Rect(ctypes.Structure):
+    _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
+                ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+
+def _frame_rect(handle):
+    """What is visible of the window: DWM's extended frame bounds, or None."""
+    r = _Rect()
+    try:
+        if ctypes.windll.dwmapi.DwmGetWindowAttribute(handle, 9, ctypes.byref(r),
+                                                      ctypes.sizeof(r)) == 0:
+            return r.left, r.top, r.right, r.bottom
+    except Exception:
+        pass
+    return None
+
+
+def _outer_rect(handle):
+    """GetWindowRect: the window plus its invisible resize border, or None."""
+    r = _Rect()
+    try:
+        if ctypes.windll.user32.GetWindowRect(handle, ctypes.byref(r)):
+            return r.left, r.top, r.right, r.bottom
+    except Exception:
+        pass
+    return None
+
+
+def window_rect(handle):
+    """The visible rectangle of window `handle` in screen coordinates, or None.
+
+    What the vision model is shown (graph.seen). GetWindowRect includes a border
+    Windows draws nothing in, so DWM's frame bounds come first: measured on the
+    two-windows fixture, (924, 609, 2274, 1389) against a visible (935, 609,
+    2263, 1378). Clamped to the screen, since a maximised window's border hangs
+    off it. None when it cannot be read, or when what is left is under 200x120:
+    a minimised window, or something too small to be the task.
+    """
+    rect = (_frame_rect(handle) or _outer_rect(handle)) if handle else None
+    if rect is None:
+        return None
+    left, top = max(rect[0], 0), max(rect[1], 0)
+    right, bottom = min(rect[2], SCREEN_W), min(rect[3], SCREEN_H)
+    if right - left < 200 or bottom - top < 120:
+        return None
+    return left, top, right, bottom
+
+
 def bring_back(window):
     """Put `window` back in front. True if it is in front afterwards.
 

@@ -346,3 +346,25 @@ def test_a_native_dropdown_is_still_put_to_the_gate(monkeypatch, screen):
         primitives.select("the Delivery dropdown", "Express", IMG,
                           gate=lambda name, kind, url="", page="": "CONSENT")
     assert pattern.set == []
+
+
+def test_window_rect_falls_back_and_clamps(monkeypatch):
+    """The visible frame when DWM gives it, the outer rectangle when not, on screen or None."""
+    monkeypatch.setattr(primitives, "SCREEN_W", 3200)
+    monkeypatch.setattr(primitives, "SCREEN_H", 2000)
+    outer = {"rect": (924, 609, 2274, 1389)}
+    frame = {"rect": (935, 609, 2263, 1378)}
+    monkeypatch.setattr(primitives, "_frame_rect", lambda handle: frame["rect"])
+    monkeypatch.setattr(primitives, "_outer_rect", lambda handle: outer["rect"])
+    assert primitives.window_rect(5) == (935, 609, 2263, 1378)
+    frame["rect"] = None                                  # DWM refused
+    assert primitives.window_rect(5) == (924, 609, 2274, 1389)
+    outer["rect"] = (-8, -8, 3208, 1928)                   # maximised, border off screen
+    assert primitives.window_rect(5) == (0, 0, 3200, 1928)
+    outer["rect"] = (-32000, -32000, -31840, -31972)       # minimised
+    assert primitives.window_rect(5) is None
+    outer["rect"] = (10, 10, 150, 90)                      # too small to be the task
+    assert primitives.window_rect(5) is None
+    outer["rect"] = None
+    assert primitives.window_rect(5) is None
+    assert primitives.window_rect(None) is None

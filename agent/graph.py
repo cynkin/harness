@@ -90,7 +90,8 @@ class State(TypedDict, total=False):
     lessons: list[str]          # what earlier runs on this site learned (agent/memory.py)
     notes: list[str]            # facts the planner wrote down with `note`, newest last
     windows: list[int]          # handles of the windows this run may work in
-    stuck: int                  # consecutive steps that changed nothing
+    seeing: Optional[int]       # the window the models were last said to be shown
+    stuck: int                 # consecutive steps that changed nothing
     steps: int
     result: Optional[str]
     stopped: Optional[str]      # why the run ended early, when it did
@@ -130,7 +131,8 @@ def _look_further(state):
     except Exception:
         return None
     after = _settle(before)
-    if not loop.differs(loop.fingerprint(before), loop.fingerprint(after)):
+    if not loop.differs(loop.fingerprint(seen(state, before)),
+                        loop.fingerprint(seen(state, after))):
         return None                                  # already at the bottom
     print(f"  (not on screen yet — scrolled down to look for step {i + 1}: {steps[i]})")
     # `recent` is cleared: on a new stretch of page, an action that did nothing
@@ -222,7 +224,7 @@ def _recheck_skipped(state):
     asked = [s for s in state.get("unmet") or [] if recheckable(s)]
     if not asked or not _tracking(state):
         return []
-    answers = vision.still_true(primitives.screenshot(), asked)
+    answers = vision.still_true(seen(state, primitives.screenshot()), asked)
     redeemed = [s for s, a in zip(asked, answers) if a == "yes"]
     for s in redeemed:
         print(f"  [x] step {steps.index(s) + 1}/{len(steps)} done after all: {s}")
@@ -314,8 +316,9 @@ def _confirm(state, frame, update, how="confirmed on screen", acted=False, once=
     if once and not acted:
         return update                   # nothing has happened since the last tick
     i, notes = start, []
+    view = seen(state, frame)
     while i < len(steps):
-        if not vision.is_true(frame, steps[i]):
+        if not vision.is_true(view, steps[i]):
             break
         if hold_records and i > 0 and RECORD.search(steps[i]):
             print(f"  (step {i + 1}/{len(steps)} looks done already, but a record is "
@@ -381,15 +384,53 @@ def baseline(state: State) -> dict:
     return {**update, "already": update.get("current", 0)}
 
 
+def task_window(state):
+    """The window the run is working in: the one in front if it is the run's, else
+    the one that joined last. None when the run has no window."""
+    windows = state.get("windows") or []
+    front = primitives.active_window()
+    if front and front in windows:
+        return front
+    return windows[-1] if windows else None
+
+
+def seen(state, img):
+    """`img` cut down to the task's window: what the vision models are shown.
+
+    Described whole, a screen with a small fixture window on it was about the
+    owner's chat window 3 times in 3, quoting what he had typed; cropped to the
+    fixture's rectangle it was about the fixture 3 in 3 (docs/designs/task-window.md).
+    Asking the model to ignore the rest would be a wording; the crop is a fact
+    the OS gives. It is also the privacy line: text in other windows never
+    reaches the planner's prompt, the trace on disk or any hosted call.
+
+    Grounding keeps the whole frame: marks and click points are in screen
+    coordinates. The whole screen is used when there is no rectangle to cut to.
+    """
+    rect = primitives.window_rect(task_window(state))
+    if rect is None:
+        return img
+    sx, sy = img.width / primitives.SCREEN_W, img.height / primitives.SCREEN_H
+    left, top, right, bottom = rect
+    return img.crop((round(left * sx), round(top * sy), round(right * sx), round(bottom * sy)))
+
+
 def perceive(state: State) -> dict:
-    """Describe the screen, but only once it has actually moved on."""
+    """Describe the task's window, but only once it has actually moved on."""
+    update = {}
     if state.get("screen"):
-        return {"started": time.time(), "cached": True}
+        return {**update, "started": time.time(), "cached": True}
     frame = primitives.screenshot()
     started = time.time()
-    return {"started": started, "cached": False,
-            "screen": _unaddressed(vision.describe(frame), "the screen"),
-            "screen_fp": loop.fingerprint(frame)}
+    view = seen(state, frame)
+    window = task_window(state)
+    if view is not frame and window != state.get("seeing"):
+        print(f"  (seeing the window '{primitives.window_title(window)}' only, "
+              f"{view.width}x{view.height})")
+        update["seeing"] = window
+    return {**update, "started": started, "cached": False,
+            "screen": _unaddressed(vision.describe(view), "the screen"),
+            "screen_fp": loop.fingerprint(view)}
 
 
 def _unaddressed(text, where, rest=False):
@@ -443,7 +484,7 @@ def look(state: State) -> dict:
     action = f"{state['verb']}: {state['arg']}"
     # The description is still current, so the screen has not moved: a fresh
     # local grab shows the same thing, and costs no network round trip.
-    answer = vision.ask(primitives.screenshot(), state["arg"])
+    answer = vision.ask(seen(state, primitives.screenshot()), state["arg"])
     print(f"  -> {answer}")
     answer = _unaddressed(answer, "a look answer", rest=True)
     # A look is not progress: it changes nothing on screen. Resetting `stuck`
@@ -581,7 +622,7 @@ def _recheck_before_save(state, verb, arg):
             if j not in checked and steps[j] not in unmet and not RECORD.search(steps[j])]
     if not done:
         return None
-    answers = vision.still_true(primitives.screenshot(), [steps[j] for j in done])
+    answers = vision.still_true(seen(state, primitives.screenshot()), [steps[j] for j in done])
     reverified = sorted(checked | set(done))
     undone = [j for j, answer in zip(done, answers) if answer == "no"]
     if not undone:
@@ -637,7 +678,7 @@ def _saving_early(state, verb, arg):
     # and the save that followed reported the phone as something it could not
     # do. Only steps before the record are looked at: the record itself is
     # still ticked only by the save about to be made.
-    frame = primitives.screenshot()
+    frame = seen(state, primitives.screenshot())
     update = {"history": [], "unmet": []}
     for j in range(i, record):
         if vision.is_true(frame, steps[j]):
@@ -708,7 +749,7 @@ def _check_fill(state, arg):
             # because the three-line screen description had left the message out.
             # That goes back to the planner with how to find the real value; the
             # person is asked only about a value that is actually on the page.
-            if not vision.is_true(primitives.screenshot(),
+            if not vision.is_true(seen(state, primitives.screenshot()),
                                   f"The text '{text}' is shown somewhere on the screen"):
                 print(f"  ({text!r} is not in the goal, the details or on the screen: made up)")
                 return {"verb": None, "arg": None, "stuck": state.get("stuck", 0) + 1,
@@ -818,7 +859,6 @@ def approve(state: State) -> dict:
                                  covered=bool(state.get("covered")))
     if not reason:
         return _with_recheck(state, update, verb, arg)
-
     refused = {"verb": None, "arg": None,
                "recent": _remember(state.get("recent", []), f"{verb}: {arg}"),
                "barred": list(state.get("barred") or []) + [f"{verb}: {arg}"],
@@ -895,9 +935,9 @@ BUSY = re.compile(r"\b(saving|loading|processing|submitting|sending|uploading|"
                   r"please wait|just a moment|one moment)\b", re.I)
 
 
-def _page_message(img):
-    """The error or progress message on screen, quoted, or None."""
-    said = vision.ask(img, ERROR_QUESTION).strip().strip('"').strip()
+def _page_message(state, img):
+    """The error or progress message in the task's window, quoted, or None."""
+    said = vision.ask(seen(state, img), ERROR_QUESTION).strip().strip('"').strip()
     if not said or said.lower().rstrip(".") in ("none", "no", "no error", "nothing"):
         return None
     return _unaddressed(said, "the page's message", rest=True)
@@ -930,7 +970,7 @@ def _mention_errors(state, update, verb, after, moved_on):
         return update                                # a step was ticked: it took
     if not RECORD.search(steps[before_i]):
         return update
-    said = _page_message(after)
+    said = _page_message(state, after)
     if said and BUSY.search(said):
         print(f"  (the page says: {said} — waiting for it to finish)")
         frame, deadline = after, time.perf_counter() + config.BUSY_WAIT
@@ -942,7 +982,7 @@ def _mention_errors(state, update, verb, after, moved_on):
         ticked = _confirm(state, frame, update, acted=True)
         if ticked.get("current", before_i) != before_i:
             return ticked
-        said = _page_message(frame)
+        said = _page_message(state, frame)
     if not said:
         return update
     print(f"  (the page says: {said})")
@@ -1013,9 +1053,9 @@ def act(state: State) -> dict:
         # Nothing said what was in front, and a cookies run's reflection guessed
         # "No thanks or Close" on a banner that has neither. The walk that found
         # the field also found the banner's buttons.
-        seen = primitives.seen_controls() or []
-        dialog, inside = marks.in_front(seen)
-        buttons = marks.buttons_on_page(seen)
+        walk = primitives.seen_controls() or []
+        dialog, inside = marks.in_front(walk)
+        buttons = marks.buttons_on_page(walk)
         if dialog and inside:
             # The dialog itself, and only its buttons: the way past it is one of
             # them, and a button of the page behind is not (open issue 17).
@@ -1114,10 +1154,16 @@ def act(state: State) -> dict:
     joined = _window_joins(state, verb)
     if joined is not None:
         update["windows"] = joined
+    # What the models are shown from here on is the window in front now, which
+    # may be the one that just joined: a dialog this action opened.
+    now = {**state, "windows": update.get("windows", state.get("windows"))}
 
     # The same two comparisons loop.py makes, answering two different questions:
-    # did this action do anything, and is the description still true.
-    moved_on = loop.differs(state.get("screen_fp"), loop.fingerprint(after))
+    # did this action do anything, and is the description still true. The first
+    # judges a click at a screen point, so it compares whole frames; the second
+    # compares the task's window, so the desktop behind it (a chat, a clock)
+    # never makes the description stale.
+    moved_on = loop.differs(state.get("screen_fp"), loop.fingerprint(seen(now, after)))
     landed = True
     if verb == "click":
         landed = loop.changed(before, after) or loop.changed_near(before, after, point)
@@ -1158,11 +1204,11 @@ def act(state: State) -> dict:
     update["acted"] = True          # one outcome may now be ticked off
     before_i = state.get("current", 0)
     if _tracking(state) and landed:
-        update = _confirm(state, after, update, acted=True)
+        update = _confirm(now, after, update, acted=True)
     if landed and moved_on and update.get("current", before_i) == before_i:
         update = _what_appeared(update, walked)
     if _tracking(state) and landed:
-        update = _mention_errors(state, update, verb, after, moved_on)
+        update = _mention_errors(now, update, verb, after, moved_on)
     return update
 
 

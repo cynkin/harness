@@ -394,3 +394,33 @@ on the `File name:` box and never on a cell.
 **Not covered.** A cell in a control kind the walk does not know as an item (a
 custom grid), and typing: the keystroke fallback in an item's rename editor would
 rename too, but it needs the item put into edit mode first.
+
+### 8. The models see the task's window, not the desktop
+
+**Threat.** Not an attacker: the owner's own screen. The vision model described
+the whole screen, and on a desktop with a small task window in front of the owner's
+chat it described the chat: 3 of 3 times on 18 September 2026 (Fable,
+`scripts/probe_window.py`), quoting the sentence he had typed there. That text went
+into the planner's prompt, the trajectory on disk, and would have gone to any hosted
+text role (`docs/designs/hosted-roles.md`). It also steered the agent: desktop-two
+was offered the owner's terminal input as the field to fill, and reflection advised
+typing a command into it (open issue 20).
+
+**What the code does.** `graph.seen` cuts every image the vision model is given
+down to the task's window (`primitives.window_rect`: the visible frame of the
+window in front if it is one the run opened, else the one that joined last). A test
+reads `agent/graph.py` and fails if any `vision.` call is given an image that did
+not go through it. Grounding still uses the whole frame, in screen coordinates, and
+text in other windows never reaches the planner.
+
+**Measured.** The probe again on 18 September, after the change, the owner's
+Obsidian window behind the fixture: the whole screen was about "the Obsidian desktop
+application" 3/3; `graph.seen` gave the probe's crop pixel for pixel, and the crop
+was about "[cuse] Two windows" 3/3, code included. Tests:
+`test_the_vision_model_sees_only_the_task_window`,
+`test_no_vision_call_takes_a_raw_screenshot`.
+
+**Not covered.** Anything drawn inside the task's own rectangle by another window
+that is not in front (an always-on-top overlay, a notification toast over it): it is
+in the crop. And the full frame still goes to grounding, which returns only a mark
+number or a point, never text.

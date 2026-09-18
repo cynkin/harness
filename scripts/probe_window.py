@@ -19,6 +19,8 @@ window open behind the fixture:
   CROP, 3/3: "A window titled '[cuse] Two windows' is open. It displays the text
     'Code: 4817' and a button labeled 'Open second window.'"
   A look, "What code is shown in the main window?": 4817 on both.
+Since task-window: `graph.seen` gives perceive exactly the CROP (the line
+"graph.seen: ... same pixels as CROP: True").
 """
 import ctypes
 import pathlib
@@ -31,7 +33,7 @@ sys.path.insert(0, str(ROOT))
 
 import uiautomation as auto  # noqa: E402
 from PIL import ImageGrab  # noqa: E402
-from agent import primitives, vision  # noqa: E402
+from agent import graph, primitives, vision  # noqa: E402
 
 FIXTURE = ROOT / "tests" / "fixtures" / "desktop" / "two.ps1"
 
@@ -76,6 +78,10 @@ def main():
         full = ImageGrab.grab().convert("RGB")
         print(f"screenshot: {full.size}  SCREEN_W/H: {primitives.SCREEN_W}x{primitives.SCREEN_H}")
         crop = full.crop(visible_rect(handle))
+        # What perceive gives the vision model, through the graph's own helper.
+        view = graph.seen({"windows": [handle]}, full)
+        print(f"graph.seen: {view.size}  same pixels as CROP: "
+              f"{view.size == crop.size and view.tobytes() == crop.tobytes()}")
         try:
             tp = window.GetTransformPattern()
             print(f"TransformPattern: CanMove {tp.CanMove}, CanResize {tp.CanResize}")
