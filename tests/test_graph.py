@@ -2465,3 +2465,49 @@ def test_a_value_the_person_gave_is_not_made_up(monkeypatch, harness):
                          ("done", "ok")])
     drive(goal="enter the code shown in the main window", thread="told", resume=["4817"])
     assert harness["act"] == [("fill", "the Code field = 4817")]
+
+
+# --- a step the engine reads (docs/designs/replanning.md, section 1) --------
+
+WRITTEN = "The reference shown on the first page has been written down"
+
+
+def reading(monkeypatch, harness, answer):
+    """Track steps; the vision model answers a direct question with `answer`."""
+    asked = []
+    monkeypatch.setattr(graph.config, "TRACK_SUBGOALS", True)
+    monkeypatch.setattr(graph.vision, "ask",
+                        lambda img, q: asked.append(q) or answer)
+    return asked
+
+
+def test_a_written_down_step_is_read_by_the_engine_and_noted(monkeypatch, harness, capsys):
+    asked = reading(monkeypatch, harness, "RX-7731")
+    monkeypatch.setattr(graph.config, "SCROLL_TRIES", 0)    # no scroll looking for step 2
+    script(monkeypatch, [("done", "ok")] * 6)
+    state = drive(thread="read-it", subgoals=[WRITTEN, "The form is saved"], max_steps=4)
+    assert asked[0] == ("What is the reference shown on the first page? Answer with the "
+                        "exact text shown, or say that it is not shown.")
+    assert state["notes"] == ["The reference shown on the first page: RX-7731"]
+    assert f"STEP 1 DONE (read off the screen): {WRITTEN}" in state["history"]
+    assert state["current"] >= 1 and harness["act"] == []
+    assert "(read off the screen and noted: The reference shown on the first page: RX-7731)" \
+        in capsys.readouterr().out
+
+
+def test_a_written_down_step_not_shown_stays_current_and_is_asked_once_per_screen(
+        monkeypatch, harness):
+    asked = reading(monkeypatch, harness, "It is not shown.")
+    script(monkeypatch, [("click", "the Name field"), ("click", "the Email field"),
+                         ("done", "ok"), ("done", "ok")])
+    state = drive(thread="not-shown", subgoals=[WRITTEN, "The form is saved"], max_steps=4)
+    reads = [q for q in asked if q.startswith("What is the reference")]
+    assert len(reads) == 1, "the screen never changed, so it is asked once"
+    assert not state.get("notes") and f"STEP 1 DONE (read off the screen): {WRITTEN}" \
+        not in state["history"]
+
+
+def test_a_written_down_step_is_never_rechecked_at_the_end():
+    assert not graph.recheckable(WRITTEN)
+    assert graph.recheckable("The Booking reference field contains the reference")
+    assert not graph.recheckable("The reference field value has been written down")

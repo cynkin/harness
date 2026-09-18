@@ -89,6 +89,7 @@ class State(TypedDict, total=False):
     reflections: Annotated[list[dict], operator.add]   # {step, problem, next}, for memory
     lessons: list[str]          # what earlier runs on this site learned (agent/memory.py)
     notes: list[str]            # facts the planner wrote down with `note`, newest last
+    asked_for: dict             # step index -> the screen a "written down" step was read on
     windows: list[int]          # handles of the windows this run may work in
     seeing: Optional[int]       # the window the models were last said to be shown
     handing_over: Optional[str] # why the person is about to be handed the run, if they are
@@ -201,7 +202,9 @@ def recheckable(step):
     """
     return bool(FIELD.search(step) and not loop._TICKABLE.search(step)
                 and not loop.CONSENT.search(step) and not TICKED.search(step)
-                and not RECORD.search(step))
+                and not RECORD.search(step)
+                # A value read off an earlier page is not on the last one.
+                and not WRITTEN_DOWN.search(step))
 
 
 def outstanding(state):
@@ -507,6 +510,44 @@ def hand_over(state: State) -> dict:
             "screen": None, "stuck": 0, "covered": False, "history": [said]}
 
 
+# A step the decomposer writes for a value needed later (docs/designs/replanning.md).
+WRITTEN_DOWN = re.compile(r"\b(has been|is) (written down|noted)\b", re.I)
+
+
+def _read_step(state, frame, fp):
+    """Read a "written down" step off the screen and keep it. An update, maybe empty.
+
+    The planner never used `note` on the task built to need it (open issue 19):
+    replayed, it clicked Next 5/5 with the value in the description and a rule
+    saying when to note it. The vision model answers a direct question about the
+    value reliably, so the engine asks it, the way the tracker checks every other
+    step against the screen, and no planner wording is involved. Asked once per
+    screen while such a step is current; nothing when none is.
+    """
+    steps, i = state.get("subgoals") or [], state.get("current", 0)
+    if not _tracking(state) or i >= len(steps):
+        return {}
+    m = WRITTEN_DOWN.search(steps[i])
+    asked = dict(state.get("asked_for") or {})
+    if not m or asked.get(i) == fp:
+        return {}
+    asked[i] = fp
+    subject = steps[i][:m.start()].strip()
+    view = seen(state, frame)
+    answer = _unaddressed(vision.ask(view, f"What is {subject.lower()}? Answer with the exact "
+                                           f"text shown, or say that it is not shown."),
+                          "a read value", rest=True).strip()
+    if not answer or loop.NOT_SHOWN.search(answer):
+        return {"asked_for": asked}
+    kept = f"{subject}: {answer}"[:NOTE_CHARS]
+    print(f"  (read off the screen and noted: {kept})")
+    print(f"  [x] step {i + 1}/{len(steps)} read off the screen: {steps[i]}")
+    return {"asked_for": asked, "notes": (list(state.get("notes") or []) + [kept])[-NOTES_KEPT:],
+            "current": i + 1, "recent": [], "stuck": 0, "challenged": None, "scrolled": 0,
+            "page_said": None,
+            "history": [f"STEP {i + 1} DONE (read off the screen): {steps[i]}"]}
+
+
 def perceive(state: State) -> dict:
     """Describe the task's window, but only once it has actually moved on."""
     if state.get("handing_over"):
@@ -516,7 +557,10 @@ def perceive(state: State) -> dict:
         return update
     state = {**state, **update}
     if state.get("screen"):
-        return {**update, "started": time.time(), "cached": True}
+        read = {}
+        if _written_step_open(state):
+            read = _read_step(state, primitives.screenshot(), state.get("screen_fp"))
+        return _merged(update, read, {"started": time.time(), "cached": True})
     frame = primitives.screenshot()
     started = time.time()
     view = seen(state, frame)
@@ -525,9 +569,24 @@ def perceive(state: State) -> dict:
         print(f"  (seeing the window '{primitives.window_title(window)}' only, "
               f"{view.width}x{view.height})")
         update["seeing"] = window
-    return {**update, "started": started, "cached": False,
-            "screen": _unaddressed(vision.describe(view), "the screen"),
-            "screen_fp": loop.fingerprint(view)}
+    fp = loop.fingerprint(view)
+    described = {"started": started, "cached": False,
+                 "screen": _unaddressed(vision.describe(view), "the screen"), "screen_fp": fp}
+    return _merged(update, _read_step({**state, **update}, frame, fp), described)
+
+
+def _written_step_open(state):
+    steps, i = state.get("subgoals") or [], state.get("current", 0)
+    return i < len(steps) and bool(WRITTEN_DOWN.search(steps[i]))
+
+
+def _merged(*updates):
+    """Node updates combined, their history lines kept in order."""
+    out, history = {}, []
+    for u in updates:
+        history += u.get("history") or []
+        out.update({k: v for k, v in u.items() if k != "history"})
+    return {**out, "history": history} if history else out
 
 
 def _unaddressed(text, where, rest=False):

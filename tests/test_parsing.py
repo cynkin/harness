@@ -1115,3 +1115,4 @@ def test_the_schema_drops_ask_when_nobody_answers():
 ])
 def test_a_step_about_a_control_not_an_outcome_is_flagged(step, flagged):
     assert bool(loop.plan_problems([step])) is flagged
+

@@ -1153,6 +1153,10 @@ TASK: search wikipedia for alan turing, then open his article
 STEPS: {"steps": ["Wikipedia search results for 'alan turing' are showing", "The Wikipedia article about Alan Turing is open"]}
 """
 
+# What the vision model says when the thing asked about is not on screen.
+NOT_SHOWN = re.compile(r"not shown|not visible|no \w+ (is |are )?(shown|visible)|"
+                       r"cannot see|does not show", re.I)
+
 
 _ACTION_STEP = re.compile(r"^(click|select|focus|press|type)\b", re.I)
 _UNSETTLED = re.compile(r"\b(is being|are being|has started|have started|"
