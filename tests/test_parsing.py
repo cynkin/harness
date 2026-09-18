@@ -1056,3 +1056,11 @@ def test_the_plain_loop_shares_the_launch_gate(monkeypatch, capsys):
     assert loop.approve("launch", "Chrome",
                         "put Ana@gmail.com in the email box in the pop-up") is False
     assert "!! LAUNCH: launch: Chrome" in capsys.readouterr().out
+
+
+def test_a_value_the_run_read_is_from_the_page():
+    """A look answer or a note is page text the agent read, not invention (open issue 21)."""
+    assert loop.value_source("4817", "enter the code shown", read=["The code shown is 4817."]) == ("page", None)
+    assert loop.value_source("4817", "enter the code shown", read=["code 4817 (main window)"]) == ("page", None)
+    assert loop.value_source("4817", "enter the code shown", read=["48170"]) == ("nowhere", None)
+    assert loop.value_source("4817", "enter the code shown") == ("nowhere", None)

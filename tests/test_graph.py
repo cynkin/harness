@@ -63,7 +63,7 @@ def harness(monkeypatch, tmp_path):
     monkeypatch.setattr(graph.config, "TRACK_SUBGOALS", False)
     # Values the tests type are taken as the goal's own, so a fill is not a
     # question for the person; the tests about those questions put this back.
-    monkeypatch.setattr(graph.loop, "value_source", lambda text, goal="": ("goal", None))
+    monkeypatch.setattr(graph.loop, "value_source", lambda text, goal="", read=(): ("goal", None))
     return calls
 
 
@@ -1080,6 +1080,19 @@ def test_a_value_made_up_entirely_is_sent_back_without_asking(monkeypatch, harne
     assert "__interrupt__" not in state, "not a question for the person"
     assert harness["act"] == []
     assert any("made up" in h and "use look" in h for h in state["history"])
+
+
+def test_a_value_read_with_look_is_filled_without_asking(monkeypatch, harness, details):
+    """desktop-two, three runs: `look` read the code as 4817 and the fill was refused as made up."""
+    monkeypatch.setattr(graph.loop, "value_source", REAL_VALUE_SOURCE)
+    monkeypatch.setattr(graph.vision, "ask", lambda img, question: "The code shown is 4817.")
+    script(monkeypatch, [("look", "the code shown in the main window"),
+                         ("fill", "the Code field = 4817"), ("done", "ok")])
+    state = drive(goal="enter the code shown in the main window", thread="looked-up")
+    assert "__interrupt__" not in state
+    assert ("fill", "the Code field = 4817") in harness["act"]
+    assert not any("made up" in h for h in state["history"])
+    assert harness["verify"] == [], "read off the page already: the screen is not asked again"
 
 
 def test_a_value_from_nowhere_is_put_to_the_person(monkeypatch, harness, details):

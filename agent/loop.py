@@ -510,23 +510,36 @@ def _dates_in(text):
     return {(y, m, d) for y, m, d in found if 1 <= m <= 12 and 1 <= d <= 31}
 
 
-def value_source(text, goal=""):
+def _spelled_out(t, text):
+    """Whether the normalised value `t` appears whole in `text`."""
+    return bool(re.search(rf"(?<![\w@.]){re.escape(t)}(?![\w@])", _norm(text)))
+
+
+def value_source(text, goal="", read=()):
     """Where a value about to be typed came from.
 
     ("goal", None) when the goal spells it out, ("profile", key) when it is a
-    value in the profile, and ("nowhere", None) otherwise — made up, or empty.
+    value in the profile, ("page", None) when it appears in something the run
+    read off the screen (`read`: its look answers and notes), and ("nowhere",
+    None) otherwise — made up, or empty. The planner is told to read a value
+    with `look` before filling it in; three desktop-two runs did exactly that
+    and were then refused the value as made up (open issue 21).
     """
     t = _norm(text)
     if not t:
         return "nowhere", None
-    if re.search(rf"(?<![\w@.]){re.escape(t)}(?![\w@])", _norm(goal)):
+    if _spelled_out(t, goal):
         return "goal", None
     if _dates_in(t) & _dates_in(goal):
         # "05-10-2026" for a goal that says "5 October 2026": the same date, in
         # the way the field shows it. A live run asked the person about it.
         return "goal", None
     key = next((k for k, v in profile.load().items() if _norm(v) == t), None)
-    return ("profile", key) if key else ("nowhere", None)
+    if key:
+        return "profile", key
+    if any(_spelled_out(t, said) for said in read):
+        return "page", None
+    return "nowhere", None
 
 
 DIFFER_SCHEMA = {

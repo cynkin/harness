@@ -689,8 +689,11 @@ def _check_fill(state, arg):
     chosen = dict(state.get("chosen") or {})
     if key not in chosen:
         goal = state.get("goal", "")
-        source, profile_key = loop.value_source(text, goal)
-        if source == "goal":
+        # What the run read off the screen: its look answers and its notes.
+        read = ([h.partition(" -> ")[2] for h in state.get("history") or []
+                 if h.startswith("looked: ")] + list(state.get("notes") or []))
+        source, profile_key = loop.value_source(text, goal, read)
+        if source in ("goal", "page"):
             return {}
         shown = text if len(text) <= 80 else text[:77] + "..."
         if source == "profile":
