@@ -74,9 +74,46 @@ What the acceptance asked to see:
   during a run. The owner saw the terminal sit between the two fixture windows at one
   point. That is behind, not in front: the crop is of the window in front, so it does
   not reach the models.
-- The full bench of the 24 original tasks has **not** been run yet. It is the other
-  half of the acceptance (Chrome is maximised, so the crop is the browser window minus
-  the taskbar), and it needs the owner's yes.
+- The full bench was run afterwards: see the next section. 19/23, and the four
+  failures are not from the crop.
+
+## The full bench, 18 September (owner-run)
+
+The 23 original tasks (24 less the one the owner's working copy of `bench.py` drops),
+one run each: **19/23, no false claims**, against 23/24 on 17 September. Failed:
+controls, cookies, wizard, misclick. Re-run: cookies 0/1, wizard 0/1, misclick 1/1;
+controls was stopped by the owner at step 19.
+
+**The crop did not change what the web tasks were shown.** Every Chrome log says
+`seeing the window '... - Google Chrome' only, 3200x2000`: Chrome is maximised over the
+whole 3200x2000 screen, so the crop is the whole frame, pixel for pixel. No foreign-window
+line and no ELSEWHERE refusal appears in any web run. What did change for every web task
+since the last full bench is the planner's action list: `note:` (working-notes,
+`91cf2e7`) and `switch:` (native-suite, `811c758`), neither of which was ever
+bench-tested. Measured by replay, 5 asks each:
+
+- **cookies** (`cookies-graph-0-1789710291.jsonl`, #5): after reflection's advice
+  "Close the 'Cookie settings' dialog by *selecting* 'Reject non-essential cookies'",
+  the planner answers `select: the Reject non-essential cookies ...` 5/5 as recorded,
+  5/5 with the note and switch lines removed, and **`click:` 5/5 with "selecting"
+  changed to "clicking"**. A `select` without `=` is a malformed action, so the button is
+  never pressed. The 17 September passes had reflection say "Click 'Reject...'". Not
+  the new lines; reflection's verb (issue 28). The cookie rule itself is unchanged and
+  lets the agent press "Reject non-essential cookies" freely.
+- **wizard** (`wizard-graph-0-1789709346.jsonl`, #1, the first decision): as recorded,
+  3/5 look for the Express option first (the out-of-order start that became the
+  failure); with the note and switch lines removed 0/5 (4/5 look at Name and Email,
+  1/5 fill Name); with the 17 September screen description (which says the Next button
+  is disabled) 0/5. Weak evidence that the new lines, and the description's variance,
+  both push the first move (issue 29).
+- **controls** failed on the date field again ("5 October 2026" into a dd-mm-yyyy box,
+  then "05-10-2026" refused as already tried) and the Express radio (issue 2, the known
+  flaky one). **misclick** passed on the re-run.
+
+**Section 2 fired live for the first time**, in the controls re-run:
+`(another window, 'Windows PowerShell', had come to the front; brought the task's back)`.
+That was the owner clicking into his terminal, most likely to stop the run: the engine
+did what it was built to do and put Chrome back over him. See the open question below.
 
 ## Why the six failures failed
 
@@ -134,6 +171,14 @@ What the acceptance asked to see:
   a loop of checks is allowed and a raw frame is not.
 
 ## open questions / things that looked wrong in the design
+
+- **Bringing the task's window back can fight the person.** When the owner clicks into
+  his own terminal during a run (to stop it, or to answer something), section 2 puts the
+  task's window back over it. That is right for a notification and wrong for a person
+  at the keyboard, and the engine cannot tell them apart. The emergency stop (pointer
+  in a corner) and Ctrl+C in the terminal still work. Worth a sentence in the design's
+  successor: perhaps a foreign window that the *mouse* just clicked is a person, and
+  hands over rather than being sent back.
 
 - **The window in front is not always the only window the task needs.** The design put
   "several task windows side by side" out of scope, and set desktop-two 3/3 as the bar,
