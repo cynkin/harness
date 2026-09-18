@@ -1161,6 +1161,15 @@ _UNSEEN = re.compile(r"\b(to the device|to disk|in the background|on the server)
                      re.I)
 
 
+# A control's own state instead of what doing the task changes. "The OK button is
+# clickable" is true before anything is done, and "... is clicked" is an action in
+# the passive, which no screen shows afterwards: desktop-two's plan had both, 3/3,
+# and its passing runs spent 11 actions on them (open issue 27).
+_CONTROL_STEP = re.compile(r"\b(is|are) (clickable|enabled)\b|"
+                           r"\b(is|are|was|were|has been|have been) (clicked|pressed|tapped)\b",
+                           re.I)
+
+
 def plan_problems(steps):
     """What makes a list of steps impossible to check, as short notes.
 
@@ -1177,6 +1186,8 @@ def plan_problems(steps):
             found.append(f"still happening, so it cannot be checked once: {step!r}")
         if _UNSEEN.search(step):
             found.append(f"not something the screen can show: {step!r}")
+        if _CONTROL_STEP.search(step):
+            found.append(f"about a control, not what the task changes: {step!r}")
     return found
 
 

@@ -1102,3 +1102,16 @@ def test_the_note_verb_is_offered_late_in_the_list():
 def test_the_schema_drops_ask_when_nobody_answers():
     assert "ask" not in loop.action_schema(exclude=("ask",))["properties"]["verb"]["enum"]
     assert "ask" in loop.action_schema()["properties"]["verb"]["enum"]
+
+
+@pytest.mark.parametrize("step, flagged", [
+    ("The OK button is clickable", True),          # desktop-two, 18 Sept, 3/3 (open issue 27)
+    ("The OK button is clicked", True),
+    ("The Save button has been pressed", True),
+    ("The Next button is enabled", True),
+    ("The Express delivery option is selected", False),
+    ("The form shows that it has been saved", False),
+    ("The Reviews tab is open", False),
+])
+def test_a_step_about_a_control_not_an_outcome_is_flagged(step, flagged):
+    assert bool(loop.plan_problems([step])) is flagged
