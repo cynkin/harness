@@ -166,9 +166,13 @@ def needs_approval(verb, arg, goal="", tickable=None, off_site=False, covered=Fa
 VERBS = ("look", "note", "click", "fill", "select", "type", "key", "clear", "scroll",
          "launch", "switch", "wait", "ask", "done")
 
+# `note` sits near the end of the list, not second where it was added. Second, it
+# turned the wizard's first decision into a look ahead for a later step ("the Name
+# and Email fields and the Express delivery option") 10 times in 10; moved down, 0 in
+# 10, and 110 of 120 earlier right decisions of passing runs came back unchanged against
+# 108 with it second (open issue 29). Placement is pinned by a test.
 SCHEMA = """You plan computer actions. Output EXACTLY ONE line:
 look: <question about what is currently on screen>
-note: <write down a fact you will need later, in a few words>
 click: <description of the element to click>
 fill: <text field> = <text>   (example -> fill: the Name field = Ana)
 select: <dropdown> = <option>   (example -> select: the Country dropdown = Japan)
@@ -179,6 +183,7 @@ scroll: <down|up|bottom|top>
 launch: <name of an application to open from the Start menu>
 switch: <words from the title of a window this task opened>
 wait: <condition>
+note: <write down a fact you will need later, in a few words>
 ask: <question for the human>
 done: <summary>
 

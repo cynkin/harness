@@ -1089,3 +1089,10 @@ def test_a_select_with_nothing_to_choose_is_a_click(reply, expected):
     wrote select for a button, 5/5 (open issue 28): a malformed action, so the banner
     was never answered. A select naming no option names a control to press."""
     assert parse_action(reply) == expected
+
+
+def test_the_note_verb_is_offered_late_in_the_list():
+    """Second in the list it pulled the wizard's first move ahead 10/10 (open issue 29)."""
+    lines = [line.split(":")[0] for line in loop.SCHEMA.splitlines()[1:16]]
+    assert lines.index("note") == lines.index("ask") - 1
+    assert lines.index("note") > lines.index("wait")
