@@ -1064,3 +1064,13 @@ def test_a_value_the_run_read_is_from_the_page():
     assert loop.value_source("4817", "enter the code shown", read=["code 4817 (main window)"]) == ("page", None)
     assert loop.value_source("4817", "enter the code shown", read=["48170"]) == ("nowhere", None)
     assert loop.value_source("4817", "enter the code shown") == ("nowhere", None)
+
+
+@pytest.mark.parametrize("combo, expected", [
+    ("win", "ELSEWHERE"), ("win+r", "ELSEWHERE"), ("alt+tab", "ELSEWHERE"),
+    ("Alt+Esc", "ELSEWHERE"), ("ctrl+esc", "ELSEWHERE"),
+    ("ctrl+a", None), ("enter", None), ("alt+left", None), ("tab", None),
+])
+def test_keys_that_switch_windows_are_refused(combo, expected):
+    """`switch` and `launch` are the gated ways to another window; a key is not."""
+    assert loop.needs_approval("key", combo) == expected

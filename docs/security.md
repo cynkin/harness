@@ -411,14 +411,22 @@ down to the task's window (`primitives.window_rect`: the visible frame of the
 window in front if it is one the run opened, else the one that joined last). A test
 reads `agent/graph.py` and fails if any `vision.` call is given an image that did
 not go through it. Grounding still uses the whole frame, in screen coordinates, and
-text in other windows never reaches the planner.
+text in other windows never reaches the planner. A window the task did not open that
+comes to the front is sent back behind the task's; if it will not go, the person is
+handed the run, and unattended the run stops. Nothing is clicked or typed in it. A
+`key` that would take the keyboard to another window (`win`, `alt+tab`, `alt+esc`,
+`ctrl+esc`) is refused outright (`ELSEWHERE`); `switch` and `launch` are the gated
+ways across.
 
 **Measured.** The probe again on 18 September, after the change, the owner's
 Obsidian window behind the fixture: the whole screen was about "the Obsidian desktop
 application" 3/3; `graph.seen` gave the probe's crop pixel for pixel, and the crop
 was about "[cuse] Two windows" 3/3, code included. Tests:
 `test_the_vision_model_sees_only_the_task_window`,
-`test_no_vision_call_takes_a_raw_screenshot`.
+`test_no_vision_call_takes_a_raw_screenshot`,
+`test_a_foreign_window_in_front_is_brought_back`,
+`test_a_foreign_window_that_stays_in_front_hands_over_then_stops`,
+`test_keys_that_switch_windows_are_refused`.
 
 **Not covered.** Anything drawn inside the task's own rectangle by another window
 that is not in front (an always-on-top overlay, a notification toast over it): it is

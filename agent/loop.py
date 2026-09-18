@@ -120,6 +120,12 @@ RISKY_TICK = re.compile(
     r'overwrite|format|rm|2fa|two.factor|password|sign out|log out)\b', re.I)
 
 
+# Keys that take the keyboard to another window: the Start menu, the window
+# switcher. `switch` and `launch` are the gated ways to another window; a key
+# press would reach whatever the owner has open, with no gate at all.
+LEAVES_WINDOW = re.compile(r"^\s*(win\b|alt\+(tab|esc)|ctrl\+esc)", re.I)
+
+
 def needs_approval(verb, arg, goal="", tickable=None, off_site=False, covered=False):
     """Why this action needs a human's yes, or None to go ahead unasked.
 
@@ -133,6 +139,8 @@ def needs_approval(verb, arg, goal="", tickable=None, off_site=False, covered=Fa
     """
     if verb == "launch" and not launch_named(arg, goal):
         return "LAUNCH"
+    if verb == "key" and LEAVES_WINDOW.search(arg):
+        return "ELSEWHERE"
     consent = verb == "click" and bool(CONSENT.search(arg))
     if tickable is None:
         tickable = bool(_TICKABLE.search(arg))

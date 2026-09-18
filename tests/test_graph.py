@@ -257,7 +257,7 @@ def test_routing_is_data_and_can_be_drawn():
     g = graph.build().get_graph()
     names = {n for n in g.nodes if not n.startswith("__")}
     assert names == {"perceive", "plan", "look", "note", "ask_human", "reject",
-                     "throttle_look", "approve", "act", "finish", "blocked",
+                     "throttle_look", "approve", "act", "finish", "blocked", "hand_over",
                      "decompose", "baseline", "check_done", "skip_step", "reflect"}
     assert g.draw_mermaid(), "the graph renders as a diagram"
 
@@ -2294,3 +2294,71 @@ def test_no_vision_call_takes_a_raw_screenshot():
                 assert from_seen(first) or (isinstance(first, ast.Name) and first.id in cropped), \
                     f"{fn.name}: vision.{call.func.attr} is given an uncropped image"
     assert calls >= 8, "the walk found the vision calls"
+
+
+def test_a_dialog_the_app_raised_by_itself_joins_the_windows(monkeypatch, harness, capsys):
+    """An error box the app opened with no action of ours: same process, so it is the task's."""
+    monkeypatch.setattr(graph.primitives, "active_window", lambda: 202)
+    monkeypatch.setattr(graph.primitives, "window_process", lambda handle: 7)
+    monkeypatch.setattr(graph.primitives, "window_title",
+                        lambda handle=None: TITLES.get(handle, ""))
+    script(monkeypatch, [("done", "ok")])
+    state = drive(thread="raised-dialog", windows=[101])
+    assert state["windows"] == [101, 202]
+    assert "(a window of this task is now in front: 'Second window')" in capsys.readouterr().out
+
+
+def foreign_in_front(monkeypatch, comes_back):
+    """The owner's Mail window is in front; bring_back works only if `comes_back`."""
+    front, brought = {"now": 303}, []
+
+    def bring_back(window):
+        brought.append(window)
+        if comes_back:
+            front["now"] = window
+        return comes_back
+
+    monkeypatch.setattr(graph.primitives, "active_window", lambda: front["now"])
+    monkeypatch.setattr(graph.primitives, "window_process", lambda handle: {101: 7}.get(handle, 9))
+    monkeypatch.setattr(graph.primitives, "window_title",
+                        lambda handle=None: TITLES.get(handle, ""))
+    monkeypatch.setattr(graph.primitives, "bring_back", bring_back)
+    return brought
+
+
+def test_a_foreign_window_in_front_is_brought_back(monkeypatch, harness):
+    brought = foreign_in_front(monkeypatch, comes_back=True)
+    script(monkeypatch, [("done", "ok")])
+    state = drive(thread="brought-back", windows=[101])
+    assert brought == [101]
+    assert ("Another window ('Inbox - Mail') had come to the front; the task's window "
+            "was brought back.") in state["history"]
+    assert state["windows"] == [101], "the owner's window never joins"
+
+
+def test_a_foreign_window_that_stays_in_front_hands_over_then_stops(monkeypatch, harness):
+    foreign_in_front(monkeypatch, comes_back=False)
+    script(monkeypatch, [("click", "the OK button"), ("done", "ok")])
+    asked = []
+    state = drive(thread="hand-over", windows=[101], resume=[""], seen=asked)
+    assert [r["kind"] for r in asked] == ["handover"]
+    assert asked[0]["why"] == ("A window this task did not open is in front: 'Inbox - Mail'. "
+                               "Deal with it, then press Enter.")
+    assert state["stopped"] == "another window is in front"
+    assert harness["act"] == [], "nothing is done in a window the task did not open"
+
+    monkeypatch.setattr(graph.config, "UNATTENDED", True)
+    asked.clear()
+    state = drive(thread="hand-over-unattended", windows=[101], seen=asked)
+    assert asked == [], "nobody to hand over to: it stops at once"
+    assert state["stopped"] == "another window is in front"
+    assert harness["act"] == []
+
+
+def test_a_key_that_switches_windows_is_refused_without_asking(monkeypatch, harness):
+    script(monkeypatch, [("key", "alt+tab"), ("done", "ok")])
+    asked = []
+    state = drive(thread="alt-tab", seen=asked)
+    assert asked == [], "refused outright, not put to the person"
+    assert harness["act"] == []
+    assert loop.ELSEWHERE_NOTE in state["history"]

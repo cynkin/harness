@@ -91,6 +91,7 @@ class State(TypedDict, total=False):
     notes: list[str]            # facts the planner wrote down with `note`, newest last
     windows: list[int]          # handles of the windows this run may work in
     seeing: Optional[int]       # the window the models were last said to be shown
+    handing_over: Optional[str] # why the person is about to be handed the run, if they are
     stuck: int                 # consecutive steps that changed nothing
     steps: int
     result: Optional[str]
@@ -415,9 +416,77 @@ def seen(state, img):
     return img.crop((round(left * sx), round(top * sy), round(right * sx), round(bottom * sy)))
 
 
+def _foreign_title(state):
+    """The title of the window in front when it is not the task's and not the
+    task's app's, or None."""
+    windows = state.get("windows") or []
+    front = primitives.active_window()
+    if not front or not windows or front in windows:
+        return None
+    pid = primitives.window_process(front)
+    if pid is not None and pid in {primitives.window_process(w) for w in windows}:
+        return None
+    return _unaddressed(primitives.window_title(front), "the window title") or "(unknown)"
+
+
+STOPPED_ELSEWHERE = "another window is in front"
+
+
+def _foreground(state):
+    """Make sure the window in front is the task's before looking. An update, maybe empty.
+
+    Joining used to happen only after the agent's own action. A dialog the app
+    raises by itself — an error box — is its process's window and joins here.
+    Anything else in front is not the task's: a notification, an update prompt,
+    the owner at work in another window. It is sent back behind the task's
+    window, and nothing is ever clicked or typed in it. If it will not go, the
+    person is handed the run (`hand_over`); with nobody there, the run stops.
+    """
+    windows = list(state.get("windows") or [])
+    front = primitives.active_window()
+    if not front or not windows or front in windows:
+        return {}
+    title = _foreign_title(state)
+    if title is None:                       # the task's own app raised it
+        print(f"  (a window of this task is now in front: '{primitives.window_title(front)}')")
+        return {"windows": windows + [front], "screen": None}
+    if primitives.bring_back(task_window(state)):
+        print(f"  (another window, '{title}', had come to the front; brought the task's back)")
+        return {"screen": None, "history": [
+            f"Another window ('{title}') had come to the front; the task's window was "
+            f"brought back."]}
+    if config.UNATTENDED:
+        print(f"  !! a window this task did not open stays in front ('{title}') — "
+              f"stopping rather than act in it")
+        return {"stopped": STOPPED_ELSEWHERE, "result": None}
+    return {"handing_over": (f"A window this task did not open is in front: '{title}'. "
+                             f"Deal with it, then press Enter.")}
+
+
+def hand_over(state: State) -> dict:
+    """Give the person the run for a moment, then take it back.
+
+    Its own node, because an interrupt is answered by running the node that
+    raised it again from the top: raised from inside perceive's check, which
+    looks at the screen first, the second pass could take another branch and
+    never reach it.
+    """
+    why = state["handing_over"]
+    interrupt({"kind": "handover", "why": why, "window": task_window(state)})
+    title = _foreign_title(state)
+    if title and not primitives.bring_back(task_window(state)):
+        print(f"  !! '{title}' is still in front — stopping rather than act in it")
+        return {"handing_over": None, "stopped": STOPPED_ELSEWHERE, "result": None}
+    return {"handing_over": None, "screen": None, "stuck": 0, "covered": False,
+            "history": [f"The person took over for a moment ({why}) and has handed back."]}
+
+
 def perceive(state: State) -> dict:
     """Describe the task's window, but only once it has actually moved on."""
-    update = {}
+    update = _foreground(state)
+    if update.get("stopped") or update.get("handing_over"):
+        return update
+    state = {**state, **update}
     if state.get("screen"):
         return {**update, "started": time.time(), "cached": True}
     frame = primitives.screenshot()
@@ -859,6 +928,15 @@ def approve(state: State) -> dict:
                                  covered=bool(state.get("covered")))
     if not reason:
         return _with_recheck(state, update, verb, arg)
+    if reason == "ELSEWHERE":
+        # Not a question for the person: a key that leaves the window reaches
+        # whatever they have open. `switch` and `launch` are the ways across.
+        print(f"  (refused: {verb}: {arg} would take the keyboard to another window)")
+        return {"verb": None, "arg": None,
+                "recent": _remember(state.get("recent", []), f"{verb}: {arg}"),
+                "barred": list(state.get("barred") or []) + [f"{verb}: {arg}"],
+                "stuck": state.get("stuck", 0) + 1, "history": [loop.ELSEWHERE_NOTE]}
+
     refused = {"verb": None, "arg": None,
                "recent": _remember(state.get("recent", []), f"{verb}: {arg}"),
                "barred": list(state.get("barred") or []) + [f"{verb}: {arg}"],
@@ -1375,6 +1453,10 @@ def check_budget(state: State) -> str:
     taken rather than actions considered — which is what loop.py's
     `for n in range(max_steps)` means.
     """
+    if state.get("stopped"):
+        return "give_up"                    # a window that is not the task's would not go
+    if state.get("handing_over"):
+        return "hand_over"
     if state.get("steps", 0) >= state.get("max_steps", 20):
         return "give_up"                    # out of budget: nothing left to try
     if state.get("stuck", 0) >= config.STUCK_LIMIT:
@@ -1475,7 +1557,7 @@ def build(checkpointer=None):
                      ("reject", reject),
                      ("throttle_look", throttle_look), ("approve", approve),
                      ("act", act), ("check_done", check_done), ("skip_step", skip_step),
-                     ("finish", finish), ("blocked", blocked)]:
+                     ("finish", finish), ("blocked", blocked), ("hand_over", hand_over)]:
         g.add_node(name, fn)
 
     g.add_edge(START, "decompose")
@@ -1483,8 +1565,10 @@ def build(checkpointer=None):
     g.add_conditional_edges("baseline", after_progress,
                             {"finish": "finish", "perceive": "perceive"})
     g.add_conditional_edges("perceive", check_budget,
-                            {"plan": "plan", "reflect": "reflect",
+                            {"plan": "plan", "reflect": "reflect", "hand_over": "hand_over",
                              "skip_step": "skip_step", "give_up": END})
+    g.add_conditional_edges("hand_over", lambda s: "give_up" if s.get("stopped") else "perceive",
+                            {"perceive": "perceive", "give_up": END})
     g.add_edge("reflect", "plan")
     g.add_conditional_edges("plan", route, {
         "perceive": "perceive", "check_done": "check_done",
@@ -1533,6 +1617,13 @@ def _choose(request):
         if picked.isdigit() and 1 <= int(picked) <= len(options):
             return options[int(picked) - 1]
         print(f"  (type a number from 1 to {len(options)})")
+
+
+def _handover(request):
+    """Give the person the screen until they press Enter. Replaceable, like _choose."""
+    _notify()
+    print(f"\n  !! handing over: {request['why']}")
+    return input("  press Enter when you have handed back > ")
 
 
 def run(goal, max_steps=20, dry=False, thread_id=None, app=None, subgoals=None,
@@ -1589,7 +1680,9 @@ def run(goal, max_steps=20, dry=False, thread_id=None, app=None, subgoals=None,
             break
 
         request = pending[0].value
-        window = primitives.active_window()     # where the agent was working
+        # Where the agent was working. A handover names it: what is in front
+        # then is the window the person is being asked to deal with.
+        window = request.get("window") or primitives.active_window()
         # Time at the keyboard is the person's, not the agent's: counting it made
         # a bench task look 160s slow when it was waiting on an unnoticed question.
         with timing.waiting():
@@ -1602,6 +1695,8 @@ def run(goal, max_steps=20, dry=False, thread_id=None, app=None, subgoals=None,
                 answer = input("  allow? [y/N] > ").strip().lower() == "y"
             elif request.get("kind") == "choice":
                 answer = _choose(request)
+            elif request.get("kind") == "handover":
+                answer = _handover(request)
             else:
                 if request.get("notify", True):
                     _notify()
