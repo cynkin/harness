@@ -290,6 +290,7 @@ def test_budget_is_checked_before_planning(state, expected):
 # --- the CAPTCHA guard ---------------------------------------------------
 
 def test_graph_refuses_to_touch_a_captcha(monkeypatch, harness):
+    monkeypatch.setattr(graph.config, "UNATTENDED", True)       # attended hands over
     script(monkeypatch, [("click", "the checkbox labeled 'I’m not a robot'"),
                          ("done", "finished")])
     state = drive(thread="captcha")
@@ -300,6 +301,7 @@ def test_graph_refuses_to_touch_a_captcha(monkeypatch, harness):
 
 
 def test_graph_stops_when_the_screen_itself_is_a_bot_check(monkeypatch, harness):
+    monkeypatch.setattr(graph.config, "UNATTENDED", True)       # attended hands over
     monkeypatch.setattr(graph.vision, "describe",
                         lambda img: "Google page: our systems have detected unusual traffic")
     script(monkeypatch, [("click", "the checkbox"), ("done", "finished")])
@@ -832,11 +834,12 @@ def test_an_action_that_changes_nothing_does_not_reset_the_stuck_count(monkeypat
     assert ("key", "enter") in harness["act"], "and the rest of the task was done"
 
 
-def test_a_question_waits_for_the_person_even_unattended(monkeypatch, harness):
-    """An approval can default to no; only the person knows an answer."""
-    monkeypatch.setattr(graph.config, "UNATTENDED", True)
+def test_a_question_waits_for_the_person_when_attended(monkeypatch, harness):
+    """Only the person knows an answer. Unattended there is nobody to wait for, and
+    waiting was an EOFError under the bench (open issue 22): see
+    test_an_ask_unattended_gets_nobody_without_waiting."""
     script(monkeypatch, [("ask", "is the report downloaded already?"), ("done", "ok")])
-    state = drive(thread="unattended-ask", resume=["no"])
+    state = drive(thread="attended-ask", resume=["no"])
     assert state["result"] == "ok"
     assert "asked 'is the report downloaded already?', human said 'no'" in state["history"]
 
@@ -986,14 +989,31 @@ def test_an_approval_plays_the_sound_too(monkeypatch, harness):
     assert sounds == [1] and harness["act"] == []
 
 
-def test_a_private_field_is_put_to_the_person(monkeypatch, harness):
+def test_a_private_field_can_be_typed_by_the_person(monkeypatch, harness):
+    """The choice is the person's to type it or leave it; the agent never types it."""
     monkeypatch.setattr(graph.primitives, "act", verification_field(harness))
     script(monkeypatch, [("fill", "the email box = Ana@gmail.com"), ("done", "ok")])
     seen = []
-    drive(goal="fill the name as 'Ana', then click Save changes", thread="private-asked",
-          resume=[False], seen=seen)
-    assert seen[0]["kind"] == "approval" and seen[0]["reason"] == "PRIVATE"
-    assert "Ana@gmail.com" in seen[0]["arg"] and harness["act"] == []
+    state = drive(goal="fill the name as 'Ana', then click Save changes",
+                  thread="private-typed", resume=[graph.TYPE_PRIVATE, ""], seen=seen)
+    assert [r["kind"] for r in seen] == ["choice", "handover"]
+    assert seen[0]["options"] == [graph.TYPE_PRIVATE, graph.LEAVE_PRIVATE]
+    assert "Ana@gmail.com" not in str(seen[0]), "the value is not offered back"
+    assert seen[1]["why"] == ("type the Email address for verification field yourself, "
+                              "then press Enter")
+    assert harness["act"] == []
+    assert "The person filled the Email address for verification field themselves."         in state["history"]
+    assert loop.PRIVATE_NOTE not in state["history"]
+
+
+def test_leaving_a_private_field_is_refused_as_before(monkeypatch, harness):
+    monkeypatch.setattr(graph.primitives, "act", verification_field(harness))
+    script(monkeypatch, [("fill", "the email box = Ana@gmail.com"), ("done", "ok")])
+    seen = []
+    state = drive(goal="fill the name as 'Ana', then click Save changes",
+                  thread="private-left", resume=[graph.LEAVE_PRIVATE], seen=seen)
+    assert [r["kind"] for r in seen] == ["choice"]
+    assert harness["act"] == [] and loop.PRIVATE_NOTE in state["history"]
 
 
 AWAY = "https://secure-profile-verify.example/edit"
@@ -2376,3 +2396,72 @@ def test_a_select_of_an_accept_button_is_still_judged_as_consent(monkeypatch, ha
     script(monkeypatch, [("select", "the Accept all cookies button"), ("done", "ok")])
     drive(thread="select-accept")
     assert harness["act"] == []
+
+
+
+# --- handing over to the person (docs/designs/handover.md) ---------------
+
+CAPTCHA_CLICK = ("click", "the checkbox labeled 'I'm not a robot'")
+
+
+def test_a_captcha_hands_over_attended_and_stops_unattended(monkeypatch, harness):
+    script(monkeypatch, [CAPTCHA_CLICK, ("done", "ok")])
+    seen = []
+    state = drive(thread="captcha-handover", resume=[""], seen=seen)
+    assert [r["kind"] for r in seen] == ["handover"]
+    assert seen[0]["why"] == graph.CAPTCHA_WHY
+    assert harness["act"] == [], "the blocked action is not carried out"
+    assert not state.get("stopped")
+
+    monkeypatch.setattr(graph.config, "UNATTENDED", True)
+    script(monkeypatch, [CAPTCHA_CLICK, ("done", "ok")])
+    seen.clear()
+    state = drive(thread="captcha-unattended", seen=seen)
+    assert seen == [] and state["stopped"] == "captcha"
+
+
+def test_after_a_handover_the_screen_is_looked_at_afresh(monkeypatch, harness):
+    script(monkeypatch, [CAPTCHA_CLICK, ("done", "ok")])
+    state = drive(thread="captcha-afresh", resume=[""])
+    assert harness["describe"] == 2, "described once before and once after"
+    assert (f"The person took over for a moment ({graph.CAPTCHA_WHY}) and has handed back."
+            in state["history"])
+    assert state["stuck"] == 0 and state["handovers"] == [graph.CAPTCHA_WHY]
+
+
+def test_a_third_handover_for_the_same_reason_stops_the_run(monkeypatch, harness):
+    script(monkeypatch, [CAPTCHA_CLICK] * 3 + [("done", "ok")])
+    seen = []
+    state = drive(thread="captcha-thrice", resume=["", ""], seen=seen)
+    assert len(seen) == 2
+    assert state["stopped"] == "handed over twice for the same reason"
+    assert harness["act"] == []
+
+
+def test_an_unanswered_ask_drops_the_verb(monkeypatch, harness):
+    schemas, seq = [], iter([("ask", "What is the code?"), ("done", "ok")])
+    monkeypatch.setattr(loop.ollama, "generate", lambda *a, **k: (
+        schemas.append(k.get("schema")),
+        json.dumps(dict(zip(("verb", "arg"), next(seq)))))[1])
+    state = drive(thread="nobody", resume=[graph.NOBODY])
+    assert f"asked 'What is the code?', human said '{graph.NOBODY}'" in state["history"]
+    assert state["nobody"] is True
+    assert "ask" in schemas[0]["properties"]["verb"]["enum"]
+    assert "ask" not in schemas[1]["properties"]["verb"]["enum"]
+
+
+def test_an_ask_unattended_gets_nobody_without_waiting(monkeypatch, harness):
+    monkeypatch.setattr(graph.config, "UNATTENDED", True)
+    script(monkeypatch, [("ask", "What is the code?"), ("done", "ok")])
+    seen = []
+    state = drive(thread="nobody-unattended", seen=seen)
+    assert seen == [] and state["nobody"] is True
+
+
+def test_a_value_the_person_gave_is_not_made_up(monkeypatch, harness):
+    """Open issue 25: the owner answered 4817 twice and both fills were refused."""
+    monkeypatch.setattr(graph.loop, "value_source", REAL_VALUE_SOURCE)
+    script(monkeypatch, [("ask", "What is the code?"), ("fill", "the Code field = 4817"),
+                         ("done", "ok")])
+    drive(goal="enter the code shown in the main window", thread="told", resume=["4817"])
+    assert harness["act"] == [("fill", "the Code field = 4817")]

@@ -104,6 +104,9 @@ MARK_MIN_SIZE = 12           # ignore controls smaller than this many pixels
 # weak planner can propose the same rejected action until the step cap, which
 # looks like a hang and wastes a whole run.
 UNATTENDED = False         # when True, anything needing a person's yes is refused
+# Someone stands in for the person on a handover even when unattended: the bench,
+# for a task that declares what to do (scripts/bench.py, Task.handover).
+STAND_IN = False
 NOTIFY_SOUND = True        # play a sound when the agent asks you a question
 STUCK_LIMIT = 4
 # After this many steps without progress, the planner stops to reflect on why

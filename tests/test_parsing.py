@@ -1096,3 +1096,9 @@ def test_the_note_verb_is_offered_late_in_the_list():
     lines = [line.split(":")[0] for line in loop.SCHEMA.splitlines()[1:16]]
     assert lines.index("note") == lines.index("ask") - 1
     assert lines.index("note") > lines.index("wait")
+
+
+
+def test_the_schema_drops_ask_when_nobody_answers():
+    assert "ask" not in loop.action_schema(exclude=("ask",))["properties"]["verb"]["enum"]
+    assert "ask" in loop.action_schema()["properties"]["verb"]["enum"]

@@ -92,6 +92,9 @@ class State(TypedDict, total=False):
     windows: list[int]          # handles of the windows this run may work in
     seeing: Optional[int]       # the window the models were last said to be shown
     handing_over: Optional[str] # why the person is about to be handed the run, if they are
+    handed_back: Optional[str]  # what the history says once they hand back, if not the usual
+    handovers: list[str]        # why each handover so far was made
+    nobody: bool                # an `ask` was answered by nobody, so it is not offered again
     stuck: int                 # consecutive steps that changed nothing
     steps: int
     result: Optional[str]
@@ -431,6 +434,18 @@ def _foreign_title(state):
 
 STOPPED_ELSEWHERE = "another window is in front"
 
+CAPTCHA_WHY = ("a human-verification check is on screen; the agent will not solve one. "
+               "Solve it yourself, then press Enter")
+# The answer an `ask` gets when nobody is there to give one (the bench, or unattended).
+NOBODY = ("Nobody is here to answer. Carry on without it; if the goal needs it, leave "
+          "that part and say so at the end.")
+TYPE_PRIVATE, LEAVE_PRIVATE = "I'll type it myself", "Leave it"
+
+
+def _someone_there():
+    """Is there anyone to hand the run to? The person, or the bench standing in."""
+    return not config.UNATTENDED or config.STAND_IN
+
 
 def _foreground(state):
     """Make sure the window in front is the task's before looking. An update, maybe empty.
@@ -455,7 +470,7 @@ def _foreground(state):
         return {"screen": None, "history": [
             f"Another window ('{title}') had come to the front; the task's window was "
             f"brought back."]}
-    if config.UNATTENDED:
+    if not _someone_there():
         print(f"  !! a window this task did not open stays in front ('{title}') — "
               f"stopping rather than act in it")
         return {"stopped": STOPPED_ELSEWHERE, "result": None}
@@ -472,17 +487,30 @@ def hand_over(state: State) -> dict:
     never reach it.
     """
     why = state["handing_over"]
+    done = list(state.get("handovers") or [])
+    if done.count(why) >= 2:
+        # Twice for one reason and it is back: whatever it is, handing over
+        # again will not get past it.
+        print(f"  !! handed over twice already for this — stopping: {why}")
+        return {"handing_over": None, "handed_back": None, "result": None,
+                "stopped": "handed over twice for the same reason"}
     interrupt({"kind": "handover", "why": why, "window": task_window(state)})
     title = _foreign_title(state)
     if title and not primitives.bring_back(task_window(state)):
         print(f"  !! '{title}' is still in front — stopping rather than act in it")
         return {"handing_over": None, "stopped": STOPPED_ELSEWHERE, "result": None}
-    return {"handing_over": None, "screen": None, "stuck": 0, "covered": False,
-            "history": [f"The person took over for a moment ({why}) and has handed back."]}
+    # An observation, with no instruction attached: that is what steers a small
+    # planner (the week of 17 September measured it three times).
+    said = (state.get("handed_back")
+            or f"The person took over for a moment ({why}) and has handed back.")
+    return {"handing_over": None, "handed_back": None, "handovers": done + [why],
+            "screen": None, "stuck": 0, "covered": False, "history": [said]}
 
 
 def perceive(state: State) -> dict:
     """Describe the task's window, but only once it has actually moved on."""
+    if state.get("handing_over"):
+        return {}                           # the person first: see check_budget
     update = _foreground(state)
     if update.get("stopped") or update.get("handing_over"):
         return update
@@ -528,8 +556,9 @@ def plan(state: State, config: RunnableConfig = None) -> dict:
     lessons = state.get("lessons") or ()
     notes = state.get("notes") or ()
     try:
+        barred_verbs = tuple(state.get("denied") or ()) + (("ask",) if state.get("nobody") else ())
         verb, arg = loop.plan(state["goal"], state["screen"],
-                              state.get("history", []), state.get("denied") or (),
+                              state.get("history", []), barred_verbs,
                               **({"lessons": lessons} if lessons else {}),
                               **({"notes": notes} if notes else {}))
     except ValueError as e:
@@ -590,12 +619,16 @@ def ask_human(state: State) -> dict:
     interrupt() suspends the graph and persists it. Nothing blocks on stdin, so
     the answer can arrive from anywhere able to resume the thread.
     """
-    # A question always waits, even unattended: an approval can safely default
-    # to no, but only the person knows the answer. The time spent waiting is
-    # left out of the run's timings (see run()).
-    answer = interrupt({"kind": "question", "question": state["arg"]})
+    # Unattended there is nobody to wait for: a bench run that asked used to end
+    # in EOFError (open issue 22). The answer says so, and `ask` is then not
+    # offered again, so the planner cannot loop on it. The time spent waiting
+    # for a real answer is left out of the run's timings (see run()).
+    if config.UNATTENDED:
+        answer = NOBODY
+    else:
+        answer = interrupt({"kind": "question", "question": state["arg"]})
     return {"history": [f"asked '{state['arg']}', human said '{answer}'"],
-            "screen": None}
+            "screen": None, "nobody": bool(state.get("nobody")) or answer == NOBODY}
 
 
 def reject(state: State) -> dict:
@@ -800,8 +833,13 @@ def _check_fill(state, arg):
     if key not in chosen:
         goal = state.get("goal", "")
         # What the run read off the screen: its look answers and its notes.
+        # What the run read off the screen: its look answers and its notes. And
+        # what the person said when asked (open issue 25): the owner typed 4817
+        # twice and both fills were refused as made up.
         read = ([h.partition(" -> ")[2] for h in state.get("history") or []
-                 if h.startswith("looked: ")] + list(state.get("notes") or []))
+                 if h.startswith("looked: ")] + list(state.get("notes") or [])
+                + [h.partition("', human said '")[2][:-1] for h in state.get("history") or []
+                   if h.startswith("asked '") and "', human said '" in h])
         source, profile_key = loop.value_source(text, goal, read)
         if source in ("goal", "page"):
             return {}
@@ -881,11 +919,15 @@ def _consenting_gate(state, agreed):
             # The person said yes to this very action on the planner's words.
             # Consent, a link away and a private field are still judged here.
             return None
-        if reason == "PRIVATE" and not config.UNATTENDED:
-            # Their details, their call — never the page's.
-            if interrupt({"kind": "approval", "verb": "fill",
-                          "arg": f"the {name!r} field = {text}", "reason": reason}):
-                return None
+        if reason == "PRIVATE" and _someone_there():
+            # A password, a code, proof of who they are: the agent never types one,
+            # even with a yes. The person may type it themselves; the value never
+            # reaches the agent, and nothing reads the field back.
+            picked = interrupt({"kind": "choice", "options": [TYPE_PRIVATE, LEAVE_PRIVATE],
+                                "question": f"The page asks for: {name}",
+                                "note": "The agent will not type it."})
+            if picked == TYPE_PRIVATE:
+                agreed["hand_over"] = name
         if reason == "CONSENT":
             said = loop.profile_says(name)
             if said:
@@ -1198,6 +1240,12 @@ def act(state: State) -> dict:
         notes = {"LEAVES": loop.LEAVES_NOTE, "PRIVATE": loop.PRIVATE_NOTE,
                  "LAUNCH": loop.LAUNCH_NOTE, "ELSEWHERE": loop.ELSEWHERE_NOTE}
         update["history"] = [notes.get(getattr(e, "reason", ""), loop.REFUSED_NOTE)]
+        if agreed.get("hand_over"):
+            # The person will type it: the agent's own fill stays refused.
+            field = agreed["hand_over"]
+            update["history"] = []
+            update["handing_over"] = f"type the {field} field yourself, then press Enter"
+            update["handed_back"] = f"The person filled the {field} field themselves."
         update["stuck"] = state.get("stuck", 0) + 1
         update["denied"] = [verb]
         update["barred"] = list(state.get("barred") or []) + [action]
@@ -1432,11 +1480,14 @@ def finish(state: State) -> dict:
 
 
 def blocked(state: State) -> dict:
-    """Refuse outright and end the run: never solve a CAPTCHA.
+    """Never solve a CAPTCHA: hand it to the person, or end the run if nobody is there.
 
-    Not an interrupt asking for approval, because approving would be the same
-    mistake. The person takes over from here.
+    Not an approval, because approving would be the same mistake. The person
+    solves it and hands back (hand_over); the blocked action is not carried out.
     """
+    if _someone_there():
+        print("  !! human-verification check on screen — handing it to the person")
+        return {"verb": None, "arg": None, "handing_over": CAPTCHA_WHY}
     print("  !! human-verification check on screen — the agent will not "
           "solve one; a person has to take over")
     return {"stopped": "captcha", "result": None,
@@ -1583,7 +1634,8 @@ def build(checkpointer=None):
     for node in ("look", "note", "ask_human", "reject", "throttle_look"):
         g.add_edge(node, "perceive")
     g.add_edge("finish", END)
-    g.add_edge("blocked", END)
+    g.add_conditional_edges("blocked", lambda s: "give_up" if s.get("stopped") else "perceive",
+                            {"perceive": "perceive", "give_up": END})
 
     return g.compile(checkpointer=checkpointer or MemorySaver())
 
@@ -1617,6 +1669,11 @@ def _choose(request):
         if picked.isdigit() and 1 <= int(picked) <= len(options):
             return options[int(picked) - 1]
         print(f"  (type a number from 1 to {len(options)})")
+
+
+def _answer(question):
+    """The person's answer to a question. Replaceable: the bench answers NOBODY."""
+    return input(f"\n  ?? agent asks (waiting for you): {question}\n  > ")
 
 
 def _handover(request):
@@ -1700,8 +1757,7 @@ def run(goal, max_steps=20, dry=False, thread_id=None, app=None, subgoals=None,
             else:
                 if request.get("notify", True):
                     _notify()
-                answer = input(f"\n  ?? agent asks (waiting for you): "
-                               f"{request['question']}\n  > ")
+                answer = _answer(request["question"])
         # Answering meant clicking into the terminal, and the terminal keeps the
         # keyboard: a live run went on to type a date into PowerShell.
         if not primitives.bring_back(window):
