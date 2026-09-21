@@ -1,0 +1,183 @@
+// One read of the page, in one call: every control a person could use, its
+// current value, where it is, and whether something is in front of it.
+//
+// Ideas from JEV's snapshot (stable per-node ids, values in the table, one
+// atomic read); written for cuse, with three things JEV leaves out:
+//   * covered: a control behind an overlay is reported as covered, and by what,
+//     rather than offered and then refused at input time
+//   * where: controls above or below the fold are listed, not dropped
+//   * date and time inputs are fields
+(() => {
+  if (!document.body) return null;
+  const c = window.__cuse ||= {ids: new WeakMap(), nodes: new Map(), next: 1, mutations: 0};
+  if (!c.watching) {
+    new MutationObserver(() => { c.mutations++; }).observe(document, {
+      subtree: true, childList: true, attributes: true, characterData: true});
+    c.watching = true;
+  }
+  const idOf = e => {
+    if (!c.ids.has(e)) c.ids.set(e, c.next++);
+    const id = c.ids.get(e);
+    c.nodes.set(id, e);
+    return id;
+  };
+  for (const [id, e] of c.nodes) if (!e.isConnected) c.nodes.delete(id);
+
+  const squash = s => (s || '').replace(/\s+/g, ' ').trim();
+  const shown = e => !e.closest('[aria-hidden="true"],[inert]') &&
+    e.checkVisibility({checkOpacity: true, checkVisibilityCSS: true});
+  const name = (e, seen = new Set()) => {
+    if (!e || seen.has(e)) return '';
+    seen.add(e);
+    const by = (e.getAttribute('aria-labelledby') || '').split(/\s+/)
+      .map(id => name(document.getElementById(id), seen)).filter(Boolean).join(' ');
+    if (by) return squash(by);
+    if (e.getAttribute('aria-label')) return squash(e.getAttribute('aria-label'));
+    const labels = [...(e.labels || [])].map(l => squash(l.innerText)).filter(Boolean).join(' ');
+    if (labels) return labels;
+    if (['button', 'submit', 'reset'].includes(e.type) && e.value) return squash(e.value);
+    if (e.getAttribute('alt')) return squash(e.getAttribute('alt'));
+    if (!['INPUT', 'SELECT', 'TEXTAREA'].includes(e.tagName)) {
+      const text = squash(e.innerText);
+      if (text) return text.slice(0, 120);
+    }
+    return squash(e.getAttribute('title') || e.getAttribute('placeholder') || '');
+  };
+
+  // Fields take typed text. Passwords are left out entirely: the agent never
+  // types one (loop.PRIVATE_FIELD), so offering it would only invite a refusal.
+  const TEXT = ['text', 'email', 'url', 'tel', 'search', 'number'];
+  const DATES = {date: 'YYYY-MM-DD', time: 'HH:MM', 'datetime-local': 'YYYY-MM-DDTHH:MM',
+                 month: 'YYYY-MM', week: 'YYYY-Www'};
+  const CLICK_ROLES = ['button', 'link', 'checkbox', 'radio', 'switch', 'tab', 'menuitem',
+    'menuitemcheckbox', 'menuitemradio', 'option', 'treeitem'];
+  const kindOf = e => {
+    const role = e.getAttribute('role');
+    if (e.tagName === 'SELECT') return ['select', 'dropdown'];
+    if (e.tagName === 'TEXTAREA' || e.isContentEditable) return ['fill', 'textbox'];
+    if (e.tagName === 'INPUT') {
+      const t = (e.getAttribute('type') || 'text').toLowerCase();
+      if (TEXT.includes(t)) return ['fill', role === 'combobox' ? 'combobox' : t === 'search' ? 'searchbox' : 'textbox'];
+      if (t in DATES) return ['fill', t];
+      if (t === 'checkbox' || t === 'radio') return ['click', t];
+      if (['button', 'submit', 'reset', 'image'].includes(t)) return ['click', 'button'];
+      return null;                                  // password, file, hidden, range, color
+    }
+    if (['textbox', 'searchbox', 'combobox'].includes(role)) return ['fill', role];
+    if (CLICK_ROLES.includes(role)) return ['click', role];
+    if (e.tagName === 'BUTTON' || e.tagName === 'SUMMARY') return ['click', 'button'];
+    if (e.tagName === 'A' && e.hasAttribute('href')) return ['click', 'link'];
+    return null;
+  };
+
+  // What is in front of the page: the name of the dialog, pop-up or list a hit
+  // landed on. A bare backdrop has no name of its own, so the visible dialog
+  // it belongs to is named instead.
+  const dialogs = [...document.querySelectorAll(
+      'dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"]')].filter(shown);
+  const coverName = hit => {
+    const box = hit.closest('dialog,[role="dialog"],[role="alertdialog"],[role="listbox"],' +
+                            '[role="menu"],[aria-modal="true"]');
+    if (box) return name(box) || box.getAttribute('role') || 'a dialog';
+    for (let e = hit; e && e !== document.body; e = e.parentElement) {
+      if (getComputedStyle(e).position === 'fixed') {
+        // A backdrop holding the dialog: the dialog's name, not its text.
+        const inner = e.querySelector('dialog,[role="dialog"],[role="alertdialog"],[aria-modal="true"]');
+        const own = e.getAttribute('aria-label') || (inner && name(inner)) ||
+          (!dialogs.length && squash(e.innerText).slice(0, 60));
+        if (own) return own;
+        break;
+      }
+    }
+    return dialogs.length ? (name(dialogs[0]) || 'a dialog') : 'something in front of it';
+  };
+  // Did a hit at (x, y) reach e? A click on a checkbox's own label reaches it.
+  const reaches = (e, x, y) => {
+    const hit = document.elementFromPoint(x, y);
+    if (!hit) return [false, null];
+    if (e === hit || e.contains(hit)) return [true, null];
+    const label = hit.closest('label');
+    if (label && (label.control === e || label.contains(e))) return [true, null];
+    return [false, hit];
+  };
+  c.shown = shown;
+  c.reaches = reaches;
+  c.coverName = coverName;
+  c.guard = e => e && e.isConnected ? JSON.stringify([
+    name(e), e.value ?? null, e.checked ?? null, e.selectedIndex ?? null,
+    e.matches(':disabled'), shown(e)]) : null;
+
+  const controls = [];
+  const selector = 'a[href],button,input,textarea,select,summary,[contenteditable="true"],' +
+    '[role="textbox"],[role="searchbox"],[role="combobox"],' +
+    CLICK_ROLES.map(r => `[role="${r}"]`).join(',');
+  for (const e of document.querySelectorAll(selector)) {
+    const kind = kindOf(e);
+    if (!kind || !shown(e) || e.matches(':disabled') || e.closest('[aria-disabled="true"]')) continue;
+    if (kind[0] === 'fill' && (e.readOnly || e.getAttribute('aria-readonly') === 'true')) continue;
+    const r = e.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) continue;
+    const x = r.x + r.width / 2, y = r.y + r.height / 2;
+    if (x < 0 || x >= innerWidth) continue;         // off to the side: not reachable by scrolling down
+    const where = y < 0 ? 'above' : y >= innerHeight ? 'below' : 'in view';
+    const control = {id: idOf(e), kind: kind[0], role: kind[1], label: name(e) || kind[1], where,
+                     guard: c.guard(e)};
+    if (where === 'in view') {
+      const [ok, hit] = reaches(e, x, y);
+      if (!ok) control.covered_by = hit ? coverName(hit) : 'something in front of it';
+    }
+    // Part of something laid over the page: what the engine may dismiss.
+    const layer = e.closest('dialog,[role="dialog"],[role="alertdialog"],[role="listbox"],' +
+                            '[role="menu"],[aria-modal="true"]');
+    if (layer) control.inside = coverName(e);
+    else for (let p = e; p && p !== document.body; p = p.parentElement)
+      if (getComputedStyle(p).position === 'fixed') { control.inside = coverName(e); break; }
+    if (kind[0] === 'fill') {
+      control.value = e.isContentEditable ? squash(e.innerText) : String(e.value ?? '');
+      if (DATES[kind[1]]) control.format = DATES[kind[1]];
+    } else if (kind[0] === 'select') {
+      control.value = [...e.selectedOptions].map(o => squash(o.label)).join(', ');
+      control.options = [...e.options].filter(o => !o.disabled && !o.closest('optgroup[disabled]'))
+        .map(o => ({label: squash(o.label), value: o.value}));
+    }
+    if (['checkbox', 'radio'].includes(e.type)) control.checked = e.checked;
+    for (const key of ['checked', 'selected', 'expanded', 'pressed']) {
+      const v = e.getAttribute('aria-' + key);
+      if (v !== null) control[key] = v === 'true';
+    }
+    if (e.required || e.getAttribute('aria-required') === 'true') control.required = true;
+    if (e.getAttribute('aria-invalid') === 'true') control.invalid = true;
+    if (kind[1] === 'link') control.href = e.href;
+    controls.push(control);
+  }
+  // In view first, so a long page loses its far-away controls rather than the
+  // ones in front of the person.
+  const order = {'in view': 0, below: 1, above: 2};
+  controls.sort((a, b) => order[a.where] - order[b.where]);
+
+  const words = [];
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  const range = document.createRange();
+  let node, length = 0;
+  while ((node = walker.nextNode()) && length < 4000) {
+    const text = squash(node.textContent), parent = node.parentElement;
+    if (!text || !parent || parent.closest('script,style,noscript,template') || !shown(parent)) continue;
+    range.selectNodeContents(node);
+    const r = range.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight) {
+      words.push(text);
+      length += text.length;
+    }
+  }
+  const height = document.documentElement.scrollHeight;
+  return {
+    url: location.href, title: document.title, text: words.join('\n').slice(0, 4000),
+    controls: controls.slice(0, 200), omitted: Math.max(0, controls.length - 200),
+    dialogs: dialogs.map(d => name(d) || 'a dialog'),
+    // Suggestion lists and menus: in front of the page, dismissed with Escape.
+    popups: [...document.querySelectorAll('[role="listbox"],[role="menu"]')].filter(shown)
+      .map(e => coverName(e)),
+    more_below: scrollY + innerHeight < height - 2, more_above: scrollY > 0,
+    busy: document.readyState !== 'complete' || !!document.querySelector('[aria-busy="true"]'),
+  };
+})()

@@ -14,6 +14,7 @@ dependencies = [
     "requests",
     "uiautomation ; sys_platform == 'win32'",   # set-of-marks grounding
     "langgraph",                                # the graph engine in agent/graph.py
+    "websockets",                               # the browser engine's CDP link, agent/web
 ]
 
 [project.optional-dependencies]

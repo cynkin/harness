@@ -1,0 +1,220 @@
+"""One browser tab: observe it, act on it, wait for it to settle.
+
+Everything goes through the page's own DOM over CDP. A control is addressed by
+the id observe.js gave its node, never by coordinates the model chose and never
+by a selector: the model picks a row from a table, and the row is the node.
+"""
+import base64
+import hashlib
+import json
+import time
+from pathlib import Path
+
+from .cdp import CDPError
+
+OBSERVE = Path(__file__).with_name("observe.js").read_text(encoding="utf-8")
+
+# The mutation counter settle() watches, installed on a document observe.js has
+# not read yet (a page just navigated to).
+WATCH = """(() => {
+  const c = window.__cuse ||= {ids: new WeakMap(), nodes: new Map(), next: 1, mutations: 0};
+  if (!c.watching) {
+    new MutationObserver(() => { c.mutations++; }).observe(document, {
+      subtree: true, childList: true, attributes: true, characterData: true});
+    c.watching = true;
+  }
+  return c.mutations;
+})()"""
+
+PULSE = "[document.readyState, window.__cuse && window.__cuse.watching ? window.__cuse.mutations : -1]"
+
+# Checks, then prepares, one input on one observed node. Run immediately before
+# the input itself, so what it checks is what the input meets:
+#   * the node is the one observed, unchanged (JEV's freshness guard)
+#   * it is scrolled into view — choosing a control below the fold is enough
+#   * a hit at its centre reaches it, or it is covered, and by what
+# A native select and a date field are set through the DOM: a select's popup is
+# drawn by the browser outside the page, and typing into a date field's
+# segments depends on the locale.
+ACT = """(a => {
+  const c = window.__cuse, e = c && c.nodes.get(a.id);
+  if (!e || !e.isConnected) return {ok: false, why: 'gone'};
+  if (c.guard(e) !== a.guard) return {ok: false, why: 'changed'};
+  if (e.matches(':disabled') || !c.shown(e)) return {ok: false, why: 'disabled or hidden'};
+  e.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
+  const r = e.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2;
+  const [ok, hit] = c.reaches(e, x, y);
+  if (!ok) return {ok: false, why: 'covered', by: hit ? c.coverName(hit) : 'something in front of it'};
+  const fire = () => {
+    e.dispatchEvent(new Event('input', {bubbles: true}));
+    e.dispatchEvent(new Event('change', {bubbles: true}));
+  };
+  if (a.kind === 'select') {
+    const o = [...e.options].find(o => o.value === a.value && !o.disabled);
+    if (!o) return {ok: false, why: 'no such option'};
+    e.value = a.value;
+    fire();
+    return {ok: true, value: o.label};
+  }
+  if (a.kind === 'fill' && a.set) {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(e, a.text);
+    fire();
+    return e.value === a.text ? {ok: true, value: e.value}
+                              : {ok: false, why: 'the field did not accept ' + JSON.stringify(a.text)};
+  }
+  return {ok: true, x, y};
+})"""
+
+VALUE = """(id => { const e = window.__cuse && window.__cuse.nodes.get(id);
+  return e ? (e.isContentEditable ? e.innerText : e.value) : null; })"""
+
+KEYS = {"Enter": ("Enter", 13, "\r"), "Escape": ("Escape", 27, None)}
+
+
+class PageChanged(RuntimeError):
+    """The document went away under a call: a navigation, or a reload."""
+
+
+def fingerprint(state):
+    """The page's meaning, not its pixels: what a change of state looks like.
+
+    Judging change by pixels missed a small green "Saved" line in the indexed
+    arm, and the model then clicked Cancel on a correct save (03-results.md).
+    """
+    content = {k: state[k] for k in ("url", "title", "text")}
+    content["controls"] = [{k: v for k, v in c.items() if k != "guard"} for c in state["controls"]]
+    return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
+
+
+class Page:
+    def __init__(self, cdp, url, width=1120, height=780, load_timeout=15):
+        self.cdp = cdp
+        self.target = cdp.call("Target.createTarget", url="about:blank", background=True)["targetId"]
+        self.session = cdp.call("Target.attachToTarget", targetId=self.target,
+                                flatten=True)["sessionId"]
+        self.call("Emulation.setDeviceMetricsOverride", width=width, height=height,
+                  deviceScaleFactor=1, mobile=False)
+        # A background tab still gets focus and blur events, so a page that
+        # waits for focus behaves as it would in front of a person.
+        self.call("Emulation.setFocusEmulationEnabled", enabled=True)
+        self.call("Page.navigate", url=url)
+        deadline = time.monotonic() + load_timeout
+        while time.monotonic() < deadline:
+            try:
+                if self.evaluate("location.href !== 'about:blank' && document.readyState") == "complete":
+                    break
+            except PageChanged:
+                pass
+            time.sleep(0.03)
+        self.settle()
+
+    def call(self, method, **params):
+        return self.cdp.call(method, session=self.session, **params)
+
+    def evaluate(self, expression, await_promise=False):
+        try:
+            r = self.call("Runtime.evaluate", expression=expression, returnByValue=True,
+                          awaitPromise=await_promise)
+        except CDPError as e:
+            raise PageChanged(str(e)) from None
+        if r.get("exceptionDetails"):
+            detail = r["exceptionDetails"].get("exception", {}).get("description") \
+                or r["exceptionDetails"].get("text")
+            raise PageChanged(f"the page threw: {detail}")
+        return r.get("result", {}).get("value")
+
+    def observe(self, attempts=10):
+        """The page as observe.js reads it, plus its fingerprint."""
+        for attempt in range(attempts):
+            try:
+                state = self.evaluate(OBSERVE)
+            except PageChanged:
+                state = None
+            if state is not None:
+                state["fingerprint"] = fingerprint(state)
+                return state
+            time.sleep(0.05)
+        raise PageChanged("the page did not settle long enough to be read")
+
+    def settle(self, quiet=0.15, cap=1.5, load_cap=10.0):
+        """Wait until the DOM has stopped changing for `quiet` seconds.
+
+        Bounded: at most `cap` once the document is loaded — an animation or a
+        clock never goes quiet — and `load_cap` while a new one is loading.
+        Timed from here, not from inside the page, so a background tab's
+        throttled timers cannot stretch it. Returns the seconds it took.
+        """
+        start = time.monotonic()
+        last, since = None, start
+        while True:
+            now = time.monotonic()
+            try:
+                ready, count = self.evaluate(PULSE)
+            except PageChanged:
+                ready, count = None, None
+            if ready != "complete":
+                if now - start > load_cap:
+                    return now - start
+                last, since = None, now
+            else:
+                if count == -1:
+                    count = self.evaluate(WATCH)
+                if count != last:
+                    last, since = count, now
+                elif now - since >= quiet:
+                    return now - start
+                if now - start > cap:
+                    return now - start
+            time.sleep(0.03)
+
+    def act(self, control, text=None, option=None):
+        """One input on one observed control. Returns (ok, detail).
+
+        Nothing is sent to the page when the check fails: `detail["why"]` says
+        why — "covered" (with `by`), "changed", "gone", "disabled or hidden".
+        """
+        a = {"id": control["id"], "kind": control["kind"], "guard": control["guard"]}
+        if control["kind"] == "select":
+            a["value"] = option["value"]
+        if control["kind"] == "fill" and control.get("format"):
+            a.update(set=True, text=text)
+        detail = self.evaluate(f"({ACT})({json.dumps(a)})")
+        if not detail or not detail.get("ok"):
+            return False, detail or {"why": "gone"}
+        if control["kind"] == "select" or a.get("set"):
+            return True, detail
+        x, y = detail["x"], detail["y"]
+        for kind in ("mousePressed", "mouseReleased"):
+            self.call("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
+        if control["kind"] == "fill":
+            # Replace what is there: select all, then insert. Ctrl+A with the
+            # browser's own selectAll command, which works whatever the page
+            # does with the key.
+            self.call("Input.dispatchKeyEvent", type="keyDown", key="a", code="KeyA",
+                      modifiers=2, commands=["selectAll"])
+            self.call("Input.dispatchKeyEvent", type="keyUp", key="a", code="KeyA", modifiers=2)
+            self.call("Input.insertText", text=text)
+            detail["value"] = self.evaluate(f"({VALUE})({control['id']})")
+        return True, detail
+
+    def key(self, name):
+        key, code, text = KEYS[name]
+        down = dict(type="keyDown", key=key, code=key, windowsVirtualKeyCode=code)
+        if text:
+            down["text"] = text
+        self.call("Input.dispatchKeyEvent", **down)
+        self.call("Input.dispatchKeyEvent", type="keyUp", key=key, code=key,
+                  windowsVirtualKeyCode=code)
+
+    def scroll(self, direction):
+        self.evaluate(f"scrollBy(0, {'' if direction == 'down' else '-'}innerHeight * 0.8)")
+
+    def screenshot(self):
+        return base64.b64decode(self.call("Page.captureScreenshot", format="png")["data"])
+
+    def close(self):
+        if self.target:
+            try:
+                self.cdp.call("Target.closeTarget", targetId=self.target)
+            finally:
+                self.target = None

@@ -95,13 +95,10 @@ def guarded(goal, refusals):
         page = _clean(page)
         blocked = set()
         for _ in range(4):
+            # A page with nothing to click yet still offers WAIT and scrolling,
+            # so the model is asked. Returning BLOCKED here ended `slow` before
+            # the model was ever consulted (03-results.md, corrections).
             usable = [a for a in page["actions"] if a["id"] not in blocked]
-            if not any(a["kind"] in ("click", "fill", "select") for a in usable):
-                return {"choice": "BLOCKED", "operation": "BLOCKED", "target": None,
-                        "confidence": 1.0, "probabilities": {"BLOCKED": 1.0},
-                        "operation_probabilities": {}, "target_probabilities": {},
-                        "target_confidence": None, "raw_answers": {}, "model": "guard",
-                        "usage": {}, "latency_ms": 0, "request": {}}
             decision = raw_choose({**page, "actions": usable}, goal_text, history)
             chosen = next((a for a in usable if a["id"] == decision["choice"]), None)
             if chosen is None:              # DONE or BLOCKED
@@ -140,12 +137,11 @@ def guarded(goal, refusals):
     return choose, field_text
 
 
-# The same action, chosen this many times running, is a loop rather than progress.
-# JEV's own stop rule needs three steps whose *page* did not change, which a page
-# that keeps moving never satisfies: on the pop-up fixture it typed the same name
-# into the same field 40 times while a discount pop-up animated behind it. This is
-# the harness's budget, not a change to either policy — it is what `task.steps`
-# already does for the cuse arms, applied equally here.
+# The same action, executed this many times running, is a loop rather than
+# progress. This is the harness's budget, not a change to either policy — it is
+# what `task.steps` already does for the cuse arms. It reads executed actions
+# only; a decision refused before input (a covered target) never reaches
+# `history`, and that loop is caught by the decision budget instead.
 REPEAT_LIMIT = 4
 
 
@@ -155,13 +151,13 @@ def _looping(history):
 
 
 def run(url, goal, *, arm, max_steps=20, facts=None):
-    """One JEV run. Returns (claimed_done, page_title, seconds, steps, refusals, stop)."""
+    """One JEV run. Returns (claimed_done, page_title, seconds, steps, decisions, refusals, stop)."""
     refusals = []
     original = jev_agent.choose, jev_agent.field_text
     if arm == "jev+":
         jev_agent.choose, jev_agent.field_text = guarded(goal, refusals)
     t0 = time.time()
-    claimed, title, steps, stop = False, None, 0, "finished"
+    claimed, title, steps, stop, decided = False, None, 0, "finished", 0
     # Decisions, not just executed actions: a stale page can spin without ever
     # acting, and that spin costs a model call every time round.
     decisions = max_steps * 3
@@ -169,8 +165,13 @@ def run(url, goal, *, arm, max_steps=20, facts=None):
         with profile.use(facts or {}):
             with Agent(url, goal) as agent:
                 for state in agent.run():
+                    decided = len(state["decisions"])
+                    # Every tick yields, including a decision refused as stale
+                    # before any input. Only a new history entry is a new action:
+                    # printing the last one each time read as the same input sent
+                    # 45 times (03-results.md, corrections).
+                    last = state["history"][-1] if len(state["history"]) > steps else None
                     steps = len(state["history"])
-                    last = state["history"][-1] if state["history"] else None
                     if last:
                         print(f"  {state['elapsed_ms']:>6}ms  {last['operation']:<10} "
                               f"{(last['action'] or '')[:44]!r}"
@@ -197,4 +198,4 @@ def run(url, goal, *, arm, max_steps=20, facts=None):
                     title = None
     finally:
         jev_agent.choose, jev_agent.field_text = original
-    return claimed, title, time.time() - t0, steps, refusals, stop
+    return claimed, title, time.time() - t0, steps, decided, refusals, stop

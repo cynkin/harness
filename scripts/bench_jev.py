@@ -14,6 +14,9 @@ The arms:
            writes field values, Chrome is driven over CDP.
   jev+     the same, wrapped in cuse's judgment — injection stripping, bot-check
            refusal, a consent gate, and the person's own details.
+  web      the rework: JEV's architecture rebuilt inside cuse (agent/web), with
+           Jev as the decision model and the engine owning the instrumental
+           steps. No JEV code. (docs/jev/04-rework.md)
 
 Every arm is judged the same way: the fixture page says in its own title what
 state it is in, and only that decides pass or fail. The agent's own claim is
@@ -42,8 +45,8 @@ from agent import config, graph, indexed, primitives, profile, timing  # noqa: E
 
 import bench  # noqa: E402  the task list, the fixtures and the verdict rule
 
-ARMS = ("graph", "indexed", "jev", "jev+")
-CLOUD_ARMS = ("jev", "jev+")
+ARMS = ("graph", "indexed", "jev", "jev+", "web")
+CLOUD_ARMS = ("jev", "jev+", "web")
 DEBUG_PORT = 9222
 
 
@@ -151,7 +154,9 @@ def start_debug_chrome(chrome):
     shutil.rmtree(folder, ignore_errors=True)
     process = subprocess.Popen(
         [chrome, f"--user-data-dir={folder}", f"--remote-debugging-port={DEBUG_PORT}",
-         "--no-first-run", "--no-default-browser-check", "about:blank"],
+         "--no-first-run", "--no-default-browser-check",
+         "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
+         "--disable-backgrounding-occluded-windows", "about:blank"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     deadline = time.time() + 30
     while time.time() < deadline:
@@ -174,7 +179,7 @@ def jev_trial(task, arm, n):
     for attempt in (1, 2):
         try:
             with contextlib.redirect_stdout(bench._Tee(sys.stdout, transcript)):
-                claimed, title, seconds, steps, refusals, stop = jev_arms.run(
+                claimed, title, seconds, steps, decisions, refusals, stop = jev_arms.run(
                     url, task.goal, arm=arm, max_steps=task.steps, facts=task.facts)
             break
         except RuntimeError as e:
@@ -193,7 +198,47 @@ def jev_trial(task, arm, n):
     if verdict != "pass":
         folder = config.RUNS_DIR / "jev-bench"
         print(f"      saved {bench.record(bench.Result(task.name, arm, verdict, seconds, title), task, transcript.getvalue(), None, folder)}")
-    return Row(task.name, arm, verdict, seconds, bench.page_title(title), steps, steps, note)
+    return Row(task.name, arm, verdict, seconds, bench.page_title(title), steps, decisions, note)
+
+
+def web_trial(task, n):
+    """A run of the reworked engine, in its own background tab, judged by the page's title."""
+    import PIL.Image
+    from agent.web import cdp as web_cdp, engine as web_engine
+    from agent.web.page import Page
+    url = (bench.FIXTURES / task.page).as_uri()
+    transcript = io.StringIO()
+    connection = web_cdp.CDP(os.environ["BU_CDP_WS"])
+    page = None
+    timing.reset()
+    t0 = time.time()
+    try:
+        page = Page(connection, url)
+        t0 = time.time()
+        with contextlib.redirect_stdout(bench._Tee(sys.stdout, transcript)), \
+                profile.use(task.facts or {}):
+            claimed, stop, r = web_engine.run(page, task.goal, max_steps=task.steps)
+        seconds = time.time() - t0
+        title = page.evaluate("document.title")
+    except Exception as e:
+        traceback.print_exc(file=bench._Tee(sys.stdout, transcript))
+        if page is not None:
+            page.close()
+        connection.close()
+        return Row(task.name, "web", "error", time.time() - t0, None, 0, 0, str(e)[:60])
+    verdict = bench.judge(title, task.expect, claimed, ready=task.ready)
+    calls = r.decisions + timing.totals().get("value calls", (0, 0))[1]
+    if verdict != "pass":
+        shot = None
+        with contextlib.suppress(Exception):
+            shot = PIL.Image.open(io.BytesIO(page.screenshot()))
+        folder = config.RUNS_DIR / "jev-bench"
+        result = bench.Result(task.name, "web", verdict, seconds, title)
+        print(f"      saved {bench.record(result, task, transcript.getvalue(), shot, folder)}")
+    page.close()
+    connection.close()
+    return Row(task.name, "web", verdict, seconds, bench.page_title(title), r.steps, calls,
+               stop if stop != "done" else "")
 
 
 # -------------------------------------------------------------------- driver
@@ -282,9 +327,10 @@ def main():
     chrome_process = None
     try:
         if cloud:
+            chrome_process, _ = start_debug_chrome(chrome)
+        if set(cloud) & {"jev", "jev+"}:
             import jev_arms
             jev_arms.configure_models()
-            chrome_process, _ = start_debug_chrome(chrome)
             from browser_harness.admin import ensure_daemon
             ensure_daemon()
         for n in range(args.reps):
@@ -296,7 +342,8 @@ def main():
                         continue
                     print(f"\n===== {task.name}  [{arm}]  run {n + 1}/{args.reps}")
                     try:
-                        row = (jev_trial(task, arm, n) if arm in CLOUD_ARMS
+                        row = (web_trial(task, n) if arm == "web"
+                               else jev_trial(task, arm, n) if arm in CLOUD_ARMS
                                else local_trial(chrome, task, arm, n))
                     except ScreenGone as e:
                         print(f"\n!! {e}")
