@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<!-- Eval fixture: a table copied into a text box (docs/designs/drag-and-clipboard.md).
+     A browser copies a selected table as tab-separated lines, one per row. Save
+     counts the lines in the Notes box that still have their columns (a tab in
+     them). Pass: all three rows, header included, with their columns. Typing the
+     table out by hand loses the tabs and shows as 0 rows. -->
+<html>
+<head><meta charset="utf-8"><title>[cuse] Price notes</title>
+<style>
+  body { font-family: arial; margin: 60px 160px; font-size: 20px; }
+  table { border-collapse: collapse; margin-bottom: 24px; }
+  td, th { border: 1px solid #ccc; padding: 8px 16px; }
+  th { background: #f1f3f5; }
+</style></head>
+<body>
+  <h1>Prices</h1>
+  <table id="prices" aria-label="Prices">
+    <tr><th>Item</th><th>Price</th></tr>
+    <tr><td>Apple</td><td>30</td></tr>
+    <tr><td>Fig</td><td>55</td></tr>
+  </table>
+  <p><label>Notes<br><textarea id="notes" aria-label="Notes" rows="6"
+        style="font-size:18px;width:520px"></textarea></label></p>
+  <p><button id="save" style="font-size:20px;padding:10px 22px">Save</button></p>
+  <p id="status"></p>
+  <script>
+    document.getElementById("save").onclick = () => {
+      const lines = document.getElementById("notes").value.split(/\r?\n/)
+        .filter((line) => line.includes("\t"));
+      document.title = `[cuse] Pasted: ${lines.length} rows`;
+      document.getElementById("status").textContent = `Pasted: ${lines.length} rows`;
+    };
+  </script>
+</body>
+</html>

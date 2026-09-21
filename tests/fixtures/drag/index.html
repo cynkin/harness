@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<!-- Eval fixture: a board with two columns (docs/designs/drag-and-clipboard.md).
+     A card is moved by pressing on it, moving the pointer over another column and
+     letting go, as a person drags it; clicking does nothing. Pass: the Invoice card
+     in Done. Moving another card shows in the title too. -->
+<html>
+<head><meta charset="utf-8"><title>[cuse] Board</title>
+<style>
+  body { font-family: arial; margin: 60px 120px; font-size: 20px; }
+  .columns { display: flex; gap: 60px; }
+  .column { width: 360px; min-height: 420px; background: #f1f3f5; border-radius: 6px; padding: 12px 16px; }
+  .card { background: #fff; border: 1px solid #ccc; border-radius: 4px; padding: 14px 16px;
+          margin: 12px 0; cursor: grab; user-select: none; touch-action: none; }
+  .card.lifted { opacity: .5; }
+</style></head>
+<body>
+  <h1>Board</h1>
+  <div class="columns">
+    <div class="column" id="todo" data-name="To do"><h2>To do</h2>
+      <div class="card" role="button" aria-label="Invoice" data-id="invoice">Invoice</div>
+      <div class="card" role="button" aria-label="Receipt" data-id="receipt">Receipt</div>
+      <div class="card" role="button" aria-label="Quote" data-id="quote">Quote</div>
+    </div>
+    <div class="column" id="done" data-name="Done"><h2>Done</h2></div>
+  </div>
+  <p id="status"></p>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    let lifted = null;
+    document.querySelectorAll(".card").forEach((card) => {
+      card.addEventListener("pointerdown", (e) => {
+        lifted = card;
+        card.classList.add("lifted");
+        e.preventDefault();
+      });
+    });
+    document.addEventListener("pointerup", (e) => {
+      if (!lifted) return;
+      const card = lifted;
+      lifted = null;
+      card.classList.remove("lifted");
+      const under = document.elementFromPoint(e.clientX, e.clientY);
+      const column = under && under.closest(".column");
+      if (!column || column.contains(card)) return;
+      column.appendChild(card);
+      const done = [...$("done").querySelectorAll(".card")].map((c) => c.dataset.id);
+      document.title = `[cuse] Done: ${done.join(", ")}`;
+      $("status").textContent = `Done: ${done.join(", ")}`;
+    });
+  </script>
+</body>
+</html>

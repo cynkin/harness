@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<!-- Eval fixture: a row wider than the window (docs/designs/drag-and-clipboard.md).
+     The Note field and the Save button are at the far right, off screen until the
+     page is scrolled sideways. Pass: the note saved. -->
+<html>
+<head><meta charset="utf-8"><title>[cuse] Wide row</title>
+<style>
+  body { font-family: arial; margin: 60px 80px; font-size: 20px; width: 3400px; }
+  table { border-collapse: collapse; }
+  td, th { border: 1px solid #ccc; padding: 10px 14px; white-space: nowrap; }
+  th { background: #f1f3f5; }
+  input { font-size: 20px; padding: 6px 10px; width: 220px; }
+</style></head>
+<body>
+  <h1>Order A-1042</h1>
+  <table><tr>
+    <th>Order</th><th>Customer</th><th>Placed</th><th>Items</th><th>Warehouse</th>
+    <th>Carrier</th><th>Tracking</th><th>Weight</th><th>Value</th><th>Tax</th>
+    <th>Discount</th><th>Paid</th><th>Status</th><th>Note</th><th></th>
+  </tr><tr>
+    <td>A-1042</td><td>Ana Silva</td><td>2026-09-18</td><td>3</td><td>Pune</td>
+    <td>BlueDart</td><td>BD99812345IN</td><td>2.4 kg</td><td>Rs 4,120</td><td>Rs 742</td>
+    <td>Rs 0</td><td>Yes</td><td>Packed</td>
+    <td><input id="note" aria-label="Note"></td>
+    <td><button id="save" style="font-size:20px;padding:8px 18px">Save</button></td>
+  </tr></table>
+  <p id="status"></p>
+  <script>
+    document.getElementById("save").onclick = () => {
+      const summary = `note=${document.getElementById("note").value}`;
+      document.title = `[cuse] Saved: ${summary}`;
+      document.getElementById("status").textContent = `Saved (${summary})`;
+    };
+  </script>
+</body>
+</html>

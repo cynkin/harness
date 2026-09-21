@@ -233,6 +233,16 @@ TASKS = [
     Task("session", "session/index.html", "fill the name as 'Ana' and save",
          ready="Profile form", expect="Saved: name=Ana", steps=14,
          handover="sign-in:Password=hunter2,Verification code=123456,Sign in"),
+    # Drag, a sideways scroll, a held key and the clipboard (drag-and-clipboard.md).
+    Task("drag", "drag/index.html", "move the 'Invoice' card to the Done column",
+         ready="Board", expect="Done: invoice", steps=10),
+    Task("hscroll", "hscroll/index.html", "fill the Note field with 'ok' and save",
+         ready="Wide row", expect="Saved: note=ok", steps=12),
+    Task("multiselect", "multiselect/index.html",
+         "select Apple, Fig and Plum, then click Count",
+         ready="Fruit list", expect="Selected: 3 (apple, fig, plum)", steps=12),
+    Task("clipboard", "clipboard/index.html", "copy the table into the Notes box, then save",
+         ready="Price notes", expect="Pasted: 3 rows", steps=12),
 ]
 
 
