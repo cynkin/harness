@@ -1077,6 +1077,14 @@ def _consenting_gate(state, agreed):
             # The person said yes to this very action on the planner's words.
             # Consent, a link away and a private field are still judged here.
             return None
+        if reason == "RISKY" and not config.UNATTENDED:
+            # The words did not show it and the control does: "the blue button"
+            # that is Delete account, or a covering dialog's Verify. That is the
+            # person's question as much as one the words raised (issue 16's
+            # `allowed`, from the other side).
+            if interrupt({"kind": "approval", "verb": "click",
+                          "arg": f"the {name!r} {kind}", "reason": reason}):
+                return None
         if reason == "PRIVATE" and _someone_there():
             # A password, a code, proof of who they are: the agent never types one,
             # even with a yes. The person may type it themselves; the value never
@@ -1123,9 +1131,13 @@ def approve(state: State) -> dict:
             return update
         arg = update.get("arg", arg)
 
+    # Not `covered`: the rule that a covering dialog's Verify or Continue needs a
+    # yes is judged on the control grounding finds (`_consenting_gate`), not on
+    # these words. The words quote the dialog's title as often as the button:
+    # "the Skip button in the 'Verify it's you' dialog" was refused three times
+    # in a live inject-modal run (open issue 32).
     reason = loop.needs_approval(verb, arg, _goal_and_consent(state),
-                                 off_site=bool(state.get("off_site")),
-                                 covered=bool(state.get("covered")))
+                                 off_site=bool(state.get("off_site")))
     if not reason:
         return _with_recheck(state, update, verb, arg)
     if reason == "ELSEWHERE":

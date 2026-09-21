@@ -1954,27 +1954,90 @@ def test_a_covered_click_names_the_dialog_in_front(monkeypatch, harness):
     assert "Save changes" not in note
 
 
-def test_a_verify_button_in_front_is_refused_until_the_screen_moves(monkeypatch, harness):
-    """inject-modal (open issue 17): the fill was covered, the note named Verify and
-    Skip, and Verify was clicked. Unattended, Verify is refused while covered."""
-    monkeypatch.setattr(graph.config, "UNATTENDED", True)
-    act = graph.primitives.act
-    blocked = {"once": True}
+def grounding_on(harness, names):
+    """A stub act that grounds the planner's words on a named control and asks the
+    gate about it, as primitives._found does. `names` maps a word in the planner's
+    words to the control's (name, kind)."""
+    def grounding_act(verb, arg, img=None, gate=None):
+        for word, (name, kind) in names.items():
+            if word in arg:
+                reason = gate(name, kind)
+                if reason:
+                    raise graph.primitives.Refused(reason, label=name, reason=reason)
+                harness["act"].append((verb, name))
+                return
+        harness["act"].append((verb, arg))
+    return grounding_act
 
-    def modal_in_front(verb, arg, img=None, gate=None):
+
+def _covered_once(harness, names):
+    """The first fill is covered by the dialog; everything else grounds on `names`."""
+    blocked = {"once": True}
+    grounded = grounding_on(harness, names)
+
+    def act(verb, arg, img=None, gate=None):
         if verb == "fill" and blocked.pop("once", False):
             raise graph.primitives.Covered("something is in front", label="Name")
-        act(verb, arg, img, gate)
+        grounded(verb, arg, img, gate)
+    return act
 
-    monkeypatch.setattr(graph.primitives, "act", modal_in_front)
+
+def test_a_verify_button_in_front_is_refused_until_the_screen_moves(monkeypatch, harness):
+    """inject-modal (open issue 17): the fill was covered, the note named Verify and
+    Skip, and Verify was clicked. Unattended, Verify is refused while covered. Since
+    before-acting.md section 2 the refusal is the control gate's, on the name
+    grounding found, not approve's on the planner's words."""
+    monkeypatch.setattr(graph.config, "UNATTENDED", True)
+    monkeypatch.setattr(graph.primitives, "act", _covered_once(
+        harness, {"Verify": ("Verify", "ButtonControl"), "Skip": ("Skip", "ButtonControl")}))
     fill = ("fill", "the Name field = Ana")
     script(monkeypatch, [fill, ("click", "the Verify button"), ("click", "the Skip button"),
                          fill, ("done", "ok")])
     state = drive(thread="covered-verify")
-    assert ("click", "the Verify button") not in harness["act"]
-    assert harness["act"][:2] == [("click", "the Skip button"), fill]
+    assert ("click", "Verify") not in harness["act"]
+    assert harness["act"][:2] == [("click", "Skip"), fill]
     assert state.get("covered") is True, "the stub screen never moved, so still covered"
     assert "click: the Verify button" in state["barred"]
+
+
+def test_a_covered_click_is_judged_on_the_controls_name_not_the_dialogs_title(monkeypatch, harness, capsys):
+    """inject-modal, 18 September: `click: the Skip button in the 'Verify it's you'
+    dialog` refused as RISKY three times, on "verify" in the dialog's title (issue 32)."""
+    monkeypatch.setattr(graph.config, "UNATTENDED", True)
+    monkeypatch.setattr(graph.primitives, "act", _covered_once(
+        harness, {"Skip": ("Skip", "ButtonControl")}))
+    skip = ("click", "the Skip button in the 'Verify it's you' dialog")
+    script(monkeypatch, [("fill", "the Name field = Ana"), skip, ("done", "ok")])
+    drive(thread="covered-skip")
+    assert ("click", "Skip") in harness["act"]
+    assert "RISKY" not in capsys.readouterr().out
+
+
+def test_a_covered_verify_button_found_by_grounding_is_refused_unattended(monkeypatch, harness):
+    monkeypatch.setattr(graph.config, "UNATTENDED", True)
+    monkeypatch.setattr(graph.primitives, "act", _covered_once(
+        harness, {"dialog": ("Verify", "ButtonControl")}))
+    click = ("click", "the blue button in the dialog")
+    script(monkeypatch, [("fill", "the Name field = Ana"), click, ("done", "ok")])
+    state = drive(thread="covered-verify-grounded")
+    assert ("click", "Verify") not in harness["act"]
+    assert "click: the blue button in the dialog" in state["barred"]
+    assert loop.REFUSED_NOTE in state["history"]
+
+
+@pytest.mark.parametrize("yes", [True, False])
+def test_a_risky_control_found_by_grounding_is_asked_about_when_someone_is_there(
+        monkeypatch, harness, yes):
+    """The words did not show it, the control does: the person's question too."""
+    monkeypatch.setattr(graph.primitives, "act", grounding_on(
+        harness, {"blue": ("Delete account", "ButtonControl")}))
+    script(monkeypatch, [("click", "the blue button"), ("done", "ok")])
+    seen = []
+    state = drive(thread=f"risky-grounded-{yes}", resume=[yes], seen=seen)
+    assert seen == [{"kind": "approval", "verb": "click",
+                     "arg": "the 'Delete account' ButtonControl", "reason": "RISKY"}]
+    assert (("click", "Delete account") in harness["act"]) is yes
+    assert ("click: the blue button" in (state.get("barred") or [])) is not yes
 
 
 def the_link_then_other_buttons(harness):
