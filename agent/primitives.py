@@ -409,6 +409,11 @@ def controls_now():
             return []
 
 
+# The element the last grounding found by its name rather than by the vision
+# model, so the transcript says which tier decided (grounding-by-name.md).
+_by_name = set()
+
+
 def locate_by_marks(img, description):
     """Set-of-marks grounding. Returns (coords, element), or (None, None).
 
@@ -425,6 +430,7 @@ def locate_by_marks(img, description):
     """
     global _seen
     _seen = None                         # never a walk from an earlier step
+    _by_name.clear()
     try:
         with timing.timed("reading controls (UIA)"):
             elements = marks.enumerate_elements(SCREEN_W, SCREEN_H)
@@ -434,6 +440,12 @@ def locate_by_marks(img, description):
     if not elements:
         return None, None
 
+    # The control the words name, when the name settles it: the exact tier, and
+    # the cheap one. Only a tie or no name goes to the vision model.
+    chosen = marks.named_in(elements, description)
+    if chosen is not None:
+        _by_name.add(id(chosen))
+        return to_click_space(*chosen.center, img), chosen
     index = vision.pick_mark(marks.annotate(img, elements),
                              marks.describe_elements(elements), description)
     chosen = next((e for e in elements if e.index == index), None)
@@ -536,7 +548,8 @@ def _found(element, gate):
     """
     url = getattr(element, "url", "")
     print(f"  -> found the {element.name!r} {element.kind}"
-          + (f", leading to {url}" if url else ""))
+          + (f", leading to {url}" if url else "")
+          + (" (by its name)" if id(element) in _by_name else ""))
     if gate is None:
         return
     reason = gate(element.name, element.kind, url, getattr(element, "page", ""))

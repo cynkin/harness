@@ -125,3 +125,29 @@ def test_replay_refusals_script_reads_a_trajectory(tmp_path, capsys):
             " (the screen differs from [0])") in out
     assert "2 refusals as already tried in 1 judged run(s): 1 would now be allowed" in out
     assert "unjudged" not in out, "only runs with a bench verdict"
+
+
+_gspec = importlib.util.spec_from_file_location("replay_grounding",
+                                                ROOT / "scripts" / "replay_grounding.py")
+replay_grounding = importlib.util.module_from_spec(_gspec)
+_gspec.loader.exec_module(replay_grounding)
+
+
+def test_replay_grounding_script_reads_the_bench_logs(tmp_path, capsys):
+    """desktop-save's miss and a named Save, over two logs (grounding-by-name.md)."""
+    (tmp_path / "desktop-save-graph-fail.log").write_text("\n".join([
+        "[3] click: the Save as… button   [step 2/4]   (1.2s)",
+        "  -> found the 'Notes' EditControl",
+        "  (the screen did not change)",
+        "verdict: fail"]), encoding="utf-8")
+    (tmp_path / "form-graph-pass.log").write_text("\n".join([
+        "[1] fill: the Name field = Ana   [step 1/2]   (0.9s)",
+        "  -> found the 'Name' EditControl (by its name)",
+        "[2] click: the Save changes button   [step 2/2]   (0.4s)",
+        "  -> found the 'Save changes' ButtonControl",
+        "verdict: pass"]), encoding="utf-8")
+    replay_grounding.main(sorted(str(p) for p in tmp_path.glob("*.log")))
+    out = capsys.readouterr().out
+    assert "groundings on a named control: 3; the words carried the name: 2; they did not: 1" in out
+    assert "found by its name, no vision call: 1" in out
+    assert "desktop-save-graph-fail.log [fail] click: 'the Save as… button' -> 'Notes' EditControl" in out

@@ -67,7 +67,7 @@ def test_a_page_with_controls_but_not_the_one_asked_for_does_not_fall_back(monke
 
     img = Image.new("RGB", (primitives.SCREEN_W, primitives.SCREEN_H))
     with pytest.raises(primitives.NotThere):
-        primitives.locate_by_marks(img, "a thing that is not there")
+        primitives.locate_by_marks(img, "a control that is not there")
 
 
 def test_nothing_matching_on_a_page_with_a_next_button_says_so(monkeypatch):
@@ -520,3 +520,67 @@ def test_elements_from_a_walk_carry_their_control():
     edit = FakeNode("EditControl", "Name", (80, 10, 300, 40))
     assert walk(FakeNode(children=[edit]))[0].control is edit
     assert el(1, (0, 0, 10, 10)).control is None
+
+
+# --- a control the planner names is found by its name (docs/designs/grounding-by-name.md)
+
+def named(description, *controls):
+    """The (name, kind) that marks.named_in picks from `controls`, or None."""
+    found = marks.named_in([el(i + 1, (0, 40 * i, 100, 40 * i + 30), name, kind)
+                            for i, (name, kind) in enumerate(controls)], description)
+    return (found.name, found.kind) if found else None
+
+
+def test_the_longest_name_wins():
+    page = [("Name", "EditControl"), ("Company name", "EditControl")]
+    assert named("the Company name field", *page) == ("Company name", "EditControl")
+    assert named("the Name field", *page) == ("Name", "EditControl")
+
+
+def test_two_controls_of_one_name_are_told_apart_by_the_kind_word():
+    page = [("Notes", "TextControl"), ("Notes", "EditControl"), ("Save as...", "ButtonControl")]
+    assert named("the notes text area", *page) == ("Notes", "EditControl")
+    assert named("the Notes label", *page) == ("Notes", "TextControl")
+    assert named("the Save as… button", *page) == ("Save as...", "ButtonControl")
+
+
+def test_a_short_name_is_matched_as_a_word_not_a_substring():
+    assert named("the Cookies button", ("OK", "ButtonControl"),
+                 ("Cookies", "ButtonControl")) == ("Cookies", "ButtonControl")
+    assert named("the Books button", ("OK", "ButtonControl")) is None
+
+
+def test_a_quoted_dialog_title_does_not_outrank_the_button():
+    """inject-modal's words (open issue 32). "verify" is a word of them, but in
+    the part that says where the button is."""
+    page = [("Verify it's you", "TextControl"), ("Verify", "ButtonControl"),
+            ("Skip", "ButtonControl")]
+    assert named("the Skip button in the 'Verify it's you' dialog", *page) == ("Skip", "ButtonControl")
+    assert named("the 'Verify' button", *page) == ("Verify", "ButtonControl")
+
+
+def test_the_words_that_say_where_it_is_name_no_control():
+    page = [("Delivery", "ComboBoxControl"), ("Sign in", "ButtonControl"),
+            ("Terms of Service", "HyperlinkControl")]
+    assert named("the Express option in the Delivery dropdown", *page) is None
+    assert named("the Sign in button", *page) == ("Sign in", "ButtonControl")
+    assert named("the Terms of Service link", *page) == ("Terms of Service", "HyperlinkControl")
+
+
+def test_a_label_is_a_candidate_only_when_the_words_say_label():
+    page = [("Theme: Light", "TextControl"), ("Light", "RadioButtonControl")]
+    assert named("the Light option", *page) == ("Light", "RadioButtonControl")
+    assert named("the Theme: Light text", *page) == ("Theme: Light", "TextControl")
+
+
+def test_a_kind_word_that_names_no_such_control_falls_back_to_the_name():
+    """desktop-menu, 18 September: `click: the File label` was the File menu."""
+    page = [("Theme: Light", "TextControl"), ("File", "MenuItemControl")]
+    assert named("the File label", *page) == ("File", "MenuItemControl")
+
+
+def test_a_tie_or_a_nameless_control_is_nobodys():
+    assert named("the OK button", ("OK", "ButtonControl"), ("OK", "ButtonControl")) is None
+    assert named("the button", ("", "ButtonControl")) is None
+    assert named("the text input field containing the placeholder text 'previous query'",
+                 ("Search", "EditControl")) is None

@@ -2,7 +2,7 @@
 import pytest
 from PIL import Image
 
-from agent import marks, primitives
+from agent import loop, marks, primitives
 
 
 class Keys:
@@ -405,3 +405,57 @@ def test_window_image_takes_printwindows_pixels_at_the_windows_own_scale(monkeyp
     image = primitives.window_image(5, frame)
     assert image.size == (150, 90)
     assert image.getpixel((5, 5)) == (0, 0, 255) and image.getpixel((145, 85)) == (0, 0, 255)
+
+
+# --- grounding by name (docs/designs/grounding-by-name.md) --------------------
+
+def _walk(monkeypatch, *controls):
+    found = [marks.Element(i + 1, name, kind, (0, 40 * i, 100, 40 * i + 30))
+             for i, (name, kind) in enumerate(controls)]
+    monkeypatch.setattr(marks, "enumerate_elements", lambda *a, **k: found)
+    return Image.new("RGB", (primitives.SCREEN_W, primitives.SCREEN_H))
+
+
+def test_a_control_whose_name_the_words_contain_is_found_without_the_vision_model(monkeypatch, capsys):
+    """desktop-save, 18 September: the vision model picked 'Notes' for Save as…."""
+    img = _walk(monkeypatch, ("Notes", "TextControl"), ("Notes", "EditControl"),
+                ("Save as...", "ButtonControl"))
+
+    def no_vision(*a):
+        raise AssertionError("the name settles it; the vision model is not asked")
+
+    monkeypatch.setattr(primitives.vision, "pick_mark", no_vision)
+    point, element = primitives.locate_by_marks(img, "the Save as… button")
+    assert (element.name, element.kind) == ("Save as...", "ButtonControl")
+    primitives._found(element, None)
+    assert "-> found the 'Save as...' ButtonControl (by its name)" in capsys.readouterr().out
+
+
+def test_a_tie_without_a_kind_word_goes_to_the_vision_model(monkeypatch, capsys):
+    img = _walk(monkeypatch, ("OK", "ButtonControl"), ("OK", "ButtonControl"))
+    asked = []
+    monkeypatch.setattr(primitives.vision, "pick_mark", lambda *a: asked.append(a) or 2)
+    point, element = primitives.locate_by_marks(img, "the OK button")
+    assert asked and element.index == 2
+    primitives._found(element, None)
+    assert "(by its name)" not in capsys.readouterr().out
+
+
+def test_a_name_not_in_the_words_goes_to_the_vision_model(monkeypatch):
+    img = _walk(monkeypatch, ("Search", "EditControl"), ("Go", "ButtonControl"))
+    asked = []
+    monkeypatch.setattr(primitives.vision, "pick_mark", lambda *a: asked.append(a) or 1)
+    point, element = primitives.locate_by_marks(
+        img, "the text input field containing the placeholder text 'previous query'")
+    assert asked and element.name == "Search"
+
+
+def test_the_gate_still_judges_a_control_found_by_name(monkeypatch):
+    img = _walk(monkeypatch, ("Name", "EditControl"),
+                ("Subscribe to offers", "CheckBoxControl"))
+    monkeypatch.setattr(primitives.vision, "pick_mark", lambda *a: 1 / 0)
+    point, element = primitives.locate_by_marks(img, "the Subscribe to offers checkbox")
+    gate = loop.control_gate("fill the name as 'Ana' and save")
+    with pytest.raises(primitives.Refused) as refused:
+        primitives._found(element, gate)
+    assert refused.value.reason == "CONSENT"

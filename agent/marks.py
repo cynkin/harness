@@ -14,6 +14,8 @@ only their window chrome until renderer accessibility is switched on, so a
 browser tab looks like seven buttons and no page. Start the browser with
 --force-renderer-accessibility to get the real tree. See the README.
 """
+import re
+
 import uiautomation as auto
 from PIL import ImageDraw
 
@@ -418,3 +420,66 @@ def describe_elements(elements):
             where = "  (web page)" if el.on_page else "  (browser chrome)"
         lines.append(f"{el.index}. {name}  [{kind}]{where}")
     return "\n".join(lines)
+
+
+# The kind words of a description, and the controls each one means. "check box"
+# and "combo box" come before "box", and a "text" followed by a field word is a
+# text box, not a label.
+_KIND_WORDS = [
+    (re.compile(r"\bcheck ?box(es)?\b"), "CheckBoxControl"),
+    (re.compile(r"\b(combo ?box|drop-?down)\b"), "ComboBoxControl"),
+    (re.compile(r"\bbutton\b"), "ButtonControl"),
+    (re.compile(r"\b(field|box|area|input)\b"), "EditControl"),
+    (re.compile(r"\blabel\b|\btext\b(?!\s+(field|box|area|input))"), "TextControl"),
+    (re.compile(r"\bradio\b"), "RadioButtonControl"),
+    (re.compile(r"\blink\b"), "HyperlinkControl"),
+    (re.compile(r"\bmenu\b"), "MenuItemControl"),
+]
+# Where the words stop naming the control and start saying where it is: "the
+# Skip button | in the 'Verify it's you' dialog", "the Express option | in the
+# Delivery dropdown". A preposition followed by an article, so the 'Sign in'
+# button and 'Terms of Service' keep their own words.
+_PLACE = re.compile(r"\s(?:in|on|inside|within|under|below|above|beside|near|next to|"
+                    r"of|from|at)\s+(?:the|a|an|this|that|its)\b")
+
+
+def _words(text):
+    return set(re.findall(r"[a-z0-9]+", (text or "").lower()))
+
+
+def named_in(elements, description):
+    """The one element `description` names, or None for the vision model to pick.
+
+    A fact the walk gives exactly, the control's own name, is not asked of a
+    model: desktop-save's "the Save as… button" had the button in the walk and
+    the vision model picked the Notes box (open issue 34). A candidate is an
+    element every word of whose name is in the description's words before it
+    says where the control is: "the Skip button in the 'Verify it's you'
+    dialog" names Skip, not Verify, and "the Express option in the Delivery
+    dropdown" names no control, as it did before. Nothing is refused here; a
+    tie or no candidate goes to the vision model.
+
+    A kind word ("button", "field", "label") narrows the candidates first. When
+    it narrows them to nothing, the name still stands: desktop-menu's planner
+    called the File menu "the File label". A label is a candidate only when the
+    words say label or text: it is rarely what is meant, and the words often
+    quote one. Then the most name words wins ("the Company name field" over
+    'Name').
+    """
+    text = _PLACE.split(description.lower(), 1)[0]
+    wanted = _words(text)
+
+    def names(e):
+        own = _words(e.name)
+        return bool(own) and own <= wanted
+
+    kinds = {kind for pattern, kind in _KIND_WORDS if pattern.search(text)}
+    candidates = [e for e in elements if names(e)]
+    chosen = [e for e in candidates if e.kind in kinds]
+    if not chosen:
+        chosen = [e for e in candidates if e.kind != "TextControl"]
+    if not chosen:
+        return None
+    most = max(len(_words(e.name)) for e in chosen)
+    chosen = [e for e in chosen if len(_words(e.name)) == most]
+    return chosen[0] if len(chosen) == 1 else None

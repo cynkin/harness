@@ -46,14 +46,17 @@ def groundings(lines):
 
 
 def main(paths):
-    rows = []
+    rows, by_name = [], 0
     for path in paths:
         lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
+        by_name += sum(FOUND.match(l) is not None and "(by its name)" in l for l in lines)
         verdict = next((l.split(":", 1)[1].strip() for l in lines if l.startswith("verdict:")), "?")
         rows += [(path.replace("\\", "/").rsplit("/", 1)[-1], verdict, *g) for g in groundings(lines)]
     named = sum(r[6] for r in rows)
     print(f"groundings on a named control: {len(rows)}; the words carried the name: "
           f"{named}; they did not: {len(rows) - named}")
+    # The tier that decided, once the logs carry it (grounding-by-name.md).
+    print(f"found by its name, no vision call: {by_name}")
     for title, keep in (("the words did not carry the name, and the click then missed:",
                          lambda r: not r[6] and r[7]),
                         ("the words did not carry the name, no sign of a miss:",
