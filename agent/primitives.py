@@ -599,7 +599,7 @@ def split_fill(arg, verb="fill"):
 DATE_LIKE = re.compile(r"^\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}$")
 
 
-def fill(description, text, img=None, gate=None):
+def fill(description, text, img=None, gate=None, found=None):
     """Put `text` into a field: click it, select what is there, then type.
 
     The planner used to have to build this out of three actions — click, clear,
@@ -634,7 +634,7 @@ def fill(description, text, img=None, gate=None):
     at = "start" if DATE_LIKE.match(unquote(text)) else "centre"
     # The click stays even when the value is set another way: it shows where
     # the caret went, and it is how a field behind a backdrop is found out.
-    point, element = _click(description, img, field_gate, at=at)
+    point, element = _click(description, img, field_gate, at=at, found=found)
     native = not _in_browser()
     if native:
         # A native text box offers its value through UI Automation: set it
@@ -672,7 +672,7 @@ _CHOICES = frozenset({"RadioButtonControl", "CheckBoxControl", "ListItemControl"
                       "HyperlinkControl", "TextControl"})
 
 
-def select(description, option, img=None, gate=None):
+def select(description, option, img=None, gate=None, found=None):
     """Choose `option` in a dropdown: open it, type the option's name, press Enter.
 
     A native dropdown opens a list the browser draws itself, and that list
@@ -689,8 +689,8 @@ def select(description, option, img=None, gate=None):
     """
     img = img or screenshot()
     try:
-        found = (locate_by_marks(img, description) if config.GROUNDING == "marks"
-                 else (None, None))
+        found = found or (locate_by_marks(img, description) if config.GROUNDING == "marks"
+                          else (None, None))
     except NotThere:
         # No dropdown by that name, but the option itself may be on the page
         # as a radio button or a list item. A wizard run asked to select from
@@ -841,7 +841,7 @@ def _step_to_choice(option, limit=60):
             return                          # the last item: the option is not in the list
 
 
-def act(verb, arg, img=None, gate=None):
+def act(verb, arg, img=None, gate=None, found=None):
     """Perform one action. Returns the click point for a click, otherwise None.
 
     Raises if `verb` has no executor, and Refused if `gate` turns down the
@@ -850,12 +850,14 @@ def act(verb, arg, img=None, gate=None):
     global _seen
     _seen = None            # set again only by this action's own grounding walk
     if verb == "click":
-        return click(arg, img, gate)
+        # Only the pre-chosen path goes straight to _click: click() stays the
+        # entry point everywhere else, so what callers and tests patch still works.
+        return _click(arg, img, gate, found=found)[0] if found else click(arg, img, gate)
     elif verb == "fill":
         # A text field is nobody's consent, but where the text goes is gated.
-        return fill(*split_fill(arg), img, gate)
+        return fill(*split_fill(arg), img, gate, found=found)
     elif verb == "select":
-        return select(*split_fill(arg, "select"), img, gate)
+        return select(*split_fill(arg, "select"), img, gate, found=found)
     elif verb == "type":
         with timing.timed("typing"):
             pyautogui.write(unquote(arg), interval=0.02)
