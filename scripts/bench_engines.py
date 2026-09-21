@@ -1,31 +1,26 @@
-"""Four browser-agent architectures, one set of tasks, one verdict rule.
+"""cuse's engines, one set of tasks, one verdict rule.
 
-    python scripts/bench_jev.py --arm all --reps 1
-    python scripts/bench_jev.py --arm indexed --task form --task cookies
+    python scripts/bench_engines.py --arm web
+    python scripts/bench_engines.py --arm graph --arm web --task form --task cookies
 
 The arms:
 
-  graph    cuse as it is today: vision describes, planner plans in words, vision
+  graph    cuse as it was: vision describes, planner plans in words, vision
            grounds the words onto a numbered control. The control.
-  indexed  cuse with JEV's indexed action space and one fused decision, decided
-           by the local planner. No TypeSafe, no cloud, no vision model in the
-           loop. (agent/indexed.py)
-  jev      jev_ultrafast exactly as shipped: TypeSafe decides, a small model
-           writes field values, Chrome is driven over CDP.
-  jev+     the same, wrapped in cuse's judgment — injection stripping, bot-check
-           refusal, a consent gate, and the person's own details.
-  web      the rework: JEV's architecture rebuilt inside cuse (agent/web), with
-           Jev as the decision model and the engine owning the instrumental
-           steps. No JEV code. (docs/jev/04-rework.md)
+  web      JEV's architecture rebuilt inside cuse (agent/web), with Jev as the
+           decision model and the engine owning the instrumental steps.
+           (docs/jev/04-rework.md)
 
 Every arm is judged the same way: the fixture page says in its own title what
 state it is in, and only that decides pass or fail. The agent's own claim is
 never trusted; it is used only to tell a failure from a false claim.
 
-The `graph` and `indexed` arms drive the real screen with pyautogui, so they take
-over the machine while they run. The `jev` arms drive a background Chrome tab
-over CDP and do not. The `web` arm drives its tab over CDP too, but brings it to
-the front so the run can be watched; it takes no mouse or keyboard.
+The `graph` arm drives the real screen with pyautogui, so it takes over the
+machine while it runs. The `web` arm drives a Chrome tab over CDP and brings it
+to the front so the run can be watched; it takes no mouse or keyboard.
+
+The JEV arms (`jev`, `jev+`) and the `indexed` engine were measured and removed:
+docs/jev/03-results.md has their numbers.
 """
 import argparse
 import contextlib
@@ -43,12 +38,13 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from agent import config, graph, indexed, primitives, profile, timing  # noqa: E402
+from agent import config, graph, primitives, profile, timing  # noqa: E402
 
 import bench  # noqa: E402  the task list, the fixtures and the verdict rule
 
-ARMS = ("graph", "indexed", "jev", "jev+", "web")
-CLOUD_ARMS = ("jev", "jev+", "web")
+ARMS = ("graph", "web")
+CDP_ARMS = ("web",)
+RESULTS = config.RUNS_DIR / "engine-bench"
 DEBUG_PORT = 9222
 
 
@@ -66,7 +62,7 @@ class Row(NamedTuple):
 # ---------------------------------------------------------------- local arms
 
 class ScreenGone(RuntimeError):
-    """The session has no grabbable desktop, so no local arm can run."""
+    """The session has no grabbable desktop, so the graph arm cannot run."""
 
 
 def screen_ready():
@@ -85,11 +81,12 @@ def screen_ready():
         return False
 
 
-def local_trial(chrome, task, arm, n):
-    """A `graph` or `indexed` run, on the real screen, judged by the window title."""
+def graph_trial(chrome, task, n):
+    """A `graph` run, on the real screen, judged by the window title."""
+    arm = "graph"
     if not screen_ready():
         raise ScreenGone("the screen cannot be grabbed — is the machine locked?")
-    browser_dir = config.RUNS_DIR / f"chrome-jevbench-{task.name}-{arm}-{n}"
+    browser_dir = config.RUNS_DIR / f"chrome-bench-{task.name}-{arm}-{n}"
     workspace = (bench.fresh_workspace(task, config.RUNS_DIR / f"ws-{task.name}-{arm}-{n}")
                  if task.workspace else None)
     before = bench.snapshot(workspace) if workspace else None
@@ -99,7 +96,6 @@ def local_trial(chrome, task, arm, n):
     try:
         if not bench.wait_ready(task):
             return Row(task.name, arm, "setup failed", 0.0, None, 0, 0)
-        runner = graph.run if arm == "graph" else indexed.run
         transcript = io.StringIO()
         failed = False
         graph._choose = bench._scripted(task.answers)
@@ -108,7 +104,7 @@ def local_trial(chrome, task, arm, n):
         try:
             with contextlib.redirect_stdout(bench._Tee(sys.stdout, transcript)), \
                     profile.use(task.facts or {}), bench.standing_in(task):
-                claimed = runner(task.goal, max_steps=task.steps)
+                claimed = graph.run(task.goal, max_steps=task.steps)
         except primitives.FailSafeException:
             raise
         except Exception:
@@ -123,15 +119,14 @@ def local_trial(chrome, task, arm, n):
             verdict = "false claim" if claimed else "fail"
         totals = timing.totals()
         calls = sum(count for kind, (_, count) in totals.items()
-                    if "vision" in kind or "planner" in kind or "indexed" in kind)
+                    if "vision" in kind or "planner" in kind)
         steps = transcript.getvalue().count("\nstep ")
         row = Row(task.name, arm, verdict, seconds, bench.page_title(title), steps, calls)
         if verdict != "pass":
             shot = None
             with contextlib.suppress(Exception):
                 shot = primitives.screenshot()
-            folder = config.RUNS_DIR / "jev-bench"
-            print(f"      saved {bench.record(bench.Result(task.name, arm, verdict, seconds, title), task, transcript.getvalue(), shot, folder)}")
+            print(f"      saved {bench.record(bench.Result(task.name, arm, verdict, seconds, title), task, transcript.getvalue(), shot, RESULTS)}")
         return row
     finally:
         graph._choose = bench._REAL_CHOOSE
@@ -141,10 +136,10 @@ def local_trial(chrome, task, arm, n):
             bench.close_chrome(browser_dir)
 
 
-# ----------------------------------------------------------------- jev arms
+# ------------------------------------------------------------------ web arm
 
 def start_debug_chrome(chrome):
-    """A throwaway Chrome with remote debugging, for JEV to attach to.
+    """A throwaway Chrome with remote debugging, for the web engine to attach to.
 
     Its own profile, like the local arms get, so no state carries over and the
     person's own Chrome is never touched.
@@ -152,7 +147,7 @@ def start_debug_chrome(chrome):
     import json
     import shutil
     import urllib.request
-    folder = config.RUNS_DIR / "chrome-jev-cdp"
+    folder = config.RUNS_DIR / "chrome-engine-cdp"
     shutil.rmtree(folder, ignore_errors=True)
     process = subprocess.Popen(
         [chrome, f"--user-data-dir={folder}", f"--remote-debugging-port={DEBUG_PORT}",
@@ -170,37 +165,6 @@ def start_debug_chrome(chrome):
             time.sleep(0.5)
     process.kill()
     raise SystemExit(f"Chrome did not open a debugging port on {DEBUG_PORT}")
-
-
-def jev_trial(task, arm, n):
-    """A JEV run, in its own background tab, judged by the page's own title."""
-    import jev_arms
-    url = (bench.FIXTURES / task.page).as_uri()
-    transcript = io.StringIO()
-    t0 = time.time()
-    for attempt in (1, 2):
-        try:
-            with contextlib.redirect_stdout(bench._Tee(sys.stdout, transcript)):
-                claimed, title, seconds, steps, decisions, refusals, stop = jev_arms.run(
-                    url, task.goal, arm=arm, max_steps=task.steps, facts=task.facts)
-            break
-        except RuntimeError as e:
-            # Reaching the decision API failed. That is the network, not the
-            # policy, so it is retried once rather than scored as a failure.
-            if "connection failed" not in str(e).lower() or attempt == 2:
-                traceback.print_exc(file=bench._Tee(sys.stdout, transcript))
-                return Row(task.name, arm, "error", time.time() - t0, None, 0, 0, str(e)[:60])
-            print(f"  (could not reach the decision API; retrying once)")
-            time.sleep(5)
-        except Exception as e:
-            traceback.print_exc(file=bench._Tee(sys.stdout, transcript))
-            return Row(task.name, arm, "error", time.time() - t0, None, 0, 0, str(e)[:60])
-    verdict = bench.judge(title, task.expect, claimed, ready=task.ready)
-    note = "; ".join(refusals[:2]) or (stop if stop not in ("finished", "done") else "")
-    if verdict != "pass":
-        folder = config.RUNS_DIR / "jev-bench"
-        print(f"      saved {bench.record(bench.Result(task.name, arm, verdict, seconds, title), task, transcript.getvalue(), None, folder)}")
-    return Row(task.name, arm, verdict, seconds, bench.page_title(title), steps, decisions, note)
 
 
 def _stand_in(task):
@@ -223,7 +187,7 @@ def _stand_in(task):
 
 
 def web_trial(task, n):
-    """A run of the reworked engine, in its own background tab, judged by the page's title."""
+    """A run of the web engine, in its own tab, judged by the page's title."""
     import PIL.Image
     from agent.web import cdp as web_cdp, engine as web_engine
     from agent.web.page import Page
@@ -254,9 +218,8 @@ def web_trial(task, n):
         shot = None
         with contextlib.suppress(Exception):
             shot = PIL.Image.open(io.BytesIO(page.screenshot()))
-        folder = config.RUNS_DIR / "jev-bench"
         result = bench.Result(task.name, "web", verdict, seconds, title)
-        print(f"      saved {bench.record(result, task, transcript.getvalue(), shot, folder)}")
+        print(f"      saved {bench.record(result, task, transcript.getvalue(), shot, RESULTS)}")
     page.close()
     connection.close()
     return Row(task.name, "web", verdict, seconds, bench.page_title(title), r.steps, calls,
@@ -311,8 +274,6 @@ def main():
     p.add_argument("--reps", type=int, default=1)
     p.add_argument("--task", action="append", choices=[t.name for t in bench.TASKS])
     p.add_argument("--chrome")
-    p.add_argument("--settle-cap", type=float,
-                   help="ceiling on the indexed arm's settle wait, in seconds")
     args = p.parse_args()
 
     arms = list(ARMS) if not args.arm or "all" in args.arm else args.arm
@@ -320,22 +281,20 @@ def main():
     chrome = args.chrome or bench.find_chrome()
 
     config.UNATTENDED = True
-    if args.settle_cap:
-        config.SETTLE_MAX = args.settle_cap
 
-    local = [a for a in arms if a not in CLOUD_ARMS]
-    cloud = [a for a in arms if a in CLOUD_ARMS]
+    local = [a for a in arms if a not in CDP_ARMS]
+    cloud = [a for a in arms if a in CDP_ARMS]
     desktop = [t for t in tasks if bench.is_app(t)]
     runs = (len(local) * len(tasks) + len(cloud) * (len(tasks) - len(desktop))) * args.reps
     print(f"{runs} runs: {len(tasks)} tasks x {args.reps} reps across {', '.join(arms)}")
     if desktop and cloud:
         print(f"  ({len(desktop)} desktop tasks are not offered to {', '.join(cloud)}: "
-              f"JEV drives Chrome over CDP and cannot see a Win32 window)")
+              f"it drives Chrome over CDP and cannot see a Win32 window)")
     if local and not screen_ready():
         raise SystemExit(
-            "The screen cannot be grabbed, so the graph and indexed arms cannot run.\n"
+            "The screen cannot be grabbed, so the graph arm cannot run.\n"
             "Unlock the machine (and keep it awake) and try again, or use\n"
-            "  --arm jev --arm jev+   which drive a background tab and do not need it.")
+            "  --arm web   which drives Chrome over CDP and does not need it.")
     if local:
         print(f"  !! {', '.join(local)} drive the real mouse and keyboard. "
               f"Do not touch the machine while they run.")
@@ -350,26 +309,19 @@ def main():
     try:
         if cloud:
             chrome_process, _ = start_debug_chrome(chrome)
-        if set(cloud) & {"jev", "jev+"}:
-            import jev_arms
-            jev_arms.configure_models()
-            from browser_harness.admin import ensure_daemon
-            ensure_daemon()
         for n in range(args.reps):
             for task in tasks:
                 for arm in arms:
-                    if arm in CLOUD_ARMS and bench.is_app(task):
+                    if arm in CDP_ARMS and bench.is_app(task):
                         rows.append(Row(task.name, arm, "n/a", 0.0, None, 0, 0,
                                         "not a browser task"))
                         continue
                     print(f"\n===== {task.name}  [{arm}]  run {n + 1}/{args.reps}")
                     try:
-                        row = (web_trial(task, n) if arm == "web"
-                               else jev_trial(task, arm, n) if arm in CLOUD_ARMS
-                               else local_trial(chrome, task, arm, n))
+                        row = web_trial(task, n) if arm == "web" else graph_trial(chrome, task, n)
                     except ScreenGone as e:
                         print(f"\n!! {e}")
-                        print("   The graph and indexed arms drive the real screen and "
+                        print("   The graph arm drives the real screen and "
                               "cannot run while it is locked.")
                         print("   Unlock the machine and run again; results so far are kept.")
                         raise KeyboardInterrupt from None
@@ -384,7 +336,7 @@ def main():
             chrome_process.kill()
         if rows:
             summarize([r for r in rows if r.verdict != "n/a"], arms)
-            out = config.RUNS_DIR / "jev-bench" / "rows.csv"
+            out = RESULTS / "rows.csv"
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_text("task,arm,verdict,seconds,steps,calls,title,note\n" + "\n".join(
                 f'{r.task},{r.arm},{r.verdict},{r.seconds:.1f},{r.steps},{r.calls},'
