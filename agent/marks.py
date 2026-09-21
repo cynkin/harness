@@ -48,10 +48,11 @@ _WALK_CAP = 400
 
 
 class Element:
-    __slots__ = ("index", "name", "kind", "rect", "on_page", "url", "page", "control", "inside")
+    __slots__ = ("index", "name", "kind", "rect", "on_page", "url", "page", "control", "inside",
+                 "password")
 
     def __init__(self, index, name, kind, rect, on_page=False, url="", page="", control=None,
-                 inside=""):
+                 inside="", password=False):
         self.index, self.name, self.kind, self.rect = index, name, kind, rect
         self.on_page = on_page          # inside the document, i.e. the website itself
         self.url = url                  # where a link leads, when UIA says
@@ -64,6 +65,10 @@ class Element:
         # its buttons are its children (measured 17 September 2026 on the cookie
         # banner and the inject-modal pop-up). "" outside any dialog.
         self.inside = inside
+        # A box whose text the OS hides: UI Automation's IsPassword, which Chrome
+        # sets for <input type="password"> and WinForms for UseSystemPasswordChar.
+        # The fact that a sign-in is in front (docs/designs/signed-out.md).
+        self.password = password
 
     @property
     def center(self):
@@ -156,7 +161,8 @@ def enumerate_elements(screen_w, screen_h, limit=None, max_depth=None, root=None
             if in_document:
                 found_inside_document = True
             url = _value(child) if kind == "HyperlinkControl" else ""
-            found.append((box, name, kind, in_document, url, page or "", child, inside))
+            found.append((box, name, kind, in_document, url, page or "", child, inside,
+                          kind == "EditControl" and _is_password(child)))
 
     # A document that contains nothing clickable means the content area is opaque
     # to UIA — a browser with renderer accessibility off. What is left is window
@@ -172,9 +178,27 @@ def enumerate_elements(screen_w, screen_h, limit=None, max_depth=None, root=None
     # roughly 25 toolbar and title-bar controls above the page, so sorting purely
     # by position let `limit` truncate away the very elements the agent wants.
     found.sort(key=lambda e: (not e[3], e[0][1], e[0][0]))
-    return [Element(i + 1, name, kind, box, on_page, url, page_url, control, inside)
-            for i, (box, name, kind, on_page, url, page_url, control, inside)
+    return [Element(i + 1, name, kind, box, on_page, url, page_url, control, inside, password)
+            for i, (box, name, kind, on_page, url, page_url, control, inside, password)
             in enumerate(found[:limit])]
+
+
+def _is_password(control):
+    """Does the OS say this edit box hides its text? False when it cannot say."""
+    try:
+        return bool(control.GetPropertyValue(auto.PropertyId.IsPasswordProperty))
+    except Exception:
+        return False
+
+
+# The fallback when IsPassword does not come through: a text box named for one.
+_PASSWORD_NAME = re.compile(r"password|passcode", re.I)
+
+
+def password_box(elements):
+    """The first password box among `elements`, or None."""
+    return next((e for e in elements if e.password or
+                 (e.kind == "EditControl" and _PASSWORD_NAME.search(e.name or ""))), None)
 
 
 def page_address(root=None, max_depth=None):

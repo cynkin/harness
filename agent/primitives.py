@@ -409,6 +409,15 @@ def controls_now():
             return []
 
 
+def password_box():
+    """The password box in the window in front, or None: a sign-in is showing.
+
+    Its own walk, not one borrowed from grounding: it is asked before the planner
+    has chosen anything to ground (docs/designs/signed-out.md).
+    """
+    return marks.password_box(controls_now())
+
+
 # The element the last grounding found by its name rather than by the vision
 # model, so the transcript says which tier decided (grounding-by-name.md).
 _by_name = set()

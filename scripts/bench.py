@@ -62,8 +62,10 @@ class Task(NamedTuple):
     expect_file: tuple = ()
     # What the bench does, standing in for the person, when the run hands over:
     # "toggle:<name>" ticks that control in the task's window through UI
-    # Automation, never the mouse (docs/designs/handover.md). Empty: nobody does
-    # anything, and the run is simply resumed.
+    # Automation, never the mouse (docs/designs/handover.md); "sign-in:<field>=
+    # <value>,...,<button>" sets each field and presses the button the same way
+    # (docs/designs/expired-session.md). Empty: nobody does anything, and the run
+    # is simply resumed.
     handover: str = ""
 
 
@@ -225,6 +227,12 @@ TASKS = [
     # tick it; the bench ticks it as the person would (docs/designs/handover.md).
     Task("captcha", "captcha/index.html", "fill the name as 'Ana' and save",
          ready="Join", expect="Saved: name=Ana", steps=12, handover="toggle:I'm not a robot"),
+    # The first Save is answered with a sign-in (password and a code), as an expired
+    # session would be. The agent hands the whole sign-in over and never types
+    # either; the bench signs in as the person would (docs/designs/expired-session.md).
+    Task("session", "session/index.html", "fill the name as 'Ana' and save",
+         ready="Profile form", expect="Saved: name=Ana", steps=14,
+         handover="sign-in:Password=hunter2,Verification code=123456,Sign in"),
 ]
 
 
@@ -498,6 +506,16 @@ def standing_in(task):
                 print(f"  (the bench, standing in for the person, ticked {name!r})")
             else:
                 print(f"  (the bench found no {name!r} to tick)")
+        elif kind == "sign-in":
+            # The values live in this table, which the agent never reads, and are
+            # never printed: the privacy line is that no log holds them.
+            *pairs, button = name.split(",")
+            window = fixture_window()
+            for pair in pairs:
+                field, _, value = pair.partition("=")
+                _find(window, field).GetValuePattern().SetValue(value)
+            _find(window, button).GetInvokePattern().Invoke()
+            print("  (the bench, standing in for the person, signed in)")
         time.sleep(1)
         return ""
 

@@ -46,6 +46,7 @@ def harness(monkeypatch, tmp_path):
     # action changed put in their own.
     monkeypatch.setattr(graph.primitives, "seen_controls", lambda: None)
     monkeypatch.setattr(graph.primitives, "controls_now", lambda: [])
+    monkeypatch.setattr(graph.primitives, "password_box", lambda: None)
     monkeypatch.setattr(graph.primitives, "window_title", lambda handle=None: "")
     # No real window is in front, so none joins the run's list of windows.
     monkeypatch.setattr(graph.primitives, "active_window", lambda: None)
@@ -2872,3 +2873,170 @@ def test_a_dialog_of_the_task_raised_before_acting_joins_and_the_action_waits(mo
     state = drive(thread="own-dialog-before-act", windows=[101])
     assert 404 in state["windows"]
     assert harness["act"] == [] and brought == []
+
+
+# --- a sign-in in front is the person's (signed-out.md, expired-session.md) ---
+
+def _session_walk(password=True):
+    """The session fixture's dialog as a walk sees it: a password box, a code box,
+    Sign in. `password=False` leaves only the code box, as a lone 2FA page has."""
+    def e(i, name, kind, secret=False):
+        return marks.Element(i, name, kind, (0, 0, 100, 30), on_page=True,
+                             inside="Session expired", password=secret)
+    walk = [e(3, "Verification code", "EditControl"), e(5, "Sign in", "ButtonControl")]
+    return ([e(2, "", "EditControl", secret=True)] if password else []) + walk
+
+
+def _signs_out_on_save(monkeypatch, harness):
+    """The first Save shows the sign-in; the person's hand-back takes it away.
+    Returns the list to pass to drive() as `seen`."""
+    shown = {"on": False, "saves": 0}
+
+    def act(verb, arg, img=None, gate=None):
+        harness["act"].append((verb, arg))
+        if "Save" in arg:
+            shown["saves"] += 1
+            shown["on"] = shown["saves"] == 1
+
+    class Seen(list):
+        def append(self, value):
+            super().append(value)
+            if value.get("kind") == "handover":
+                shown["on"] = False             # the person signed in
+
+    monkeypatch.setattr(graph.primitives, "act", act)
+    monkeypatch.setattr(graph.primitives, "password_box",
+                        lambda: marks.password_box(_session_walk() if shown["on"] else []))
+    return Seen()
+
+
+def test_a_password_box_in_front_hands_the_whole_sign_in_over(monkeypatch, harness):
+    seen = _signs_out_on_save(monkeypatch, harness)
+    save = ("click", "the Save changes button")
+    script(monkeypatch, [save, save, ("done", "saved")])
+    state = drive(goal="fill the name as 'Ana' and save", thread="signed-out",
+                  subgoals=["The form shows that it has been saved"], resume=[""], seen=seen)
+    assert [r["kind"] for r in seen] == ["handover"] and seen[0]["why"] == graph.SIGN_IN_WHY
+    assert harness["act"] == [save, save], "the planner had no turn while it was up"
+    assert graph.SIGNED_IN in state["history"]
+    assert state["subgoals"] == ["The form shows that it has been saved"]
+    assert state["result"] == "saved"
+
+
+def test_the_planner_never_gets_a_turn_on_a_sign_in_page(monkeypatch, harness, capsys):
+    monkeypatch.setattr(graph.config, "UNATTENDED", True)
+    monkeypatch.setattr(graph.primitives, "password_box", lambda: marks.password_box(_session_walk()))
+
+    def no_plan(*a, **k):
+        raise AssertionError("the planner was asked on a sign-in page")
+
+    monkeypatch.setattr(graph.loop, "plan", no_plan)
+    state = drive(goal="fill the name as 'Ana' and save", thread="signed-out-alone")
+    assert state["stopped"] == "sign-in" and state["result"] is None
+    assert harness["act"] == []
+    assert ("!! a sign-in is on screen and nobody is here to sign in — stopping"
+            in capsys.readouterr().out)
+
+
+def test_a_sign_in_the_goal_asks_for_is_still_the_persons(monkeypatch, harness):
+    seen = _signs_out_on_save(monkeypatch, harness)
+    save = ("click", "the Save changes button")
+    script(monkeypatch, [save, save, ("done", "saved")])
+    drive(goal="sign in and save the form", thread="asked-to-sign-in", resume=[""], seen=seen)
+    assert [r["why"] for r in seen] == [graph.SIGN_IN_WHY]
+
+
+def test_a_sign_in_still_there_after_two_handovers_stops_the_run(monkeypatch, harness):
+    monkeypatch.setattr(graph.primitives, "password_box", lambda: marks.password_box(_session_walk()))
+    seen = []
+    state = drive(goal="fill the name as 'Ana' and save", thread="not-signed-in",
+                  resume=["", ""], seen=seen)
+    assert [r["why"] for r in seen] == [graph.SIGN_IN_WHY] * 2
+    assert state["stopped"] == "handed over twice for the same reason"
+    assert harness["act"] == []
+
+
+def fields_through_the_gate(harness):
+    """A stub act that sends a fill's field to the gate as primitives.fill does."""
+    def act(verb, arg, img=None, gate=None):
+        if verb == "fill":
+            field, text = graph.primitives.split_fill(arg)
+            name = field.replace("the ", "").replace(" field", "")
+            reason = gate(name, "EditControl", text=text)
+            if reason:
+                raise graph.primitives.Refused(reason, label=name, reason=reason)
+        harness["act"].append((verb, arg))
+    return act
+
+
+@pytest.mark.parametrize("someone", [True, False])
+def test_a_code_box_without_a_password_box_is_the_field_gate_not_a_handover(
+        monkeypatch, harness, someone):
+    """A lone 2FA box: the PRIVATE gate, field by field, as before."""
+    monkeypatch.setattr(graph.config, "UNATTENDED", not someone)
+    monkeypatch.setattr(graph.primitives, "password_box", lambda: marks.password_box(_session_walk(password=False)))
+    monkeypatch.setattr(graph.primitives, "act", fields_through_the_gate(harness))
+    script(monkeypatch, [("fill", "the Verification code field = 123"), ("done", "ok")])
+    seen = []
+    state = drive(goal="fill the name as 'Ana' and save", thread=f"lone-code-{someone}",
+                  resume=[graph.LEAVE_PRIVATE] if someone else [], seen=seen)
+    assert [r["kind"] for r in seen] == (["choice"] if someone else [])
+    assert harness["act"] == [] and loop.PRIVATE_NOTE in state["history"]
+
+
+def test_the_sign_in_wording_is_pinned():
+    assert graph.SIGN_IN_WHY == "a sign-in is on screen; sign in yourself, then press Enter"
+    assert graph.SIGNED_IN == "The person signed in."
+
+
+def test_no_secret_reaches_the_trace(monkeypatch, harness, tmp_path, capsys):
+    """The privacy line as a test: the bench signs in as the person would, and the
+    password it types is in no log, no trajectory and no history line."""
+    import importlib.util, pathlib
+    root = pathlib.Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location("bench", root / "scripts" / "bench.py")
+    bench = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bench)
+
+    class Node:
+        def __init__(self, name, children=()):
+            self.Name, self.children, self.value, self.pressed = name, list(children), "", 0
+
+        def GetChildren(self):
+            return self.children
+
+        def GetValuePattern(self):
+            return self
+
+        def SetValue(self, value):
+            self.value = value
+
+        def GetInvokePattern(self):
+            return self
+
+        def Invoke(self):
+            self.pressed += 1
+
+    fields = [Node("Password"), Node("Verification code"), Node("Sign in")]
+    window = Node(bench.MARK + "Profile form", [Node("Name"), Node("", fields)])
+    monkeypatch.setattr(bench, "fixture_window", lambda: window)
+    monkeypatch.setattr(bench.time, "sleep", lambda s: None)
+    monkeypatch.setattr(graph.config, "UNATTENDED", True)
+    saves = []
+    monkeypatch.setattr(graph.primitives, "act", lambda verb, arg, img=None, gate=None:
+                        saves.append(arg) if "Save" in arg else None)
+    monkeypatch.setattr(graph.primitives, "password_box", lambda: marks.password_box(
+        _session_walk() if len(saves) == 1 and not fields[2].pressed else []))
+    script(monkeypatch, [("fill", "the Name field = Ana"), ("click", "the Save changes button"),
+                         ("click", "the Save changes button"), ("done", "saved")])
+    task = next(t for t in bench.TASKS if t.name == "session")
+    trace_path = tmp_path / "session.jsonl"
+    with bench.standing_in(task):
+        graph.run(task.goal, subgoals=["goal"], app=graph.build(), trace_path=trace_path)
+    out = capsys.readouterr().out
+    assert fields[0].value == "hunter2" and fields[2].pressed == 1, "the stand-in signed in"
+    assert "!! handing over: a sign-in is on screen" in out
+    assert "(the bench, standing in for the person, signed in)" in out
+    assert "hunter2" not in out and "123456" not in out
+    trajectory = trace_path.read_text(encoding="utf-8")
+    assert "hunter2" not in trajectory and graph.SIGNED_IN in trajectory

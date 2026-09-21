@@ -584,3 +584,24 @@ def test_a_tie_or_a_nameless_control_is_nobodys():
     assert named("the button", ("", "ButtonControl")) is None
     assert named("the text input field containing the placeholder text 'previous query'",
                  ("Search", "EditControl")) is None
+
+
+def test_an_element_carries_whether_it_is_a_password_box():
+    """The fact a sign-in is judged on (signed-out.md): the OS's IsPassword, or a
+    text box named for one when that does not come through."""
+    hidden = marks.Element(1, "", "EditControl", (0, 0, 9, 9), password=True)
+    named = marks.Element(2, "Password", "EditControl", (0, 0, 9, 9))
+    code = marks.Element(3, "Verification code", "EditControl", (0, 0, 9, 9))
+    link = marks.Element(4, "Forgot your password?", "HyperlinkControl", (0, 0, 9, 9))
+    assert marks.Element(5, "x", "EditControl", (0, 0, 9, 9)).password is False
+    assert marks.password_box([code, hidden]) is hidden
+    assert marks.password_box([link, named]) is named
+    assert marks.password_box([code, link]) is None
+
+    class Control:
+        def GetPropertyValue(self, pid):
+            assert pid == marks.auto.PropertyId.IsPasswordProperty
+            return True
+
+    assert marks._is_password(Control()) is True
+    assert marks._is_password(object()) is False, "a control that cannot say is not one"

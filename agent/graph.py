@@ -510,6 +510,11 @@ CAPTCHA_WHY = ("a human-verification check is on screen; the agent will not solv
 NOBODY = ("Nobody is here to answer. Carry on without it; if the goal needs it, leave "
           "that part and say so at the end.")
 TYPE_PRIVATE, LEAVE_PRIVATE = "I'll type it myself", "Leave it"
+# A sign-in in front is the person's, handed over whole (docs/designs/signed-out.md,
+# expired-session.md). The handed-back line is an observation, no instruction.
+SIGN_IN_WHY = "a sign-in is on screen; sign in yourself, then press Enter"
+SIGNED_IN = "The person signed in."
+STOPPED_SIGN_IN = "sign-in"
 
 
 def _someone_there():
@@ -649,6 +654,9 @@ def perceive(state: State) -> dict:
     update = _foreground(state)
     if update.get("stopped") or update.get("handing_over"):
         return update
+    signed_out = _sign_in(state)
+    if signed_out:
+        return {**update, **signed_out}
     state = {**state, **update}
     if state.get("screen"):
         read = {}
@@ -667,6 +675,26 @@ def perceive(state: State) -> dict:
     described = {"started": started, "cached": False,
                  "screen": _unaddressed(vision.describe(view), "the screen"), "screen_fp": fp}
     return _merged(update, _read_step({**state, **update}, frame, fp), described)
+
+
+def _sign_in(state):
+    """Hand the whole sign-in over when a password box is in front. An update, maybe empty.
+
+    The agent never types a password or a code, whatever the goal says, and the
+    way to make that true is a fact the OS gives, checked before the planner gets
+    a turn: a session that expired after a click is met at the next perceive, not
+    by a planner that fills the username from the profile and asks for the
+    password field. Every perceive, cached screen or not: the walk is the cheap
+    part. The step being done stays current; the run resumes it once the person
+    has signed in. With nobody to sign in, the run stops and says why.
+    """
+    if primitives.password_box() is None:
+        return {}
+    if not _someone_there():
+        print("  !! a sign-in is on screen and nobody is here to sign in — stopping")
+        return {"stopped": STOPPED_SIGN_IN, "result": None}
+    return {"handing_over": SIGN_IN_WHY, "handed_back": SIGNED_IN,
+            "recent": [], "tried_on": {}}
 
 
 def _written_step_open(state):

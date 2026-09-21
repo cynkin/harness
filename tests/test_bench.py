@@ -259,3 +259,40 @@ def test_the_bench_toggles_the_named_control_on_handover(monkeypatch):
         assert bench.graph._handover({"why": bench.graph.CAPTCHA_WHY}) == ""
     assert toggled == ["I'm not a robot"]
     assert bench.config.STAND_IN is False
+
+
+class _Field(_Node):
+    """A field or a button with the patterns the sign-in stand-in uses."""
+
+    def __init__(self, name, log):
+        super().__init__(name)
+        self._log = log
+
+    def GetValuePattern(self):
+        return self
+
+    def SetValue(self, value):
+        self._log.append(("set", self.Name, value))
+
+    def GetInvokePattern(self):
+        return self
+
+    def Invoke(self):
+        self._log.append(("invoke", self.Name))
+
+
+def test_the_stand_in_signs_in_through_uia(monkeypatch, capsys):
+    log = []
+    window = _Node(bench.MARK + "Profile form", [_Node("", [
+        _Field("Password", log), _Field("Verification code", log), _Field("Sign in", log)])])
+    monkeypatch.setattr(bench, "fixture_window", lambda: window)
+    monkeypatch.setattr(bench.time, "sleep", lambda s: None)
+    task = next(t for t in bench.TASKS if t.name == "session")
+    assert task.handover == "sign-in:Password=hunter2,Verification code=123456,Sign in"
+    with bench.standing_in(task):
+        assert bench.graph._handover({"why": bench.graph.SIGN_IN_WHY}) == ""
+    assert log == [("set", "Password", "hunter2"), ("set", "Verification code", "123456"),
+                   ("invoke", "Sign in")]
+    out = capsys.readouterr().out
+    assert "(the bench, standing in for the person, signed in)" in out
+    assert "hunter2" not in out
