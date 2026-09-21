@@ -71,6 +71,7 @@ class State(TypedDict, total=False):
     history: Annotated[list[str], operator.add]
     recent: list[str]           # the last few actions taken, to catch repeats
     last_fill: Optional[str]    # text the fill just before entered, if any
+    copied: Optional[str]       # the clipboard's text after the last `copy`, for `paste`'s gate
     acted: bool                 # an action has been carried out since the last tick
     denied: list[str]           # verbs refused last step, barred from this one
     scrolled: int               # screens scrolled looking for the current outcome
@@ -1022,6 +1023,8 @@ def _check_fill(state, arg):
         # twice and both fills were refused as made up.
         read = ([h.partition(" -> ")[2] for h in state.get("history") or []
                  if h.startswith("looked: ")] + list(state.get("notes") or [])
+                + [h.partition(": ")[2] for h in state.get("history") or []
+                   if h.startswith("copied from ")]
                 + [h.partition("', human said '")[2][:-1] for h in state.get("history") or []
                    if h.startswith("asked '") and "', human said '" in h])
         source, profile_key = loop.value_source(text, goal, read)
@@ -1158,6 +1161,17 @@ def approve(state: State) -> dict:
         if "verb" in update:                # the person wants the field left empty
             return update
         arg = update.get("arg", arg)
+    if verb == "paste":
+        # A paste is a fill of whatever was copied, for the gates: the field is
+        # judged at grounding with that text, and the text's source here.
+        if not state.get("copied"):
+            return {"verb": None, "arg": None, **_tried(state, f"{verb}: {arg}"),
+                    "stuck": state.get("stuck", 0) + 1,
+                    "history": ["Nothing has been copied yet, so there is nothing to paste. "
+                                "Use copy first."]}
+        checked = _check_fill(state, f"{arg} = {state['copied']}")
+        if "verb" in checked:
+            return checked
 
     # Not `covered`: the rule that a covering dialog's Verify or Continue needs a
     # yes is judged on the control grounding finds (`_consenting_gate`), not on
@@ -1361,13 +1375,20 @@ def act(state: State) -> dict:
         filled = (primitives.unquote(primitives.split_fill(arg)[1])
                   if verb == "fill" else None)
         try:
-            point = (_switch(state, arg) if verb == "switch" else
-                     primitives.act(verb, arg, img=before, gate=_consenting_gate(state, agreed)))
+            gate = _consenting_gate(state, agreed)
+            if verb == "switch":
+                point = _switch(state, arg)
+            elif verb == "window":
+                point = _window(state, arg)
+            elif verb == "paste":
+                point = primitives.paste(arg, state.get("copied") or "", img=before, gate=gate)
+            else:
+                point = primitives.act(verb, arg, img=before, gate=gate)
         finally:
             # After the input, whatever came of it: the idle counter counts the
             # agent's own clicks, and a person's input is only what comes after.
             update["acted_at"] = time.time()
-        if verb in ("click", "fill", "select"):
+        if verb in ("click", "fill", "select", "drag", "copy", "paste"):
             walked = primitives.seen_controls()
     except primitives.Covered as e:
         # The click reached something in front of the field, so nothing was
@@ -1522,6 +1543,14 @@ def act(state: State) -> dict:
         title = _unaddressed(primitives.window_title(), "the window title") or "(unknown)"
         print(f"  (the window in front is now '{title}')")
         note = f"{action} — the window in front is now '{title}'"
+    elif verb == "copy":
+        # What reached the clipboard, as the history's observation. Page text like
+        # any other, and cut as a command's output is (tools-beyond-gui.md).
+        text = _unaddressed(point or "", "the copied text")
+        update["copied"] = point or ""
+        shown = text if len(text) <= 1500 else text[:1500] + " ..."
+        print(f"  (copied {len(point or '')} characters)")
+        note = f"copied from {arg}: {shown}"
     else:
         note = action
 
@@ -1573,6 +1602,27 @@ def _switch(state, arg):
         raise primitives.Refused(f"no window this task opened matches {arg!r}",
                                  reason="ELSEWHERE")
     primitives.bring_back(best)
+    return None
+
+
+def _window(state, arg):
+    """Move or size one of this run's windows: `<title words> = left half|right half|maximise|restore`.
+
+    Only a window in `state["windows"]`, chosen as `switch` chooses; anything else
+    on the desktop is the person's and is refused.
+    """
+    words, _, how = arg.partition("=")
+    wanted = primitives.label_words(words)
+    best, score = None, 0
+    for handle in state.get("windows") or []:
+        overlap = len(primitives.label_words(primitives.window_title(handle)) & wanted)
+        if overlap > score:
+            best, score = handle, overlap
+    if best is None:
+        raise primitives.Refused(f"no window this task opened matches {words.strip()!r}",
+                                 reason="ELSEWHERE")
+    rect = primitives.place_window(best, how)
+    print(f"  (the window is now at {rect})")
     return None
 
 

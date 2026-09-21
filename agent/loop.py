@@ -164,13 +164,18 @@ def needs_approval(verb, arg, goal="", tickable=None, off_site=False, covered=Fa
 
 
 VERBS = ("look", "note", "click", "fill", "select", "type", "key", "clear", "scroll",
-         "launch", "switch", "wait", "ask", "done")
+         "launch", "switch", "drag", "copy", "paste", "window", "wait", "ask", "done")
 
 # `note` sits near the end of the list, not second where it was added. Second, it
 # turned the wizard's first decision into a look ahead for a later step ("the Name
 # and Email fields and the Express delivery option") 10 times in 10; moved down, 0 in
 # 10, and 110 of 120 earlier right decisions of passing runs came back unchanged against
 # 108 with it second (open issue 29). Placement is pinned by a test.
+# `drag`, `copy`, `paste` and `window` (docs/designs/drag-and-clipboard.md) sit after
+# `switch`: over the first two progress decisions of 66 passing runs, 3 asks each,
+# 180/198 kept their verb against 183/198 without them (the old list alone varies
+# 181-191). A note teaching `click: ... holding ctrl` moved 24 of 198, so the suffix
+# works but is not taught here; after `done`, the four lines moved 18.
 SCHEMA = """You plan computer actions. Output EXACTLY ONE line:
 look: <question about what is currently on screen>
 click: <description of the element to click>
@@ -179,9 +184,13 @@ select: <dropdown> = <option>   (example -> select: the Country dropdown = Japan
 type: <text>
 key: <combo, e.g. enter or ctrl+a>
 clear: field
-scroll: <down|up|bottom|top>
+scroll: <down|up|left|right|bottom|top>
 launch: <name of an application to open from the Start menu>
 switch: <words from the title of a window this task opened>
+drag: <what to drag> to <where to drop it>
+copy: <what to copy; its text is then shown to you>
+paste: <where to paste what you copied>
+window: <words from the title of a window this task opened> = <left half|right half|maximise|restore>
 wait: <condition>
 note: <write down a fact you will need later, in a few words>
 ask: <question for the human>

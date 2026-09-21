@@ -2,7 +2,11 @@
 import pytest
 from PIL import Image
 
+import pathlib
+
 from agent import loop, marks, primitives
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
 class Keys:
@@ -459,3 +463,94 @@ def test_the_gate_still_judges_a_control_found_by_name(monkeypatch):
     with pytest.raises(primitives.Refused) as refused:
         primitives._found(element, gate)
     assert refused.value.reason == "CONSENT"
+
+
+
+# --- drag, copy and paste (docs/designs/drag-and-clipboard.md) -----------------
+
+class Mouse:
+    """pyautogui, recording what the mouse and keys did."""
+
+    def __init__(self):
+        self.log = []
+
+    def __getattr__(self, name):
+        return lambda *a, **k: self.log.append((name, a))
+
+
+def _two_controls(monkeypatch, gate_log=None):
+    card = marks.Element(1, "Invoice", "CustomControl", (0, 0, 100, 40))
+    column = marks.Element(2, "Done", "CustomControl", (200, 0, 300, 400))
+    found = {"the 'Invoice' card": card, "the Done column": column}
+    walks = []
+
+    def locate(img, description):
+        walks.append(description)
+        element = found[description]
+        return element.center, element
+    monkeypatch.setattr(primitives, "locate_by_marks", locate)
+    monkeypatch.setattr(primitives, "screenshot", lambda: Image.new("RGB", (8, 8)))
+    monkeypatch.setattr(primitives.timing, "sleep", lambda s, why=None: None)
+    return walks
+
+
+def test_a_drag_grounds_both_ends_and_moves_through_the_way(monkeypatch):
+    walks = _two_controls(monkeypatch)
+    mouse = Mouse()
+    monkeypatch.setattr(primitives, "pyautogui", mouse)
+    judged = []
+    primitives.drag("the 'Invoice' card to the Done column", Image.new("RGB", (8, 8)),
+                    gate=lambda name, kind, url="", page="": judged.append(name))
+    assert walks == ["the 'Invoice' card", "the Done column"]
+    assert judged == ["Invoice", "Done"], "both ends are gated as clicks are"
+    names = [n for n, _ in mouse.log]
+    assert names[:2] == ["moveTo", "mouseDown"] and names[-1] == "mouseUp"
+    assert names.count("moveTo") == 4, "to the card, then three steps to the column"
+
+
+def test_a_refused_drop_puts_the_thing_back(monkeypatch):
+    _two_controls(monkeypatch)
+    mouse = Mouse()
+    monkeypatch.setattr(primitives, "pyautogui", mouse)
+    with pytest.raises(primitives.Refused):
+        primitives.drag("the 'Invoice' card to the Done column", Image.new("RGB", (8, 8)),
+                        gate=lambda name, kind, url="", page="": "RISKY" if name == "Done" else None)
+    assert mouse.log[-2][0] == "moveTo" and mouse.log[-2][1] == (50.0, 20.0)
+    assert mouse.log[-1][0] == "mouseUp"
+
+
+def test_a_copy_reads_the_clipboard_and_never_writes_it(monkeypatch):
+    field = marks.Element(1, "Notes", "EditControl", (0, 0, 100, 40))
+    monkeypatch.setattr(primitives, "locate_by_marks", lambda img, d: (field.center, field))
+    monkeypatch.setattr(primitives.timing, "sleep", lambda s, why=None: None)
+    mouse = Mouse()
+    monkeypatch.setattr(primitives, "pyautogui", mouse)
+    changes = iter([7, 8])
+    monkeypatch.setattr(primitives, "clipboard_changes", lambda: next(changes))
+    monkeypatch.setattr(primitives, "clipboard_text", lambda: "a\tb\n1\t2")
+    assert primitives.copy("the Notes box", Image.new("RGB", (8, 8))) == "a\tb\n1\t2"
+    assert ("hotkey", ("ctrl", "a")) in mouse.log and ("hotkey", ("ctrl", "c")) in mouse.log
+    source = "".join(p.read_text(encoding="utf-8") for p in (ROOT / "agent").glob("*.py"))
+    for writes in ("SetClipboardData", "EmptyClipboard", "pyperclip"):
+        assert writes not in source, writes
+
+
+def test_a_copy_that_copied_nothing_says_so(monkeypatch):
+    field = marks.Element(1, "Notes", "EditControl", (0, 0, 100, 40))
+    monkeypatch.setattr(primitives, "locate_by_marks", lambda img, d: (field.center, field))
+    monkeypatch.setattr(primitives.timing, "sleep", lambda s, why=None: None)
+    monkeypatch.setattr(primitives, "pyautogui", Mouse())
+    monkeypatch.setattr(primitives, "clipboard_changes", lambda: 7)
+    with pytest.raises(primitives.NotThere):
+        primitives.copy("the Notes box", Image.new("RGB", (8, 8)))
+
+
+def test_a_paste_is_gated_as_a_fill_of_the_copied_text(monkeypatch, screen):
+    mouse = Mouse()
+    monkeypatch.setattr(primitives, "pyautogui", mouse)
+    screen("EditControl", "Password")
+    gate = loop.control_gate("copy the table into the Notes box, then save")
+    with pytest.raises(primitives.Refused) as refused:
+        primitives.paste("the Password field", "hunter2", Image.new("RGB", (8, 8)), gate)
+    assert refused.value.reason == "PRIVATE"
+    assert ("hotkey", ("ctrl", "v")) not in mouse.log

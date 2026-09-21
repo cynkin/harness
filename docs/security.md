@@ -111,6 +111,16 @@ the value and the goal. A screenshot never leaves the machine: `hosted.generate`
 no image parameter, and a test holds it to that. Only those three roles can call it,
 and a test holds that too. A failed hosted call falls back to the local model.
 
+## The clipboard (drag-and-clipboard.md)
+
+`copy` reads the clipboard's text into the history as page text: through
+`strip_addressed`, and cut to 1,500 characters. The agent never writes the
+clipboard (no `SetClipboardData`, `EmptyClipboard` or `pyperclip` in `agent/`, and a
+test holds that), so every format the copying app put there survives to the paste,
+and nothing the agent read can be planted on it. A `paste` is a fill of the copied
+text for the gates: the field is judged with that text at grounding, so a password
+box is PRIVATE, and with nothing copied a paste is refused before anything is clicked.
+
 ## Defences
 
 Each one is listed with the same measurements re-run.

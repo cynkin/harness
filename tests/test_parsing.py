@@ -1096,7 +1096,7 @@ def test_a_select_with_nothing_to_choose_is_a_click(reply, expected):
 
 def test_the_note_verb_is_offered_late_in_the_list():
     """Second in the list it pulled the wizard's first move ahead 10/10 (open issue 29)."""
-    lines = [line.split(":")[0] for line in loop.SCHEMA.splitlines()[1:16]]
+    lines = [line.split(":")[0] for line in loop.SCHEMA.split("\n\n")[0].splitlines()[1:]]
     assert lines.index("note") == lines.index("ask") - 1
     assert lines.index("note") > lines.index("wait")
 
@@ -1164,3 +1164,46 @@ def test_refusal_judges_tried_on_this_screen():
                         screen_fp=black), "tried on this screen before, then another"
     assert loop.refusal("click", "the Save button", [], barred=[save],
                         tried_on={save: [black]}, screen_fp=white)
+
+
+
+# --- drag, a held key, copy, paste, window (docs/designs/drag-and-clipboard.md) ----
+
+def test_the_new_verbs_have_one_line_each_in_the_action_list():
+    verbs = loop.SCHEMA.split("\n\n")[0]
+    for line in ("scroll: <down|up|left|right|bottom|top>",
+                 "drag: <what to drag> to <where to drop it>",
+                 "copy: <what to copy; its text is then shown to you>",
+                 "paste: <where to paste what you copied>",
+                 "window: <words from the title of a window this task opened> = "
+                 "<left half|right half|maximise|restore>"):
+        assert line in verbs.splitlines()
+    assert {"drag", "copy", "paste", "window"} <= set(loop.VERBS)
+    assert "holding ctrl" not in loop.SCHEMA, "taught, it moved 24 of 198 decisions"
+
+
+@pytest.mark.parametrize("arg, split", [
+    ("the 'Invoice' card to the Done column", ("the 'Invoice' card", "the Done column")),
+    ("the Add to list item to the Basket", ("the Add to list item", "the Basket")),
+])
+def test_a_drag_names_what_and_where(arg, split):
+    assert primitives.split_drag(arg) == split
+
+
+def test_a_drag_without_a_where_is_malformed():
+    with pytest.raises(ValueError):
+        primitives.split_drag("the Invoice card")
+
+
+@pytest.mark.parametrize("arg, split", [
+    ("the Fig item holding ctrl", ("the Fig item", "ctrl")),
+    ("the Plum item Holding Shift", ("the Plum item", "shift")),
+    ("the Holding page link", ("the Holding page link", None)),
+])
+def test_a_click_can_hold_a_key(arg, split):
+    assert primitives.split_holding(arg) == split
+
+
+def test_a_window_is_only_placed_where_the_verb_says(monkeypatch):
+    with pytest.raises(ValueError):
+        primitives.place_window(1, "top left corner")

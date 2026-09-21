@@ -863,6 +863,175 @@ def _step_to_choice(option, limit=60):
             return                          # the last item: the option is not in the list
 
 
+# --- two targets, a held key, the clipboard (docs/designs/drag-and-clipboard.md) ---
+
+_HOLDING = re.compile(r"\s+holding\s+(ctrl|shift)\s*$", re.I)
+
+
+def split_holding(arg):
+    """("the Fig item", "ctrl") from "the Fig item holding ctrl"; (arg, None) without one."""
+    m = _HOLDING.search(arg)
+    return (arg[:m.start()].strip(), m.group(1).lower()) if m else (arg, None)
+
+
+def split_drag(arg):
+    """("the 'Invoice' card", "the Done column") from "... to ...". Raises ValueError.
+
+    Split at the last " to ": a thing dragged is more often named "Add to list"
+    than the place it goes.
+    """
+    what, sep, where = arg.rpartition(" to ")
+    if not sep or not what.strip() or not where.strip():
+        raise ValueError(f"a drag needs '<what> to <where>', not {arg!r}")
+    return what.strip(), where.strip()
+
+
+def _locate(description, img):
+    """(point, element) for `description`, as _click finds it, without clicking."""
+    point, element = (locate_by_marks(img, description)
+                      if config.GROUNDING == "marks" else (None, None))
+    if point is None:
+        point = to_click_space(*vision.locate(img, description), img)
+    return point, element
+
+
+def drag(arg, img=None, gate=None):
+    """Press on one control, move to another in steps, and let go. Returns the drop point.
+
+    Both ends are grounded, and gated as clicks are. The second on a fresh walk
+    once the mouse is down: a board redraws when a card is picked up. A page's
+    drag and drop needs the pointer to pass through the way, not jump. If the
+    drop point is refused or not found, the thing is put back where it was.
+    """
+    what, where = split_drag(arg)
+    img = img or screenshot()
+    start, element = _locate(what, img)
+    if element is not None:
+        _found(element, gate)
+    pyautogui.moveTo(*start)
+    pyautogui.mouseDown()
+    try:
+        timing.sleep(0.2, "pause during a drag")
+        end, target = _locate(where, screenshot())
+        if target is not None:
+            _found(target, gate)
+    except BaseException:
+        pyautogui.moveTo(*start, duration=0.2)
+        pyautogui.mouseUp()
+        raise
+    (x0, y0), (x1, y1) = start, end
+    for i in range(1, 4):
+        pyautogui.moveTo(x0 + (x1 - x0) * i / 3, y0 + (y1 - y0) * i / 3, duration=0.1)
+    pyautogui.mouseUp()
+    timing.sleep(config.SETTLE, "pause after a click")
+    return end
+
+
+def clipboard_text():
+    """The clipboard's text (CF_UNICODETEXT), or "" when it holds none. Read only.
+
+    The agent never writes the clipboard: whatever the copying app put there,
+    HTML, RTF, a bitmap, files, stays for the paste. There is no call here that
+    sets it, and a test holds that.
+    """
+    import ctypes
+    from ctypes import wintypes
+    user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
+    user32.GetClipboardData.restype = wintypes.HANDLE
+    kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalLock.restype = wintypes.LPVOID
+    kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+    if not user32.OpenClipboard(None):
+        return ""
+    try:
+        handle = user32.GetClipboardData(13)            # CF_UNICODETEXT
+        if not handle:
+            return ""
+        pointer = kernel32.GlobalLock(handle)
+        try:
+            return ctypes.wstring_at(pointer) if pointer else ""
+        finally:
+            kernel32.GlobalUnlock(handle)
+    finally:
+        user32.CloseClipboard()
+
+
+def clipboard_changes():
+    """A number that moves whenever anything writes the clipboard."""
+    import ctypes
+    return ctypes.windll.user32.GetClipboardSequenceNumber()
+
+
+_TEXT_BOXES = frozenset({"EditControl", "DocumentControl", "ComboBoxControl"})
+
+
+def copy(description, img=None, gate=None):
+    """Select `description`'s text and press ctrl+c. Returns the text the clipboard now holds.
+
+    A text box: click it, ctrl+a. Anything else, a table or a paragraph: drag
+    across it, which is how a person selects it. Raises NotThere when nothing
+    new reached the clipboard, so an old copy is never read as this one.
+    """
+    img = img or screenshot()
+    before = clipboard_changes()
+    point, element = _locate(description, img)
+    if element is not None:
+        _found(element, gate)
+    if element is None or element.kind in _TEXT_BOXES:
+        pyautogui.click(*point)
+        pyautogui.hotkey("ctrl", "a")
+    else:
+        left, top, right, bottom = element.rect
+        pyautogui.moveTo(*to_click_space(left + 2, top + 2, img))
+        pyautogui.dragTo(*to_click_space(right - 2, bottom - 2, img), duration=0.4)
+    pyautogui.hotkey("ctrl", "c")
+    timing.sleep(0.3, "pause after a copy")
+    if clipboard_changes() == before:
+        raise NotThere(f"nothing was copied from {description!r}")
+    return clipboard_text()
+
+
+def paste(description, text, img=None, gate=None):
+    """Click the field `description` and press ctrl+v. Returns the point clicked.
+
+    Gated as a fill of `text`, the clipboard's text: the field is judged with it
+    (a password box is PRIVATE) before anything is clicked.
+    """
+    field_gate = None
+    if gate is not None:
+        def field_gate(name, kind, url="", page=""):
+            return gate(name, kind, url, page, text=text)
+    point, _ = _click(description, img, field_gate)
+    pyautogui.hotkey("ctrl", "v")
+    timing.sleep(config.SETTLE, "pause after a paste")
+    return point
+
+
+_PLACES = {"left half", "right half", "maximise", "maximize", "restore"}
+
+
+def place_window(handle, how):
+    """Move or size a window through UI Automation, exactly. Returns its rect after.
+
+    TransformPattern moves and resizes (a WinForms window reports CanMove and
+    CanResize); WindowPattern maximises and restores.
+    """
+    how = how.strip().lower()
+    if how not in _PLACES:
+        raise ValueError(f"a window goes to the left half, the right half, maximise or "
+                         f"restore, not {how!r}")
+    window = auto.ControlFromHandle(handle)
+    if how in ("maximise", "maximize", "restore"):
+        window.GetWindowPattern().SetWindowVisualState(2 if how != "restore" else 0)
+    else:
+        window.GetWindowPattern().SetWindowVisualState(0)
+        moving = window.GetTransformPattern()
+        moving.Move(0 if how == "left half" else SCREEN_W // 2, 0)
+        moving.Resize(SCREEN_W // 2, SCREEN_H)
+    timing.sleep(0.3, "pause after moving a window")
+    return window_rect(handle)
+
+
 def act(verb, arg, img=None, gate=None):
     """Perform one action. Returns the click point for a click, otherwise None.
 
@@ -872,7 +1041,19 @@ def act(verb, arg, img=None, gate=None):
     global _seen
     _seen = None            # set again only by this action's own grounding walk
     if verb == "click":
-        return click(arg, img, gate)
+        description, held = split_holding(arg)
+        if not held:
+            return click(arg, img, gate)
+        # Several things chosen at once: the key is down for this click only.
+        pyautogui.keyDown(held)
+        try:
+            return click(description, img, gate)
+        finally:
+            pyautogui.keyUp(held)
+    elif verb == "drag":
+        return drag(arg, img, gate)
+    elif verb == "copy":
+        return copy(arg, img, gate)
     elif verb == "fill":
         # A text field is nobody's consent, but where the text goes is gated.
         return fill(*split_fill(arg), img, gate)
@@ -890,6 +1071,8 @@ def act(verb, arg, img=None, gate=None):
         if   a.startswith("bottom"): pyautogui.press("end")
         elif a.startswith("top"):    pyautogui.press("home")
         elif a.startswith("up"):     pyautogui.scroll(600)
+        elif a.startswith("left"):   pyautogui.hscroll(-600)
+        elif a.startswith("right"):  pyautogui.hscroll(600)
         else:                        pyautogui.scroll(-600)
     elif verb == "launch":
         pyautogui.press("win");              time.sleep(0.6)

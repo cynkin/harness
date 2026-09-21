@@ -3040,3 +3040,44 @@ def test_no_secret_reaches_the_trace(monkeypatch, harness, tmp_path, capsys):
     assert "hunter2" not in out and "123456" not in out
     trajectory = trace_path.read_text(encoding="utf-8")
     assert "hunter2" not in trajectory and graph.SIGNED_IN in trajectory
+
+
+
+# --- copy, paste and window (docs/designs/drag-and-clipboard.md) ----------------
+
+def test_a_copy_is_seen_in_the_history_and_a_paste_is_judged_as_a_fill(monkeypatch, harness):
+    pasted = []
+
+    def act(verb, arg, img=None, gate=None):
+        harness["act"].append((verb, arg))
+        return "Apple\t3\nFig\t5" if verb == "copy" else None
+    monkeypatch.setattr(graph.primitives, "act", act)
+    monkeypatch.setattr(graph.primitives, "paste",
+                        lambda arg, text, img=None, gate=None: pasted.append((arg, text)))
+    script(monkeypatch, [("copy", "the prices table"), ("paste", "the Notes box"),
+                         ("done", "ok")])
+    monkeypatch.setattr(graph.loop, "value_source", REAL_VALUE_SOURCE)
+    state = drive(goal="copy the table into the Notes box, then save", thread="copy-paste")
+    assert "copied from the prices table: Apple\t3\nFig\t5" in state["history"]
+    assert pasted == [("the Notes box", "Apple\t3\nFig\t5")], "read off the page: no question"
+
+
+def test_a_paste_with_nothing_copied_is_refused(monkeypatch, harness):
+    monkeypatch.setattr(graph.primitives, "paste",
+                        lambda *a, **k: pytest.fail("pasted with nothing copied"))
+    script(monkeypatch, [("paste", "the Notes box"), ("done", "ok")])
+    state = drive(thread="paste-nothing")
+    assert any(h.startswith("Nothing has been copied yet") for h in state["history"])
+
+
+def test_a_window_the_task_did_not_open_is_not_moved(monkeypatch, harness):
+    monkeypatch.setattr(graph.primitives, "window_title",
+                        lambda handle=None: {1: "Orders", 2: "Owner's mail"}.get(handle, ""))
+    placed = []
+    monkeypatch.setattr(graph.primitives, "place_window",
+                        lambda handle, how: placed.append((handle, how.strip())) or (0, 0, 1, 1))
+    script(monkeypatch, [("window", "mail = left half"), ("window", "Orders = right half"),
+                         ("done", "ok")])
+    state = drive(thread="window", windows=[1])
+    assert placed == [(1, "right half")]
+    assert loop.ELSEWHERE_NOTE in state["history"]
