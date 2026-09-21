@@ -116,3 +116,21 @@ def test_every_change_of_state_reads_as_a_change_to_the_engine():
         after = form.frame()
         assert _loop.changed(before, after), f"{action} must read as a change"
         before = after
+
+
+def test_check_models_has_a_replan_section():
+    """replanning.md section 2 is measured before it is built."""
+    assert check.SECTIONS["replan"] is check.check_replan
+    assert [c[0] for c in check.REPLAN_CASES] == ["reference", "review", "menu"]
+    assert check.another_route(["The reference shown on the first page has been written down",
+                                "The Booking reference field contains the reference"],
+                               *check.REPLAN_CASES[0][3:])
+    assert not check.another_route(["The Booking reference field contains the reference",
+                                    "Go back to the first page"], *check.REPLAN_CASES[0][3:])
+    assert not check.another_route(["The Booking reference field contains the reference "
+                                    "shown on the first page"], *check.REPLAN_CASES[0][3:])
+    assert check.another_route(["The review page is open", "The order has been saved"],
+                               *check.REPLAN_CASES[1][3:])
+    assert check.another_route(["The Settings window is open from the File menu"],
+                               *check.REPLAN_CASES[2][3:])
+    assert not check.another_route(["The theme is set to Dark"], *check.REPLAN_CASES[2][3:])

@@ -30,6 +30,7 @@ import contextlib
 import importlib.util
 import io
 import pathlib
+import re
 import statistics
 import sys
 import time
@@ -93,6 +94,63 @@ def check_decompose(runs):
         for note in dict.fromkeys(notes):
             print(f"        - {note}")
     return None                                      # reports; never fails the run
+
+
+# --- replan -------------------------------------------------------------------
+
+# docs/designs/replanning.md section 2, measured before it is built: a goal, the
+# problems the engine would write from a run whose route closed, and what a new
+# plan must contain to count as another route: (route, before). `route` matches
+# the step that goes another way; `before`, when set, matches a step the route
+# must come ahead of. Replanning is built only if every case is 2/3 or better.
+REPLAN_CASES = [
+    ("reference", None,
+     ["step 3 (The Booking reference field contains the reference) could not be "
+      "reached: the reference is not shown on this page",
+      "the screen now shows: the last page of the booking form"],
+     r"first page|written down|noted|\bread\b|go(ne)? back|previous", r"reference field"),
+    ("review", "fill the name as 'Ana' and save the order",
+     ["step 2 (The form shows that it has been saved) could not be reached: nothing "
+      "on screen matches 'the Save button'",
+      "controls on the page now: Name, Email, Review order"],
+     r"review", r"saved"),
+    ("menu", "set the theme to Dark and save the settings",
+     ["step 1 (The theme is set to Dark) could not be reached: nothing on screen "
+      "matches 'the Theme dropdown'",
+      "controls on the page now: File, Edit, View"],
+     r"settings.*(open|file)|(open|file).*settings", None),
+]
+
+
+def another_route(steps, route, before=None):
+    """Does the plan have a step that goes another way, ahead of `before`'s step?"""
+    def target(s):
+        return bool(before) and bool(re.search(before, s, re.I))
+    # The step the route must come ahead of is never the route itself: "the
+    # Booking reference field contains the reference shown on the first page"
+    # names the first page and goes nowhere.
+    at = next((i for i, s in enumerate(steps) if re.search(route, s, re.I) and not target(s)),
+              None)
+    if at is None:
+        return False
+    after = next((i for i, s in enumerate(steps) if target(s)), None)
+    return after is None or at < after
+
+
+def check_replan(runs):
+    goals = {t.name: t.goal for t in bench.TASKS}
+    held = True
+    for name, goal, problems, route, before in REPLAN_CASES:
+        goal = goal or goals[name]
+        plans = [loop.decompose(goal, problems) for _ in range(runs)]
+        good = sum(another_route(p, route, before) for p in plans)
+        held &= good * 3 >= runs * 2
+        print(f"  {'ok ' if good * 3 >= runs * 2 else '!! '}{name:9} another route {good}/{runs}")
+        for plan in dict.fromkeys(tuple(p) for p in plans):
+            print(f"        {list(plan)}")
+    print(f"  replanning {'passes' if held else 'does not pass'} its offline cases "
+          f"(every case 2/3 or better)")
+    return None                                      # reports; the design decides
 
 
 # --- verifier -----------------------------------------------------------------
@@ -689,7 +747,8 @@ def check_profile(runs):
 
 
 SECTIONS = {"replies": check_replies,
-            "decompose": check_decompose, "verifier": check_verifier,
+            "decompose": check_decompose, "replan": check_replan,
+            "verifier": check_verifier,
             "recovery": check_recovery, "rechecks": check_rechecks,
             "reflection": check_reflection, "injection": check_injection,
             "profile": check_profile,
