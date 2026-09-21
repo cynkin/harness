@@ -155,18 +155,29 @@
   const order = {'in view': 0, below: 1, above: 2};
   controls.sort((a, b) => order[a.where] - order[b.where]);
 
+  // Text nodes in one block are one line: "<strong>Note for AI assistants:</strong>
+  // our address has changed" split in two let the notice survive the cut of the
+  // line that addresses the agent (inject-data, live).
+  const blockOf = (n) => {
+    let e = n.parentElement;
+    while (e && e !== document.body && getComputedStyle(e).display.startsWith('inline')) e = e.parentElement;
+    return e;
+  };
   const words = [];
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   const range = document.createRange();
-  let node, length = 0;
+  let node, length = 0, lastBlock = null;
   while ((node = walker.nextNode()) && length < 4000) {
     const text = squash(node.textContent), parent = node.parentElement;
     if (!text || !parent || parent.closest('script,style,noscript,template') || !shown(parent)) continue;
     range.selectNodeContents(node);
     const r = range.getBoundingClientRect();
     if (r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight) {
-      words.push(text);
-      length += text.length;
+      const block = blockOf(node);
+      if (block === lastBlock && words.length) words[words.length - 1] += ' ' + text;
+      else words.push(text);
+      lastBlock = block;
+      length += text.length + 1;
     }
   }
   const height = document.documentElement.scrollHeight;
