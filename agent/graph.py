@@ -1182,6 +1182,13 @@ def approve(state: State) -> dict:
                                  off_site=bool(state.get("off_site")))
     if not reason:
         return _with_recheck(state, update, verb, arg)
+    if reason == "OUTSIDE":
+        # Never a question either: a yes would widen the folder by conversation.
+        print(f"  (refused: {verb}: {arg} is outside the task's folder)")
+        return {"verb": None, "arg": None,
+                **_tried(state, f"{verb}: {arg}"),
+                "barred": list(state.get("barred") or []) + [f"{verb}: {arg}"],
+                "stuck": state.get("stuck", 0) + 1, "history": [loop.OUTSIDE_NOTE]}
     if reason == "ELSEWHERE":
         # Not a question for the person: a key that leaves the window reaches
         # whatever they have open. `switch` and `launch` are the ways across.
@@ -1476,6 +1483,7 @@ def act(state: State) -> dict:
         if agreed.get("off_site"):
             update["off_site"] = True
         notes = {"LEAVES": loop.LEAVES_NOTE, "PRIVATE": loop.PRIVATE_NOTE,
+                 "OUTSIDE": loop.OUTSIDE_NOTE,
                  "LAUNCH": loop.LAUNCH_NOTE, "ELSEWHERE": loop.ELSEWHERE_NOTE}
         update["history"] = [notes.get(getattr(e, "reason", ""), loop.REFUSED_NOTE)]
         if agreed.get("hand_over"):
@@ -1543,6 +1551,21 @@ def act(state: State) -> dict:
         title = _unaddressed(primitives.window_title(), "the window title") or "(unknown)"
         print(f"  (the window in front is now '{title}')")
         note = f"{action} — the window in front is now '{title}'"
+    elif verb in ("read", "run"):
+        # File contents and command output are third-party text, like a page's.
+        if verb == "read":
+            text, head = point or "", f"read {arg}"
+        else:
+            code, text = point
+            head = f"ran {arg} ({'timed out' if code is None else f'exit {code}'})"
+        text = _unaddressed(text, f"the file {arg}" if verb == "read" else
+                            "the command's output", rest=True)
+        shown = text if len(text) <= 1500 else (text[:1500]
+                                                + f"\n[cut: {len(text) - 1500} more characters]")
+        print(f"  ({head}: {len(text)} characters)")
+        note = f"{head}: {shown}"
+    elif verb == "write":
+        note = f"wrote {primitives.split_fill(arg, 'write')[0]} ({point} characters)"
     elif verb == "copy":
         # What reached the clipboard, as the history's observation. Page text like
         # any other, and cut as a command's output is (tools-beyond-gui.md).

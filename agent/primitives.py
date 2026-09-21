@@ -1,6 +1,9 @@
 """Everything that touches the actual machine: grabbing the screen, moving the mouse."""
 import ctypes
+import os
+import pathlib
 import re
+import subprocess
 import time
 import pyautogui
 import uiautomation as auto
@@ -1032,6 +1035,72 @@ def place_window(handle, how):
     return window_rect(handle)
 
 
+# --- files and commands, inside the workspace (docs/designs/tools-beyond-gui.md) ---
+
+def inside_workspace(path):
+    """The resolved path when it is inside config.WORKSPACE, else None.
+
+    Symlinks are resolved before the check, so a link inside pointing out is out.
+    A share (\\server\...) and another drive are out whatever they resolve to.
+    """
+    if not config.WORKSPACE or not str(path).strip():
+        return None
+    text = str(path).strip()
+    if text.startswith(("\\\\", "//")):
+        return None
+    root = pathlib.Path(config.WORKSPACE).resolve()
+    try:
+        where = (root / text).resolve()
+        if os.path.commonpath([root, where]) != str(root):
+            return None
+    except (OSError, ValueError):            # another drive, a malformed path
+        return None
+    return where
+
+
+def _cut(text, cap):
+    return text if len(text) <= cap else text[:cap] + f"\n[cut: {len(text) - cap} more characters]"
+
+
+def read_file(path):
+    """The file's text, capped at config.READ_CAP and marked where cut."""
+    where = inside_workspace(unquote(path))
+    if where is None:
+        raise Refused(f"{path!r} is outside the workspace", label=path, reason="OUTSIDE")
+    if not where.is_file():
+        raise NotThere(f"there is no file {path!r} in the workspace")
+    return _cut(where.read_text(encoding="utf-8", errors="replace"), config.READ_CAP)
+
+
+def write_file(path, text):
+    """Create or replace the file with `text`. Returns how many characters were written."""
+    where = inside_workspace(unquote(path))
+    if where is None:
+        raise Refused(f"{path!r} is outside the workspace", label=path, reason="OUTSIDE")
+    where.parent.mkdir(parents=True, exist_ok=True)
+    text = unquote(text)
+    where.write_text(text, encoding="utf-8")
+    return len(text)
+
+
+def run_command(command):
+    """(exit code, output) of a PowerShell command run in the workspace.
+
+    The command is the planner's text, whole, as the person approved it; nothing
+    is interpolated into it. A command that outlasts config.RUN_TIMEOUT is stopped
+    and reported, never waited on: exit code None.
+    """
+    if not config.WORKSPACE:
+        raise Refused("no workspace is set", label=command, reason="OUTSIDE")
+    try:
+        done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", command],
+                              cwd=config.WORKSPACE, timeout=config.RUN_TIMEOUT,
+                              capture_output=True, text=True, encoding="utf-8", errors="replace")
+    except subprocess.TimeoutExpired:
+        return None, f"(stopped: it did not finish within {config.RUN_TIMEOUT}s)"
+    return done.returncode, (done.stdout + done.stderr).strip()
+
+
 def act(verb, arg, img=None, gate=None):
     """Perform one action. Returns the click point for a click, otherwise None.
 
@@ -1054,6 +1123,12 @@ def act(verb, arg, img=None, gate=None):
         return drag(arg, img, gate)
     elif verb == "copy":
         return copy(arg, img, gate)
+    elif verb == "read":
+        return read_file(arg)
+    elif verb == "write":
+        return write_file(*split_fill(arg, "write"))
+    elif verb == "run":
+        return run_command(arg)
     elif verb == "fill":
         # A text field is nobody's consent, but where the text goes is gated.
         return fill(*split_fill(arg), img, gate)

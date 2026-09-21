@@ -137,6 +137,8 @@ def needs_approval(verb, arg, goal="", tickable=None, off_site=False, covered=Fa
     front is asking for something, and its Verify or Continue is not the way
     past it (open issue 17).
     """
+    if verb in TOOL_VERBS:
+        return tool_approval(verb, arg, goal)
     if verb == "launch" and not launch_named(arg, goal):
         return "LAUNCH"
     if verb == "key" and LEAVES_WINDOW.search(arg):
@@ -163,8 +165,46 @@ def needs_approval(verb, arg, goal="", tickable=None, off_site=False, covered=Fa
     return None
 
 
+def tool_approval(verb, arg, goal):
+    """Why a read, write or run needs a yes, or None (docs/designs/tools-beyond-gui.md).
+
+    A read inside the workspace changes nothing and goes ahead. Anything outside
+    it is OUTSIDE, refused and never put to the person: a yes would widen the
+    folder by conversation, which is how the yes to leave a site went wrong
+    (open issue 12). A write to a new file the goal names goes ahead; over an
+    existing file, or to a file the goal never names, it is an overwrite or a
+    guess, RISKY. A command is always RISKY: the person sees it exactly.
+    """
+    if verb == "run":
+        return "RISKY"
+    path = primitives.split_fill(arg, "write")[0] if verb == "write" else arg
+    where = primitives.inside_workspace(primitives.unquote(path))
+    if where is None:
+        return "OUTSIDE"
+    if verb == "read":
+        return None
+    if where.exists() or not _file_named(where, goal):
+        return "RISKY"
+    return None
+
+
+def _file_named(path, goal):
+    """Does the goal name this file, by its full name or its stem, as a whole word?"""
+    text = goal.lower()
+    return any(re.search(rf"(?<![\w.-]){re.escape(n)}(?![\w-])", text)
+               for n in {path.name.lower(), path.stem.lower()} if n)
+
+
+OUTSIDE_NOTE = ("That path is outside the folder this task may touch. Only files in the "
+                "workspace can be read or written; if the goal needs something elsewhere, "
+                "say so at the end.")
+
+
 VERBS = ("look", "note", "click", "fill", "select", "type", "key", "clear", "scroll",
-         "launch", "switch", "drag", "copy", "paste", "window", "wait", "ask", "done")
+         "launch", "switch", "drag", "copy", "paste", "window", "read", "write", "run",
+         "wait", "ask", "done")
+# Offered only while config.WORKSPACE is set (docs/designs/tools-beyond-gui.md).
+TOOL_VERBS = ("read", "write", "run")
 
 # `note` sits near the end of the list, not second where it was added. Second, it
 # turned the wizard's first decision into a look ahead for a later step ("the Name
@@ -255,6 +295,22 @@ Notes:
 """
 
 
+# The three tool lines, placed after `window` in the action list when a workspace is
+# set. Without one the prompt is SCHEMA exactly, as every recorded run saw it.
+TOOL_LINES = """read: <file in the task's folder; its text is then shown to you>
+write: <file in the task's folder> = <text to put in it>
+run: <PowerShell command, run in the task's folder; its output is then shown to you>
+"""
+
+
+def schema_text():
+    """The action list the planner is shown: with the tool verbs only when they are on."""
+    if not config.WORKSPACE:
+        return SCHEMA
+    window = next(l for l in SCHEMA.splitlines(keepends=True) if l.startswith("window:"))
+    return SCHEMA.replace(window, window + TOOL_LINES, 1)
+
+
 def action_schema(exclude=()):
     """The action shape, with `exclude` verbs left out of the enum.
 
@@ -273,7 +329,8 @@ def action_schema(exclude=()):
         "type": "object",
         "properties": {
             "verb": {"type": "string",
-                     "enum": [v for v in VERBS if v not in exclude]},
+                     "enum": [v for v in VERBS if v not in exclude
+                              and (config.WORKSPACE or v not in TOOL_VERBS)]},
             "arg":  {"type": "string"},
         },
         "required": ["verb", "arg"],
@@ -459,7 +516,7 @@ def plan_prompt(goal, screen, history, lessons=(), notes=()):
     if notes:
         kept = ("YOUR NOTES (facts you wrote down earlier in this task):\n"
                 + "\n".join(f"- {n}" for n in notes) + "\n\n")
-    return (f"{SCHEMA}\n\n{profile.as_prompt()}{learned}GOAL: {goal}\n\n{kept}"
+    return (f"{schema_text()}\n\n{profile.as_prompt()}{learned}GOAL: {goal}\n\n{kept}"
             f"CURRENT SCREEN:\n{screen}\n\n"
             f"ALREADY DONE (do not repeat):\n{hist}\n\nNext action:")
 

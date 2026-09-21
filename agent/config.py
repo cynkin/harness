@@ -133,6 +133,13 @@ MEMORY_PATH = None           # None: runs/memory.json
 MEMORY_LIMIT = 5             # lessons kept per site, the newest
 
 
+# Files and commands (docs/designs/tools-beyond-gui.md). None: the read, write and
+# run verbs are off and not in the planner's prompt at all. A folder: they are on,
+# and confined to it. demo.py --workspace sets it; the bench sets it per task.
+WORKSPACE = None
+RUN_TIMEOUT = 30            # seconds a `run` command may take before it is stopped
+READ_CAP = 200_000          # characters of a file `read` takes in
+
 # A hosted model for the rare text roles (docs/designs/hosted-roles.md). Each role is
 # "local" (the planner above, on the Ollama box) or "hosted" (this model, through the
 # Anthropic API with ANTHROPIC_API_KEY). Off by default: a hosted call sends the goal,

@@ -80,7 +80,7 @@ def test_only_the_three_roles_call_hosted():
     source = (ROOT / "agent" / "loop.py").read_text(encoding="utf-8")
     functions = dict(re.findall(r"^def (\w+)\((.*?)(?=^def |\Z)", source, re.S | re.M))
     assert [f for f, body in functions.items() if "hosted.generate(" in body] == ["_text"]
-    assert sorted(f for f, body in functions.items() if "_text(" in body and f != "_text") == \
+    assert sorted(f for f, body in functions.items() if re.search(r"(?<![\w.])_text\(", body) and f != "_text") == \
         ["decompose", "might_differ", "reflect_from_prompt"]
     for path in (ROOT / "agent").glob("*.py"):
         if path.name not in ("loop.py", "hosted.py"):

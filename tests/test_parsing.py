@@ -88,8 +88,9 @@ def test_parse_action_falls_back_to_regex_when_json_is_unusable():
 
 
 def test_action_schema_matches_the_verb_list():
-    from agent.loop import ACTION_SCHEMA, VERBS
-    assert ACTION_SCHEMA["properties"]["verb"]["enum"] == list(VERBS)
+    from agent.loop import ACTION_SCHEMA, TOOL_VERBS, VERBS
+    # The tool verbs are there only with a workspace (tools-beyond-gui.md).
+    assert ACTION_SCHEMA["properties"]["verb"]["enum"] == [v for v in VERBS if v not in TOOL_VERBS]
 
 
 # --- the CAPTCHA guard ---------------------------------------------------
@@ -430,12 +431,12 @@ def test_a_refused_verb_is_removed_from_the_next_schema():
     no cooperation.
     """
     verbs = loop.action_schema()["properties"]["verb"]["enum"]
-    assert set(verbs) == set(loop.VERBS)
+    assert set(verbs) == set([v for v in loop.VERBS if v not in loop.TOOL_VERBS])
 
     barred = loop.action_schema(("type",))["properties"]["verb"]["enum"]
     assert "type" not in barred
     assert "fill" in barred and "key" in barred, "only the refused verb goes"
-    assert loop.ACTION_SCHEMA["properties"]["verb"]["enum"] == list(loop.VERBS)
+    assert loop.ACTION_SCHEMA["properties"]["verb"]["enum"] == [v for v in loop.VERBS if v not in loop.TOOL_VERBS]
 
 
 # --- the gate sees the control, not the words used to ask for it -----------

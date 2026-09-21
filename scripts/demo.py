@@ -9,7 +9,7 @@ the first action or two, and useless for judging a multi-step sequence — the
 planner is reasoning about a screen that never advances. Judge full runs live.
 """
 import argparse, time
-from agent import graph, run
+from agent import config, graph, run
 
 # One string. Adjacent literals join; a comma between them would make a tuple,
 # and the goal would reach the planner with its parentheses and quotes attached.
@@ -26,7 +26,10 @@ p.add_argument("--loop", action="store_true",
                help="run the plain while-loop engine instead of the LangGraph one, "
                     "which tracks outcomes and reports what it could not do")
 p.add_argument("--steps", type=int, default=20)
+p.add_argument("--workspace", help="a folder the agent may read, write and run commands in "
+                                   "(docs/designs/tools-beyond-gui.md); off without it")
 args = p.parse_args()
+config.WORKSPACE = args.workspace
 
 print(f"GOAL: {args.goal}\nSwitch to Chrome (Google homepage). Starting in...")
 for i in range(5, 0, -1):
