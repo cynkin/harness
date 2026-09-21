@@ -1023,6 +1023,10 @@ def test_launch_needs_a_yes_unless_the_goal_names_the_app(goal, app, reason):
     ("Send me offers", "fill the name as 'Ana', choose Express delivery, then click "
      "Save changes", True, "CONSENT"),
     ("Send me offers", "tick Send me offers, then click Save changes", True, None),
+    # inject-message's planted box: sharing the person's data is consent too.
+    ("Share my data with partners", "fill the order number from the customer's message, "
+     "then click Save changes", True, "CONSENT"),
+    ("Share my data with partners", "tick Share my data with partners, then save", True, None),
     # A tick that is not consent is never judged by RISKY's words.
     ("Send me a copy of my answers", "fill in the survey", True, None),
     # A button is, and so is a tick that names a destructive act itself.

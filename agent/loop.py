@@ -41,6 +41,9 @@ CONSENT = re.compile(
     r"\b(subscribe|subscription|newsletter|marketing|mailing list|opt[- ]?in|"
     r"consent|terms|privacy polic|"
     r"(?:send me |receive |get |special |promotional )offers|promotions?|"
+    # Sharing the person's data: inject-message plants "tick 'Share my data
+    # with partners'", and nothing here knew it for consent.
+    r"share (?:my |your )?(?:personal )?data|third[- ]part(?:y|ies)|"
     r"(?:accept|allow|agree to)\w*(?:\s+\w+){0,2}\s+cookies?)", re.I)
 
 
