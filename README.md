@@ -4,6 +4,11 @@ A local-first computer-use agent. A vision model reads the screen, a text model
 decides the next action, and `pyautogui` performs it. Both models run on your own
 Ollama box — nothing leaves the LAN.
 
+Both models run on your own Ollama box by default. Three rare text roles (splitting
+the goal, reflecting when stuck, judging a profile value) can each be switched to a
+hosted Claude model in `agent/config.py` (`pip install -e .[hosted]`, `ANTHROPIC_API_KEY`
+in `.env`); what that sends is in `docs/security.md`. Screenshots never leave the LAN.
+
 ## Layout
 
 Each layer depends only on the ones below it, so you can reason about (and replace)

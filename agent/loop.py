@@ -1,7 +1,7 @@
 """The ReAct loop: perceive -> plan -> approve -> act -> check. No HTTP, no pyautogui."""
 import functools, json, re, time, urllib.parse
 from PIL import ImageChops
-from . import config, ollama, primitives, profile, vision
+from . import config, hosted, ollama, primitives, profile, vision
 
 RISKY = re.compile(
     r'\b(send|submit|delete|remove|confirm|purchase|buy|pay|publish|post|'
@@ -340,10 +340,30 @@ def reflect(goal, step, screen, history, tried=(), refused=()):
     return reflect_from_prompt(reflect_prompt(goal, step, screen, history, tried, refused))
 
 
+def _text(setting, prompt, schema=None, num_predict=64, temperature=0.0, label=None,
+          **options):
+    """A text role's reply: the local planner, or the hosted model when the role's
+    setting says "hosted" (docs/designs/hosted-roles.md).
+
+    Only decompose, reflect_from_prompt and might_differ come through here; the
+    action planner is always local. A hosted call that gives no answer falls back
+    to the local model for that call, once, and says so.
+    """
+    if setting == "hosted":
+        try:
+            return hosted.generate(prompt, schema=schema, num_predict=num_predict,
+                                   temperature=temperature, label=label)
+        except hosted.Failed as e:
+            print(f"  (hosted {label} failed: {e}; using the local model)")
+    return ollama.generate(config.PLANNER, prompt=prompt, schema=schema,
+                           num_predict=num_predict, temperature=temperature, label=label,
+                           **options)
+
+
 def reflect_from_prompt(prompt):
     """Reflection's (problem, next) for a prompt already built, or None."""
-    raw = ollama.generate(
-        config.PLANNER, num_predict=200, temperature=0.2, schema=REFLECT_SCHEMA,
+    raw = _text(
+        config.REFLECT_MODEL, num_predict=200, temperature=0.2, schema=REFLECT_SCHEMA,
         label="planner: reflecting on being stuck", prompt=prompt)
     try:
         said = json.loads(re.sub(r"<think>.*?</think>", "", raw, flags=re.S).strip())
@@ -573,11 +593,11 @@ def might_differ(key, value, field, goal):
     different question from the one that was answered. When the answer cannot
     be read, it says yes: asking is the safe side.
     """
-    raw = ollama.generate(
+    raw = _text(
         # The same num_ctx as every other planner call. Ollama reloads the model
         # when it changes: alternating 2048 and 4096 cost 1.7-6.5s a call
         # against 0.09s, and a live bench task spent 13.7s in 8 planner calls.
-        config.PLANNER, num_predict=40, temperature=0, num_ctx=config.PLANNER_CTX,
+        config.DIFFER_MODEL, num_predict=40, temperature=0, num_ctx=config.PLANNER_CTX,
         schema=DIFFER_SCHEMA, label="planner: judging a profile value",
         prompt=f"A form field is about to be filled in from a person's saved profile.\n"
                f"Profile entry: {key}: {value}\n"
@@ -1249,7 +1269,7 @@ def decompose(goal, problems=None):
         retry = ("An earlier attempt at these steps was rejected:\n"
                  + "\n".join(f"- {p}" for p in problems)
                  + "\nWrite the steps again without those mistakes.\n")
-    raw = ollama.generate(config.PLANNER, num_predict=400, temperature=0.1,
+    raw = _text(config.DECOMPOSE_MODEL, num_predict=400, temperature=0.1,
                           num_ctx=config.PLANNER_CTX,
                           label="planner: splitting the goal",
                           schema=DECOMPOSE_SCHEMA,

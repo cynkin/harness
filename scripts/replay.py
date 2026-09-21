@@ -78,8 +78,11 @@ def main(argv=None):
     p.add_argument("--show", action="store_true", help="print the recorded prompt and stop")
     p.add_argument("--prompt-file", type=pathlib.Path, help="ask with this prompt instead")
     p.add_argument("--planner", help="try this planner instead of config.PLANNER")
+    p.add_argument("--reflect-model", choices=("local", "hosted"),
+                   help="replay a reflection on the local or the hosted model (hosted-roles.md)")
     args = p.parse_args(argv)
     config.PLANNER = args.planner or config.PLANNER
+    config.REFLECT_MODEL = args.reflect_model or config.REFLECT_MODEL
 
     records = load(args.run)
     if not args.at:

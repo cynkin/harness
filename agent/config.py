@@ -131,3 +131,17 @@ TRACK_SUBGOALS = True        # watch the screen for each step's outcome
 MEMORY = True
 MEMORY_PATH = None           # None: runs/memory.json
 MEMORY_LIMIT = 5             # lessons kept per site, the newest
+
+
+# A hosted model for the rare text roles (docs/designs/hosted-roles.md). Each role is
+# "local" (the planner above, on the Ollama box) or "hosted" (this model, through the
+# Anthropic API with ANTHROPIC_API_KEY). Off by default: a hosted call sends the goal,
+# the profile block and, for reflection, the screen description and history. Never a
+# screenshot. A default changes only by that design's rule, on measured numbers.
+DECOMPOSE_MODEL = "local"
+REFLECT_MODEL = "local"
+DIFFER_MODEL = "local"
+HOSTED_MODEL = "claude-opus-5"
+# Dollars per million tokens, (input, output), for the cost line in the timing report.
+HOSTED_PRICES = {"claude-opus-5": (5.0, 25.0), "claude-sonnet-5": (2.0, 10.0),
+                 "claude-haiku-4-5": (1.0, 5.0)}

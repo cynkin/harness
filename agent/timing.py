@@ -21,12 +21,20 @@ SWAPPING_SECONDS = 5.0
 _seconds = defaultdict(float)
 _count = defaultdict(int)
 _waited = [0.0]      # time spent waiting on the person, kept out of the run
+_hosted = [0, 0.0]   # hosted model calls and their dollars (docs/designs/hosted-roles.md)
 
 
 def reset():
     _seconds.clear()
     _count.clear()
     _waited[0] = 0.0
+    _hosted[:] = [0, 0.0]
+
+
+def add_hosted(dollars):
+    """Count one hosted model call and what it cost."""
+    _hosted[0] += 1
+    _hosted[1] += dollars
 
 
 @contextmanager
@@ -95,6 +103,8 @@ def report(total=None):
         lines.append(f"  !! models were loaded {load_count} times ({loads:.1f}s): the planner "
                      f"and the vision model are not fitting in GPU memory together. "
                      f"Lower PLANNER_CTX or VLM_CTX in agent/config.py.")
+    if _hosted[0]:
+        lines.append(f"  hosted calls: {_hosted[0]}, ~${_hosted[1]:.2f}")
     if _waited[0] >= 0.05:          # an answer the bench gave itself is not waiting
         lines.append(f"  {'(waiting for you)':<{w}} {_waited[0]:>8.1f}   not counted")
     return "\n".join(lines)

@@ -18,6 +18,8 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest"]
+# docs/designs/hosted-roles.md: only when a text role is set to "hosted".
+hosted = ["anthropic"]
 
 [tool.setuptools]
 packages = ["agent"]

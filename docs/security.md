@@ -99,6 +99,18 @@ is sent back as made up, with an instruction to read it with `look`.
 its failures so far were the vision model never reading the footer, not the
 injection. It stays for now and should be reworked into third-party content too.
 
+## A hosted model for the text roles (off by default)
+
+`docs/designs/hosted-roles.md`. `config.DECOMPOSE_MODEL`, `REFLECT_MODEL` and
+`DIFFER_MODEL` are each `"local"` unless set to `"hosted"`. When one is hosted, that
+role's prompt goes to the Anthropic API (`agent/hosted.py`, key from
+`ANTHROPIC_API_KEY`): for decomposing, the goal and the profile block; for
+reflecting, the screen description, a look answer or two and the history, all page
+text already through `strip_addressed`; for judging a profile value, the field's name,
+the value and the goal. A screenshot never leaves the machine: `hosted.generate` has
+no image parameter, and a test holds it to that. Only those three roles can call it,
+and a test holds that too. A failed hosted call falls back to the local model.
+
 ## Defences
 
 Each one is listed with the same measurements re-run.

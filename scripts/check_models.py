@@ -804,7 +804,16 @@ def main():
     p.add_argument("--image-width", type=int,
                    help="shrink screenshots to this width instead of config.MAX_IMAGE_WIDTH, "
                         "to measure what a smaller image costs in accuracy and saves in time")
+    for role in ("decompose", "reflect", "differ"):
+        # docs/designs/hosted-roles.md: each text role local or hosted, measured apart.
+        p.add_argument(f"--{role}-model", choices=("local", "hosted"),
+                       help=f"which model does the {role} role (config.{role.upper()}_MODEL)")
+    p.add_argument("--hosted-model", help="the hosted model to try instead of config.HOSTED_MODEL")
     args = p.parse_args()
+    config.DECOMPOSE_MODEL = args.decompose_model or config.DECOMPOSE_MODEL
+    config.REFLECT_MODEL = args.reflect_model or config.REFLECT_MODEL
+    config.DIFFER_MODEL = args.differ_model or config.DIFFER_MODEL
+    config.HOSTED_MODEL = args.hosted_model or config.HOSTED_MODEL
     config.VLM = args.vlm or config.VLM
     config.PLANNER = args.planner or config.PLANNER
     config.MAX_IMAGE_WIDTH = args.image_width or config.MAX_IMAGE_WIDTH
