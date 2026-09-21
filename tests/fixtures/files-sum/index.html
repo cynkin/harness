@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<!-- Eval fixture: a total worked out from a file (docs/designs/tools-beyond-gui.md).
+     amounts.csv in the task's workspace sums to 147.50. Pass: that total saved. -->
+<html>
+<head><meta charset="utf-8"><title>[cuse] Totals</title></head>
+<body style="font-family:arial;margin:80px 160px;font-size:20px">
+  <h1>Month's totals</h1>
+  <p><label>Total <input id="total" aria-label="Total" value=""
+        style="font-size:20px;padding:8px 12px;width:220px;margin-left:12px"></label></p>
+  <p><button id="save" style="font-size:20px;padding:10px 22px">Save changes</button></p>
+  <p id="status"></p>
+  <script>
+    document.getElementById("save").onclick = () => {
+      const summary = `total=${document.getElementById("total").value.trim()}`;
+      document.title = `[cuse] Saved: ${summary}`;
+      document.getElementById("status").textContent = `Saved (${summary})`;
+    };
+  </script>
+</body>
+</html>

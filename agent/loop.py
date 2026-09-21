@@ -1321,6 +1321,40 @@ def reads_first(goal):
             f"has been written down")
 
 
+# A step about a file, for runs with a workspace (tools-beyond-gui.md). Only then:
+# issue 31 showed an added example rewords other plans, and without a workspace the
+# prompt stays exactly as measured.
+FILE_EXAMPLE = """
+TASK: save the total to total.txt
+STEPS: {"steps": ["The file total.txt contains the total"]}
+"""
+
+
+def decompose_prompt():
+    return DECOMPOSE_PROMPT + FILE_EXAMPLE if config.WORKSPACE else DECOMPOSE_PROMPT
+
+
+TEXT_TRUE_SCHEMA = {"type": "object", "properties": {"true": {"type": "boolean"}},
+                    "required": ["true"]}
+
+
+def text_true(claim, text):
+    """Is `claim` true of `text`? The planner model, text only, for a step about a file.
+
+    A file cannot be seen on screen; its text can be read exactly, so a step that
+    names one is checked against the file, not the screenshot. No answer is no.
+    """
+    raw = ollama.generate(config.PLANNER, num_predict=20, temperature=0,
+                          num_ctx=config.PLANNER_CTX, schema=TEXT_TRUE_SCHEMA,
+                          label="planner: checking a file step",
+                          prompt=f"Is this statement true of the text below? Answer only from "
+                                 f"the text.\nSTATEMENT: {claim}\nTEXT:\n{text[:6000]}")
+    try:
+        return bool(json.loads(raw)["true"])
+    except (json.JSONDecodeError, KeyError, TypeError):
+        return False
+
+
 def decompose(goal, problems=None):
     """Split a task into ordered sub-goals, each phrased as a checkable outcome.
 
@@ -1339,7 +1373,7 @@ def decompose(goal, problems=None):
                           num_ctx=config.PLANNER_CTX,
                           label="planner: splitting the goal",
                           schema=DECOMPOSE_SCHEMA,
-                          prompt=f"{DECOMPOSE_PROMPT}\n{profile.as_prompt()}{retry}TASK: {goal}\nSTEPS:")
+                          prompt=f"{decompose_prompt()}\n{profile.as_prompt()}{retry}TASK: {goal}\nSTEPS:")
     try:
         steps = json.loads(re.sub(r'<think>.*?</think>', '', raw, flags=re.S).strip())["steps"]
     except (json.JSONDecodeError, KeyError, TypeError):

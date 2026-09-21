@@ -342,7 +342,8 @@ def _confirm(state, frame, update, how="confirmed on screen", acted=False, once=
     i, notes = start, []
     view = seen(state, frame)
     while i < len(steps):
-        if not vision.is_true(view, steps[i]):
+        held = _file_holds(steps[i])
+        if not (vision.is_true(view, steps[i]) if held is None else held):
             break
         if hold_records and i > 0 and RECORD.search(steps[i]):
             print(f"  (step {i + 1}/{len(steps)} looks done already, but a record is "
@@ -361,6 +362,31 @@ def _confirm(state, frame, update, how="confirmed on screen", acted=False, once=
     return {**update, "current": i, "recent": [], "tried_on": {}, "stuck": 0, "challenged": None,
             "acted": False, "scrolled": 0, "page_said": None,
             "history": update["history"] + notes}
+
+
+# A file a step may be about (docs/designs/tools-beyond-gui.md).
+FILE_NAME = re.compile(r"\b[\w-]+\.(txt|csv|md|json|log|ini)\b", re.I)
+
+
+def _file_step(step):
+    """The workspace file a step is about, when it names one that exists there, else None."""
+    for m in FILE_NAME.finditer(step):
+        where = primitives.inside_workspace(m.group(0))
+        if where is not None and where.is_file():
+            return where
+    return None
+
+
+def _file_holds(step):
+    """Is a step about a file done, read off the file? None for any other step.
+
+    A file is exact perception: the screen cannot show what is in total.txt, and
+    its text can be read whole. Every other step is checked on the screen.
+    """
+    where = _file_step(step)
+    if where is None:
+        return None
+    return loop.text_true(step, where.read_text(encoding="utf-8", errors="replace"))
 
 
 # --- nodes ---------------------------------------------------------------
@@ -968,7 +994,8 @@ def _saving_early(state, verb, arg):
     frame = seen(state, primitives.screenshot())
     update = {"history": [], "unmet": []}
     for j in range(i, record):
-        if vision.is_true(frame, steps[j]):
+        held = _file_holds(steps[j])
+        if vision.is_true(frame, steps[j]) if held is None else held:
             print(f"  [x] step {j + 1}/{len(steps)} confirmed on a second look: {steps[j]}")
             update = {**update, "current": j + 1, "challenged": None, "stuck": 0,
                       "recent": [], "tried_on": {}, "history": update["history"] + [

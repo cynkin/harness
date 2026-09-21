@@ -296,3 +296,17 @@ def test_the_stand_in_signs_in_through_uia(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "(the bench, standing in for the person, signed in)" in out
     assert "hunter2" not in out
+
+
+def test_bench_copies_the_workspace_fresh_and_turns_the_tools_on_only_for_it(tmp_path):
+    task = next(t for t in bench.TASKS if t.name == "files-read")
+    folder = bench.fresh_workspace(task, tmp_path / "ws")
+    (folder / "orders.txt").write_text("changed", encoding="utf-8")
+    folder = bench.fresh_workspace(task, tmp_path / "ws")
+    assert (folder / "orders.txt").read_text(encoding="utf-8").startswith("Order: A-1042")
+    with bench.tools_in(task, folder):
+        assert bench.config.WORKSPACE == str(folder)
+    assert bench.config.WORKSPACE is None
+    save = next(t for t in bench.TASKS if t.name == "desktop-save")
+    with bench.tools_in(save, folder):
+        assert bench.config.WORKSPACE is None, "a workspace alone does not turn the tools on"

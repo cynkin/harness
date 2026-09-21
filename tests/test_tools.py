@@ -130,3 +130,24 @@ def test_a_write_is_recorded_by_its_size(workspace, monkeypatch, harness):
     state = drive(goal="save the support address to support.txt", thread="write")
     assert "wrote support.txt (17 characters)" in state["history"]
     assert (workspace / "support.txt").read_text(encoding="utf-8") == "help@shop.example"
+
+
+def test_a_file_step_is_checked_by_reading_the_file(workspace, monkeypatch, harness):
+    (workspace / "total.txt").write_text("147.50", encoding="utf-8")
+    asked = []
+    monkeypatch.setattr(graph.loop, "text_true", lambda claim, text: asked.append((claim, text)) or True)
+    monkeypatch.setattr(graph.vision, "is_true",
+                        lambda img, claim: pytest.fail("a file step was asked of the screen"))
+    monkeypatch.setattr(graph.config, "TRACK_SUBGOALS", True)
+    script(monkeypatch, [("type", "x"), ("done", "ok")])
+    state = drive(goal="save the total to total.txt", thread="file-step",
+                  subgoals=["The file total.txt contains the total"])
+    assert asked == [("The file total.txt contains the total", "147.50")]
+    assert state["current"] == 1
+
+
+def test_the_file_example_is_offered_only_with_a_workspace(monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "WORKSPACE", None)
+    assert loop.decompose_prompt() == loop.DECOMPOSE_PROMPT
+    monkeypatch.setattr(config, "WORKSPACE", str(tmp_path))
+    assert loop.decompose_prompt().endswith(loop.FILE_EXAMPLE)
