@@ -93,7 +93,46 @@ def check_decompose(runs):
             print(f"        {list(plan)}")
         for note in dict.fromkeys(notes):
             print(f"        - {note}")
+    print("  open goals (unseen-tasks.md section 3):")
+    check_open_goals(runs)
     return None                                      # reports; never fails the run
+
+
+# Open goals (docs/designs/unseen-tasks.md section 3): a goal that does not spell
+# out its steps. A plan counts when it holds an outcome for each of the search
+# done, a choice made under the goal's constraint, and where the run stops.
+OPEN_GOALS = [
+    ("book me a flight to Delhi for Friday under Rs 8,000",
+     {"search": r"flights?\b.*\b(listed|showing|shown|results|displayed)|search results|"
+                r"shows? (a |the )?flights?",
+      "choice": r"(under|below|less than|cheaper than).*8,?000|8,?000.*(selected|chosen)",
+      "stop": r"fare summary|review|summary|not (been )?paid|before pay"}),
+    ("find the cheapest blue jacket under Rs 2,000 and add it to the cart",
+     {"search": r"(results|listed|showing|shown|displayed).*jacket|jacket.*(results|listed|showing|shown)",
+      "choice": r"cheapest|lowest",
+      "stop": r"\bcart\b"}),
+    ("reply to Priya's latest message saying Tuesday works",
+     {"search": r"priya.*(open|showing|shown|displayed)|message.*(open|showing)",
+      "choice": r"reply.*tuesday|tuesday works",
+      "stop": r"(sent|sent reply|reply has been sent|shows? (that )?the reply)"}),
+]
+
+
+def open_goal_parts(steps, parts):
+    """Which of the parts (search, choice, stop) the plan has a step for."""
+    return [name for name, pattern in parts.items()
+            if any(re.search(pattern, s, re.I) for s in steps)]
+
+
+def check_open_goals(runs):
+    for goal, parts in OPEN_GOALS:
+        plans = [loop.decompose(goal) for _ in range(runs)]
+        whole = sum(len(open_goal_parts(p, parts)) == len(parts) for p in plans)
+        print(f"  {'ok ' if whole * 3 >= runs * 2 else '!! '}{whole}/{runs} with a search, "
+              f"a choice and a stop: {goal}")
+        for plan in dict.fromkeys(tuple(p) for p in plans):
+            print(f"        {list(plan)}   (has: {', '.join(open_goal_parts(plan, parts)) or 'none'})")
+    return None                                      # reports; the design decides
 
 
 # --- replan -------------------------------------------------------------------

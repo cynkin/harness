@@ -134,3 +134,15 @@ def test_check_models_has_a_replan_section():
     assert check.another_route(["The Settings window is open from the File menu"],
                                *check.REPLAN_CASES[2][3:])
     assert not check.another_route(["The theme is set to Dark"], *check.REPLAN_CASES[2][3:])
+
+
+def test_check_models_has_open_goal_cases():
+    """unseen-tasks.md section 3: a search, a choice under the constraint, a stop."""
+    goals = [g for g, _ in check.OPEN_GOALS]
+    assert goals[0] == "book me a flight to Delhi for Friday under Rs 8,000"
+    flight = check.OPEN_GOALS[0][1]
+    assert check.open_goal_parts(["Flights to Delhi on Friday are listed",
+                                  "A flight under Rs 8,000 is selected",
+                                  "The fare summary is open and nothing has been paid"],
+                                 flight) == ["search", "choice", "stop"]
+    assert check.open_goal_parts(["The flight to Delhi has been booked"], flight) == []
