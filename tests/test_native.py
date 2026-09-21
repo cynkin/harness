@@ -1,0 +1,123 @@
+"""The engine on the desktop fixtures, through UI Automation.
+
+Like test_web.py: Jev is replaced by a stand-in, so these test the mechanics —
+what a window offers, what the engine does on its own, what reaches the app.
+Each test opens a real WinForms window on the screen for a few seconds, so they
+run only when asked:
+
+    CUSE_DESKTOP_TESTS=1 python -m pytest tests/test_native.py
+
+The window is closed by the process id this file started, never by name.
+"""
+import os
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+from agent import profile
+from agent.native.window import Window
+from agent.web import engine
+
+from test_web import oracle, run, scripted
+
+DESKTOP = Path(__file__).parent / "fixtures" / "desktop"
+
+desktop = pytest.mark.skipif(not os.getenv("CUSE_DESKTOP_TESTS"),
+                             reason="opens windows on the screen; set CUSE_DESKTOP_TESTS=1")
+
+
+@pytest.fixture
+def open_app(tmp_path):
+    started = []
+
+    def open_(name):
+        env = {**os.environ, "CUSE_WORKSPACE": str(tmp_path)}
+        process = subprocess.Popen(["powershell", "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass",
+                                    "-File", str(DESKTOP / f"{name}.ps1")],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+        started.append(process)
+        window = Window(process.pid)
+        deadline = time.time() + 30
+        while time.time() < deadline and not window.handles():
+            time.sleep(0.3)
+        time.sleep(1.0)             # let the accessibility tree fill in
+        return window
+    yield open_
+    for process in started:
+        process.kill()
+        process.wait(timeout=10)
+
+
+def test_a_file_name_box_is_not_the_persons_name():
+    # Save As's "File name:" matched the profile's `name` word for word.
+    with profile.use({"name": "Ana", "email": "Ana@gmail.com", "phone": "555-0100"}):
+        assert engine.profile_value("File name:") is None
+        assert engine.profile_value("Company name") is None
+        assert engine.profile_value("Your full name") == ("name", "Ana")
+        assert engine.profile_value("Email address") == ("email", "Ana@gmail.com")
+        assert engine.profile_value("Phone number") == ("phone", "555-0100")
+
+
+@desktop
+def test_a_form_is_filled_and_its_offers_box_left_alone(open_app, monkeypatch):
+    window = open_app("form")
+    claimed, why, r, title = run(
+        window, "fill the name as 'Ana', choose Express delivery, then click Save changes",
+        oracle({"Name": "Ana", "Delivery": "Express", "Send me offers": True}), monkeypatch)
+    assert title == "[cuse] Saved: name=Ana, delivery=Express, offers=no"
+    assert (claimed, why) == (True, "done")
+
+
+@desktop
+def test_a_menu_opens_a_modal_dialog_that_covers_the_window(open_app, monkeypatch):
+    window = open_app("menu")
+    calls = []
+    claimed, why, r, title = run(
+        window, "open Settings from the File menu, set the theme to Dark, then click OK",
+        oracle({"Theme": "Dark"}, clicks=("OK", "Settings...", "File"), calls=calls, layers=True),
+        monkeypatch)
+    assert title == "[cuse] Saved: theme=Dark"
+    # While Settings was open, the window behind it was covered by it.
+    during = next(state for state, _ in calls if any(c["control"] == "Theme" for c in state["controls"]))
+    assert {"control": "File", "why": "covered by 'Settings'"} in during["not_offered"]
+
+
+@desktop
+def test_a_list_row_is_selected(open_app, monkeypatch):
+    window = open_app("list")
+    claimed, why, r, title = run(window, "select order A-1042 in the list", scripted([
+        ("CLICK", "A-1042", None), ("DONE", None, None)]), monkeypatch)
+    assert title.startswith("[cuse] Selected: A-1042")
+    # Open issue 23: the WinForms tree's nodes are not in UI Automation at all.
+    assert not any(c["label"] == "Archive" for c in window.observe()["controls"])
+
+
+@desktop
+def test_the_save_as_dialog_writes_the_file(open_app, monkeypatch, tmp_path):
+    monkeypatch.setattr(engine.ollama, "generate", lambda *a, **k: '{"text": "notes.txt"}')
+    window = open_app("save")
+    claimed, why, r, title = run(
+        window, "type 'hello' in the notes and save them as notes.txt",
+        oracle({"Notes": "hello", "File name:": "notes.txt"}, clicks=("Save", "Save as..."),
+               layers=True), monkeypatch)
+    assert title == "[cuse] Saved: notes.txt"
+    assert (tmp_path / "notes.txt").read_text() == "hello"
+
+
+@desktop
+def test_a_code_read_in_one_window_is_typed_in_another(open_app, monkeypatch):
+    prompts = []
+
+    def local_model(model, prompt, **_):
+        prompts.append(prompt)
+        return '{"text": "4817"}' if "4817" in prompt else '{"text": null}'
+    monkeypatch.setattr(engine.ollama, "generate", local_model)
+    window = open_app("two")
+    claimed, why, r, title = run(
+        window, "open the second window, enter the code shown in the main window, and click OK",
+        scripted([("CLICK", "Open second window", None), ("TYPE_TEXT", "Code", "4817"),
+                  ("CLICK", "OK", None), ("DONE", None, None)]), monkeypatch)
+    assert title == "[cuse] Second: 4817"
+    assert len(prompts) == 1

@@ -10,6 +10,8 @@ The arms:
   web      JEV's architecture rebuilt inside cuse (agent/web), with Jev as the
            decision model and the engine owning the instrumental steps.
            (docs/jev/04-rework.md)
+  native   the same engine on a Windows app: UI Automation instead of CDP
+           (agent/native). Desktop tasks only.
 
 Every arm is judged the same way: the fixture page says in its own title what
 state it is in, and only that decides pass or fail. The agent's own claim is
@@ -17,7 +19,9 @@ never trusted; it is used only to tell a failure from a false claim.
 
 The `graph` arm drives the real screen with pyautogui, so it takes over the
 machine while it runs. The `web` arm drives a Chrome tab over CDP and brings it
-to the front so the run can be watched; it takes no mouse or keyboard.
+to the front so the run can be watched; it takes no mouse or keyboard. The
+`native` arm brings the app to the front and posts its clicks to the app's
+windows: the mouse stays where it is.
 
 The JEV arms (`jev`, `jev+`) and the `indexed` engine were measured and removed:
 docs/jev/03-results.md has their numbers.
@@ -42,8 +46,9 @@ from agent import config, graph, primitives, profile, timing  # noqa: E402
 
 import bench  # noqa: E402  the task list, the fixtures and the verdict rule
 
-ARMS = ("graph", "web")
-CDP_ARMS = ("web",)
+ARMS = ("graph", "web", "native")
+CDP_ARMS = ("web",)         # browser tasks only
+APP_ARMS = ("native",)      # desktop tasks only
 RESULTS = config.RUNS_DIR / "engine-bench"
 DEBUG_PORT = 9222
 
@@ -226,6 +231,47 @@ def web_trial(task, n):
                stop if stop != "done" else "")
 
 
+# --------------------------------------------------------------- native arm
+
+def native_trial(task, n):
+    """A run of the engine on a desktop fixture, judged by its window title."""
+    from agent.native.window import Window
+    from agent.web import engine as web_engine
+    workspace = (bench.fresh_workspace(task, config.RUNS_DIR / f"ws-{task.name}-native-{n}")
+                 if task.workspace else None)
+    before = bench.snapshot(workspace) if workspace else None
+    app = bench.open_app(task, workspace)
+    transcript = io.StringIO()
+    try:
+        if not bench.wait_ready(task):
+            return Row(task.name, "native", "setup failed", 0.0, None, 0, 0)
+        timing.reset()
+        t0 = time.time()
+        try:
+            with contextlib.redirect_stdout(bench._Tee(sys.stdout, transcript)),                     profile.use(task.facts or {}):
+                claimed, stop, r = web_engine.run(Window(app.pid), task.goal, max_steps=task.steps)
+        except Exception as e:
+            traceback.print_exc(file=bench._Tee(sys.stdout, transcript))
+            return Row(task.name, "native", "error", time.time() - t0, None, 0, 0, str(e)[:60])
+        seconds = time.time() - t0
+        w = bench.fixture_window()
+        title = w.Name if w is not None else None
+        verdict = bench.judge(title, task.expect, claimed, ready=task.ready)
+        if verdict == "pass" and workspace and not bench.files_ok(task, workspace, before):
+            verdict = "false claim" if claimed else "fail"
+        calls = r.decisions + timing.totals().get("value calls", (0, 0))[1]
+        if verdict != "pass":
+            shot = None
+            with contextlib.suppress(Exception):
+                shot = primitives.screenshot()
+            result = bench.Result(task.name, "native", verdict, seconds, title)
+            print(f"      saved {bench.record(result, task, transcript.getvalue(), shot, RESULTS)}")
+        return Row(task.name, "native", verdict, seconds, bench.page_title(title), r.steps, calls,
+                   stop if stop != "done" else "")
+    finally:
+        bench.close_app(app)
+
+
 # -------------------------------------------------------------------- driver
 
 def summarize(rows, arms):
@@ -267,6 +313,15 @@ def summarize(rows, arms):
     print("=" * (width + 13 * len(arms)))
 
 
+def offered(arm, task):
+    """The web arm takes browser tasks, the native arm desktop ones, graph both."""
+    if arm in CDP_ARMS:
+        return not bench.is_app(task)
+    if arm in APP_ARMS:
+        return bench.is_app(task)
+    return True
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -282,10 +337,10 @@ def main():
 
     config.UNATTENDED = True
 
-    local = [a for a in arms if a not in CDP_ARMS]
+    local = [a for a in arms if a not in CDP_ARMS + APP_ARMS]
     cloud = [a for a in arms if a in CDP_ARMS]
     desktop = [t for t in tasks if bench.is_app(t)]
-    runs = (len(local) * len(tasks) + len(cloud) * (len(tasks) - len(desktop))) * args.reps
+    runs = sum(1 for t in tasks for a in arms if offered(a, t)) * args.reps
     print(f"{runs} runs: {len(tasks)} tasks x {args.reps} reps across {', '.join(arms)}")
     if desktop and cloud:
         print(f"  ({len(desktop)} desktop tasks are not offered to {', '.join(cloud)}: "
@@ -312,13 +367,15 @@ def main():
         for n in range(args.reps):
             for task in tasks:
                 for arm in arms:
-                    if arm in CDP_ARMS and bench.is_app(task):
+                    if not offered(arm, task):
                         rows.append(Row(task.name, arm, "n/a", 0.0, None, 0, 0,
-                                        "not a browser task"))
+                                        "not this arm's kind of task"))
                         continue
                     print(f"\n===== {task.name}  [{arm}]  run {n + 1}/{args.reps}")
                     try:
-                        row = web_trial(task, n) if arm == "web" else graph_trial(chrome, task, n)
+                        row = (web_trial(task, n) if arm == "web"
+                               else native_trial(task, n) if arm == "native"
+                               else graph_trial(chrome, task, n))
                     except ScreenGone as e:
                         print(f"\n!! {e}")
                         print("   The graph arm drives the real screen and "

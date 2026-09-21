@@ -1,0 +1,482 @@
+"""One Windows app, read and driven the way agent/web/page.py drives a tab.
+
+A Window is every top-level window of one process: the main window, a modal
+dialog it opened (Settings, Save As), a second window, a menu's dropdown. One
+observation reads them all through UI Automation into the web engine's state —
+controls with a kind, a role, a label, a value, and what covers them — so the
+web engine's loop, gates and questions run on it unchanged.
+
+Acting goes through UI Automation's patterns where they cannot block: Value to
+set a field, Toggle for a checkbox, SelectionItem for a list row or a radio
+button, ExpandCollapse for a tree node. Everything that is pressed — buttons,
+menu items, links — gets a mouse click posted to the window under the control.
+Not Invoke: Invoke on a control that opens a modal dialog does not return until
+the dialog closes, and every UI Automation call to the app times out meanwhile
+(probed on desktop-menu's Settings...). A posted click returns at once, needs no
+focus, and leaves the person's mouse where it is.
+
+What covers what: a window disabled by a modal dialog has its controls marked
+covered by that dialog, and a click is hit-tested with WindowFromPoint first.
+"""
+import ctypes
+import hashlib
+import json
+import time
+from ctypes import wintypes
+
+import uiautomation as auto
+
+from .. import primitives, timing
+from ..web.page import PageChanged
+
+user32 = ctypes.windll.user32
+user32.WindowFromPoint.argtypes = [wintypes.POINT]
+user32.WindowFromPoint.restype = wintypes.HWND
+user32.GetAncestor.restype = wintypes.HWND
+user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+user32.GetWindow.restype = wintypes.HWND
+EnumWindowsProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+GW_OWNER = 4
+
+WM_KEYDOWN, WM_KEYUP = 0x100, 0x101
+WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP = 0x200, 0x201, 0x202
+MK_LBUTTON = 1
+KEYS = {"Enter": 0x0D, "Escape": 0x1B, "Tab": 0x09}
+
+# UI Automation control types, as the web engine's kinds and roles.
+ROLES = {
+    "EditControl": ("fill", "textbox"),
+    "ComboBoxControl": ("select", "dropdown"),
+    "ButtonControl": ("click", "button"),
+    "SplitButtonControl": ("click", "button"),
+    "CheckBoxControl": ("click", "checkbox"),
+    "RadioButtonControl": ("click", "radio"),
+    "MenuItemControl": ("click", "menuitem"),
+    "ListItemControl": ("click", "listitem"),
+    "DataItemControl": ("click", "listitem"),
+    "TreeItemControl": ("click", "treeitem"),
+    "TabItemControl": ("click", "tab"),
+    "HyperlinkControl": ("click", "link"),
+}
+# Window chrome and scrolling: never the task's.
+SKIP = {"TitleBarControl", "ScrollBarControl", "ThumbControl"}
+# A row's cells are part of the row. Offering one as a field renamed a file in
+# a Save As list (open issue 18).
+LEAVES = {"ListItemControl", "DataItemControl", "ComboBoxControl", "HyperlinkControl",
+          "ButtonControl", "CheckBoxControl", "RadioButtonControl"}
+MAX_DEPTH = 14
+MAX_CONTROLS = 200
+
+
+def _pid(hwnd):
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return pid.value
+
+
+def _pattern(element, pattern_id):
+    try:
+        return element.GetPattern(pattern_id)
+    except Exception:
+        return None
+
+
+def _clean(name):
+    """A name without the invisible direction marks Explorer puts in its paths."""
+    return (name or "").replace("‎", "").replace("‏", "").strip()
+
+
+def _centre(element):
+    r = element.BoundingRectangle
+    return (r.left + r.right) // 2, (r.top + r.bottom) // 2
+
+
+class Window:
+    """Every top-level window of process `pid`, as one page."""
+
+    def __init__(self, pid, bring_to_front=True):
+        self.pid = pid
+        self.bring_to_front = bring_to_front
+        self.elements = {}          # control id -> UI Automation element
+        self._options = {}          # (window, label) -> a dropdown's options, read once
+        self._known = set()         # top-level windows already seen, for follow_new_tab
+        self._tops = set()          # top-level windows in the current read
+        self._fronted = False
+
+    # ---------------------------------------------------------------- reading
+
+    def handles(self):
+        """This process's shown top-level windows, in z-order: the top one first.
+
+        From Win32, not UI Automation: UI Automation files a dialog under the
+        window that owns it, so a modal Settings looked like part of the page
+        it disables.
+        """
+        found = []
+
+        def each(hwnd, _):
+            if user32.IsWindowVisible(hwnd) and _pid(hwnd) == self.pid:
+                found.append(hwnd)
+            return True
+        user32.EnumWindows(EnumWindowsProc(each), 0)
+        return found
+
+    def windows(self):
+        """The same windows as UI Automation elements, the one in front first."""
+        try:
+            found = [auto.ControlFromHandle(h) for h in self.handles()]
+            found = [w for w in found if w is not None and not w.IsOffscreen]
+        except Exception as e:
+            raise PageChanged(f"the windows could not be listed: {e}") from e
+        front = user32.GetForegroundWindow()
+        found.sort(key=lambda w: w.NativeWindowHandle != front)
+        return found
+
+    def observe(self, attempts=3):
+        for attempt in range(attempts):
+            try:
+                with timing.timed("reading controls (UIA)"):
+                    state = self._read()
+                break
+            except PageChanged:
+                if attempt == attempts - 1:
+                    raise
+                time.sleep(0.2)
+        state["fingerprint"] = fingerprint(state)
+        return state
+
+    def _read(self):
+        windows = self.windows()
+        if not windows:
+            raise PageChanged("the app has no window open")
+        self._tops = {w.NativeWindowHandle for w in windows}
+        self._known |= self._tops
+        enabled = [w for w in windows if self._enabled(w)]
+        blocked = [w for w in windows if w not in enabled]
+        # A disabled window is waiting on a modal dialog: the enabled window it
+        # owns, or failing that any enabled window of this process.
+        owned = [w for w in enabled
+                 if user32.GetWindow(w.NativeWindowHandle, GW_OWNER) in
+                 {b.NativeWindowHandle for b in blocked}]
+        blocker = next(iter(owned), None) or next(
+            (w for w in enabled if w.ControlTypeName == "WindowControl"), None)
+        blocker_name = (blocker.Name or "a dialog").strip() if blocker and blocked else None
+        self.elements = {}
+        controls, words, popups = [], [], []
+        for w in windows:
+            title = _clean(w.Name)
+            if self._popup(w):
+                popups.append(title or "a menu")
+            if title and w.ControlTypeName == "WindowControl":
+                words.append(f"[window] {title}")
+            covered = blocker_name if w in blocked else None
+            inside = blocker_name if (blocker_name and w is blocker) else None
+            self._walk(w, 0, set(), controls, words, covered, inside, title)
+        front = windows[0]
+        dialogs = [blocker_name] if blocker_name else []
+        return {
+            "url": "", "title": (front.Name or "").strip(),
+            "text": "\n".join(words)[:4000],
+            "controls": controls[:MAX_CONTROLS], "omitted": max(0, len(controls) - MAX_CONTROLS),
+            "dialogs": dialogs, "popups": popups,
+            "more_below": False, "more_above": False, "busy": False,
+        }
+
+    @staticmethod
+    def _popup(window):
+        """A menu's dropdown or a list's popup: in front of the page, closed with Escape."""
+        cls = window.ClassName or ""
+        return window.ControlTypeName == "MenuControl" or ".20808." in cls or cls == "ComboLBox"
+
+    @staticmethod
+    def _enabled(window):
+        try:
+            return bool(window.IsEnabled) and user32.IsWindowEnabled(window.NativeWindowHandle)
+        except Exception:
+            return True
+
+    def _walk(self, element, depth, seen, controls, words, covered, inside, window):
+        try:
+            children = element.GetChildren()
+        except Exception as e:
+            raise PageChanged(f"the window changed while it was read: {e}") from e
+        last_text = ""
+        for c in children:
+            try:
+                if c.ProcessId != self.pid:
+                    continue            # a dropdown's list walks out to the taskbar
+                ct = c.ControlTypeName
+                if ct == "WindowControl" and c.NativeWindowHandle in self._tops:
+                    continue            # a window of its own, read on its own
+                # A WinForms menu item has its parent item's runtime id: the id
+                # alone hid "Settings..." under "File".
+                r = c.BoundingRectangle
+                identity = (tuple(c.GetRuntimeId()), ct, c.Name, r.left, r.top, r.right, r.bottom)
+                if identity in seen:
+                    continue
+                seen.add(identity)
+                if ct in SKIP:
+                    continue
+                name = _clean(c.Name)
+                if ct == "ComboBoxControl":
+                    # An editable dropdown is its text box: Save As's "File name:".
+                    edit = next((ch for ch in c.GetChildren() if ch.ControlTypeName == "EditControl"), None)
+                    if edit is not None:
+                        c, ct, name = edit, "EditControl", name or _clean(edit.Name)
+                if ct == "TextControl":
+                    if name and not c.IsOffscreen:
+                        words.append(name)
+                        last_text = name
+                    continue
+                if ct in ROLES and c.IsEnabled and not c.IsOffscreen:
+                    control = self._control(c, ct, name or last_text.rstrip(":"), covered, inside, window)
+                    if control:
+                        control["id"] = str(len(controls) + 1)
+                        self.elements[control["id"]] = c
+                        controls.append(control)
+                if ct not in LEAVES and depth < MAX_DEPTH:
+                    self._walk(c, depth + 1, seen, controls, words, covered, inside, window)
+            except PageChanged:
+                raise
+            except Exception:
+                continue            # gone between listing and reading: the next read has it
+
+    def _control(self, c, ct, label, covered, inside, window):
+        kind, role = ROLES[ct]
+        control = {"kind": kind, "role": role, "label": label, "where": "in view"}
+        if ct == "EditControl":
+            if c.IsPassword:
+                return None         # the agent never types a password
+            value = _pattern(c, auto.PatternId.ValuePattern)
+            if value is not None:
+                if value.IsReadOnly:
+                    return None
+                control["value"] = value.Value
+        elif ct == "ComboBoxControl":
+            value = _pattern(c, auto.PatternId.ValuePattern)
+            control["value"] = value.Value if value is not None else ""
+            key = (window, label)
+            if key not in self._options:
+                self._options[key] = self._read_options(c)
+            control["options"] = [{"label": o} for o in self._options[key]]
+        toggle = _pattern(c, auto.PatternId.TogglePattern)
+        if toggle is not None and role in ("checkbox", "button"):
+            control["checked"] = toggle.ToggleState == auto.ToggleState.On
+        selection = _pattern(c, auto.PatternId.SelectionItemPattern)
+        if selection is not None and role in ("radio", "listitem", "tab", "treeitem"):
+            if role == "radio":
+                control["checked"] = bool(selection.IsSelected)
+            else:
+                control["selected"] = bool(selection.IsSelected)
+        expand = _pattern(c, auto.PatternId.ExpandCollapsePattern)
+        if expand is not None and role in ("treeitem", "menuitem"):
+            state = expand.ExpandCollapseState
+            if state != auto.ExpandCollapseState.LeafNode:
+                control["expanded"] = state == auto.ExpandCollapseState.Expanded
+        if covered:
+            control["covered_by"] = covered
+        if inside:
+            control["inside"] = inside
+        return control
+
+    def _read_options(self, combo):
+        """A closed dropdown's options: opened, read, and closed again with Escape."""
+        try:
+            if not self._post_click(combo)[0]:
+                return []
+            items = []
+            deadline = time.monotonic() + 1.5
+            while time.monotonic() < deadline and not items:
+                time.sleep(0.1)
+                items = self._list_items(combo)
+            self._post_key(combo.NativeWindowHandle, "Escape")
+            time.sleep(0.15)
+            return [i.Name for i in items if i.Name]
+        except Exception:
+            return []
+
+    def _list_items(self, combo):
+        """The list items of `combo`'s open dropdown."""
+        lists = [ch for ch in combo.GetChildren() if ch.ControlTypeName == "ListControl"]
+        items = []
+        for lst in lists:
+            items += [i for i in lst.GetChildren() if i.ControlTypeName == "ListItemControl"]
+        return items
+
+    # ----------------------------------------------------------------- acting
+
+    def act(self, control, text=None, option=None):
+        """Carry out one decision on `control`. Returns (ok, detail)."""
+        if control.get("covered_by"):
+            return False, {"why": "covered", "by": control["covered_by"]}
+        element = self.elements.get(control["id"])
+        if element is None:
+            return False, {"why": "it is no longer there"}
+        try:
+            if not element.Exists(0, 0) or not element.IsEnabled:
+                return False, {"why": "it is no longer there or not enabled"}
+            self._front()
+            if control["kind"] == "fill":
+                return self._fill(element, text)
+            if control["kind"] == "select":
+                return self._select(element, option["label"])
+            return self._click(element, control["role"])
+        except Exception as e:
+            return False, {"why": f"UI Automation refused it: {e}"}
+
+    def _fill(self, element, text):
+        if text is None:
+            element.SetFocus()
+            return True, {}
+        value = _pattern(element, auto.PatternId.ValuePattern)
+        if value is None:
+            return False, {"why": "it takes no typed value"}
+        element.SetFocus()
+        value.SetValue(text)
+        now = value.Value
+        return now == text, {"value": now, **({} if now == text else {"why": f"it holds {now!r}"})}
+
+    def _select(self, combo, label):
+        ok, detail = self._post_click(combo)
+        if not ok:
+            return ok, detail
+        item = None
+        deadline = time.monotonic() + 1.5
+        while time.monotonic() < deadline and item is None:
+            time.sleep(0.1)
+            item = next((i for i in self._list_items(combo) if i.Name == label), None)
+        if item is None:
+            self._post_key(combo.NativeWindowHandle, "Escape")
+            return False, {"why": f"the list has no {label!r}"}
+        # Selected through UI Automation and committed with Enter. A posted
+        # click on the item chose nothing: an open list follows the real cursor.
+        item.GetSelectionItemPattern().Select()
+        self._post_key(combo.NativeWindowHandle, "Enter")
+        time.sleep(0.2)
+        value = _pattern(combo, auto.PatternId.ValuePattern)
+        now = value.Value if value is not None else label
+        return now == label, {"value": now}
+
+    def _click(self, element, role):
+        if role == "checkbox":
+            toggle = _pattern(element, auto.PatternId.TogglePattern)
+            if toggle is not None:
+                toggle.Toggle()
+                return True, {}
+        if role == "treeitem":
+            expand = _pattern(element, auto.PatternId.ExpandCollapsePattern)
+            if expand is not None and expand.ExpandCollapseState == auto.ExpandCollapseState.Collapsed:
+                expand.Expand()
+                return True, {}
+        if role in ("radio", "listitem", "tab", "treeitem"):
+            selection = _pattern(element, auto.PatternId.SelectionItemPattern)
+            if selection is not None:
+                selection.Select()
+                return True, {}
+        return self._post_click(element)
+
+    def _post_click(self, element):
+        """A left click posted to the window under `element`'s centre.
+
+        Hit-tested first: if the point is on another process's window, the
+        control is covered and nothing is sent.
+        """
+        x, y = _centre(element)
+        hwnd = user32.WindowFromPoint(wintypes.POINT(x, y))
+        if not hwnd or _pid(hwnd) != self.pid:
+            by = auto.ControlFromHandle(hwnd).Name if hwnd else "the screen's edge"
+            return False, {"why": "covered", "by": by or "another window"}
+        origin = wintypes.POINT(0, 0)
+        user32.ClientToScreen(hwnd, ctypes.byref(origin))
+        # A DPI-unaware window (PowerShell 5.1's WinForms) is scaled by Windows:
+        # its client coordinates are its own, smaller than the screen's.
+        scale = primitives._dpi_scale(hwnd)
+        cx, cy = round((x - origin.x) * scale), round((y - origin.y) * scale)
+        lparam = (cy & 0xFFFF) << 16 | (cx & 0xFFFF)
+        # Paced like a hand: a WinForms menu posted all three at once did not
+        # open (desktop-menu's File), and 80 ms apart it did.
+        for message, wparam in ((WM_MOUSEMOVE, 0), (WM_LBUTTONDOWN, MK_LBUTTON), (WM_LBUTTONUP, 0)):
+            user32.PostMessageW(hwnd, message, wparam, lparam)
+            time.sleep(0.08)
+        return True, {}
+
+    def _post_key(self, hwnd, name):
+        user32.PostMessageW(hwnd, WM_KEYDOWN, KEYS[name], 0)
+        user32.PostMessageW(hwnd, WM_KEYUP, KEYS[name], 0xC0000001)
+
+    def key(self, name):
+        """A key to the control with the keyboard focus in this app's front window."""
+        windows = self.windows()
+        if not windows:
+            return
+        focus = self._focus(windows[0].NativeWindowHandle) or windows[0].NativeWindowHandle
+        self._post_key(focus, name)
+
+    @staticmethod
+    def _focus(hwnd):
+        class GUITHREADINFO(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("flags", wintypes.DWORD),
+                        ("hwndActive", wintypes.HWND), ("hwndFocus", wintypes.HWND),
+                        ("hwndCapture", wintypes.HWND), ("hwndMenuOwner", wintypes.HWND),
+                        ("hwndMoveSize", wintypes.HWND), ("hwndCaret", wintypes.HWND),
+                        ("rcCaret", wintypes.RECT)]
+        info = GUITHREADINFO(cbSize=ctypes.sizeof(GUITHREADINFO))
+        thread = user32.GetWindowThreadProcessId(hwnd, None)
+        if user32.GetGUIThreadInfo(thread, ctypes.byref(info)):
+            return info.hwndFocus
+        return None
+
+    def _front(self):
+        """The app's window in front, once, so a click is not hit-tested against
+        whatever the person had over it."""
+        if not self.bring_to_front or self._fronted:
+            return
+        windows = self.windows()
+        if windows and _pid(user32.GetForegroundWindow()) != self.pid:
+            try:
+                windows[0].SetActive()
+            except Exception:
+                pass
+        self._fronted = True
+
+    def scroll(self, direction):
+        """Nothing to do: every control in a window is read, scrolled or not."""
+
+    def settle(self, quiet=0.2, cap=2.0):
+        """Wait until two reads in a row agree, bounded."""
+        deadline = time.monotonic() + cap
+        last = None
+        while time.monotonic() < deadline:
+            time.sleep(quiet)
+            try:
+                now = self.observe()["fingerprint"]
+            except PageChanged:
+                continue
+            if now == last:
+                return
+            last = now
+
+    def follow_new_tab(self):
+        """True when the app opened a window since the last read. Every window of
+        the app is read anyway; this only lets the history say so."""
+        try:
+            now = {w.NativeWindowHandle for w in self.windows()}
+        except PageChanged:
+            return False
+        new = now - self._known
+        self._known |= now
+        return bool(new)
+
+    def screenshot(self):
+        return primitives.screenshot()
+
+    def close(self):
+        """The app is the caller's to close: this never ends a process."""
+
+
+def fingerprint(state):
+    """What the engine compares to tell whether an action changed anything."""
+    keep = [{k: c.get(k) for k in ("role", "label", "value", "checked", "selected",
+                                   "expanded", "covered_by")} for c in state["controls"]]
+    blob = json.dumps([state["title"], state["text"], keep], sort_keys=True)
+    return hashlib.sha256(blob.encode()).hexdigest()[:16]
