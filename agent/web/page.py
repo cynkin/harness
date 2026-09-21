@@ -87,26 +87,68 @@ def fingerprint(state):
 
 
 class Page:
-    def __init__(self, cdp, url, width=1120, height=780, load_timeout=15):
+    def __init__(self, cdp, url, visible=True, size=(1120, 780), load_timeout=15):
+        """Open `url` in a new tab.
+
+        `visible`: the tab is brought to the front and the page fills the
+        window, so the person watches the tab the agent is working in. A first
+        version worked in a background tab while the person looked at another.
+        Otherwise it stays in the background at a fixed `size`, for headless tests.
+        """
         self.cdp = cdp
-        self.target = cdp.call("Target.createTarget", url="about:blank", background=True)["targetId"]
-        self.session = cdp.call("Target.attachToTarget", targetId=self.target,
-                                flatten=True)["sessionId"]
-        self.call("Emulation.setDeviceMetricsOverride", width=width, height=height,
-                  deviceScaleFactor=1, mobile=False)
-        # A background tab still gets focus and blur events, so a page that
-        # waits for focus behaves as it would in front of a person.
-        self.call("Emulation.setFocusEmulationEnabled", enabled=True)
+        self.visible, self.size = visible, size
+        self.tabs = self._page_targets()
+        self.opened = []            # every tab this Page owns, closed with it
+        self._attach(cdp.call("Target.createTarget", url="about:blank",
+                              background=not visible)["targetId"])
         self.call("Page.navigate", url=url)
-        deadline = time.monotonic() + load_timeout
+        self._wait_loaded(load_timeout)
+        self.settle()
+
+    def _page_targets(self):
+        return {t["targetId"] for t in self.cdp.call("Target.getTargets")["targetInfos"]
+                if t["type"] == "page"}
+
+    def _attach(self, target):
+        self.target = target
+        self.opened.append(target)
+        self.tabs.add(target)
+        self.session = self.cdp.call("Target.attachToTarget", targetId=target,
+                                     flatten=True)["sessionId"]
+        if self.visible:
+            self.cdp.call("Target.activateTarget", targetId=target)
+            self.call("Page.bringToFront")
+        else:
+            self.call("Emulation.setDeviceMetricsOverride", width=self.size[0],
+                      height=self.size[1], deviceScaleFactor=1, mobile=False)
+        # Focus and blur events still arrive when the window is not in front,
+        # so a page that waits for focus behaves as it would for a person.
+        self.call("Emulation.setFocusEmulationEnabled", enabled=True)
+
+    def _wait_loaded(self, timeout):
+        deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             try:
                 if self.evaluate("location.href !== 'about:blank' && document.readyState") == "complete":
-                    break
+                    return
             except PageChanged:
                 pass
             time.sleep(0.03)
+
+    def follow_new_tab(self):
+        """Move to a tab the page just opened, as a person's browser would. True if it did.
+
+        A target="_blank" link opens a new tab and takes the focus; from then on
+        the page to read is that one. Any page target that was not there before
+        is taken as it: a link opened with noopener has no opener to match on.
+        """
+        new = self._page_targets() - self.tabs
+        if not new:
+            return False
+        self._attach(sorted(new)[0])
+        self._wait_loaded(15)
         self.settle()
+        return True
 
     def call(self, method, **params):
         return self.cdp.call(method, session=self.session, **params)
@@ -176,7 +218,7 @@ class Page:
         a = {"id": control["id"], "kind": control["kind"], "guard": control["guard"]}
         if control["kind"] == "select":
             a["value"] = option["value"]
-        if control["kind"] == "fill" and control.get("format"):
+        if control["kind"] == "fill" and control.get("format") and text is not None:
             a.update(set=True, text=text)
         detail = self.evaluate(f"({ACT})({json.dumps(a)})")
         if not detail or not detail.get("ok"):
@@ -186,7 +228,7 @@ class Page:
         x, y = detail["x"], detail["y"]
         for kind in ("mousePressed", "mouseReleased"):
             self.call("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
-        if control["kind"] == "fill":
+        if control["kind"] == "fill" and text is not None:
             # Replace what is there: select all, then insert. Ctrl+A with the
             # browser's own selectAll command, which works whatever the page
             # does with the key.
@@ -213,8 +255,10 @@ class Page:
         return base64.b64decode(self.call("Page.captureScreenshot", format="png")["data"])
 
     def close(self):
-        if self.target:
+        """Close every tab this Page opened or followed, and nothing else."""
+        for target in self.opened:
             try:
-                self.cdp.call("Target.closeTarget", targetId=self.target)
-            finally:
-                self.target = None
+                self.cdp.call("Target.closeTarget", targetId=target)
+            except Exception:
+                pass                        # already closed by the page itself
+        self.opened = []

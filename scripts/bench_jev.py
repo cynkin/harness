@@ -24,11 +24,13 @@ never trusted; it is used only to tell a failure from a false claim.
 
 The `graph` and `indexed` arms drive the real screen with pyautogui, so they take
 over the machine while they run. The `jev` arms drive a background Chrome tab
-over CDP and do not.
+over CDP and do not. The `web` arm drives its tab over CDP too, but brings it to
+the front so the run can be watched; it takes no mouse or keyboard.
 """
 import argparse
 import contextlib
 import io
+import json
 import os
 import pathlib
 import subprocess
@@ -201,6 +203,25 @@ def jev_trial(task, arm, n):
     return Row(task.name, arm, verdict, seconds, bench.page_title(title), steps, decisions, note)
 
 
+def _stand_in(task):
+    """The bench, standing in for the person at a handover, as bench.standing_in
+    does for the graph engine: it does what the task declares, then hands back."""
+    def hand_back(page, why):
+        print(f"\n  !! handing over: {why}")
+        kind, _, name = task.handover.partition(":")
+        if kind != "toggle":
+            print("  (nobody is here to take over)")
+            return False
+        found = page.evaluate(f"(n => {{ const e = [...document.querySelectorAll('[aria-label]')]"
+                              f".find(e => e.getAttribute('aria-label') === n);"
+                              f" if (e) e.click(); return !!e; }})({json.dumps(name)})")
+        print(f"  (the bench, standing in for the person, "
+              f"{'ticked' if found else 'found no'} {name!r})")
+        time.sleep(1)
+        return bool(found)
+    return hand_back
+
+
 def web_trial(task, n):
     """A run of the reworked engine, in its own background tab, judged by the page's title."""
     import PIL.Image
@@ -217,7 +238,8 @@ def web_trial(task, n):
         t0 = time.time()
         with contextlib.redirect_stdout(bench._Tee(sys.stdout, transcript)), \
                 profile.use(task.facts or {}):
-            claimed, stop, r = web_engine.run(page, task.goal, max_steps=task.steps)
+            claimed, stop, r = web_engine.run(page, task.goal, max_steps=task.steps,
+                                              handover=_stand_in(task))
         seconds = time.time() - t0
         title = page.evaluate("document.title")
     except Exception as e:

@@ -30,7 +30,7 @@ def open_page(browser):
     pages = []
 
     def open_(name):
-        page = Page(browser, (FIXTURES / name / "index.html").as_uri())
+        page = Page(browser, (FIXTURES / name / "index.html").as_uri(), visible=False)
         pages.append(page)
         return page
     yield open_
@@ -75,27 +75,27 @@ def _answer(questions, op, label=None, value=None, finished=False):
     return jev.check(answers, questions)
 
 
-def oracle(wants, save="Save changes", calls=None):
+def oracle(wants, clicks=("Save changes",), calls=None):
     """A stand-in for jev.ask that decides sensibly from each state it is shown.
 
     `wants` maps a control to what the goal asks of it, in order: text for a
     field, an option for a dropdown, True for a radio or checkbox to tick. The
-    first control not yet as wanted is acted on, then `save` is clicked, then
-    DONE. A wanted control that is not offered is BLOCKED. `finished` is yes
-    once the title says Saved. Reading the state rather than following a fixed
-    script matters: a pop-up arrives on its own timer.
+    first control on the page not yet as wanted is acted on; then the first of
+    `clicks` on the page is clicked; then DONE once the title says Saved, and
+    BLOCKED before. `finished` is yes once the title says Saved. Reading the
+    state rather than following a fixed script matters: a pop-up arrives on its
+    own timer.
     """
     def ask(state, questions):
         if calls is not None:
             calls.append((state, questions))
         rows = {r["control"]: r for r in state["controls"]}
         saved = "Saved" in state["page"]["title"]
-        op, label, value = "DONE", None, None
+        op, label, value = ("DONE" if saved else "BLOCKED"), None, None
         for want_label, want in wants.items():
             row = rows.get(want_label)
             if row is None:
-                op = "DONE" if saved else "BLOCKED"
-                break
+                continue
             if want is True:
                 if not row.get("checked"):
                     op, label = "CLICK", want_label
@@ -105,8 +105,9 @@ def oracle(wants, save="Save changes", calls=None):
                 label, value = want_label, want
                 break
         else:
-            if not saved and save in rows:
-                op, label = "CLICK", save
+            button = next((b for b in clicks if b in rows), None)
+            if not saved and button:
+                op, label = "CLICK", button
         if op not in questions["operation"]["criteria"]:
             op, label = "BLOCKED", None
         return _answer(questions, op, label, value, finished=saved), {"seconds": 0.0}
@@ -121,7 +122,7 @@ def scripted(steps, calls=None):
         if calls is not None:
             calls.append((state, questions))
         op, label, value = next(steps)
-        return _answer(questions, op, label, value), {"seconds": 0.0}
+        return _answer(questions, op, label, value, finished=op == "DONE"), {"seconds": 0.0}
     return ask
 
 
@@ -213,6 +214,59 @@ def test_the_persons_details_stay_on_the_machine(open_page, monkeypatch):
     assert title == "[cuse] Saved: name=Ana, phone=555-0100"
     # Filled from the profile here: no request carried it before a field held it.
     assert "555-0100" not in repr(calls[0])
+
+
+def test_a_field_can_be_clicked_before_it_is_typed_into(open_page, monkeypatch):
+    goal = ("click the search box, clear it, type 'hello world', press enter, "
+            "then go to page 2 of the search results")
+    claimed, why, r, title = run(open_page("search"), goal, scripted([
+        ("CLICK", "Search", None),                # the field, listed before the button
+        ("TYPE_TEXT", "Search", "hello world"),
+        ("PRESS_ENTER", None, None),
+        ("CLICK", "2", None),                     # below the fold: scrolled to
+        ("DONE", None, None)]), monkeypatch)
+    assert title == "[cuse] hello world - Local Search results page 2"
+    assert r.history[0]["result"] == "done: the field has the focus"
+
+
+def test_a_link_that_opens_a_new_tab_is_followed(open_page, monkeypatch):
+    page = open_page("newtab")
+    claimed, why, r, title = run(
+        page, "open the returns form, fill the order number as 'A-1042', then click Save changes",
+        oracle({"Order number": "A-1042"}, clicks=("Save changes", "Open the returns form")),
+        monkeypatch)
+    assert title == "[cuse] Saved: order=A-1042"
+    assert any(h["action"] == "NEW_TAB" for h in r.history)
+
+
+def test_a_value_read_on_an_earlier_page_can_be_typed_later(open_page, monkeypatch):
+    prompts = []
+
+    def local_model(model, prompt, **_):
+        prompts.append(prompt)
+        return '{"text": "RX-7731"}' if "RX-7731" in prompt else '{"text": null}'
+    monkeypatch.setattr(engine.ollama, "generate", local_model)
+    goal = ("fill the name as 'Ana', choose Express delivery, and on the last page enter "
+            "the reference shown on the first page, then save")
+    claimed, why, r, title = run(open_page("reference"), goal, oracle(
+        {"Name": "Ana", "Express": True, "Booking reference": "RX-7731"}, clicks=("Save", "Next")),
+        monkeypatch)
+    assert title == "[cuse] Saved: name=Ana, delivery=express, ref=RX-7731"
+    assert len(prompts) == 1                      # one local call, for the one value the goal lacks
+
+
+def test_a_bot_check_is_handed_over_and_the_run_carries_on(open_page, monkeypatch):
+    handed = []
+
+    def person(page, why):
+        handed.append(why)
+        page.evaluate("document.querySelector('[aria-label=\"I\\'m not a robot\"]').click()")
+        return True
+    monkeypatch.setattr(jev, "ask", oracle({"Name": "Ana"}))
+    claimed, why, r = engine.run(open_page("captcha"), "fill the name as 'Ana' and save",
+                                 log=lambda *_: None, handover=person)
+    assert handed and (claimed, why) == (True, "done")
+    assert not any("robot" in (h.get("control") or "") for h in r.history)
 
 
 def test_done_is_not_accepted_without_the_page_showing_it(open_page, monkeypatch):

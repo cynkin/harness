@@ -219,11 +219,14 @@ class View:
             {"goal": goal, "question": "Which operation moves the goal forward from this page?",
              "rules": RULES},
             {op: OPERATIONS[op] for op in self.operations()})}
-        heads = {"click_target": "click", "type_text_target": "fill"}
-        for qid, kind in heads.items():
-            rows = {i: self._row(i, c) for i, c in self.index.items() if c["kind"] == kind}
+        # A field can be clicked as well as typed into. Jev reads literally: told
+        # to "click the search box" with only buttons to click, it clicked the
+        # Search button and submitted the old query (search, first live run).
+        heads = {"click_target": ("click", "fill"), "type_text_target": ("fill",)}
+        for qid, kinds in heads.items():
+            rows = {i: self._row(i, c) for i, c in self.index.items() if c["kind"] in kinds}
             if rows:
-                op = "CLICK" if kind == "click" else "TYPE_TEXT"
+                op = "CLICK" if qid == "click_target" else "TYPE_TEXT"
                 ask[qid] = jev.choice(
                     {"goal": goal, "question": f"If the next operation is {op}, which control is it for?",
                      "rules": RULES}, rows)
@@ -270,9 +273,27 @@ class View:
         return ask
 
 
+def hand_over(page, why):
+    """Give the person the browser until they say they are done. True if they did.
+
+    Replaceable, like graph._handover: the bench stands in for the person.
+    """
+    print(f"\n  !! handing over: {why}")
+    if config.UNATTENDED:
+        print("  (nobody is here to take over)")
+        return False
+    input("  press Enter when you have handed back > ")
+    return True
+
+
 class Run:
-    def __init__(self, page, goal, max_steps=20, max_decisions=None, log=print):
+    def __init__(self, page, goal, max_steps=20, max_decisions=None, log=print,
+                 handover=hand_over):
         self.page, self.goal, self.log = page, goal, log
+        self.handover = handover
+        # Every page's text this run has read, so a value seen on page 1 is
+        # still there to be typed on page 3 — the page no longer shows it.
+        self.read = []
         self.max_steps = max_steps
         self.max_decisions = max_decisions or max_steps * 3
         self.history = []
@@ -302,7 +323,16 @@ class Run:
         if state["fingerprint"] != self.stale_fp:
             self.stale.clear()
             self.stale_fp = state["fingerprint"]
+        text, _ = loop.strip_addressed(state["text"] or "", rest=False)
+        if text and text not in self.read:
+            self.read.append(text)
         return state
+
+    def after_input(self):
+        """Settle, and follow a tab the input opened."""
+        self.page.settle()
+        if self.page.follow_new_tab():
+            self.record("NEW_TAB", result="the page opened a new tab; working in it now", step=False)
 
     def wait_for_change(self, state, seconds):
         """Poll until the page differs from `state`. True if it did."""
@@ -357,8 +387,10 @@ class Run:
             self.page.settle()
             self.record("SCROLL_DOWN", result="the engine looked further down the page")
             return True
-        if view.state["busy"] and self.wait_for_change(view.state, 5):
-            self.record("WAIT", result="the page finished loading")
+        # Last, give the page a moment: "Saving…" disables the button the model
+        # was about to press, and a page busy on its own is not a dead end.
+        if self.wait_for_change(view.state, 5 if view.state["busy"] else 3):
+            self.record("WAIT", result="the page changed on its own")
             return True
         return False
 
@@ -372,9 +404,13 @@ class Run:
         own = profile_value(control["label"])
         if own:
             return own[1], f"the person's {own[0]}"
+        # This page first, then the earlier ones, newest first: a reference read
+        # on page 1 is typed on page 3, where nothing shows it.
         text, _ = loop.strip_addressed(state["text"] or "", rest=False)
+        earlier = [t for t in reversed(self.read) if t != text]
+        pages = "\n\n--- an earlier page ---\n".join([text] + earlier)
         reply = ollama.generate(config.PLANNER, VALUE_PROMPT.format(
-            goal=self.goal, field=control["label"], text=text[:3000]),
+            goal=self.goal, field=control["label"], text=pages[:3000]),
             schema=VALUE_SCHEMA, num_predict=96, label="value calls")
         try:
             value = json.loads(reply).get("text")
@@ -382,7 +418,7 @@ class Run:
             value = None
         if not value or not str(value).strip():
             return None, "the goal and the person's details give no value for it"
-        source, _ = loop.value_source(value, self.goal, read=[text])
+        source, _ = loop.value_source(value, self.goal, read=[text] + earlier)
         if source == "nowhere":
             return None, f"{value!r} is not in the goal, the page or the person's details"
         return str(value), f"the {source}"
@@ -396,7 +432,12 @@ class Run:
                 self.page.settle()
                 continue
             if loop.is_blocked("look", "", state["text"]):
-                self.log("  !! the page is a bot check; the agent does not do those")
+                # A bot check is the person's to do, never the agent's. Hand
+                # over, and carry on only once it has gone from the page.
+                if (self.handover(self.page, "the page asks to prove a person is here")
+                        and not loop.is_blocked("look", "", self.page.observe()["text"])):
+                    self.record("HANDED_OVER", result="the person dealt with the check", step=False)
+                    continue
                 return False, "bot check"
             view = View(state, self.goal, self.refused, self.stale, self.history)
             if not view.offered:
@@ -448,7 +489,7 @@ class Run:
                 continue
             if op == "PRESS_ENTER":
                 self.page.key("Enter")
-                self.page.settle()
+                self.after_input()
                 self.record(op, self.history[-1]["control"], done=True)
                 continue
             self.step(op, view, answers, state)
@@ -501,7 +542,13 @@ class Run:
             self.stale[key] = why
             self.record(op, label, text, result=f"not done: {why}", step=False)
             return
-        self.page.settle()
+        if op == "CLICK" and control["kind"] == "fill":
+            # Clicking a field only puts the caret there: nothing on the page
+            # changes, and that is not a failure to remember against it.
+            self.page.settle()
+            self.record(op, label, result="done: the field has the focus", done=True)
+            return
+        self.after_input()
         self.engine_scrolls = 0
         try:
             after = self.page.observe()
@@ -519,8 +566,8 @@ class Run:
         self.record(op, label, text if op != "SELECT" else option["label"], result=result, done=changed)
 
 
-def run(page, goal, max_steps=20, log=print):
+def run(page, goal, max_steps=20, log=print, handover=hand_over):
     """Work `goal` on an open Page. Returns (claimed_done, why_it_stopped, run)."""
-    r = Run(page, goal, max_steps=max_steps, log=log)
+    r = Run(page, goal, max_steps=max_steps, log=log, handover=handover)
     claimed, why = r.run()
     return claimed, why, r
