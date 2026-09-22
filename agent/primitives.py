@@ -1,5 +1,6 @@
 """Everything that touches the actual machine: grabbing the screen, moving the mouse."""
 import ctypes
+import os
 import re
 import time
 import pyautogui
@@ -354,6 +355,77 @@ def person_input_at():
         return _watch["at"]
     idle = idle_seconds()
     return None if idle is None else time.time() - idle
+
+
+class _ProcessEntry(ctypes.Structure):
+    _fields_ = [("dwSize", ctypes.c_uint32), ("cntUsage", ctypes.c_uint32),
+                ("th32ProcessID", ctypes.c_uint32), ("th32DefaultHeapID", ctypes.c_size_t),
+                ("th32ModuleID", ctypes.c_uint32), ("cntThreads", ctypes.c_uint32),
+                ("th32ParentProcessID", ctypes.c_uint32), ("pcPriClassBase", ctypes.c_long),
+                ("dwFlags", ctypes.c_uint32), ("szExeFile", ctypes.c_wchar * 260)]
+
+
+def _parents(pid, levels=6):
+    """`pid` and the processes that started it, nearest first."""
+    kernel32 = ctypes.windll.kernel32
+    snapshot = kernel32.CreateToolhelp32Snapshot(2, 0)          # TH32CS_SNAPPROCESS
+    if snapshot in (0, -1):
+        return [pid]
+    try:
+        entry = _ProcessEntry(ctypes.sizeof(_ProcessEntry))
+        parent = {}
+        ok = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+        while ok:
+            parent[entry.th32ProcessID] = entry.th32ParentProcessID
+            ok = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+    finally:
+        kernel32.CloseHandle(snapshot)
+    chain = [pid]
+    while len(chain) < levels and parent.get(chain[-1]):
+        chain.append(parent[chain[-1]])
+    return chain
+
+
+def _window_of(pid):
+    """A visible top-level window of process `pid` that has a title, or None."""
+    user32 = ctypes.windll.user32
+    found = []
+
+    def look(hwnd, _):
+        owner = user32.GetWindow(hwnd, 4)                       # GW_OWNER: a dialog's owner
+        if not owner and user32.IsWindowVisible(hwnd) and window_process(hwnd) == pid \
+                and window_title(hwnd):
+            found.append(hwnd)
+            return False
+        return True
+    try:
+        user32.EnumWindows(EnumWindowsProc(look), 0)
+    except Exception:
+        return None
+    return found[0] if found else None
+
+
+EnumWindowsProc = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_ssize_t)
+
+
+def terminal_window():
+    """The window the person sees this program's output in, or None.
+
+    Windows Terminal runs the shell through a pseudo-console, so
+    GetConsoleWindow gives a hidden window of its own; the window they look at
+    belongs to WindowsTerminal.exe, which started the shell that started this.
+    """
+    try:
+        console = ctypes.windll.kernel32.GetConsoleWindow()
+        if console and ctypes.windll.user32.IsWindowVisible(console):
+            return console
+        for pid in _parents(os.getpid()):
+            window = _window_of(pid)
+            if window:
+                return window
+    except Exception:
+        pass
+    return None
 
 
 def bring_back(window):

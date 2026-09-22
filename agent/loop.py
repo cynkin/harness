@@ -135,20 +135,30 @@ LEAVES_WINDOW = re.compile(r"^\s*(win\b|alt\+(tab|esc)|ctrl\+esc)", re.I)
 GOAL_CAN_ALLOW = frozenset({"send", "submit", "post", "publish", "confirm"})
 
 
-def goal_asks_for(arg, goal):
-    """Does the goal ask for this risky control by its own words?
+SITE_IN_GOAL = re.compile(r"\b([a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|io|ai|co|dev|edu|gov"
+                          r"|uk|in|de|app|me))\b", re.I)
+
+
+def goal_asks_for(arg, goal, page=""):
+    """Does the goal ask for this risky control by its own words, here?
 
     Each risky word on it must be one the goal can allow and says, and the rest
     of its label must be in the goal too, or be nothing: "Send prompt" for "send
     the prompt", a bare "Send" for it too, never "Submit order" for "submit the form".
+
+    And it must be the page the goal named: a live run never reached chatgpt.com,
+    and sent "what is an IP address" into the chat that was open in the browser.
     """
     risky = {w.lower() for w in RISKY.findall(arg)}
     said = set(re.findall(r"[a-z]+", goal.lower()))
     rest = {w for w in re.findall(r"[a-z]+", arg.lower()) if w not in _VAGUE} - risky
+    sites = {s.lower() for s in SITE_IN_GOAL.findall(goal)}
+    if sites and not any(site in (page or "").lower() for site in sites):
+        return False            # not where the goal said, or nowhere it can tell
     return bool(risky) and risky <= GOAL_CAN_ALLOW & said and rest <= said
 
 
-def needs_approval(verb, arg, goal="", tickable=None, off_site=False, covered=False):
+def needs_approval(verb, arg, goal="", tickable=None, off_site=False, covered=False, page=""):
     """Why this action needs a human's yes, or None to go ahead unasked.
 
     `tickable` overrides the guess made from the wording, for callers who have
@@ -157,7 +167,8 @@ def needs_approval(verb, arg, goal="", tickable=None, off_site=False, covered=Fa
     navigation, not what the page there asks for next. `covered` is true while
     the last click was reported as not reaching its control: whatever is in
     front is asking for something, and its Verify or Continue is not the way
-    past it (open issue 17).
+    past it (open issue 17). `page` is where the run is, so a risky control the
+    goal names is allowed only on the site the goal named (goal_asks_for).
     """
     if verb == "launch" and not launch_named(arg, goal):
         return "LAUNCH"
@@ -176,7 +187,7 @@ def needs_approval(verb, arg, goal="", tickable=None, off_site=False, covered=Fa
         if consent:
             return None if named_in_goal(arg, goal) else "CONSENT"
         return "RISKY" if RISKY_TICK.search(arg) else None
-    if RISKY.search(f"{verb} {arg}") and not goal_asks_for(arg, goal):
+    if RISKY.search(f"{verb} {arg}") and not goal_asks_for(arg, goal, page):
         return "RISKY"
     if (off_site or covered) and verb == "click" and SIGN_IN.search(arg):
         return "RISKY"
@@ -796,7 +807,7 @@ def control_gate(goal, off_site=False, covered=False):
         if leaves_site(url, page, goal):
             return "LEAVES"
         return needs_approval("click", name, goal, tickable=kind in TICK_KINDS,
-                              off_site=off_site, covered=covered)
+                              off_site=off_site, covered=covered, page=page)
     return gate
 
 

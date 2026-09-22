@@ -223,14 +223,15 @@ def _notify():
     if settings.NOTIFY_SOUND:
         try:
             import winsound
-            winsound.MessageBeep(winsound.MB_ICONASTERISK)
-        except (ImportError, RuntimeError):
+            # Beep, not MessageBeep: a machine whose sound scheme is "No sounds"
+            # played nothing at all for a live run's question.
+            winsound.Beep(880, 150)
+            winsound.Beep(1175, 200)
+        except Exception:
             print("\a", end="", flush=True)     # not Windows: the bell will have to do
-    try:
-        import ctypes
-        engine.primitives.bring_back(ctypes.windll.kernel32.GetConsoleWindow())
-    except Exception:
-        pass                                    # no console: whoever asks has its own window
+    window = engine.primitives.terminal_window()
+    if window:
+        engine.primitives.bring_back(window)
 
 
 def _approve(request):

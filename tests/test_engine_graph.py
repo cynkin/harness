@@ -583,3 +583,26 @@ def test_a_website_is_not_the_app_of_that_name():
     assert APPS_NAMED("open ChatGPT and ask it something", APPS) == {"ChatGPT": "chatgpt-id"}
     assert APPS_MENTIONED("paste it into the ChatGPT app", APPS) == {"ChatGPT": "chatgpt-id"}
     assert APPS_MENTIONED("copy the answer into a new Notepad file", APPS) == {"Notepad": "np-id"}
+
+
+def test_a_risky_button_is_allowed_only_on_the_site_the_goal_named():
+    # A live run never reached chatgpt.com and sent the prompt into the chat
+    # that was open in the browser instead.
+    goal = "open Edge, go to chatgpt.com and send the prompt 'what is an IP address' in the chat"
+    assert engine.loop.needs_approval("click", "Send", goal, page="chatgpt.com/c/123") is None
+    assert engine.loop.needs_approval("click", "Send", goal, page="teams.live.com/chat") == "RISKY"
+    assert engine.loop.needs_approval("click", "Send", goal, page="") == "RISKY"
+    # No site named: the goal's own words are still the yes, wherever it is.
+    assert engine.loop.needs_approval("click", "Send prompt", "send the prompt in this chat") is None
+
+
+def test_a_dialog_the_agents_own_enter_raised_is_not_dismissed():
+    # Edge's "Leave site?" after an Enter in the address bar: the engine
+    # cancelled it, so the run stayed on the page that was already open.
+    run = engine.Run(None, "goal")
+    before = {"dialogs": [], "controls": [{"kind": "click", "label": "Address and search bar"}]}
+    after = {"dialogs": ["Leave site?"],
+             "controls": [{"kind": "click", "label": "Address and search bar",
+                           "covered_by": "Leave site?"}]}
+    run._raised_by(before, after)
+    assert "Leave site?" in run.raised

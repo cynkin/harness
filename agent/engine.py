@@ -551,6 +551,24 @@ class Run:
 
     # -------------------------------------------------- what the engine owns
 
+    def note_raised(self, before):
+        """Remember the dialogs the agent's own input has just opened.
+
+        A dialog it raised is an answer its action is waiting for, never an
+        interruption to dismiss: a live run pressed Enter in Edge's address bar,
+        and cancelled the "Leave site?" its own Enter had raised — so it stayed
+        on the page that was open and sent the goal's prompt into its chat box.
+        """
+        try:
+            self._raised_by(before, self.page.observe())
+        except PageChanged:
+            pass
+
+    def _raised_by(self, before, after):
+        """The dialogs in `after` that `before` did not have: the agent's input opened them.
+        A suggestion list or a menu its typing opened is still an interruption (misclick)."""
+        self.raised |= (_layers(after) & set(after.get("dialogs") or ())) - _layers(before)
+
     def dismiss(self, view, name):
         """Answer a layer covering the page that the goal does not ask about.
 
@@ -854,6 +872,7 @@ class Run:
         if op == "PRESS_ENTER":
             self.page.key("Enter")
             self.after_input()
+            self.note_raised(state)
             self.record(op, self.history[-1]["control"], done=True)
             return "again", None
         if op == "OPEN_APP":
@@ -1102,9 +1121,7 @@ class Run:
         try:
             after = self.page.observe()
             changed = after["fingerprint"] != state["fingerprint"]
-            # A dialog it opened: a confirmation. A suggestion list or a menu
-            # its typing opened is still an interruption (misclick).
-            self.raised |= (_layers(after) & set(after.get("dialogs") or ())) - _layers(state)
+            self._raised_by(state, after)      # a dialog it opened is a confirmation
         except PageChanged:
             changed = True
         result = "done"

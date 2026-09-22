@@ -359,7 +359,7 @@ class Window:
         blocks = [{"id": f"t{n}", "text": t} for n, t in
                   enumerate(dict.fromkeys(t.strip() for t in texts if len(t.strip()) >= 3), 1)][:30]
         return {
-            "url": "", "title": (front.Name or "").strip(),
+            "url": self._address(controls), "title": (front.Name or "").strip(),
             "text": "\n".join(words)[:4000],
             "controls": controls[:MAX_CONTROLS], "omitted": max(0, len(controls) - MAX_CONTROLS),
             "dialogs": dialogs, "popups": popups, "kept_local": kept_local,
@@ -369,6 +369,21 @@ class Window:
             "more_below": False, "more_above": False,
             "busy": any(STILL_WRITING.match(c["label"]) for c in controls if c["kind"] == "click"),
         }
+
+    def _address(self, controls):
+        """The web address in a browser's address bar, or "" in anything else.
+
+        Where the run is, as a page over CDP knows its url: the gates judge a
+        click by it, and a run that never reached the site the goal named must
+        not act as if it had.
+        """
+        for c in controls:
+            if c["kind"] != "fill" or not c.get("value"):
+                continue
+            element = self.elements.get(c["id"])
+            if getattr(element, "ClassName", "") == "OmniboxViewViews":   # Chrome, Edge
+                return c["value"].strip()
+        return ""
 
     @staticmethod
     def _file_dialog(window, controls):
