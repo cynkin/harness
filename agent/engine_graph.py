@@ -215,8 +215,27 @@ def build(checkpointer=None):
 
 # ------------------------------------------------------- the terminal front end
 
+def _notify():
+    """Play a sound and put the terminal in front: the person is watching the app
+    it is working in, where a question in this window goes unseen."""
+    if settings.UNATTENDED:
+        return
+    if settings.NOTIFY_SOUND:
+        try:
+            import winsound
+            winsound.MessageBeep(winsound.MB_ICONASTERISK)
+        except (ImportError, RuntimeError):
+            print("\a", end="", flush=True)     # not Windows: the bell will have to do
+    try:
+        import ctypes
+        engine.primitives.bring_back(ctypes.windll.kernel32.GetConsoleWindow())
+    except Exception:
+        pass                                    # no console: whoever asks has its own window
+
+
 def _approve(request):
     """A person's yes at the terminal. Replaceable, like graph._choose."""
+    _notify()
     print(f"\n  !! {request.get('reason', 'RISKY')}: {request['verb']}: {request['arg']}")
     if settings.UNATTENDED:
         print("  (refused: this needs a person's yes and nobody is here to give it)")
@@ -232,6 +251,7 @@ def _choose(request):
     """
     if settings.UNATTENDED and not settings.STAND_IN:
         return request.get("default")
+    _notify()
     print(f"\n  ?? {request['question']}")
     if request.get("note"):
         print(f"     {request['note']}")
@@ -248,6 +268,7 @@ def _answer(request):
     """A typed answer at the terminal. Nobody there: the default, usually nothing."""
     if settings.UNATTENDED and not settings.STAND_IN:
         return request.get("default", "")
+    _notify()
     return input(f"\n  ?? {request['question']}\n  > ")
 
 
@@ -256,6 +277,7 @@ def _handover(request):
 
     Replaceable: the bench stands in for the person here.
     """
+    _notify()
     print(f"\n  !! handing over: {request['why']}")
     if settings.UNATTENDED:
         print("  (nobody is here to take over)")

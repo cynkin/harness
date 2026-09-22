@@ -221,9 +221,16 @@ def _in_browser(element):
         return False
 
 
+def _lines(text):
+    """`text` as an app's own line breaks leave it: \\r\\n, \\r or \\n, no trailing spaces."""
+    return "\n".join(line.rstrip() for line in
+                     (text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")).strip()
+
+
 def _same(now, text):
-    """Does a field hold `text`? Line breaks as the app keeps them, \\r\\n or \\n."""
-    return (now or "").replace("\r\n", "\n").strip() == text.replace("\r\n", "\n").strip()
+    """Does a field hold `text`? Notepad reads a pasted reply's line breaks back as
+    \\r, and a live run called a paste that had worked not done."""
+    return _lines(now) == _lines(text)
 
 
 def _centre(element):
@@ -244,6 +251,9 @@ class Window:
         self._options = {}          # (window, label) -> a dropdown's options, read once
         self._known = set()         # top-level windows already seen, for follow_new_tab
         self._gaps = []             # regions the tree leaves empty, in the current read
+        self._offered = []          # (name, rect) of the controls offered in the current read
+        self._other_tabs = 0        # the person's other tabs, whose names are kept local
+        self._documents = []        # the web pages in the window, for the blocks to copy
         self._seen = {}             # a region's pixels -> what the vision model listed in it
         self._tops = set()          # top-level windows in the current read
 
@@ -310,6 +320,7 @@ class Window:
         self._passwords = 0
         self._other_tabs = 0
         self._documents = []
+        self._offered = []      # (name, rect) of each control offered in this read
         controls, words, popups, kept_local = [], [], [], []
         for w in windows:
             title = _clean(w.Name)
@@ -385,6 +396,10 @@ class Window:
         except Exception as e:
             raise PageChanged(f"the window changed while it was read: {e}") from e
         last_text = ""
+        # A control named as the one holding it is that one over again: XAML
+        # wraps Notepad's File menu around a File button, and a live run was
+        # asked which of "File", "File (26)" and "File (27)" the goal meant.
+        held_by = _clean(element.Name) if element.ControlTypeName in ROLES else ""
         for c in children:
             try:
                 if c.ProcessId != self.pid:
@@ -419,12 +434,15 @@ class Window:
                         words.append(name)
                         last_text = name
                     continue
-                if ct in ROLES and c.IsEnabled and not c.IsOffscreen and not _browser_pane(c, ct):
+                again = bool(name) and (name == held_by or self._offered_inside(name, r))
+                if ct in ROLES and c.IsEnabled and not c.IsOffscreen and not again \
+                        and not _browser_pane(c, ct):
                     control = self._control(c, ct, name or last_text.rstrip(":"), covered, inside, window)
                     if control:
                         control["id"] = str(len(controls) + 1)
                         self.elements[control["id"]] = c
                         controls.append(control)
+                        self._offered.append((name, (r.left, r.top, r.right, r.bottom)))
                 had = len(controls), len(words)
                 if ct not in LEAVES and depth < MAX_DEPTH:
                     deeper = MAX_DEPTH - PAGE_DEPTH if ct == "DocumentControl" else depth + 1
@@ -440,6 +458,13 @@ class Window:
                 raise
             except Exception:
                 continue            # gone between listing and reading: the next read has it
+
+    def _offered_inside(self, name, r):
+        """Is a control of this name already offered, with this one inside it?
+        The same thing read twice: XAML's File menu holds a File button."""
+        return any(other == name and left <= r.left and top <= r.top
+                   and right >= r.right and bottom >= r.bottom
+                   for other, (left, top, right, bottom) in self._offered)
 
     def _control(self, c, ct, label, covered, inside, window):
         kind, role = ROLES[ct]

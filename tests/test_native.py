@@ -287,3 +287,18 @@ def test_a_xaml_control_gets_a_real_click(monkeypatch):
     item.FrameworkId = "XAML"
     ok, _ = Window(1, bring_to_front=False)._click(item, "menuitem")
     assert ok and clicks == [(5, 5)]
+
+
+def test_a_pasted_reply_notepad_reads_back_with_carriage_returns_is_the_same():
+    from agent.native.window import _same
+    reply = "An IP address is unique.\nExample\n192.168.1.10"
+    assert _same("An IP address is unique.\rExample\r192.168.1.10", reply)      # Notepad
+    assert _same("An IP address is unique.\r\nExample \r\n192.168.1.10", reply)
+    assert not _same("An IP address is unique.", reply)
+
+
+def test_a_menu_wrapped_around_a_button_of_the_same_name_is_offered_once():
+    inner = _El("ButtonControl", "File")
+    outer = _El("MenuItemControl", "File", children=[inner])
+    bar = _El("MenuBarControl", children=[outer])
+    assert [c["label"] for c in _walked(bar)] == ["File"]
