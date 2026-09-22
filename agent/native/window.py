@@ -353,6 +353,10 @@ class Window:
         if selection is not None and role in ("radio", "listitem", "tab", "treeitem"):
             if role == "radio":
                 control["checked"] = bool(selection.IsSelected)
+                # A native radio's group is the box around it, when it has a name.
+                parent = c.GetParentControl()
+                if parent is not None and parent.ControlTypeName == "GroupControl" and parent.Name:
+                    control["group"] = _clean(parent.Name)
             else:
                 control["selected"] = bool(selection.IsSelected)
         expand = _pattern(c, auto.PatternId.ExpandCollapsePattern)

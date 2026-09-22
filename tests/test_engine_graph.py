@@ -4,11 +4,10 @@ Jev is replaced by a stand-in, as in test_web.py. What is tested here is the
 graph's part: a person's yes and a handover as interrupts, and going on in an
 app the goal names.
 """
+import json
 from urllib.parse import quote
 
 import pytest
-
-import json
 
 from agent import config, engine, engine_graph, profile, surface
 from agent.web.page import Page
@@ -326,3 +325,30 @@ def test_goal_parts():
                              "last page enter the reference, then save") == [
         "fill the name as 'Ana, Jo'", "choose Express delivery", "on the last page enter the reference",
         "save"]
+
+
+# ------------------------------------------- the agent's own pop-ups; choices
+
+WIZARD = "fill the name as 'Ana', fill the email as 'Ana@gmail.com', then save the order"
+
+
+def test_a_confirmation_the_agents_own_click_raised_is_answered_not_dismissed(open_page,
+                                                                              monkeypatch):
+    # Live: "Save this order?" after the agent's Save was taken for a pop-up
+    # the goal never mentioned, cancelled, and the run claimed done unsaved.
+    claimed, why, run, title = go(open_page("wizard"), WIZARD, oracle(
+        {"Name": "Ana", "Email": "Ana@gmail.com"}, clicks=("Yes, save order", "Save order", "Next")),
+        monkeypatch)
+    assert title == "[cuse] Saved: name=Ana, email=Ana@gmail.com, delivery=standard"
+    assert not any(h["control"] == "Cancel" for h in run.history)
+
+
+def test_a_choice_nothing_in_the_goal_makes_is_put_to_the_person(open_page, monkeypatch, attended):
+    replies, asked = attended
+    replies["choice"] += ["Express"]
+    claimed, why, run, title = go(open_page("wizard"), WIZARD, oracle(
+        {"Name": "Ana", "Email": "Ana@gmail.com"}, clicks=("Yes, save order", "Save order", "Next")),
+        monkeypatch)
+    assert title == "[cuse] Saved: name=Ana, email=Ana@gmail.com, delivery=express"
+    assert [(r["question"], r["options"]) for r in asked] == [
+        ("The form has a choice: Delivery speed", ["Keep Standard", "Express"])]

@@ -129,6 +129,11 @@ def fits(label, value):
     return True
 
 
+def _layers(state):
+    """The names of what covers the page in `state`."""
+    return {c["covered_by"] for c in state["controls"] if c.get("covered_by")}
+
+
 def _field(label):
     """One name for a field however it is worded, as graph._field_key."""
     return " ".join(sorted(primitives.label_words(label))) or label.strip().lower()
@@ -231,6 +236,13 @@ class View:
         for what in state.get("kept_local", ()):
             self.not_offered.append({"control": what, "why": "kept on this machine"})
         self.index = {str(i): c for i, c in enumerate(self.offered, 1)}
+        # Choices the page asks for: a radio group, or a dropdown. {name: rows}
+        self.choices = {}
+        for i, c in self.index.items():
+            if c["role"] == "radio" and c.get("group"):
+                self.choices.setdefault(c["group"], []).append(i)
+            elif c["kind"] == "select" and len(c.get("options") or ()) > 1:
+                self.choices[c["label"]] = [i]
         # What covers the page, and the controls that belong to it.
         self.layers = {}
         covers = {c["covered_by"] for c in state["controls"] if c.get("covered_by")}
@@ -262,6 +274,20 @@ class View:
         if c.get("inside"):
             row["part_of"] = c["inside"]
         return row
+
+    def options_of(self, name):
+        """A choice's options, as its labels."""
+        rows = [self.index[i] for i in self.choices[name]]
+        if rows[0]["kind"] == "select":
+            return [o["label"] for o in rows[0]["options"]]
+        return [c["label"] for c in rows]
+
+    def picked(self, name):
+        """What a choice holds now, or None."""
+        rows = [self.index[i] for i in self.choices[name]]
+        if rows[0]["kind"] == "select":
+            return rows[0].get("value") or None
+        return next((c["label"] for c in rows if c.get("checked")), None)
 
     def operations(self):
         kinds = {c["kind"] for c in self.offered}
@@ -335,6 +361,14 @@ class View:
             yes="Every value the goal asks for is in place and the page shows the last part "
                 "happened: a saved or confirmation message, or the page the goal asks for.",
             no="Some part of the goal is not yet visible on the page.")
+        self.choice_ids = {}
+        for n, (name, rows) in enumerate(self.choices.items(), 1):
+            self.choice_ids[name] = f"choice_{n}"
+            ask[f"choice_{n}"] = jev.noul(
+                {"goal": goal, "choice": name, "options": self.options_of(name),
+                 "question": "Does `goal` say, or clearly mean, which option to pick in `choice`?"},
+                yes="The goal names an option, or asks for something only one option gives.",
+                no="The goal does not mention this choice: any option would be a guess.")
         self.layer_ids = {}
         for n, (name, members) in enumerate(self.layers.items(), 1):
             self.layer_ids[name] = f"layer_{n}"
@@ -390,6 +424,10 @@ class Run:
         # Input before now is the person starting the run, not using the machine.
         self.acted_at = time.time()
         self.lessons = []       # from earlier runs on this site (agent/memory.py)
+        # Pop-ups the agent's own input raised: a "Save this order?" after its
+        # Save is part of that action, never an interruption to dismiss.
+        self.raised = set()
+        self.settled = set()    # choices the person has been asked about
         self.trace = []         # every decision and action, for runs/trajectories
         self.last_view = None
 
@@ -657,12 +695,19 @@ class Run:
         self.log(f"  {self.ms():>6}ms  jev {info['seconds'] * 1000:.0f}ms: {op} (p={p:.2f}), "
                  f"finished={finished:.2f}")
 
-        # A layer the goal does not ask about is dealt with first.
-        intrusive = [name for name, qid in view.layer_ids.items() if answers[qid]["noul"] < 0.5]
+        # A layer the goal does not ask about is dealt with first — unless the
+        # agent's own click raised it (a live wizard run cancelled its own save).
+        intrusive = [name for name, qid in view.layer_ids.items()
+                     if answers[qid]["noul"] < 0.5 and name not in self.raised]
         if any(self.dismiss(view, name) for name in intrusive):
             return "again", None
 
         if op == "DONE":
+            waiting = sorted(set(view.layers) & self.raised)
+            if waiting:
+                self.record("DONE", result=f"not accepted: '{waiting[0]}', which the agent's own "
+                                           f"click opened, is still waiting for an answer", step=False)
+                return "again", None
             if finished >= 0.5:
                 return "stop", (True, "done")
             self.doubts += 1
@@ -780,9 +825,39 @@ class Run:
                               "options": [YES_TICK, NO_TICK, YES_ALL, NO_ALL], "default": NO_TICK},
                              lambda reply: self._consent_answered(reply, label, key, op, view,
                                                                   answers, state, target))
+        if op == "CLICK" and control["role"] in ("button", "link") and self.someone_there():
+            open_choice = next((name for name, qid in view.choice_ids.items()
+                                if name not in self.settled and answers[qid]["noul"] < 0.5
+                                and control["id"] not in view.choices[name]), None)
+            if open_choice:
+                self.settled.add(open_choice)
+                now = view.picked(open_choice)
+                keep = f"Keep {now}" if now else "Leave it unchosen"
+                others = [o for o in view.options_of(open_choice) if o != now]
+                return self._ask({"kind": "choice", "default": keep,
+                                  "question": f"The form has a choice: {open_choice}",
+                                  "note": f"Nothing in the goal picks one. It is {now or 'not set'} now.",
+                                  "options": [keep] + others},
+                                 lambda reply: self._chose(reply, open_choice, view, op, answers,
+                                                           state, target))
         needs_yes = view.needs_yes.get(control["id"]) if op == "CLICK" else None
         return "act", {"op": op, "control": control, "label": label, "key": key, "text": text,
                        "option": option, "state": state, "needs_yes": needs_yes}
+
+    def _chose(self, reply, name, view, op, answers, state, target):
+        """The person's pick for a choice: made first, and the click waits a turn."""
+        options = view.options_of(name)
+        if reply not in options:
+            return self.prepare(op, view, answers, state, target=target)
+        rows = [view.index[i] for i in view.choices[name]]
+        if rows[0]["kind"] == "select":
+            option = next(o for o in rows[0]["options"] if o["label"] == reply)
+            return "act", {"op": "SELECT", "control": rows[0], "label": rows[0]["label"],
+                           "key": _key(rows[0]), "text": None, "option": option, "state": state,
+                           "needs_yes": None}
+        radio = next(c for c in rows if c["label"] == reply)
+        return "act", {"op": "CLICK", "control": radio, "label": radio["label"], "key": _key(radio),
+                       "text": None, "option": None, "state": state, "needs_yes": None}
 
     def _picked(self, reply, labels, op, view, answers, state):
         if reply not in labels:
@@ -884,6 +959,9 @@ class Run:
         try:
             after = self.page.observe()
             changed = after["fingerprint"] != state["fingerprint"]
+            # A dialog it opened: a confirmation. A suggestion list or a menu
+            # its typing opened is still an interruption (misclick).
+            self.raised |= (_layers(after) & set(after.get("dialogs") or ())) - _layers(state)
         except PageChanged:
             changed = True
         result = "done"

@@ -141,6 +141,13 @@
         .map(o => ({label: squash(o.label), value: o.value}));
     }
     if (['checkbox', 'radio'].includes(e.type)) control.checked = e.checked;
+    // Which choice a radio button is one answer to: its fieldset's legend, its
+    // radiogroup's name, or failing both its form name.
+    if (kind[1] === 'radio') {
+      const set = e.closest('fieldset'), legend = set && set.querySelector('legend');
+      const group = e.closest('[role="radiogroup"]');
+      control.group = squash(legend ? legend.innerText : group ? name(group) : e.name || '');
+    }
     for (const key of ['checked', 'selected', 'expanded', 'pressed']) {
       const v = e.getAttribute('aria-' + key);
       if (v !== null) control[key] = v === 'true';
