@@ -41,6 +41,10 @@ def open_page(browser):
 @pytest.fixture(autouse=True)
 def unattended(monkeypatch):
     monkeypatch.setattr(config, "UNATTENDED", True)
+    # Nobody at the keyboard, whatever the machine running the tests is doing,
+    # and no model asked whether a profile value might differ.
+    monkeypatch.setattr(engine.primitives, "idle_seconds", lambda: None)
+    monkeypatch.setattr(engine.loop, "might_differ", lambda *a: False)
 
 
 def _choice(options, pick):

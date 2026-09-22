@@ -187,18 +187,36 @@ def _stand_in(task):
     return hand_back
 
 
+def answers_for(task):
+    """The task's known answers to a question, as bench._scripted gives graph.py;
+    to anything else, the question's default, which is what nobody being there gives."""
+    def choose(request):
+        for label in task.answers:
+            picked = next((o for o in request["options"] if o.startswith(label)), None)
+            if picked:
+                print(f"\n  ?? {request['question']}\n  > {picked}   (answered by the bench)")
+                return picked
+        return request.get("default")
+    return choose
+
+
 def through_graph(page, task, stand_in=None):
     """engine_graph.run on `page`, with the bench standing in for the person."""
     from agent import engine_graph, surface
-    saved = engine_graph._handover, surface.apps_named
+    saved = (engine_graph._handover, engine_graph._choose, engine_graph._answer,
+             surface.apps_named)
     if stand_in:
         engine_graph._handover = lambda request: stand_in(page, request["why"])
+    engine_graph._choose = answers_for(task)
+    engine_graph._answer = lambda request: request.get("default", "")
     # No task opens an app, and a bench run must never start one on this machine.
     surface.apps_named = lambda goal, installed=None: {}
     try:
-        return engine_graph.run(task.goal, max_steps=task.steps, page=page)
+        # Nothing learned here reaches the person's memory: a bench page is not their site.
+        return engine_graph.run(task.goal, max_steps=task.steps, page=page, learn=False)
     finally:
-        engine_graph._handover, surface.apps_named = saved
+        (engine_graph._handover, engine_graph._choose, engine_graph._answer,
+         surface.apps_named) = saved
 
 
 def web_trial(task, n):

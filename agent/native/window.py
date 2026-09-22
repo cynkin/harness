@@ -87,6 +87,27 @@ GAP_TYPES = {"TreeControl": "treeitem", "ListControl": "listitem", "DataGridCont
 GAP_MIN = (80, 60)          # smaller than this, it is a separator or an icon
 
 
+# In a file dialog only these are sent to TypeSafe, with its fields: what it
+# lists — folders, files, a path in the address bar — stays on this machine.
+FILE_DIALOG_BUTTONS = {"save", "open", "cancel", "ok", "yes", "no", "replace", "new folder"}
+
+
+def process_name(pid):
+    """The executable's file name for process `pid`, lower case, or ""."""
+    kernel32 = ctypes.windll.kernel32
+    handle = kernel32.OpenProcess(0x1000, False, pid)       # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return ""
+    try:
+        size = wintypes.DWORD(1024)
+        buf = ctypes.create_unicode_buffer(size.value)
+        if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+            return buf.value.rsplit("\\", 1)[-1].lower()
+        return ""
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 def _pid(hwnd):
     pid = wintypes.DWORD()
     user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
@@ -197,7 +218,7 @@ class Window:
         blocker_name = (blocker.Name or "a dialog").strip() if blocker and blocked else None
         self.elements = {}
         self._gaps = []
-        controls, words, popups = [], [], []
+        controls, words, popups, kept_local = [], [], [], []
         for w in windows:
             title = _clean(w.Name)
             if self._popup(w):
@@ -206,8 +227,16 @@ class Window:
                 words.append(f"[window] {title}")
             covered = blocker_name if w in blocked else None
             inside = blocker_name if (blocker_name and w is blocker) else None
-            before = len(controls)
+            before, said, gaps = len(controls), len(words), len(self._gaps)
             self._walk(w, 0, set(), controls, words, covered, inside, title)
+            if self._file_dialog(w, controls[before:]):
+                # Its fields and its Save or Open go; the folders, files and path
+                # it shows stay here (docs/jev/05-engine-graph.md, privacy).
+                controls[before:] = [c for c in controls[before:] if c["kind"] != "click"
+                                     or c["label"].lower().strip(".") in FILE_DIALOG_BUTTONS]
+                del words[said:]
+                del self._gaps[gaps:]
+                kept_local.append(f"the folders, files and path shown in '{title}'")
             if len(controls) == before and w.ControlTypeName == "WindowControl" and not self._popup(w):
                 # Nothing in it UI Automation can name: all of it is a gap.
                 self._gaps.append((w, "button", covered, inside))
@@ -219,9 +248,16 @@ class Window:
             "url": "", "title": (front.Name or "").strip(),
             "text": "\n".join(words)[:4000],
             "controls": controls[:MAX_CONTROLS], "omitted": max(0, len(controls) - MAX_CONTROLS),
-            "dialogs": dialogs, "popups": popups,
+            "dialogs": dialogs, "popups": popups, "kept_local": kept_local,
             "more_below": False, "more_above": False, "busy": False,
         }
+
+    @staticmethod
+    def _file_dialog(window, controls):
+        """An Open or Save As dialog: Windows' common dialog with a file name box."""
+        return (window.ClassName == "#32770"
+                and any(c["kind"] == "fill" and c["label"].lower().startswith("file name")
+                        for c in controls))
 
     @staticmethod
     def _popup(window):
@@ -585,6 +621,14 @@ class Window:
 
     def screenshot(self):
         return primitives.screenshot()
+
+    def site(self):
+        """What memory files this app's lessons under: its executable."""
+        name = process_name(self.pid)
+        return f"app:{name}" if name else ""
+
+    def app(self):
+        return process_name(self.pid).removesuffix(".exe")
 
     def close(self):
         """The app is the caller's to close: this never ends a process."""

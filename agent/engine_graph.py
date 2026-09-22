@@ -11,6 +11,7 @@ goal does not state (engine.Run.value_for).
     attach ──> decide ──act──> gate ──> act ──┐
                  ▲ │                          │
                  │ ├──again───────────────────┤
+                 │ ├──ask───────> ask ────────┤ (or gate, or finish)
                  │ ├──open_app──> open_app ───┤
                  │ ├──handover──> hand_over ──┘ (or finish)
                  │ └──stop──────> finish ──> END
@@ -31,7 +32,10 @@ from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
-from . import config, engine, loop, surface, timing
+import json
+
+from . import config as settings  # nodes take LangGraph's `config`
+from . import engine, loop, memory, surface, timing
 
 
 class State(TypedDict, total=False):
@@ -40,6 +44,7 @@ class State(TypedDict, total=False):
     why: Optional[str]          # why the run ended, once it has
     claimed: bool               # the engine's claim, checked against the page before it is made
     working_in: list[str]       # every surface the run has worked in, in order
+    unmet: list[str]            # parts of the goal nothing showed done, when not claimed
 
 
 def _run(cfg):
@@ -58,7 +63,14 @@ def attach(state, config):
         run.page = page
     else:
         what = f"the {type(run.page).__name__.lower()} given"
+    if (kept := surface.local_only(run.page)):
+        return {"move": "stop", "claimed": False,
+                "why": f"{kept} is on the local-only list: its windows are never sent to TypeSafe"}
     print(f"working in {what}")
+    if settings.MEMORY and (site := run.page.site()):
+        run.lessons = memory.recall(site)
+        for lesson in run.lessons:
+            print(f"  memory: {lesson}")
     # Apps the goal names, less one already in front: the goal goes on in them.
     title = (run.page.observe()["title"] or "").lower()
     run.apps = {name: app for name, app in surface.apps_named(state["goal"]).items()
@@ -74,6 +86,15 @@ def decide(state, config):
         run.pending = (False, run.out_of())
         return {"move": "stop"}
     kind, value = run.next_move()
+    run.pending = value
+    return {"move": kind}
+
+
+def ask(state, config):
+    """A question for the person: which control, a value, a consent box, what next."""
+    run = _run(config)
+    reply = interrupt(run.pending)
+    kind, value = run.answer(reply)
     run.pending = value
     return {"move": kind}
 
@@ -103,7 +124,7 @@ def hand_over(state, config):
     done = interrupt({"kind": "handover", "why": run.pending})
     if run.handed_back(done):
         return {"move": "again"}
-    run.pending = (False, "bot check")
+    run.pending = (False, "needed a person, and nobody took over")
     return {"move": "stop"}
 
 
@@ -120,35 +141,58 @@ def open_app(state, config):
     if window is None:
         run.record("OPEN_APP", name, result="not done: no window of it appeared", step=False)
         return {"move": "again"}
+    if surface.local_only(window):
+        run.pending = (False, f"{name} is on the local-only list: its windows are never sent to TypeSafe")
+        return {"move": "stop"}
     run.page = window
     run.record("OPEN_APP", name, result=f"opened {name}; working in it now", done=True)
     return {"move": "again", "working_in": state.get("working_in", []) + [name]}
 
 
 def finish(state, config):
+    """What is left, what to remember, and the record of the run."""
     run = _run(config)
     if state.get("why"):
         return {}
     claimed, why = run.pending
-    return {"claimed": claimed, "why": why}
+    unmet = [] if claimed else run.unmet()
+    if claimed and config["configurable"].get("learn") and run.page is not None \
+            and (site := run.page.site()):
+        kept = memory.learn(site, [l for l in run.lessons_learned() if memory.usable(l)],
+                            state["goal"])
+        if kept:
+            print(f"memory: kept {len(kept)} lesson(s) for {site}")
+    path = config["configurable"].get("trace")
+    if path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("w", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "run", "goal": state["goal"], "claimed": claimed,
+                                "why": why, "unmet": unmet}) + "\n")
+            for entry in run.trace:
+                f.write(json.dumps(entry, default=str) + "\n")
+    return {"claimed": claimed, "why": why, "unmet": unmet}
 
 
 def route(state):
-    return {"act": "gate", "again": "decide", "open_app": "open_app",
+    return {"act": "gate", "again": "decide", "ask": "ask", "open_app": "open_app",
             "handover": "hand_over", "stop": "finish"}[state["move"]]
 
 
 def build(checkpointer=None):
     g = StateGraph(State)
-    for name, fn in [("attach", attach), ("decide", decide), ("gate", gate), ("act", act),
-                     ("hand_over", hand_over), ("open_app", open_app), ("finish", finish)]:
+    for name, fn in [("attach", attach), ("decide", decide), ("ask", ask), ("gate", gate),
+                     ("act", act), ("hand_over", hand_over), ("open_app", open_app),
+                     ("finish", finish)]:
         g.add_node(name, fn)
     g.add_edge(START, "attach")
     g.add_conditional_edges("attach", lambda s: "finish" if s.get("move") == "stop" else "decide",
                             {"decide": "decide", "finish": "finish"})
-    g.add_conditional_edges("decide", route, {"gate": "gate", "decide": "decide",
-                                              "open_app": "open_app", "hand_over": "hand_over",
-                                              "finish": "finish"})
+    moves = {"gate": "gate", "decide": "decide", "ask": "ask", "open_app": "open_app",
+             "hand_over": "hand_over", "finish": "finish"}
+    # An answer can lead anywhere a decision can: to the input, another
+    # question ("Type it myself" asks for the text), or the end.
+    g.add_conditional_edges("decide", route, moves)
+    g.add_conditional_edges("ask", route, moves)
     g.add_conditional_edges("gate", lambda s: "act" if s["move"] == "act" else "decide",
                             {"act": "act", "decide": "decide"})
     for node in ("act", "open_app"):
@@ -164,10 +208,37 @@ def build(checkpointer=None):
 def _approve(request):
     """A person's yes at the terminal. Replaceable, like graph._choose."""
     print(f"\n  !! {request.get('reason', 'RISKY')}: {request['verb']}: {request['arg']}")
-    if config.UNATTENDED:
+    if settings.UNATTENDED:
         print("  (refused: this needs a person's yes and nobody is here to give it)")
         return False
     return input("  allow? [y/N] > ").strip().lower() == "y"
+
+
+def _choose(request):
+    """A numbered choice at the terminal. Replaceable: the bench answers here.
+
+    Nobody there: the question's default, which never ticks, types or picks
+    anything the person did not give.
+    """
+    if settings.UNATTENDED and not settings.STAND_IN:
+        return request.get("default")
+    print(f"\n  ?? {request['question']}")
+    if request.get("note"):
+        print(f"     {request['note']}")
+    for n, option in enumerate(request["options"], 1):
+        print(f"     {n}. {option}")
+    while True:
+        picked = input("  > ").strip()
+        if picked.isdigit() and 1 <= int(picked) <= len(request["options"]):
+            return request["options"][int(picked) - 1]
+        print(f"  (type a number from 1 to {len(request['options'])})")
+
+
+def _answer(request):
+    """A typed answer at the terminal. Nobody there: the default, usually nothing."""
+    if settings.UNATTENDED and not settings.STAND_IN:
+        return request.get("default", "")
+    return input(f"\n  ?? {request['question']}\n  > ")
 
 
 def _handover(request):
@@ -176,14 +247,14 @@ def _handover(request):
     Replaceable: the bench stands in for the person here.
     """
     print(f"\n  !! handing over: {request['why']}")
-    if config.UNATTENDED:
+    if settings.UNATTENDED:
         print("  (nobody is here to take over)")
         return False
     input("  press Enter when you have handed back > ")
     return True
 
 
-def run(goal, max_steps=20, page=None, app=None, thread_id=None, log=print):
+def run(goal, max_steps=20, page=None, app=None, thread_id=None, log=print, learn=True):
     """Work `goal` in what is in front (or `page`). Returns (claimed, why, engine.Run).
 
     Answering interrupts is the only part that assumes a terminal: a web UI
@@ -193,8 +264,10 @@ def run(goal, max_steps=20, page=None, app=None, thread_id=None, log=print):
     started = time.time()
     app = app or build()
     work = engine.Run(page, goal, max_steps=max_steps, log=log)
-    cfg = {"configurable": {"thread_id": thread_id or f"run-{int(time.time())}", "run": work},
-           "recursion_limit": max_steps * 6 + 40}
+    thread = thread_id or f"run-{int(time.time())}"
+    cfg = {"configurable": {"thread_id": thread, "run": work, "learn": learn and settings.MEMORY,
+                            "trace": settings.RUNS_DIR / "trajectories" / f"{thread}.jsonl"},
+           "recursion_limit": max_steps * 8 + 40}
     payload = {"goal": goal}
     while True:
         state = app.invoke(payload, cfg)
@@ -202,12 +275,18 @@ def run(goal, max_steps=20, page=None, app=None, thread_id=None, log=print):
         if not pending:
             break
         request = pending[0].value
+        front = {"handover": _handover, "approval": _approve, "choice": _choose,
+                 "question": _answer}[request["kind"]]
         with timing.waiting():
-            answer = _handover(request) if request["kind"] == "handover" else _approve(request)
+            answer = front(request)
         payload = Command(resume=answer)
     claimed, why = bool(state.get("claimed")), state.get("why") or "stopped"
     print(f"{'DONE' if claimed else 'NOT DONE'}: {why}"
           f"  ({work.decisions} decisions, {work.steps} steps, "
           f"in {', '.join(state.get('working_in') or ['nothing'])})")
+    if state.get("unmet"):
+        print("  not done:")
+        for part in state["unmet"]:
+            print(f"    - {part}")
     print(timing.report(total=time.time() - started))
     return claimed, why, work

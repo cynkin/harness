@@ -20,28 +20,12 @@ from ctypes import wintypes
 from functools import lru_cache
 
 from . import config
-from .native.window import Window, _pid
+from .native.window import Window, _pid, process_name
 from .web.cdp import CDP
 from .web.page import Page
 
 user32 = ctypes.windll.user32
-kernel32 = ctypes.windll.kernel32
 user32.GetForegroundWindow.restype = wintypes.HWND
-
-
-def process_name(pid):
-    """The executable's file name for process `pid`, lower case, or ""."""
-    handle = kernel32.OpenProcess(0x1000, False, pid)       # PROCESS_QUERY_LIMITED_INFORMATION
-    if not handle:
-        return ""
-    try:
-        size = wintypes.DWORD(1024)
-        buf = ctypes.create_unicode_buffer(size.value)
-        if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
-            return buf.value.rsplit("\\", 1)[-1].lower()
-        return ""
-    finally:
-        kernel32.CloseHandle(handle)
 
 
 def _title(hwnd):
@@ -76,6 +60,12 @@ def front():
         if tab is not None:
             return Page.existing(cdp, tab["targetId"]), f"the Chrome tab '{tab['title']}' (over CDP)"
     return Window(pid), f"the app '{_title(hwnd)}' ({name or 'unknown'}, over UI Automation)"
+
+
+def local_only(page):
+    """The app's name when its windows must never be sent to TypeSafe, else None."""
+    app = page.app()
+    return app if app in config.LOCAL_ONLY_APPS else None
 
 
 @lru_cache(maxsize=1)

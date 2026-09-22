@@ -8,11 +8,13 @@ from urllib.parse import quote
 
 import pytest
 
-from agent import engine_graph, surface
+import json
+
+from agent import config, engine, engine_graph, profile, surface
 from agent.web.page import Page
 
 import web_chrome
-from test_web import FIXTURES, oracle, scripted
+from test_web import FIXTURES, _answer, oracle, scripted, unattended  # noqa: F401  (autouse)
 
 pytestmark = pytest.mark.skipif(web_chrome.find() is None, reason="Chrome is not installed")
 
@@ -43,14 +45,35 @@ def open_page(browser):
 
 
 @pytest.fixture(autouse=True)
-def no_apps(monkeypatch):
+def no_apps(monkeypatch, tmp_path):
     # The Start menu is the machine's own; only the app test gives it apps.
     monkeypatch.setattr(surface, "apps_named", lambda goal, installed=None: {})
+    # Memory and trajectories go to a folder of the test's, never runs/.
+    monkeypatch.setattr(config, "RUNS_DIR", tmp_path)
+    monkeypatch.setattr(config, "MEMORY_PATH", tmp_path / "memory.json")
 
 
-def go(page, goal, decider, monkeypatch, max_steps=12):
+@pytest.fixture
+def attended(monkeypatch):
+    """Someone at the terminal: their answers come from the test."""
+    monkeypatch.setattr(config, "UNATTENDED", False)
+    replies = {"choice": [], "question": []}
+    asked = []
+
+    def reply(kind):
+        def answer(request):
+            asked.append(request)
+            return replies[kind].pop(0)
+        return answer
+    monkeypatch.setattr(engine_graph, "_choose", reply("choice"))
+    monkeypatch.setattr(engine_graph, "_answer", reply("question"))
+    return replies, asked
+
+
+def go(page, goal, decider, monkeypatch, max_steps=12, learn=False):
     monkeypatch.setattr(engine_graph.engine.jev, "ask", decider)
-    claimed, why, run = engine_graph.run(goal, max_steps=max_steps, page=page, log=lambda *_: None)
+    claimed, why, run = engine_graph.run(goal, max_steps=max_steps, page=page, log=lambda *_: None,
+                                         learn=learn)
     return claimed, why, run, run.page.observe()["title"]
 
 
@@ -121,3 +144,163 @@ def test_only_apps_the_goal_names_whole_are_offered():
     assert APPS_NAMED("open Settings from the File menu, set the theme to Dark", installed) == {}
     assert APPS_NAMED("start settings", installed) == {"Settings": "e"}
     assert APPS_NAMED("paint the fence, then run paint", installed) == {"Paint": "c"}
+
+
+# --------------------------------------------------------- asking the person
+
+REQUIRED = "fill in this form with my details, then click Save changes"
+
+
+def test_a_value_nobody_gave_is_asked_for_and_typed(open_page, monkeypatch, attended):
+    replies, asked = attended
+    replies["choice"] += [engine.TYPE_IT]
+    replies["question"] += ["555-0123"]
+    monkeypatch.setattr(engine.ollama, "generate", lambda *a, **k: '{"text": null}')
+    with profile.use({"name": "Ana", "email": "Ana@gmail.com"}):
+        claimed, why, run, title = go(open_page("required"), REQUIRED, oracle(
+            {"Name": "Ana", "Phone": "555-0123"}), monkeypatch)
+    assert title == "[cuse] Saved: name=Ana, phone=555-0123"
+    assert [r["question"] for r in asked] == ["The form asks for: Phone", "Type the Phone:"]
+
+
+def test_a_value_left_empty_is_not_asked_again_and_the_rest_is_reported(open_page, monkeypatch,
+                                                                         attended):
+    replies, asked = attended
+    replies["choice"] += [engine.LEAVE_EMPTY]
+    replies["question"] += [""]         # stuck, and asked what to do: nothing more
+    monkeypatch.setattr(engine.ollama, "generate", lambda *a, **k: '{"text": null}')
+    decider = oracle({"Name": "Ana", "Phone": "555-0123"})
+
+    def ask(state, questions):
+        if "operation" not in questions:          # the closing question: which parts are done
+            return {q: {"type": "noul", "noul": 0.9 if "fill" in questions[q]["instructions"]["part"]
+                        else 0.1} for q in questions}, {"seconds": 0.0}
+        return decider(state, questions)
+    with profile.use({"name": "Ana", "email": "Ana@gmail.com"}):
+        claimed, why, run, title = go(open_page("required"), REQUIRED, ask, monkeypatch)
+    assert title == "[cuse] Contact form" and not claimed
+    assert [r["question"] for r in asked].count("The form asks for: Phone") == 1
+    assert run.unmet() == ["click Save changes"]
+
+
+def test_a_consent_box_the_profile_has_a_say_on_is_put_to_the_person(open_page, monkeypatch,
+                                                                     attended):
+    replies, asked = attended
+    replies["choice"] += [engine.YES_TICK]
+    goal = "fill the name as 'Ana', fill the email as 'Ana@gmail.com', then click Save changes"
+    with profile.use({"newsletter": "yes"}):
+        claimed, why, run, title = go(open_page("form"), goal, oracle(
+            {"Name": "Ana", "Email": "Ana@gmail.com", "Subscribe to the newsletter": True}),
+            monkeypatch)
+    assert title == "[cuse] Saved: name=Ana, newsletter=yes"
+    assert asked[0]["question"] == "The form has: Subscribe to the newsletter"
+    assert "newsletter = yes" in asked[0]["note"]
+
+
+def test_a_consent_box_is_left_when_the_person_says_no(open_page, monkeypatch, attended):
+    replies, _ = attended
+    replies["choice"] += [engine.NO_TICK]
+    goal = "fill the name as 'Ana', fill the email as 'Ana@gmail.com', then click Save changes"
+    with profile.use({"newsletter": "yes"}):
+        claimed, why, run, title = go(open_page("form"), goal, oracle(
+            {"Name": "Ana", "Email": "Ana@gmail.com", "Subscribe to the newsletter": True}),
+            monkeypatch)
+    assert title == "[cuse] Saved: name=Ana, newsletter=no"
+
+
+def test_when_jev_is_unsure_the_person_picks_from_its_best_guesses(open_page, monkeypatch, attended):
+    replies, asked = attended
+    replies["choice"] += ["Download report (CSV)"]
+    decider = scripted([("CLICK", "Download report (PDF)", None), ("DONE", None, None)])
+
+    def unsure(state, questions):
+        answers, info = decider(state, questions)
+        head = answers.get("click_target")
+        if head and state["recent_actions"] == []:
+            by_label = {c["control"]: k for k, c in questions["click_target"]["criteria"].items()}
+            spread = {k: 0.0 for k in head["probabilities"]}
+            spread[by_label["Download report (PDF)"]] = 0.4
+            spread[by_label["Download report (CSV)"]] = 0.35
+            spread[by_label["Download invoice (CSV)"]] = 0.25
+            head["probabilities"] = spread
+        return answers, info
+    claimed, why, run, title = go(open_page("buttons"), "download the report as CSV", unsure,
+                                  monkeypatch)
+    assert title == "[cuse] Downloaded: report.csv"
+    assert asked[0]["options"] == ["Download report (PDF)", "Download report (CSV)",
+                                   "Download invoice (CSV)", engine.NONE_OF_THESE]
+
+
+def test_stuck_the_agent_asks_what_to_do_and_jev_reads_the_answer(open_page, monkeypatch, attended):
+    replies, asked = attended
+    replies["question"] += ["open the Reviews tab"]
+    seen = []
+    decider = scripted([("BLOCKED", None, None), ("CLICK", "Reviews", None), ("DONE", None, None)])
+
+    def ask(state, questions):
+        seen.append(state["recent_actions"])
+        return decider(state, questions)
+    monkeypatch.setattr(engine.Run, "recover", lambda self, view: False)
+    claimed, why, run, title = go(open_page("tabs"), "show what customers think", ask, monkeypatch)
+    assert title == "[cuse] Trail Shoe - Reviews tab"
+    assert {"action": "HELP", "result": "the person said: open the Reviews tab"} in seen[1]
+
+
+def test_the_run_waits_while_the_person_uses_the_computer(open_page, monkeypatch, attended):
+    handed = []
+    monkeypatch.setattr(engine_graph, "_handover", lambda request: handed.append(request["why"]) or True)
+    busy = iter([True])                             # the person is at it once, then leaves
+    monkeypatch.setattr(engine.Run, "person_active", lambda self: next(busy, False))
+    claimed, why, run, title = go(open_page("tabs"), "open the Reviews tab", scripted([
+        ("CLICK", "Reviews", None), ("DONE", None, None)]), monkeypatch)
+    assert handed == [engine.PERSON_WHY]
+    assert title == "[cuse] Trail Shoe - Reviews tab"
+
+
+def test_only_input_after_the_agents_own_is_the_persons(monkeypatch):
+    run = engine.Run(None, "goal")
+    run.acted_at = engine.time.time() - 10          # the agent's last input, 10 s ago
+    monkeypatch.setattr(engine.primitives, "idle_seconds", lambda: 2.0)
+    assert run.person_active()                      # someone clicked since
+    monkeypatch.setattr(engine.primitives, "idle_seconds", lambda: 12.0)
+    assert not run.person_active()                  # the last input was before the agent's
+
+
+# ------------------------------------------------------ memory and records
+
+def test_what_a_run_learns_about_a_site_reaches_the_next_run_there(open_page, monkeypatch):
+    goal = "fill the name as 'Ana', then click Save changes"
+    monkeypatch.setattr(config, "MEMORY", True)
+    go(open_page("cookies"), goal, oracle({"Name": "Ana"}), monkeypatch, learn=True)
+    calls = []
+    go(open_page("cookies"), goal, oracle({"Name": "Ana"}, calls=calls), monkeypatch, learn=True)
+    lessons = calls[0][0]["lessons_from_earlier_runs_here"]
+    assert lessons == ["A pop-up 'Cookie settings' can cover the page here; "
+                       "'Reject non-essential cookies' answers it."]
+
+
+def test_every_decision_is_written_down(open_page, monkeypatch, tmp_path):
+    go(open_page("tabs"), "open the Reviews tab", scripted([
+        ("CLICK", "Reviews", None), ("DONE", None, None)]), monkeypatch)
+    [path] = (tmp_path / "trajectories").glob("*.jsonl")
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    assert rows[0]["type"] == "run" and rows[0]["claimed"] is True
+    assert [r["answers"]["operation"] for r in rows if r["type"] == "decision"] == ["CLICK", "DONE"]
+    assert any(r["type"] == "action" and r["control"] == "Reviews" for r in rows)
+
+
+def test_a_local_only_app_is_never_sent(monkeypatch):
+    class Vault:
+        def app(self):
+            return "keepass"
+    assert surface.local_only(Vault()) == "keepass"
+    monkeypatch.setattr(surface, "front", lambda: (Vault(), "KeePass"))
+    claimed, why, run = engine_graph.run("copy my password", log=lambda *_: None)
+    assert not claimed and "local-only" in why
+
+
+def test_goal_parts():
+    assert engine.goal_parts("fill the name as 'Ana, Jo', choose Express delivery, and on the "
+                             "last page enter the reference, then save") == [
+        "fill the name as 'Ana, Jo'", "choose Express delivery", "on the last page enter the reference",
+        "save"]

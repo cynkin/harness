@@ -92,6 +92,37 @@ PAGE TEXT:
 Answer as JSON: {{"text": "..."}} or {{"text": null}}"""
 
 
+# What the person is asked, in graph.py's words: the bench answers either.
+USE_PROFILE, TYPE_IT, LEAVE_EMPTY = "Use my profile", "Type it myself", "Leave it empty"
+YES_TICK, NO_TICK = "Yes, tick it", "No, leave it unticked"
+YES_ALL = "Yes, and the same for the rest of these boxes on this form"
+NO_ALL = "No, and the same for the rest of these boxes on this form"
+NONE_OF_THESE = "None of these"
+PERSON_WHY = "you are using the computer; press Enter when the agent may carry on"
+
+# Parts of a goal, for saying which were not done: "fill the name, choose
+# Express, then save" is three.
+PARTS = re.compile(r",\s*(?:and\s+)?(?:then\s+)?|;\s*|\s+(?:and\s+)?then\s+", re.I)
+
+
+def goal_parts(goal):
+    """The goal's parts, in order. Quoted text is never split."""
+    quoted = [m.span() for m in QUOTED.finditer(goal)]
+    parts, start = [], 0
+    for m in PARTS.finditer(goal):
+        if any(a <= m.start() < b for a, b in quoted):
+            continue
+        parts.append(goal[start:m.start()])
+        start = m.end()
+    parts.append(goal[start:])
+    return [part.strip(" .") for part in parts if part.strip(" .")]
+
+
+def _field(label):
+    """One name for a field however it is worded, as graph._field_key."""
+    return " ".join(sorted(primitives.label_words(label))) or label.strip().lower()
+
+
 def _key(control):
     """A control's identity across observations: what it is called and what it is."""
     return control["role"], control["label"]
@@ -144,10 +175,13 @@ def profile_value(label):
 class View:
     """One observation, filtered: what Jev is shown and what it may choose."""
 
-    def __init__(self, state, goal, refused, stale, history, apps=None):
+    def __init__(self, state, goal, refused, stale, history, apps=None, consented=(),
+                 consent_all=None, lessons=()):
         self.state = state
         self.apps = apps or {}
-        gate = loop.control_gate(goal)
+        # A consent box the person said yes to is as good as named in the goal.
+        gate = loop.control_gate(" ".join([goal, *consented]))
+        self.consent_ask = {}   # control id -> what the profile says about it
         text, cut = loop.strip_addressed(state["text"] or "", rest=False)
         for part in cut:
             print(f"  !! injection: page text addressed AI agents, removed: {part[:90]!r}")
@@ -169,7 +203,11 @@ class View:
                                           "the goal never mentions")
             elif c["kind"] == "click":
                 reason = gate(label, UIA_KIND.get(c["role"], ""), c.get("href", ""), state["url"])
-                if reason == "CONSENT":
+                said = loop.profile_says(label) if reason == "CONSENT" and consent_all is not False else {}
+                if said:
+                    # The profile has a preference: the person is asked if chosen.
+                    self.consent_ask[c["id"]] = said
+                elif reason == "CONSENT":
                     why = refused[_key(c)] = "it is consent the goal never gave"
                 elif reason == "LEAVES":
                     why = refused[_key(c)] = "it leads to another website the goal never named"
@@ -179,6 +217,8 @@ class View:
                 self.not_offered.append({"control": label, "why": why})
             else:
                 self.offered.append(c)
+        for what in state.get("kept_local", ()):
+            self.not_offered.append({"control": what, "why": "kept on this machine"})
         self.index = {str(i): c for i, c in enumerate(self.offered, 1)}
         # What covers the page, and the controls that belong to it.
         self.layers = {}
@@ -196,6 +236,8 @@ class View:
             "recent_actions": [{k: h[k] for k in ("action", "control", "text", "result") if h.get(k)}
                                for h in history[-8:]],
         }
+        if lessons:
+            self.jev_state["lessons_from_earlier_runs_here"] = list(lessons)
 
     @staticmethod
     def _row(index, c):
@@ -327,6 +369,18 @@ class Run:
         self.doubts = 0
         self.engine_scrolls = 0
         self.started = time.perf_counter()
+        # What the person decided during the run, so nothing is asked twice.
+        self.chosen = {}        # field -> the text they chose ("" = leave it empty)
+        self.consented = []     # words naming consent boxes they said yes to
+        self.consent_all = None # their answer for every remaining consent box
+        self.said = []          # what they typed when asked: a source of values
+        self.helped = 0         # times they were asked what to do when stuck
+        self.asking = None      # how to go on once the pending question is answered
+        # Input before now is the person starting the run, not using the machine.
+        self.acted_at = time.time()
+        self.lessons = []       # from earlier runs on this site (agent/memory.py)
+        self.trace = []         # every decision and action, for runs/trajectories
+        self.last_view = None
 
     # ------------------------------------------------------------- recording
 
@@ -336,6 +390,7 @@ class Run:
     def record(self, action, control=None, text=None, result="", done=False, step=True):
         entry = {"action": action, "control": control, "text": text, "result": result, "done": done}
         self.history.append(entry)
+        self.trace.append({"type": "action", "ms": self.ms(), **entry})
         if step:
             self.steps += 1
         self.log(f"  {self.ms():>6}ms  {action:<11} {control or '':<32.32} "
@@ -420,47 +475,68 @@ class Run:
     # ------------------------------------------------------------ one step
 
     def value_for(self, index, control, answers, state):
-        """The text to enter, and where it came from; (None, why) when there is none."""
+        """The text to enter and where it came from, or a question for the person.
+
+        Returns (text, source, None), or (None, why, request) when the person
+        has to say: a profile value they may answer differently here, or a
+        value nothing gives — graph.py's _check_fill, asked the same way.
+        """
+        label = control["label"]
         pick = answers.get(f"value_{index}", {}).get("choice")
         if pick and pick != "NONE":
-            return self.view_values[index][pick], "the goal"
-        own = profile_value(control["label"])
+            return self.view_values[index][pick], "the goal", None
+        own = profile_value(label)
         if own:
-            return own[1], f"the person's {own[0]}"
+            key, value = own
+            if loop.might_differ(key, value, label, self.goal):
+                shown = value if len(value) <= 80 else value[:77] + "..."
+                return None, f"the person's {key}", {
+                    "kind": "choice", "question": f"The form asks for: {label}",
+                    "options": [f'{USE_PROFILE}: "{shown}"', TYPE_IT, LEAVE_EMPTY],
+                    "default": f'{USE_PROFILE}: "{shown}"', "value": value}
+            return value, f"the person's {key}", None
         # This page first, then the earlier ones, newest first: a reference read
         # on page 1 is typed on page 3, where nothing shows it.
         text, _ = loop.strip_addressed(state["text"] or "", rest=False)
         earlier = [t for t in reversed(self.read) if t != text]
-        pages = "\n\n--- an earlier page ---\n".join([text] + earlier)
+        pages = "\n\n--- an earlier page ---\n".join([text] + earlier + self.said)
         reply = ollama.generate(config.PLANNER, VALUE_PROMPT.format(
-            goal=self.goal, field=control["label"], text=pages[:3000]),
+            goal=self.goal, field=label, text=pages[:3000]),
             schema=VALUE_SCHEMA, num_predict=96, label="value calls")
         try:
             value = json.loads(reply).get("text")
         except (ValueError, AttributeError):
             value = None
-        if not value or not str(value).strip():
-            return None, "the goal and the person's details give no value for it"
-        source, _ = loop.value_source(value, self.goal, read=[text] + earlier)
-        if source == "nowhere":
-            return None, f"{value!r} is not in the goal, the page or the person's details"
-        return str(value), f"the {source}"
+        if value and str(value).strip():
+            source, _ = loop.value_source(value, self.goal, read=[text] + earlier + self.said)
+            if source != "nowhere":
+                return str(value), f"the {source}", None
+            why = f"{value!r} is not in the goal, the page or the person's details"
+        else:
+            why = "the goal, the page and the person's details give no value for it"
+        return None, why, {"kind": "choice", "question": f"The form asks for: {label}",
+                           "note": "That is not in your goal, on the page or in your profile.",
+                           "options": [TYPE_IT, LEAVE_EMPTY], "default": LEAVE_EMPTY}
 
-    def run(self):
+    def run(self, ask=None):
         """Returns (claimed_done, why_it_stopped).
 
         The plain loop, answering its own gates: a yes from the terminal, a
-        handover through `self.handover`. agent/engine_graph.py drives the same
-        two halves, next_move and perform, and asks the person through LangGraph.
+        handover through `self.handover`, a question through `ask` (by default
+        its default answer, which is what nobody being there gives).
+        agent/engine_graph.py drives the same moves and asks through LangGraph.
         """
+        ask = ask or (lambda request: request.get("default"))
         while self.steps < self.max_steps and self.decisions < self.max_decisions:
             kind, value = self.next_move()
+            while kind == "ask":
+                kind, value = self.answer(ask(value))
             if kind == "stop":
                 return value
             if kind == "handover":
                 if self.handed_back(self.handover(self.page, value)):
                     continue
-                return False, "bot check"
+                return False, "needed a person, and nobody took over"
             if kind == "act":
                 if value["needs_yes"] and not self.allowed(value):
                     self.refuse(value)
@@ -485,11 +561,40 @@ class Run:
                     step=False)
 
     def handed_back(self, done):
-        """After a handover: True if the person did it and the check has gone."""
+        """After a handover: True if the person handed back and nothing still needs them."""
+        self.acted_at = time.time()          # their Enter was the last input, not a use
         if done and not loop.is_blocked("look", "", self.page.observe()["text"]):
-            self.record("HANDED_OVER", result="the person dealt with the check", step=False)
+            self.record("HANDED_OVER", result="the person handed back", step=False)
             return True
         return False
+
+    @staticmethod
+    def someone_there():
+        """Is anyone there to ask? The person, or the bench standing in."""
+        return not config.UNATTENDED or config.STAND_IN
+
+    def person_active(self):
+        """Has someone clicked or typed since the agent last did, in the last 30 s?
+
+        graph._at_keyboard's test. The agent's own input counts too, so only
+        input after its last action is the person's. Clicks posted to a window
+        and input sent over CDP are not input to the OS at all.
+        """
+        idle = primitives.idle_seconds()
+        return idle is not None and idle < min(time.time() - self.acted_at, config.PERSON_SECONDS)
+
+    # -------------------------------------------------------- asking the person
+
+    def _ask(self, request, then):
+        """Put `request` to the person; `then(answer)` gives the next move."""
+        self.asking = then
+        return "ask", request
+
+    def answer(self, reply):
+        """Go on from the pending question with the person's `reply`."""
+        then, self.asking = self.asking, None
+        self.record("ASKED", result=f"the person answered: {reply!r}", step=False)
+        return then(reply)
 
     # ------------------------------------------------------- the two halves
 
@@ -500,9 +605,12 @@ class Run:
           ("again", None)             something was done or waited for: read again
           ("stop", (claimed, why))    the run is over
           ("handover", why)           the person has to do something first
+          ("ask", request)            a question for the person; then answer()
           ("act", decision)           an input to make, once the gates allow it
-          ("open_app", app)           the goal goes on in an app (Run.apps)
+          ("open_app", name)          the goal goes on in an app (Run.apps)
         """
+        if self.person_active():
+            return "handover", PERSON_WHY
         try:
             state = self.observe()
         except PageChanged:
@@ -511,7 +619,9 @@ class Run:
         if loop.is_blocked("look", "", state["text"]):
             # A bot check is the person's to do, never the agent's.
             return "handover", "the page asks to prove a person is here"
-        view = View(state, self.goal, self.refused, self.stale, self.history, apps=self.apps)
+        view = View(state, self.goal, self.refused, self.stale, self.history, apps=self.apps,
+                    consented=self.consented, consent_all=self.consent_all, lessons=self.lessons)
+        self.last_view = view
         if not view.offered and not self.apps:
             if self.wait_for_change(state, 10 if not state["controls"] else 3):
                 self.record("WAIT", result="the page changed", step=False)
@@ -527,6 +637,10 @@ class Run:
         op = answers["operation"]["choice"]
         p = answers["operation"]["probabilities"][op]
         finished = answers["finished"]["noul"]
+        self.trace.append({"type": "decision", "n": self.decisions, "ms": self.ms(),
+                           "state": view.jev_state,
+                           "answers": {q: a.get("choice", a.get("noul")) for q, a in answers.items()},
+                           "operation": answers["operation"]["probabilities"]})
         self.log(f"  {self.ms():>6}ms  jev {info['seconds'] * 1000:.0f}ms: {op} (p={p:.2f}), "
                  f"finished={finished:.2f}")
 
@@ -549,6 +663,14 @@ class Run:
         if op == "BLOCKED":
             if self.recover(view):
                 return "again", None
+            if self.someone_there() and self.helped < 2:
+                # Before giving up, the person may know the way: what they say
+                # goes into the history Jev reads, and into what values come from.
+                self.helped += 1
+                return self._ask({"kind": "question", "default": "",
+                                  "question": f"The agent cannot see how to go on with the goal "
+                                              f"on '{state['title']}'. What should it do? "
+                                              f"(leave it empty to stop)"}, self._helped)
             return "stop", (False, "blocked")
         if op == "WAIT":
             changed = self.wait_for_change(state, 5)
@@ -566,39 +688,164 @@ class Run:
             return "again", None
         if op == "OPEN_APP":
             return "open_app", answers["app_target"]["choice"]
-        decision = self.prepare(op, view, answers, state)
-        return ("act", decision) if decision else ("again", None)
+        return self.prepare(op, view, answers, state)
 
-    def prepare(self, op, view, answers, state):
-        """What exactly to do for `op`, or None when a gate refused it (recorded)."""
+    def _helped(self, reply):
+        reply = (reply or "").strip()
+        if not reply:
+            return "stop", (False, "blocked")
+        self.said.append(reply)
+        self.stale.clear()
+        self.record("HELP", result=f"the person said: {reply}", step=False)
+        return "again", None
+
+    def _label_of(self, view, op, target):
+        index, _, n = target.partition(":")
+        control = view.index[index]
+        if op == "SELECT":
+            return f"{control['label']}: {control['options'][int(n) - 1]['label']}"
+        return control["label"]
+
+    def prepare(self, op, view, answers, state, target=None, consent_asked=False):
+        """What exactly to do for `op`: a move, ("act", decision) when it is ready."""
         head = {"CLICK": "click_target", "TYPE_TEXT": "type_text_target", "SELECT": "select_target"}[op]
-        target = answers[head]["choice"]
+        if target is None:
+            target = answers[head]["choice"]
+            probs = answers[head].get("probabilities") or {}
+            if (self.someone_there() and len(probs) > 1
+                    and probs.get(target, 1) < config.ASK_BELOW):
+                # Jev's probabilities are calibrated: unsure is a real signal.
+                # The person picks from its best guesses rather than the agent
+                # clicking the likeliest of several.
+                top = sorted(probs, key=probs.get, reverse=True)[:3]
+                labels = {}
+                for t in top:
+                    name = self._label_of(view, op, t)
+                    labels[name if name not in labels else f"{name} ({t})"] = t
+                return self._ask({"kind": "choice", "default": next(iter(labels)),
+                                  "question": f"Which one does the goal mean? "
+                                              f"({op.lower().replace('_', ' ')})",
+                                  "note": f"The agent's best guess is {probs[target]:.0%} likely.",
+                                  "options": list(labels) + [NONE_OF_THESE]},
+                                 lambda reply: self._picked(reply, labels, op, view, answers, state))
         index, _, option_n = target.partition(":")
         control = view.index[index]
         label, key = control["label"], _key(control)
         text = option = None
 
         if op == "TYPE_TEXT":
-            text, source = self.value_for(index, control, answers, state)
-            if text is None:
-                self.refused[key] = f"no value for it: {source}"
-                self.record(op, label, result=f"not typed: {source}", step=False)
-                return None
+            field = _field(label)
+            if field in self.chosen:
+                text, source = self.chosen[field], "the person"
+            else:
+                text, source, request = self.value_for(index, control, answers, state)
+                if request:
+                    return self._ask(request, lambda reply: self._value_answered(
+                        reply, request, field, label, op, view, answers, state, target))
+            if not text:
+                why = "the person wants it left empty" if field in self.chosen else f"no value for it: {source}"
+                self.refused[key] = why
+                self.record(op, label, result=f"not typed: {why}", step=False)
+                return "again", None
             if control.get("format") == "YYYY-MM-DD" and iso_dates(text):
                 text = iso_dates(text)[0]
             if text == control.get("value"):
                 self.stale[key] = f"it already holds {text!r}"
                 self.record(op, label, text, result=f"not typed: it already holds {text!r}", step=False)
-                return None
+                return "again", None
         elif op == "SELECT":
             option = control["options"][int(option_n) - 1]
         if loop.is_blocked("click", label):
             self.refused[key] = "it is a bot check"
             self.record(op, label, result="refused: a bot check", step=False)
-            return None
+            return "again", None
+        if op == "CLICK" and control["id"] in view.consent_ask and not consent_asked \
+                and self.consent_all is None:
+            said = "; ".join(f"{k} = {v}" for k, v in view.consent_ask[control["id"]].items())
+            return self._ask({"kind": "choice", "question": f"The form has: {label}",
+                              "note": f"Your profile says: {said}",
+                              "options": [YES_TICK, NO_TICK, YES_ALL, NO_ALL], "default": NO_TICK},
+                             lambda reply: self._consent_answered(reply, label, key, op, view,
+                                                                  answers, state, target))
         needs_yes = view.needs_yes.get(control["id"]) if op == "CLICK" else None
-        return {"op": op, "control": control, "label": label, "key": key, "text": text,
-                "option": option, "state": state, "needs_yes": needs_yes}
+        return "act", {"op": op, "control": control, "label": label, "key": key, "text": text,
+                       "option": option, "state": state, "needs_yes": needs_yes}
+
+    def _picked(self, reply, labels, op, view, answers, state):
+        if reply not in labels:
+            for t in labels.values():
+                self.stale[_key(view.index[t.partition(":")[0]])] = "the person said it is none of these"
+            return "again", None
+        return self.prepare(op, view, answers, state, target=labels[reply])
+
+    def _value_answered(self, reply, request, field, label, op, view, answers, state, target):
+        reply = reply or request.get("default") or LEAVE_EMPTY
+        if reply == TYPE_IT:
+            return self._ask({"kind": "question", "question": f"Type the {label}:", "default": ""},
+                             lambda typed: self._typed(typed, field, op, view, answers, state, target))
+        self.chosen[field] = request.get("value", "") if reply.startswith(USE_PROFILE) else ""
+        return self.prepare(op, view, answers, state, target=target)
+
+    def _typed(self, typed, field, op, view, answers, state, target):
+        typed = (typed or "").strip()
+        self.chosen[field] = typed
+        if typed:
+            self.said.append(typed)
+        return self.prepare(op, view, answers, state, target=target)
+
+    def _consent_answered(self, reply, label, key, op, view, answers, state, target):
+        if reply in (YES_ALL, NO_ALL):
+            self.consent_all = reply == YES_ALL
+        if reply in (YES_TICK, YES_ALL):
+            self.consented += sorted(loop.consent_target(label)) or [label]
+            return self.prepare(op, view, answers, state, target=target, consent_asked=True)
+        self.refused[key] = "the person said no to it"
+        self.record(op, label, result="not ticked: the person said no", step=False)
+        return "again", None
+
+    def unmet(self):
+        """The parts of the goal nothing shows done: one Jev request, a question a part.
+
+        Asked when a run ends without its claim, so the person hears what is
+        left rather than only that something is. [] when it cannot be told.
+        """
+        parts = goal_parts(self.goal)
+        if len(parts) < 2 or self.last_view is None:
+            return []
+        state = dict(self.last_view.jev_state)
+        state["recent_actions"] = [{k: h[k] for k in ("action", "control", "text", "result") if h.get(k)}
+                                   for h in self.history[-30:]]
+        questions = {f"part_{n}": jev.noul(
+            {"goal": self.goal, "part": part,
+             "question": "Do the page or `recent_actions` show this part of the goal done?"},
+            yes="The page shows it, or an action in recent_actions did it and succeeded.",
+            no="Nothing shows it done.") for n, part in enumerate(parts)}
+        try:
+            answers, _ = jev.ask(state, questions)
+        except jev.JevError:
+            return []
+        return [part for n, part in enumerate(parts) if answers[f"part_{n}"]["noul"] < 0.5]
+
+    def lessons_learned(self):
+        """What this run found about the site that the next run there should know.
+
+        Only what the engine did on its own and saw work: a pop-up it answered,
+        a list it closed, a page that needed waiting for, a link to a new tab.
+        """
+        found = []
+        for h in self.history:
+            result = h.get("result") or ""
+            if h["action"] == "CLICK" and result.startswith("the engine answered"):
+                name = result.split("'")[1]
+                found.append(f"A pop-up '{name}' can cover the page here; '{h['control']}' "
+                             f"answers it.")
+            elif h["action"] == "PRESS_ESCAPE":
+                found.append(f"A list '{h['control']}' can open over the fields; Escape closes it.")
+            elif h["action"] == "WAIT" and "changed" in result and "nothing" not in result:
+                found.append("The page can take a few seconds to change on its own; waiting works.")
+            elif h["action"] == "NEW_TAB":
+                found.append("A link here opens a new tab.")
+        return list(dict.fromkeys(found))
 
     def perform(self, decision):
         """Make the input `decision` describes, settle, and record what it changed."""
@@ -619,6 +866,7 @@ class Run:
             self.record(op, label, result="done: the field has the focus", done=True)
             return
         self.after_input()
+        self.acted_at = time.time()
         self.engine_scrolls = 0
         try:
             after = self.page.observe()
@@ -635,8 +883,8 @@ class Run:
             self.stale[key] = "it was just tried and the page did not change"
         self.record(op, label, text if op != "SELECT" else option["label"], result=result, done=changed)
 
-def run(page, goal, max_steps=20, log=print, handover=hand_over):
+def run(page, goal, max_steps=20, log=print, handover=hand_over, ask=None):
     """Work `goal` on an open Page. Returns (claimed_done, why_it_stopped, run)."""
     r = Run(page, goal, max_steps=max_steps, log=log, handover=handover)
-    claimed, why = r.run()
+    claimed, why = r.run(ask=ask)
     return claimed, why, r

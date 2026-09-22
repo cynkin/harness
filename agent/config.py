@@ -108,6 +108,14 @@ MARK_MIN_SIZE = 12           # ignore controls smaller than this many pixels
 CDP_PORT = 9222
 CHROME_PROFILE = RUNS_DIR / "chrome-profile"   # its own logins, kept between runs
 
+# Below this probability for the control it chose, Jev is unsure, and a person
+# who is there picks from its best guesses (engine.Run.prepare).
+ASK_BELOW = 0.5
+# Apps whose windows are never read into a request to TypeSafe: the run stops
+# rather than send them. Process names, without .exe.
+LOCAL_ONLY_APPS = ("keepass", "keepassxc", "bitwarden", "1password", "lastpass", "dashlane",
+                   "enpass", "credentialuibroker")
+
 UNATTENDED = False         # when True, anything needing a person's yes is refused
 # Someone stands in for the person on a handover even when unattended: the bench,
 # for a task that declares what to do (scripts/bench.py, Task.handover).

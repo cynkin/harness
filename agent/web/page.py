@@ -266,6 +266,17 @@ class Page:
     def screenshot(self):
         return base64.b64decode(self.call("Page.captureScreenshot", format="png")["data"])
 
+    def site(self):
+        """What memory files this page's lessons under: its host."""
+        from .. import memory
+        try:
+            return memory.site_key(self.evaluate("location.href"))
+        except PageChanged:
+            return ""
+
+    def app(self):
+        return "chrome"
+
     def close(self):
         """Close every tab this Page opened or followed, and nothing else."""
         for target in self.opened:

@@ -10,6 +10,7 @@ run only when asked:
 The window is closed by the process id this file started, never by name.
 """
 import ctypes
+import json
 import os
 import subprocess
 import time
@@ -17,11 +18,11 @@ from pathlib import Path
 
 import pytest
 
-from agent import profile, surface
+from agent import profile
 from agent.native.window import Window
 from agent import engine
 
-from test_web import oracle, run, scripted
+from test_web import oracle, run, scripted, unattended  # noqa: F401  (autouse)
 
 DESKTOP = Path(__file__).parent / "fixtures" / "desktop"
 
@@ -30,10 +31,22 @@ desktop = pytest.mark.skipif(not os.getenv("CUSE_DESKTOP_TESTS"),
 
 
 def locked():
-    """Is the lock screen in front? Nothing can come to the front then, and every
-    input times out: a locked machine looked like five failing tests."""
-    hwnd = ctypes.windll.user32.GetForegroundWindow()
-    return bool(hwnd) and "Lock Screen" in surface._title(hwnd)
+    """Is the session locked? Nothing can come to the front then, and every input
+    times out: a locked machine looked like five failing tests. The input desktop
+    can be switched to only while the session is unlocked."""
+    user32 = ctypes.windll.user32
+    front = user32.GetForegroundWindow()
+    title = ctypes.create_unicode_buffer(256)
+    user32.GetWindowTextW(front, title, 256)
+    if "Lock Screen" in title.value:        # shown before the session itself locks
+        return True
+    desk = user32.OpenInputDesktop(0, False, 0x0100)        # DESKTOP_SWITCHDESKTOP
+    if not desk:
+        return True
+    try:
+        return not user32.SwitchDesktop(desk)
+    finally:
+        user32.CloseDesktop(desk)
 
 
 @pytest.fixture
@@ -127,12 +140,20 @@ def test_a_tree_ui_automation_cannot_name_is_read_by_vision(open_app, monkeypatc
 def test_the_save_as_dialog_writes_the_file(open_app, monkeypatch, tmp_path):
     monkeypatch.setattr(engine.ollama, "generate", lambda *a, **k: '{"text": "notes.txt"}')
     window = open_app("save")
+    calls = []
     claimed, why, r, title = run(
         window, "type 'hello' in the notes and save them as notes.txt",
         oracle({"Notes": "hello", "File name:": "notes.txt"}, clicks=("Save", "Save as..."),
-               layers=True), monkeypatch)
+               layers=True, calls=calls), monkeypatch)
     assert title == "[cuse] Saved: notes.txt"
     assert (tmp_path / "notes.txt").read_text() == "hello"
+    # What the dialog lists stays here: only its fields and Save or Cancel went.
+    dialog = next(state for state, _ in calls if any(c["control"] == "File name:" for c in state["controls"]))
+    sent = {c["control"] for c in dialog["controls"]}
+    assert sent <= {"File name:", "Save as type:", "Save", "Cancel", "New folder"}, sent
+    assert str(tmp_path.name) not in json.dumps(dialog)
+    assert {"control": "the folders, files and path shown in 'Save As'",
+            "why": "kept on this machine"} in dialog["not_offered"]
 
 
 @desktop
