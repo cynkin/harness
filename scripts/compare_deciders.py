@@ -63,7 +63,8 @@ def answers_of(view, questions, name):
             "target": picked, "target_p": sure,
             "finished": answers["finished"]["noul"], "seconds": info["seconds"],
             "cut": len(info.get("truncated") or ()), "asked": len(questions),
-            "state_tokens": info.get("state_tokens")}
+            "state_tokens": info.get("state_tokens"), "device": info.get("device"),
+            "server_ms": info.get("server_ms"), "at_ceiling": info.get("at_ceiling")}
 
 
 def show(name, a):
@@ -76,6 +77,12 @@ def show(name, a):
     if a["state_tokens"] is not None:
         cut = f"   [state {a['state_tokens']} tokens"
         cut += f", cut for {a['cut']}/{a['asked']} questions]" if a["cut"] else ", all of it read]"
+    elif a["at_ceiling"] is not None:
+        cut = "   [batch at the token ceiling: state lost]" if a["at_ceiling"] else ""
+    if a["device"]:
+        cut += f"   on {a['device']}"
+        if a["server_ms"]:
+            cut += f" ({a['server_ms']:.0f}ms of it in the model)"
     print(f"    {name:<6} {a['seconds'] * 1000:>6.0f}ms  {a['operation']} (p={a['p']:.2f})"
           f"{target}{sure}   finished={a['finished']:.2f}{cut}")
 

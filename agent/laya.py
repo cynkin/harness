@@ -31,8 +31,20 @@ import os
 import threading
 import time
 
-from . import timing
+import requests
+
+from . import config, timing
 from .decide import DecisionError, check
+
+# Where Laya runs. The default is the box the rest of the project's models are
+# on, serving laya-playground's `python server.py`. Set LAYA_URL to an empty
+# string to load the weights into this process instead. There is no fallback
+# between the two on purpose: which machine answered changes the timing, and a
+# silent switch would be measured as if it had not happened.
+URL = os.getenv("LAYA_URL", f"http://{config.HOST}:8770")
+TIMEOUT = 60
+
+_HTTP = requests.Session()
 
 # The bundle holds three checkpoints. Loading without a subfolder fetches all of
 # them (~2.3 GB); naming one fetches only it. English is the calibrated one.
@@ -143,6 +155,30 @@ def model():
     return _model
 
 
+def restore(answers, questions):
+    """Put the engine's option keys back after a trip through JSON.
+
+    Over HTTP every key arrives as a string, so a control indexed by the int 3
+    would come back as "3" and `decide.check` would refuse the answer. In this
+    process the keys are the objects they were given, and this does nothing.
+    """
+    for qid, q in questions.items():
+        crit = q.get("criteria")
+        if q["type"] != "choice" or not isinstance(crit, dict):
+            continue
+        if all(isinstance(k, str) for k in crit):
+            continue
+        back = {str(k): k for k in crit}
+        a = answers.get(qid)
+        if not isinstance(a, dict):
+            continue
+        if "choice" in a:
+            a["choice"] = back.get(str(a["choice"]), a["choice"])
+        if isinstance(a.get("probabilities"), dict):
+            a["probabilities"] = {back.get(str(k), k): v for k, v in a["probabilities"].items()}
+    return answers
+
+
 def _fit(agent, state, asked):
     """How much of the state reached the model, and how much there was.
 
@@ -171,9 +207,65 @@ def ask(state, questions):
     """Every question answered against `state`, in one forward pass.
 
     Returns (answers, info) where info has the model id, token usage, seconds,
-    and what of the state did not fit.
+    the device that answered, and what of the state did not fit.
     """
-    asked = questions_for(questions)
+    # A choice with one option has already been made. The server refuses to
+    # answer one ("a choice needs at least 2"), and asking would spend a slot of
+    # the window on a foregone conclusion — a page with a single field does this
+    # on every step.
+    alone = {qid: next(iter(q["criteria"])) for qid, q in questions.items()
+             if q["type"] == "choice" and isinstance(q.get("criteria"), dict)
+             and len(q["criteria"]) == 1}
+    rest = {qid: q for qid, q in questions.items() if qid not in alone}
+    asked = questions_for(rest)
+    answers, info = _remotely(state, asked, rest) if URL else _here(state, asked, rest)
+    for qid, only in alone.items():
+        answers[qid] = {"type": "choice", "choice": only,
+                        "probabilities": {only: 1.0}, "confidence": 1.0}
+    return check(answers, questions), info
+
+
+def _remotely(state, asked, questions):
+    """Asked of a laya-playground server, which may be on another machine."""
+    started = time.perf_counter()
+    try:
+        r = _HTTP.post(f"{URL.rstrip('/')}/api/predict", timeout=TIMEOUT,
+                       json={"state": state, "questions": asked})
+    except requests.RequestException as e:
+        timing.add("decision calls", time.perf_counter() - started)
+        raise DecisionError(
+            f"could not reach Laya at {URL}: {e}. Start it there (`python server.py` in "
+            f"laya-playground), or set LAYA_URL= to load the weights in this process.") from None
+    elapsed = time.perf_counter() - started
+    timing.add("decision calls", elapsed)
+    if not r.ok:
+        raise DecisionError(f"Laya answered HTTP {r.status_code}: {r.text[:200]}")
+    data = r.json()
+    routing = data.get("routing") or {}
+    info = {"model": f"laya-{routing.get('model') or 'remote'}", "usage": data.get("usage", {}),
+            "seconds": elapsed, "device": data.get("device"),
+            "server_ms": data.get("latency_ms"), "where": URL,
+            **_fit_from_afar(data, asked)}
+    return check(restore(data.get("answers") or {}, questions), questions), info
+
+
+def _fit_from_afar(data, asked):
+    """What the server's own token count says about the window.
+
+    The tokenizer is on the other machine, so the exact per-question answer
+    `_fit` gives is not available here. `usage.input_tokens` is the whole batch
+    added up, which can still say how close it came to the ceiling of 512 a
+    question — and when it is at the ceiling, state was certainly lost.
+    """
+    used = (data.get("usage") or {}).get("input_tokens")
+    if not used or not asked:
+        return {}
+    ceiling = 512 * len(asked)
+    return {"batch_tokens": used, "batch_ceiling": ceiling, "at_ceiling": used >= ceiling}
+
+
+def _here(state, asked, questions):
+    """Asked of weights loaded into this process."""
     started = time.perf_counter()
     with _lock:
         agent = model()

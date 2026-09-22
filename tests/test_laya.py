@@ -93,3 +93,36 @@ def test_the_back_end_is_chosen_by_the_environment(monkeypatch):
     monkeypatch.setenv("CUSE_DECIDER", "gpt")
     with pytest.raises(decide.DecisionError):
         decide.name()
+
+
+def test_a_choice_with_one_option_is_answered_without_asking(monkeypatch):
+    """The server refuses a one-option choice, and it needs no model anyway."""
+    seen = {}
+
+    def server(state, asked, questions):
+        seen["asked"] = set(asked)
+        return ({"operation": {"choice": "CLICK", "probabilities": {"CLICK": 0.8, "DONE": 0.2}}},
+                {"model": "laya-test", "usage": {}, "seconds": 0.0})
+
+    monkeypatch.setattr(laya, "URL", "")
+    monkeypatch.setattr(laya, "_here", server)
+    questions = {"operation": decide.choice({"question": "Which?"}, {"CLICK": "a", "DONE": "b"}),
+                 "type_text_target": decide.choice({"question": "Which control?"},
+                                                   {"3": {"control": "Name", "kind": "textbox",
+                                                          "where": "in view"}})}
+    answers, _ = laya.ask({"goal": "g"}, questions)
+    # Only the real question travelled; the single-option one never went.
+    assert seen["asked"] == {"operation"}
+    assert answers["type_text_target"]["choice"] == "3"
+    assert answers["type_text_target"]["probabilities"] == {"3": 1.0}
+
+
+def test_json_turns_option_keys_into_strings_and_they_are_put_back():
+    questions = {"click_target": decide.choice({"question": "Which?"},
+                                               {0: "OK, button", 7: "Cancel, button"})}
+    came_back = {"click_target": {"type": "choice", "choice": "7",
+                                  "probabilities": {"0": 0.1, "7": 0.9}}}
+    restored = laya.restore(came_back, questions)
+    assert restored["click_target"]["choice"] == 7
+    assert set(restored["click_target"]["probabilities"]) == {0, 7}
+    decide.check(restored, questions)      # now the engine can act on it

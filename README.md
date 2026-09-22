@@ -95,9 +95,12 @@ CUSE_DECIDER=jev   python scripts/bench.py     # the default: TypeSafe's Jev, ho
 CUSE_DECIDER=laya  python scripts/bench.py     # Laya, open weights, on this machine
 ```
 
-Jev needs `TYPESAFE_API_KEY` in `.env`. Laya needs `pip install laya`; its
-weights download on first use (~2.3 GB) and load in about a minute. The back end
-is imported when it is first asked, so choosing one never costs the other.
+Jev needs `TYPESAFE_API_KEY` in `.env`. Laya is asked over HTTP at
+`http://$HOST:8770` — the laya-playground server on the same box as the other
+models — so nothing extra is installed here. `LAYA_URL=` instead loads the
+weights into this process (`pip install -e ".[laya]"`, ~2.3 GB on first use).
+The back end is imported when it is first asked, so choosing one never costs the
+other.
 
 ```bash
 python scripts/compare_deciders.py             # both, on every bench fixture
