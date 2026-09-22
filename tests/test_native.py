@@ -9,6 +9,7 @@ run only when asked:
 
 The window is closed by the process id this file started, never by name.
 """
+import ctypes
 import os
 import subprocess
 import time
@@ -16,9 +17,9 @@ from pathlib import Path
 
 import pytest
 
-from agent import profile
+from agent import profile, surface
 from agent.native.window import Window
-from agent.web import engine
+from agent import engine
 
 from test_web import oracle, run, scripted
 
@@ -28,8 +29,17 @@ desktop = pytest.mark.skipif(not os.getenv("CUSE_DESKTOP_TESTS"),
                              reason="opens windows on the screen; set CUSE_DESKTOP_TESTS=1")
 
 
+def locked():
+    """Is the lock screen in front? Nothing can come to the front then, and every
+    input times out: a locked machine looked like five failing tests."""
+    hwnd = ctypes.windll.user32.GetForegroundWindow()
+    return bool(hwnd) and "Lock Screen" in surface._title(hwnd)
+
+
 @pytest.fixture
 def open_app(tmp_path):
+    if locked():
+        pytest.skip("the machine is locked")
     started = []
 
     def open_(name):

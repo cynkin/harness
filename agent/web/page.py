@@ -105,6 +105,18 @@ class Page:
         self._wait_loaded(load_timeout)
         self.settle()
 
+    @classmethod
+    def existing(cls, cdp, target, visible=True):
+        """The tab `target`, already open: the person's own, so never closed by close()."""
+        page = cls.__new__(cls)
+        page.cdp, page.visible, page.size = cdp, visible, (1120, 780)
+        page.tabs = page._page_targets()
+        page.opened = []
+        page._attach(target)
+        page.opened.remove(target)
+        page.settle()
+        return page
+
     def _page_targets(self):
         return {t["targetId"] for t in self.cdp.call("Target.getTargets")["targetInfos"]
                 if t["type"] == "page"}

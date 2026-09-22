@@ -28,6 +28,7 @@ still judged by what the app reports, never by what the vision model says.
 import ctypes
 import hashlib
 import json
+import re
 import time
 from ctypes import wintypes
 
@@ -54,6 +55,7 @@ KEYS = {"Enter": 0x0D, "Escape": 0x1B, "Tab": 0x09}
 # UI Automation control types, as the web engine's kinds and roles.
 ROLES = {
     "EditControl": ("fill", "textbox"),
+    "DocumentControl": ("fill", "textbox"),     # Notepad's page, a rich text area
     "ComboBoxControl": ("select", "dropdown"),
     "ButtonControl": ("click", "button"),
     "SplitButtonControl": ("click", "button"),
@@ -103,6 +105,20 @@ def _clean(name):
     return (name or "").replace("‎", "").replace("‏", "").strip()
 
 
+def _keys(text):
+    """`text` for SendKeys, which reads braces as key names."""
+    return re.sub(r"([{}])", r"{}", text)
+
+
+def _text_of(element):
+    """What a text area holds: its TextPattern, else its value, else ""."""
+    text = _pattern(element, auto.PatternId.TextPattern)
+    if text is not None:
+        return text.DocumentRange.GetText(-1)
+    value = _pattern(element, auto.PatternId.ValuePattern)
+    return value.Value if value is not None else ""
+
+
 def _centre(element):
     r = element.BoundingRectangle
     return (r.left + r.right) // 2, (r.top + r.bottom) // 2
@@ -120,7 +136,6 @@ class Window:
         self._gaps = []             # regions the tree leaves empty, in the current read
         self._seen = {}             # a region's pixels -> what the vision model listed in it
         self._tops = set()          # top-level windows in the current read
-        self._fronted = False
 
     # ---------------------------------------------------------------- reading
 
@@ -278,7 +293,7 @@ class Window:
     def _control(self, c, ct, label, covered, inside, window):
         kind, role = ROLES[ct]
         control = {"kind": kind, "role": role, "label": label, "where": "in view"}
-        if ct == "EditControl":
+        if ct in ("EditControl", "DocumentControl"):
             if c.IsPassword:
                 return None         # the agent never types a password
             value = _pattern(c, auto.PatternId.ValuePattern)
@@ -343,6 +358,7 @@ class Window:
     def _read_options(self, combo):
         """A closed dropdown's options: opened, read, and closed again with Escape."""
         try:
+            self._front()
             if not self._post_click(combo)[0]:
                 return []
             items = []
@@ -393,8 +409,14 @@ class Window:
             element.SetFocus()
             return True, {}
         value = _pattern(element, auto.PatternId.ValuePattern)
-        if value is None:
-            return False, {"why": "it takes no typed value"}
+        if value is None or value.IsReadOnly:
+            # A rich text area (Notepad's page) takes no value through UI
+            # Automation: typed at the keyboard, into the app now in front.
+            element.SetFocus()
+            element.SendKeys("{Ctrl}a{Del}", waitTime=0.05)
+            element.SendKeys(_keys(text), interval=0.01, waitTime=0.1)
+            now = _text_of(element)
+            return now.strip() == text.strip(), {"value": now}
         element.SetFocus()
         value.SetValue(text)
         now = value.Value
@@ -517,17 +539,21 @@ class Window:
         return None
 
     def _front(self):
-        """The app's window in front, once, so a click is not hit-tested against
-        whatever the person had over it."""
-        if not self.bring_to_front or self._fronted:
+        """The app's window in front, whenever something else is.
+
+        Checked before each input, not once: a person clicking elsewhere, or
+        the terminal taking the focus back, leaves the app behind. Behind, a
+        dropdown's list does not open to a posted click, and setting the focus
+        waits two seconds for Windows to refuse it (desktop-form, measured).
+        """
+        if not self.bring_to_front or _pid(user32.GetForegroundWindow()) == self.pid:
             return
         windows = self.windows()
-        if windows and _pid(user32.GetForegroundWindow()) != self.pid:
+        if windows:
             try:
                 windows[0].SetActive()
             except Exception:
                 pass
-        self._fronted = True
 
     def scroll(self, direction):
         """Nothing to do: every control in a window is read, scrolled or not."""

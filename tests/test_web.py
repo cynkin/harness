@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from agent import config, profile
-from agent.web import engine, jev
+from agent import engine, jev
 from agent.web.page import Page
 
 import web_chrome

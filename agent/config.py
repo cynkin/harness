@@ -103,6 +103,11 @@ MARK_MIN_SIZE = 12           # ignore controls smaller than this many pixels
 # How many consecutive rejected actions before the run gives up. Without this a
 # weak planner can propose the same rejected action until the step cap, which
 # looks like a hang and wastes a whole run.
+# Chrome read over CDP listens here: `python -m agent.browser` starts cuse's own
+# Chrome with it. Chrome refuses a debugging port on the person's own profile.
+CDP_PORT = 9222
+CHROME_PROFILE = RUNS_DIR / "chrome-profile"   # its own logins, kept between runs
+
 UNATTENDED = False         # when True, anything needing a person's yes is refused
 # Someone stands in for the person on a handover even when unattended: the bench,
 # for a task that declares what to do (scripts/bench.py, Task.handover).

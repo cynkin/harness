@@ -14,7 +14,7 @@ import time
 
 import requests
 
-from .. import timing
+from . import timing
 
 URL = "https://api.typesafe.ai/v1/systemone"
 # Pinned, not "jev-latest": an alias moves when a new version ships, and a

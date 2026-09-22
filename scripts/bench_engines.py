@@ -7,21 +7,19 @@ The arms:
 
   graph    cuse as it was: vision describes, planner plans in words, vision
            grounds the words onto a numbered control. The control.
-  web      JEV's architecture rebuilt inside cuse (agent/web), with Jev as the
-           decision model and the engine owning the instrumental steps.
-           (docs/jev/04-rework.md)
-  native   the same engine on a Windows app: UI Automation instead of CDP
-           (agent/native). Desktop tasks only.
+  jev      cuse's agent now (agent/engine_graph.py): the engine, JEV's architecture
+           rebuilt inside cuse with Jev deciding, as a LangGraph graph. A browser
+           task is read over CDP (agent/web), a desktop one through UI Automation
+           (agent/native). (docs/jev/04-rework.md)
 
 Every arm is judged the same way: the fixture page says in its own title what
 state it is in, and only that decides pass or fail. The agent's own claim is
 never trusted; it is used only to tell a failure from a false claim.
 
 The `graph` arm drives the real screen with pyautogui, so it takes over the
-machine while it runs. The `web` arm drives a Chrome tab over CDP and brings it
-to the front so the run can be watched; it takes no mouse or keyboard. The
-`native` arm brings the app to the front and posts its clicks to the app's
-windows: the mouse stays where it is.
+machine while it runs. The `jev` arm drives a Chrome tab over CDP, brought to
+the front so the run can be watched, or brings a desktop app to the front and
+posts its clicks to the app's windows: the mouse stays where it is.
 
 The JEV arms (`jev`, `jev+`) and the `indexed` engine were measured and removed:
 docs/jev/03-results.md has their numbers.
@@ -46,9 +44,7 @@ from agent import config, graph, primitives, profile, timing  # noqa: E402
 
 import bench  # noqa: E402  the task list, the fixtures and the verdict rule
 
-ARMS = ("graph", "web", "native")
-CDP_ARMS = ("web",)         # browser tasks only
-APP_ARMS = ("native",)      # desktop tasks only
+ARMS = ("graph", "jev")
 RESULTS = config.RUNS_DIR / "engine-bench"
 DEBUG_PORT = 9222
 
@@ -191,10 +187,24 @@ def _stand_in(task):
     return hand_back
 
 
+def through_graph(page, task, stand_in=None):
+    """engine_graph.run on `page`, with the bench standing in for the person."""
+    from agent import engine_graph, surface
+    saved = engine_graph._handover, surface.apps_named
+    if stand_in:
+        engine_graph._handover = lambda request: stand_in(page, request["why"])
+    # No task opens an app, and a bench run must never start one on this machine.
+    surface.apps_named = lambda goal, installed=None: {}
+    try:
+        return engine_graph.run(task.goal, max_steps=task.steps, page=page)
+    finally:
+        engine_graph._handover, surface.apps_named = saved
+
+
 def web_trial(task, n):
-    """A run of the web engine, in its own tab, judged by the page's title."""
+    """A browser task, in its own tab over CDP, judged by the page's title."""
     import PIL.Image
-    from agent.web import cdp as web_cdp, engine as web_engine
+    from agent.web import cdp as web_cdp
     from agent.web.page import Page
     url = (bench.FIXTURES / task.page).as_uri()
     transcript = io.StringIO()
@@ -207,8 +217,7 @@ def web_trial(task, n):
         t0 = time.time()
         with contextlib.redirect_stdout(bench._Tee(sys.stdout, transcript)), \
                 profile.use(task.facts or {}):
-            claimed, stop, r = web_engine.run(page, task.goal, max_steps=task.steps,
-                                              handover=_stand_in(task))
+            claimed, stop, r = through_graph(page, task, _stand_in(task))
         seconds = time.time() - t0
         title = page.evaluate("document.title")
     except Exception as e:
@@ -216,43 +225,41 @@ def web_trial(task, n):
         if page is not None:
             page.close()
         connection.close()
-        return Row(task.name, "web", "error", time.time() - t0, None, 0, 0, str(e)[:60])
+        return Row(task.name, "jev", "error", time.time() - t0, None, 0, 0, str(e)[:60])
     verdict = bench.judge(title, task.expect, claimed, ready=task.ready)
     calls = r.decisions + timing.totals().get("value calls", (0, 0))[1]
     if verdict != "pass":
         shot = None
         with contextlib.suppress(Exception):
             shot = PIL.Image.open(io.BytesIO(page.screenshot()))
-        result = bench.Result(task.name, "web", verdict, seconds, title)
+        result = bench.Result(task.name, "jev", verdict, seconds, title)
         print(f"      saved {bench.record(result, task, transcript.getvalue(), shot, RESULTS)}")
     page.close()
     connection.close()
-    return Row(task.name, "web", verdict, seconds, bench.page_title(title), r.steps, calls,
+    return Row(task.name, "jev", verdict, seconds, bench.page_title(title), r.steps, calls,
                stop if stop != "done" else "")
 
 
-# --------------------------------------------------------------- native arm
-
 def native_trial(task, n):
-    """A run of the engine on a desktop fixture, judged by its window title."""
+    """A desktop task, through UI Automation, judged by its window title."""
     from agent.native.window import Window
-    from agent.web import engine as web_engine
-    workspace = (bench.fresh_workspace(task, config.RUNS_DIR / f"ws-{task.name}-native-{n}")
+    workspace = (bench.fresh_workspace(task, config.RUNS_DIR / f"ws-{task.name}-jev-{n}")
                  if task.workspace else None)
     before = bench.snapshot(workspace) if workspace else None
     app = bench.open_app(task, workspace)
     transcript = io.StringIO()
     try:
         if not bench.wait_ready(task):
-            return Row(task.name, "native", "setup failed", 0.0, None, 0, 0)
+            return Row(task.name, "jev", "setup failed", 0.0, None, 0, 0)
         timing.reset()
         t0 = time.time()
         try:
-            with contextlib.redirect_stdout(bench._Tee(sys.stdout, transcript)),                     profile.use(task.facts or {}):
-                claimed, stop, r = web_engine.run(Window(app.pid), task.goal, max_steps=task.steps)
+            with contextlib.redirect_stdout(bench._Tee(sys.stdout, transcript)), \
+                    profile.use(task.facts or {}):
+                claimed, stop, r = through_graph(Window(app.pid), task)
         except Exception as e:
             traceback.print_exc(file=bench._Tee(sys.stdout, transcript))
-            return Row(task.name, "native", "error", time.time() - t0, None, 0, 0, str(e)[:60])
+            return Row(task.name, "jev", "error", time.time() - t0, None, 0, 0, str(e)[:60])
         seconds = time.time() - t0
         w = bench.fixture_window()
         title = w.Name if w is not None else None
@@ -264,9 +271,9 @@ def native_trial(task, n):
             shot = None
             with contextlib.suppress(Exception):
                 shot = primitives.screenshot()
-            result = bench.Result(task.name, "native", verdict, seconds, title)
+            result = bench.Result(task.name, "jev", verdict, seconds, title)
             print(f"      saved {bench.record(result, task, transcript.getvalue(), shot, RESULTS)}")
-        return Row(task.name, "native", verdict, seconds, bench.page_title(title), r.steps, calls,
+        return Row(task.name, "jev", verdict, seconds, bench.page_title(title), r.steps, calls,
                    stop if stop != "done" else "")
     finally:
         bench.close_app(app)
@@ -313,15 +320,6 @@ def summarize(rows, arms):
     print("=" * (width + 13 * len(arms)))
 
 
-def offered(arm, task):
-    """The web arm takes browser tasks, the native arm desktop ones, graph both."""
-    if arm in CDP_ARMS:
-        return not bench.is_app(task)
-    if arm in APP_ARMS:
-        return bench.is_app(task)
-    return True
-
-
 def main():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -337,19 +335,15 @@ def main():
 
     config.UNATTENDED = True
 
-    local = [a for a in arms if a not in CDP_ARMS + APP_ARMS]
-    cloud = [a for a in arms if a in CDP_ARMS]
-    desktop = [t for t in tasks if bench.is_app(t)]
-    runs = sum(1 for t in tasks for a in arms if offered(a, t)) * args.reps
+    local = [a for a in arms if a == "graph"]
+    cloud = [a for a in arms if a == "jev"] if any(not bench.is_app(t) for t in tasks) else []
+    runs = len(tasks) * len(arms) * args.reps
     print(f"{runs} runs: {len(tasks)} tasks x {args.reps} reps across {', '.join(arms)}")
-    if desktop and cloud:
-        print(f"  ({len(desktop)} desktop tasks are not offered to {', '.join(cloud)}: "
-              f"it drives Chrome over CDP and cannot see a Win32 window)")
     if local and not screen_ready():
         raise SystemExit(
             "The screen cannot be grabbed, so the graph arm cannot run.\n"
             "Unlock the machine (and keep it awake) and try again, or use\n"
-            "  --arm web   which drives Chrome over CDP and does not need it.")
+            "  --arm jev   which reads the pages and apps rather than the screen.")
     if local:
         print(f"  !! {', '.join(local)} drive the real mouse and keyboard. "
               f"Do not touch the machine while they run.")
@@ -367,15 +361,11 @@ def main():
         for n in range(args.reps):
             for task in tasks:
                 for arm in arms:
-                    if not offered(arm, task):
-                        rows.append(Row(task.name, arm, "n/a", 0.0, None, 0, 0,
-                                        "not this arm's kind of task"))
-                        continue
                     print(f"\n===== {task.name}  [{arm}]  run {n + 1}/{args.reps}")
                     try:
-                        row = (web_trial(task, n) if arm == "web"
-                               else native_trial(task, n) if arm == "native"
-                               else graph_trial(chrome, task, n))
+                        row = (graph_trial(chrome, task, n) if arm == "graph"
+                               else native_trial(task, n) if bench.is_app(task)
+                               else web_trial(task, n))
                     except ScreenGone as e:
                         print(f"\n!! {e}")
                         print("   The graph arm drives the real screen and "

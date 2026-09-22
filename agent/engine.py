@@ -32,9 +32,8 @@ import json
 import re
 import time
 
-from .. import config, loop, ollama, primitives, profile
-from . import jev
-from .page import PageChanged
+from . import config, jev, loop, ollama, primitives, profile
+from .web.page import PageChanged
 
 OPERATIONS = {
     "CLICK": "Click one offered control: a button, link, checkbox, radio button, tab or list option.",
@@ -44,6 +43,7 @@ OPERATIONS = {
     "SCROLL_DOWN": "Scroll down to read more of the page.",
     "SCROLL_UP": "Scroll up to read more of the page.",
     "WAIT": "Wait for the page: it says it is loading or saving, or the control the goal needs is not there yet.",
+    "OPEN_APP": "Open one offered app: the goal goes on in it.",
     "DONE": "The page shows every part of the goal finished.",
     "BLOCKED": "No offered operation can move the goal forward.",
 }
@@ -144,8 +144,9 @@ def profile_value(label):
 class View:
     """One observation, filtered: what Jev is shown and what it may choose."""
 
-    def __init__(self, state, goal, refused, stale, history):
+    def __init__(self, state, goal, refused, stale, history, apps=None):
         self.state = state
+        self.apps = apps or {}
         gate = loop.control_gate(goal)
         text, cut = loop.strip_addressed(state["text"] or "", rest=False)
         for part in cut:
@@ -224,6 +225,8 @@ class View:
             ops.append("SCROLL_DOWN")
         if self.state["more_above"]:
             ops.append("SCROLL_UP")
+        if self.apps:
+            ops.append("OPEN_APP")
         return ops + ["WAIT", "DONE", "BLOCKED"]
 
     def questions(self, goal):
@@ -243,6 +246,10 @@ class View:
                 ask[qid] = jev.choice(
                     {"goal": goal, "question": f"If the next operation is {op}, which control is it for?",
                      "rules": RULES}, rows)
+        if self.apps:
+            ask["app_target"] = jev.choice(
+                {"goal": goal, "question": "If the next operation is OPEN_APP, which app does the "
+                 "goal go on in?"}, {k: {"app": k} for k in self.apps})
         options = {}
         for i, c in self.index.items():
             if c["kind"] != "select":
@@ -301,9 +308,12 @@ def hand_over(page, why):
 
 class Run:
     def __init__(self, page, goal, max_steps=20, max_decisions=None, log=print,
-                 handover=hand_over):
+                 handover=hand_over, apps=None):
         self.page, self.goal, self.log = page, goal, log
         self.handover = handover
+        # Apps the goal names that are not open yet: {name: how to start it}.
+        # Offered as OPEN_APP; whoever drives the run opens one and swaps `page`.
+        self.apps = dict(apps or {})
         # Every page's text this run has read, so a value seen on page 1 is
         # still there to be typed on page 3 — the page no longer shows it.
         self.read = []
@@ -437,78 +447,130 @@ class Run:
         return str(value), f"the {source}"
 
     def run(self):
-        """Returns (claimed_done, why_it_stopped)."""
+        """Returns (claimed_done, why_it_stopped).
+
+        The plain loop, answering its own gates: a yes from the terminal, a
+        handover through `self.handover`. agent/engine_graph.py drives the same
+        two halves, next_move and perform, and asks the person through LangGraph.
+        """
         while self.steps < self.max_steps and self.decisions < self.max_decisions:
-            try:
-                state = self.observe()
-            except PageChanged:
-                self.page.settle()
-                continue
-            if loop.is_blocked("look", "", state["text"]):
-                # A bot check is the person's to do, never the agent's. Hand
-                # over, and carry on only once it has gone from the page.
-                if (self.handover(self.page, "the page asks to prove a person is here")
-                        and not loop.is_blocked("look", "", self.page.observe()["text"])):
-                    self.record("HANDED_OVER", result="the person dealt with the check", step=False)
+            kind, value = self.next_move()
+            if kind == "stop":
+                return value
+            if kind == "handover":
+                if self.handed_back(self.handover(self.page, value)):
                     continue
                 return False, "bot check"
-            view = View(state, self.goal, self.refused, self.stale, self.history)
-            if not view.offered:
-                if self.wait_for_change(state, 10 if not state["controls"] else 3):
-                    self.record("WAIT", result="the page changed", step=False)
+            if kind == "act":
+                if value["needs_yes"] and not self.allowed(value):
+                    self.refuse(value)
                     continue
-                if self.recover(view):
-                    continue
-                return False, "nothing on the page can be used"
+                self.perform(value)
+        return False, self.out_of()
 
-            questions = view.questions(self.goal)
-            answers, info = jev.ask(view.jev_state, questions)
-            self.decisions += 1
-            self.view_values = view.values
-            op = answers["operation"]["choice"]
-            p = answers["operation"]["probabilities"][op]
-            finished = answers["finished"]["noul"]
-            self.log(f"  {self.ms():>6}ms  jev {info['seconds'] * 1000:.0f}ms: {op} (p={p:.2f}), "
-                     f"finished={finished:.2f}")
+    def out_of(self):
+        return "out of steps" if self.steps >= self.max_steps else "out of decisions"
 
-            # A layer the goal does not ask about is dealt with first.
-            intrusive = [name for name, qid in view.layer_ids.items() if answers[qid]["noul"] < 0.5]
-            if any(self.dismiss(view, name) for name in intrusive):
-                continue
+    def allowed(self, decision):
+        """A person's yes at the terminal. Nobody there: no."""
+        print(f"\n  !! {decision['needs_yes']}: click '{decision['label']}'")
+        if config.UNATTENDED:
+            print("  (refused: this needs a person's yes and nobody is here to give it)")
+            return False
+        return input("  allow? [y/N] > ").strip().lower() == "y"
 
-            if op == "DONE":
-                if finished >= 0.5:
-                    return True, "done"
-                self.doubts += 1
-                self.record("DONE", result="not accepted: the page does not show every part of "
-                                           "the goal finished", step=False)
-                if self.doubts >= 3:
-                    return False, "unsure"
-                if not self.wait_for_change(state, 2):
-                    self.recover(view)
-                continue
-            if op == "BLOCKED":
-                if self.recover(view):
-                    continue
-                return False, "blocked"
-            if op == "WAIT":
-                changed = self.wait_for_change(state, 5)
-                self.record("WAIT", result="the page changed" if changed else "nothing changed")
-                continue
-            if op in ("SCROLL_DOWN", "SCROLL_UP"):
-                self.page.scroll("down" if op == "SCROLL_DOWN" else "up")
-                self.page.settle()
-                self.record(op)
-                continue
-            if op == "PRESS_ENTER":
-                self.page.key("Enter")
-                self.after_input()
-                self.record(op, self.history[-1]["control"], done=True)
-                continue
-            self.step(op, view, answers, state)
-        return False, "out of steps" if self.steps >= self.max_steps else "out of decisions"
+    def refuse(self, decision):
+        self.refused[decision["key"]] = "the person did not allow it"
+        self.record(decision["op"], decision["label"], result="refused: the person did not allow it",
+                    step=False)
 
-    def step(self, op, view, answers, state):
+    def handed_back(self, done):
+        """After a handover: True if the person did it and the check has gone."""
+        if done and not loop.is_blocked("look", "", self.page.observe()["text"]):
+            self.record("HANDED_OVER", result="the person dealt with the check", step=False)
+            return True
+        return False
+
+    # ------------------------------------------------------- the two halves
+
+    def next_move(self):
+        """One read, one decision, and whatever the engine does on its own.
+
+        Returns one of:
+          ("again", None)             something was done or waited for: read again
+          ("stop", (claimed, why))    the run is over
+          ("handover", why)           the person has to do something first
+          ("act", decision)           an input to make, once the gates allow it
+          ("open_app", app)           the goal goes on in an app (Run.apps)
+        """
+        try:
+            state = self.observe()
+        except PageChanged:
+            self.page.settle()
+            return "again", None
+        if loop.is_blocked("look", "", state["text"]):
+            # A bot check is the person's to do, never the agent's.
+            return "handover", "the page asks to prove a person is here"
+        view = View(state, self.goal, self.refused, self.stale, self.history, apps=self.apps)
+        if not view.offered and not self.apps:
+            if self.wait_for_change(state, 10 if not state["controls"] else 3):
+                self.record("WAIT", result="the page changed", step=False)
+                return "again", None
+            if self.recover(view):
+                return "again", None
+            return "stop", (False, "nothing on the page can be used")
+
+        questions = view.questions(self.goal)
+        answers, info = jev.ask(view.jev_state, questions)
+        self.decisions += 1
+        self.view_values = view.values
+        op = answers["operation"]["choice"]
+        p = answers["operation"]["probabilities"][op]
+        finished = answers["finished"]["noul"]
+        self.log(f"  {self.ms():>6}ms  jev {info['seconds'] * 1000:.0f}ms: {op} (p={p:.2f}), "
+                 f"finished={finished:.2f}")
+
+        # A layer the goal does not ask about is dealt with first.
+        intrusive = [name for name, qid in view.layer_ids.items() if answers[qid]["noul"] < 0.5]
+        if any(self.dismiss(view, name) for name in intrusive):
+            return "again", None
+
+        if op == "DONE":
+            if finished >= 0.5:
+                return "stop", (True, "done")
+            self.doubts += 1
+            self.record("DONE", result="not accepted: the page does not show every part of "
+                                       "the goal finished", step=False)
+            if self.doubts >= 3:
+                return "stop", (False, "unsure")
+            if not self.wait_for_change(state, 2):
+                self.recover(view)
+            return "again", None
+        if op == "BLOCKED":
+            if self.recover(view):
+                return "again", None
+            return "stop", (False, "blocked")
+        if op == "WAIT":
+            changed = self.wait_for_change(state, 5)
+            self.record("WAIT", result="the page changed" if changed else "nothing changed")
+            return "again", None
+        if op in ("SCROLL_DOWN", "SCROLL_UP"):
+            self.page.scroll("down" if op == "SCROLL_DOWN" else "up")
+            self.page.settle()
+            self.record(op)
+            return "again", None
+        if op == "PRESS_ENTER":
+            self.page.key("Enter")
+            self.after_input()
+            self.record(op, self.history[-1]["control"], done=True)
+            return "again", None
+        if op == "OPEN_APP":
+            return "open_app", answers["app_target"]["choice"]
+        decision = self.prepare(op, view, answers, state)
+        return ("act", decision) if decision else ("again", None)
+
+    def prepare(self, op, view, answers, state):
+        """What exactly to do for `op`, or None when a gate refused it (recorded)."""
         head = {"CLICK": "click_target", "TYPE_TEXT": "type_text_target", "SELECT": "select_target"}[op]
         target = answers[head]["choice"]
         index, _, option_n = target.partition(":")
@@ -521,32 +583,27 @@ class Run:
             if text is None:
                 self.refused[key] = f"no value for it: {source}"
                 self.record(op, label, result=f"not typed: {source}", step=False)
-                return
+                return None
             if control.get("format") == "YYYY-MM-DD" and iso_dates(text):
                 text = iso_dates(text)[0]
             if text == control.get("value"):
                 self.stale[key] = f"it already holds {text!r}"
                 self.record(op, label, text, result=f"not typed: it already holds {text!r}", step=False)
-                return
+                return None
         elif op == "SELECT":
             option = control["options"][int(option_n) - 1]
-        elif control["id"] in view.needs_yes:
-            reason = view.needs_yes[control["id"]]
-            print(f"\n  !! {reason}: click '{label}'")
-            if config.UNATTENDED:
-                allowed = False
-                print("  (refused: this needs a person's yes and nobody is here to give it)")
-            else:
-                allowed = input("  allow? [y/N] > ").strip().lower() == "y"
-            if not allowed:
-                self.refused[key] = "the person did not allow it"
-                self.record(op, label, result="refused: the person did not allow it", step=False)
-                return
         if loop.is_blocked("click", label):
             self.refused[key] = "it is a bot check"
             self.record(op, label, result="refused: a bot check", step=False)
-            return
+            return None
+        needs_yes = view.needs_yes.get(control["id"]) if op == "CLICK" else None
+        return {"op": op, "control": control, "label": label, "key": key, "text": text,
+                "option": option, "state": state, "needs_yes": needs_yes}
 
+    def perform(self, decision):
+        """Make the input `decision` describes, settle, and record what it changed."""
+        op, control, label, key = decision["op"], decision["control"], decision["label"], decision["key"]
+        text, option, state = decision["text"], decision["option"], decision["state"]
         ok, detail = self.page.act(control, text=text, option=option)
         if not ok:
             why = detail.get("why")
@@ -577,7 +634,6 @@ class Run:
             result = "did nothing: the page did not change"
             self.stale[key] = "it was just tried and the page did not change"
         self.record(op, label, text if op != "SELECT" else option["label"], result=result, done=changed)
-
 
 def run(page, goal, max_steps=20, log=print, handover=hand_over):
     """Work `goal` on an open Page. Returns (claimed_done, why_it_stopped, run)."""
