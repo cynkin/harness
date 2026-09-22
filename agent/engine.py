@@ -32,7 +32,7 @@ import json
 import re
 import time
 
-from . import clipboard, config, jev, loop, ollama, primitives, profile
+from . import clipboard, config, decide, loop, ollama, primitives, profile
 from .web.page import PageChanged
 
 OPERATIONS = {
@@ -278,7 +278,7 @@ class View:
             self.layers[name] = [c for c in self.offered if c.get("inside") == name]
         last = history[-1] if history else None
         self.after_fill = bool(last and last["action"] == "TYPE_TEXT" and last.get("done"))
-        self.jev_state = {
+        self.model_state = {
             "goal": goal,
             "page": {"url": state["url"], "title": state["title"], "text": text},
             "controls": [self._row(i, c) for i, c in self.index.items()],
@@ -288,9 +288,9 @@ class View:
                                for h in history[-8:]],
         }
         if lessons:
-            self.jev_state["lessons_from_earlier_runs_here"] = list(lessons)
+            self.model_state["lessons_from_earlier_runs_here"] = list(lessons)
         if carried:
-            self.jev_state["copied_text"] = preview(carried, 300)
+            self.model_state["copied_text"] = preview(carried, 300)
 
     @staticmethod
     def _row(index, c):
@@ -344,7 +344,7 @@ class View:
 
     def questions(self, goal):
         """Everything Jev is asked about this view, as one request."""
-        ask = {"operation": jev.choice(
+        ask = {"operation": decide.choice(
             {"goal": goal, "question": "Which operation moves the goal forward from this page?",
              "rules": RULES},
             {op: OPERATIONS[op] for op in self.operations()})}
@@ -357,16 +357,16 @@ class View:
             if rows:
                 op = "CLICK" if qid == "click_target" else \
                     "TYPE_TEXT or PASTE" if self.carried else "TYPE_TEXT"
-                ask[qid] = jev.choice(
+                ask[qid] = decide.choice(
                     {"goal": goal, "question": f"If the next operation is {op}, which control is it for?",
                      "rules": RULES}, rows)
         if self.blocks:
-            ask["copy_target"] = jev.choice(
+            ask["copy_target"] = decide.choice(
                 {"goal": goal, "question": "If the next operation is COPY, which block of text does "
                  "the goal mean? A whole reply or article is one block; so is each paragraph in it."},
                 {k: {"text": preview(t), "characters": len(t)} for k, t in self.blocks.items()})
         if self.apps:
-            ask["app_target"] = jev.choice(
+            ask["app_target"] = decide.choice(
                 {"goal": goal, "question": "If the next operation is OPEN_APP, which app does the "
                  "goal go on in?"}, {k: {"app": k} for k in self.apps})
         options = {}
@@ -378,7 +378,7 @@ class View:
                     options[f"{i}:{n}"] = {"control": c["label"], "option": o["label"],
                                            "current": c.get("value", "")}
         if options:
-            ask["select_target"] = jev.choice(
+            ask["select_target"] = decide.choice(
                 {"goal": goal, "question": "If the next operation is SELECT, which dropdown and "
                  "option does the goal ask for?"}, options)
         # Speculative: a value for every field, so whichever field is chosen
@@ -393,10 +393,10 @@ class View:
             self.values[i] = candidates
             criteria = {k: {"value": v} for k, v in candidates.items()}
             criteria["NONE"] = "The goal gives none of these values for this field."
-            ask[f"value_{i}"] = jev.choice(
+            ask[f"value_{i}"] = decide.choice(
                 {"goal": goal, "field": c["label"],
                  "question": "Which value does `goal` say to enter in `field`?"}, criteria)
-        ask["finished"] = jev.noul(
+        ask["finished"] = decide.noul(
             {"goal": goal, "question": "Does the page show that every part of `goal` has been done?"},
             yes="Every value the goal asks for is in place and the page shows the last part "
                 "happened: a saved or confirmation message, or the page the goal asks for.",
@@ -404,7 +404,7 @@ class View:
         self.choice_ids = {}
         for n, (name, rows) in enumerate(self.choices.items(), 1):
             self.choice_ids[name] = f"choice_{n}"
-            ask[f"choice_{n}"] = jev.noul(
+            ask[f"choice_{n}"] = decide.noul(
                 {"goal": goal, "choice": name, "options": self.options_of(name),
                  "question": "Does `goal` say, or clearly mean, which option to pick in `choice`?"},
                 yes="The goal names an option, or asks for something only one option gives.",
@@ -412,7 +412,7 @@ class View:
         self.layer_ids = {}
         for n, (name, members) in enumerate(self.layers.items(), 1):
             self.layer_ids[name] = f"layer_{n}"
-            ask[f"layer_{n}"] = jev.noul(
+            ask[f"layer_{n}"] = decide.noul(
                 {"goal": goal, "layer": name, "layer_controls": [c["label"] for c in members],
                  "question": "Does `goal` ask for something to be done in `layer`?"},
                 yes="The goal names it, or asks for something only it offers.",
@@ -812,18 +812,18 @@ class Run:
             return "stop", (False, "nothing on the page can be used")
 
         questions = view.questions(self.goal)
-        answers, info = jev.ask(view.jev_state, questions)
+        answers, info = decide.ask(view.model_state, questions)
         self.decisions += 1
         self.view_values = view.values
         op = answers["operation"]["choice"]
         p = answers["operation"]["probabilities"][op]
         finished = answers["finished"]["noul"]
         self.trace.append({"type": "decision", "n": self.decisions, "ms": self.ms(),
-                           "state": view.jev_state,
+                           "state": view.model_state,
                            "answers": {q: a.get("choice", a.get("noul")) for q, a in answers.items()},
                            "operation": answers["operation"]["probabilities"]})
-        self.log(f"  {self.ms():>6}ms  jev {info['seconds'] * 1000:.0f}ms: {op} (p={p:.2f}), "
-                 f"finished={finished:.2f}")
+        self.log(f"  {self.ms():>6}ms  {decide.name()} {info['seconds'] * 1000:.0f}ms: "
+                 f"{op} (p={p:.2f}), finished={finished:.2f}")
 
         # A layer the goal does not ask about is dealt with first — unless the
         # agent's own click raised it (a live wizard run cancelled its own save).
@@ -1051,17 +1051,17 @@ class Run:
         parts = goal_parts(self.goal)
         if len(parts) < 2 or self.last_view is None:
             return []
-        state = dict(self.last_view.jev_state)
+        state = dict(self.last_view.model_state)
         state["recent_actions"] = [{k: h[k] for k in ("action", "control", "text", "result") if h.get(k)}
                                    for h in self.history[-30:]]
-        questions = {f"part_{n}": jev.noul(
+        questions = {f"part_{n}": decide.noul(
             {"goal": self.goal, "part": part,
              "question": "Do the page or `recent_actions` show this part of the goal done?"},
             yes="The page shows it, or an action in recent_actions did it and succeeded.",
             no="Nothing shows it done.") for n, part in enumerate(parts)}
         try:
-            answers, _ = jev.ask(state, questions)
-        except jev.JevError:
+            answers, _ = decide.ask(state, questions)
+        except decide.DecisionError:
             return []
         return [part for n, part in enumerate(parts) if answers[f"part_{n}"]["noul"] < 0.5]
 

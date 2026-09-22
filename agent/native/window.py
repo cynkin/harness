@@ -46,6 +46,7 @@ user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, w
 user32.GetWindow.restype = wintypes.HWND
 EnumWindowsProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 GW_OWNER = 4
+GA_ROOTOWNER = 3            # the window a dialog or a menu belongs to
 
 WM_KEYDOWN, WM_KEYUP = 0x100, 0x101
 WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP = 0x200, 0x201, 0x202
@@ -159,7 +160,7 @@ def _other_tab(c, ct):
     """A tab of the app's own tab strip that is not the one in front: Chrome's or
     Edge's tabs ("Tab"), Notepad's or Terminal's (a XAML "ListViewItem").
     A web page's own tabs are its content, and are kept."""
-    if ct != "TabItemControl" or c.ClassName not in ("Tab", "ListViewItem"):
+    if ct != "TabItemControl" or c.ClassName not in ("Tab", "EdgeTab", "ListViewItem"):
         return False
     selection = _pattern(c, auto.PatternId.SelectionItemPattern)
     return selection is not None and not selection.IsSelected
@@ -212,6 +213,13 @@ def _page_blocks(document, limit=30):
     return list(dict.fromkeys(ordered))[:limit]
 
 
+def _is_browser(hwnd):
+    """Is window `hwnd` a browser's (Chrome, Edge, Firefox, an Electron app)?"""
+    name = ctypes.create_unicode_buffer(256)
+    user32.GetClassNameW(hwnd, name, 256)
+    return name.value.startswith(marks._BROWSER_CLASSES)
+
+
 def _in_browser(element):
     """Is `element` in a browser's window (Chrome, Edge, Firefox, an Electron app)?"""
     try:
@@ -244,9 +252,14 @@ class Window:
     # Clicks and keys go through the OS, as the person's do (Run.person_active).
     os_input = True
 
-    def __init__(self, pid, bring_to_front=True):
+    def __init__(self, pid, bring_to_front=True, anchor=None):
         self.pid = pid
         self.bring_to_front = bring_to_front
+        # The window the run works in, when it is known. A browser's windows are
+        # all one process, so without it a live run read three Edge windows as
+        # one page: 196 controls, with another window's sign-in among them.
+        self.anchor = anchor
+        self._only_anchor = bool(anchor) and _is_browser(anchor)
         self.elements = {}          # control id -> UI Automation element
         self._options = {}          # (window, label) -> a dropdown's options, read once
         self._known = set()         # top-level windows already seen, for follow_new_tab
@@ -269,11 +282,26 @@ class Window:
         found = []
 
         def each(hwnd, _):
-            if user32.IsWindowVisible(hwnd) and _pid(hwnd) == self.pid:
+            if user32.IsWindowVisible(hwnd) and _pid(hwnd) == self.pid and self._ours(hwnd):
                 found.append(hwnd)
             return True
         user32.EnumWindows(EnumWindowsProc(each), 0)
         return found
+
+    def _ours(self, hwnd):
+        """Is `hwnd` part of what the run works in?
+
+        In a browser, only the window the run is in and what it owns — its
+        dialogs and menus. The person's other browser windows are theirs. In any
+        other app every window counts: a second window it opened, or a Save As
+        dialog, is part of the task.
+        """
+        if not self._only_anchor:
+            return True
+        if not user32.IsWindow(self.anchor):        # they closed it: read what is left
+            self.anchor = self._only_anchor = None
+            return True
+        return hwnd == self.anchor or user32.GetAncestor(hwnd, GA_ROOTOWNER) == self.anchor
 
     def windows(self):
         """The same windows as UI Automation elements, the one in front first."""

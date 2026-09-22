@@ -69,7 +69,7 @@ def front():
         if tab is not None:
             browser = "Edge" if name == "msedge.exe" else "Chrome"
             return Page.existing(cdp, tab["targetId"]), f"the {browser} tab '{tab['title']}' (over CDP)"
-    return Window(pid), f"the app '{_title(hwnd)}' ({name or 'unknown'}, over UI Automation)"
+    return Window(pid, anchor=hwnd), f"the app '{_title(hwnd)}' ({name or 'unknown'}, over UI Automation)"
 
 
 def local_only(page):
@@ -221,11 +221,11 @@ def open_app(app_id, timeout=20, name="", url=None):
         new = [h for h in _top_windows() if h not in before and _title(h)]
         if new:
             time.sleep(0.8)                 # let its controls fill in
-            return Window(_pid(new[0]))
+            return Window(_pid(new[0]), anchor=new[0])
         # An app that was already open may answer with a new tab in its window.
         now = user32.GetForegroundWindow()
         if now and now != front_before and time.monotonic() > deadline - timeout + 3:
-            return Window(_pid(now))
+            return Window(_pid(now), anchor=now)
     return None
 
 
