@@ -568,3 +568,18 @@ def test_a_risky_button_the_goal_asks_for_needs_no_yes():
     assert engine.loop.needs_approval("click", "Submit order", "submit the form") == "RISKY"
     assert engine.loop.needs_approval("click", "Delete", "delete the draft") == "RISKY"
     assert engine.loop.needs_approval("click", "Send prompt", "open the chat") == "RISKY"
+
+
+APPS = {"ChatGPT": "chatgpt-id", "Notepad": "np-id", "Microsoft Edge": "edge-id"}
+
+
+def test_a_website_is_not_the_app_of_that_name():
+    # A live run opened the ChatGPT app for "go to chatgpt.com".
+    goal = "open Edge, go to chatgpt.com by typing it in the address bar, then send the prompt"
+    assert surface.apps_named(goal, APPS) == {"Microsoft Edge": "edge-id"}   # its maker's name left off
+    assert surface.apps_mentioned(goal, APPS) == {}
+    assert surface.apps_mentioned("go to https://chatgpt.com/ and send a prompt", APPS) == {}
+    # Named without a web address, it is the app again.
+    assert surface.apps_named("open ChatGPT and ask it something", APPS) == {"ChatGPT": "chatgpt-id"}
+    assert surface.apps_mentioned("paste it into the ChatGPT app", APPS) == {"ChatGPT": "chatgpt-id"}
+    assert surface.apps_mentioned("copy the answer into a new Notepad file", APPS) == {"Notepad": "np-id"}

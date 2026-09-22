@@ -94,6 +94,23 @@ def _words(text):
     return re.findall(r"[a-z0-9]+", text.lower())
 
 
+_MAKERS = frozenset("microsoft google apple mozilla adobe windows intel nvidia".split())
+
+
+def _said(name):
+    """`name` as the goal writes it, whatever the spacing.
+
+    Not part of a longer word ("notepad" is not "notepad++"), and not part of a
+    web address: "go to chatgpt.com" is a website, and a live run opened the
+    ChatGPT app for it instead of going there in the browser.
+    """
+    words = name.lower().split()
+    # The maker's name is usually left off: "open Edge" is "Microsoft Edge".
+    ways = [words, words[1:]] if len(words) > 1 and words[0] in _MAKERS else [words]
+    spelt = "|".join(r"\s+".join(re.escape(part) for part in way) for way in ways if way)
+    return r"(?<![\w./@-])(?:" + spelt + r")(?![\w+]|\.[a-z]{2,})"
+
+
 def apps_named(goal, installed=None):
     """The installed apps the goal says to open: {name: AppID}.
 
@@ -110,8 +127,7 @@ def apps_named(goal, installed=None):
         words = _words(name)
         if not words or len("".join(words)) < 3:
             continue
-        # The name as written, any spacing: "notepad" is not "notepad++".
-        said = r"\s+".join(re.escape(part) for part in name.lower().split()) + r"(?![\w+])"
+        said = _said(name)
         started = rf"\b(?:launch|start|run)\s+(?:the\s+)?{said}"
         opened = (rf"\bopen\s+(?:the\s+)?{said}(?:\s+(?:app|application))?"
                   rf"\s*(?:$|[,.;]|\band\b|\bthen\b)")
@@ -144,8 +160,8 @@ def apps_mentioned(goal, installed=None):
         words = _words(name)
         if name in named or not words or len("".join(words)) < 3:
             continue
-        said = r"\s+".join(re.escape(part) for part in name.lower().split()) + r"(?![\w+])"
-        if re.search(_INTO + said + _PART, lowered) or re.search(r"\b" + said + _THING, lowered):
+        said = _said(name)
+        if re.search(_INTO + said + _PART, lowered) or re.search(said + _THING, lowered):
             found[name] = app_id
     return found
 
