@@ -282,11 +282,34 @@ def test_the_run_waits_while_the_person_uses_the_computer(open_page, monkeypatch
 
 def test_only_input_after_the_agents_own_is_the_persons(monkeypatch):
     run = engine.Run(None, "goal")
-    run.acted_at = engine.time.time() - 10          # the agent's last input, 10 s ago
-    monkeypatch.setattr(engine.primitives, "idle_seconds", lambda: 2.0)
+    now = engine.time.time()
+    run.acted_at = now - 10                         # the agent's last input, 10 s ago
+    monkeypatch.setattr(engine.primitives, "person_input_at", lambda: now - 2)
     assert run.person_active()                      # someone clicked since
-    monkeypatch.setattr(engine.primitives, "idle_seconds", lambda: 12.0)
+    monkeypatch.setattr(engine.primitives, "person_input_at", lambda: now - 12)
     assert not run.person_active()                  # the last input was before the agent's
+    monkeypatch.setattr(engine.primitives, "person_input_at", lambda: None)
+    assert not run.person_active()                  # nobody has clicked or typed at all
+
+
+def test_the_person_using_the_machine_never_stops_a_run_over_cdp(monkeypatch):
+    class OverCDP:
+        os_input = False
+    run = engine.Run(OverCDP(), "goal")
+    run.acted_at = engine.time.time() - 10
+    monkeypatch.setattr(engine.primitives, "person_input_at", lambda: engine.time.time())
+    assert not run.person_active()
+
+
+def test_an_answer_typed_at_the_terminal_is_not_using_the_machine(monkeypatch):
+    run = engine.Run(None, "goal")
+    run.acted_at = engine.time.time() - 10
+    typed = engine.time.time()
+    monkeypatch.setattr(engine.primitives, "person_input_at", lambda: typed)
+    monkeypatch.setattr("builtins.input", lambda prompt="": "y")
+    monkeypatch.setattr(engine.config, "UNATTENDED", False)
+    assert run.allowed({"needs_yes": "SEND", "label": "Send"})
+    assert not run.person_active()
 
 
 # ------------------------------------------------------ memory and records

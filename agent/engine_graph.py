@@ -110,6 +110,7 @@ def gate(state, config):
     if decision["needs_yes"]:
         allowed = interrupt({"kind": "approval", "reason": decision["needs_yes"],
                              "verb": "click", "arg": decision["label"]})
+        run.answered()
         if not allowed:
             run.refuse(decision)
             return {"move": "again"}
@@ -144,6 +145,7 @@ def open_app(state, config):
     allowed = not reason or interrupt({"kind": "approval", "reason": reason, "verb": "launch",
                                        "arg": name})
     app_id = run.apps.pop(name)
+    run.answered()
     if not allowed:
         run.record("OPEN_APP", name, result="refused: the person did not allow it", step=False)
         return {"move": "again"}

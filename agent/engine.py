@@ -667,7 +667,9 @@ class Run:
         if config.UNATTENDED:
             print("  (refused: this needs a person's yes and nobody is here to give it)")
             return False
-        return input("  allow? [y/N] > ").strip().lower() == "y"
+        allowed = input("  allow? [y/N] > ").strip().lower() == "y"
+        self.answered()
+        return allowed
 
     def refuse(self, decision):
         self.refused[decision["key"]] = "the person did not allow it"
@@ -676,7 +678,7 @@ class Run:
 
     def handed_back(self, done):
         """After a handover: True if the person handed back and nothing still needs them."""
-        self.acted_at = time.time()          # their Enter was the last input, not a use
+        self.answered()                      # their Enter was the last input, not a use
         after = self.page.observe() if done else None
         if done and not loop.is_blocked("look", "", after["text"]) and not self.signing_in(after):
             self.record("HANDED_OVER", result="the person handed back", step=False)
@@ -696,14 +698,22 @@ class Run:
         return not config.UNATTENDED or config.STAND_IN
 
     def person_active(self):
-        """Has someone clicked or typed since the agent last did, in the last 30 s?
+        """Has the person clicked or typed since the agent last acted, in the last 30 s?
 
-        graph._at_keyboard's test. The agent's own input counts too, so only
-        input after its last action is the person's. Clicks posted to a window
-        and input sent over CDP are not input to the OS at all.
+        Only where the agent's input goes through the OS (an app over UI
+        Automation): over CDP it goes to the page alone, and the person can use
+        the machine all they like without the two colliding — a nudged mouse
+        handed a live ChatGPT run over after its first step. Answers typed at
+        the terminal move `acted_at` on, so they never count.
         """
-        idle = primitives.idle_seconds()
-        return idle is not None and idle < min(time.time() - self.acted_at, config.PERSON_SECONDS)
+        if not getattr(self.page, "os_input", True):
+            return False
+        at = primitives.person_input_at()
+        return at is not None and at > self.acted_at and time.time() - at < config.PERSON_SECONDS
+
+    def answered(self):
+        """The person has just typed an answer at the terminal: that input was not a use."""
+        self.acted_at = time.time()
 
     # -------------------------------------------------------- asking the person
 
@@ -715,6 +725,7 @@ class Run:
     def answer(self, reply):
         """Go on from the pending question with the person's `reply`."""
         then, self.asking = self.asking, None
+        self.answered()
         self.record("ASKED", result=f"the person answered: {reply!r}", step=False)
         return then(reply)
 

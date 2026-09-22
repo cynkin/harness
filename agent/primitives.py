@@ -281,6 +281,81 @@ def idle_seconds():
         return None
 
 
+# The person's own clicks and keys, told apart from the agent's: Windows marks
+# input sent by a program (pyautogui's SendInput) as injected. A mouse that only
+# moves is not counted. idle_seconds counted it, and a nudged mouse handed a
+# live ChatGPT run over to the person after its first step.
+_WM_PRESSES = frozenset({0x100, 0x104,                       # WM_KEYDOWN, WM_SYSKEYDOWN
+                         0x201, 0x204, 0x207, 0x20A, 0x20B, 0x20E})  # buttons down, wheels
+_watch = {"started": False, "at": None, "procs": ()}
+
+
+class _KeyHook(ctypes.Structure):
+    _fields_ = [("vkCode", ctypes.c_uint32), ("scanCode", ctypes.c_uint32),
+                ("flags", ctypes.c_uint32), ("time", ctypes.c_uint32),
+                ("dwExtraInfo", ctypes.c_size_t)]
+
+
+class _MouseHook(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long), ("mouseData", ctypes.c_uint32),
+                ("flags", ctypes.c_uint32), ("time", ctypes.c_uint32),
+                ("dwExtraInfo", ctypes.c_size_t)]
+
+
+def _start_watch():
+    """Low-level keyboard and mouse hooks on a thread of their own. True if they took."""
+    import threading
+    user32, kernel32 = ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32")   # private: see _gdi
+    LRESULT, WPARAM, LPARAM = ctypes.c_ssize_t, ctypes.c_size_t, ctypes.c_ssize_t
+    HOOKPROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, WPARAM, LPARAM)
+    user32.SetWindowsHookExW.argtypes = (ctypes.c_int, HOOKPROC, ctypes.c_void_p, ctypes.c_uint32)
+    user32.SetWindowsHookExW.restype = ctypes.c_void_p
+    user32.CallNextHookEx.argtypes = (ctypes.c_void_p, ctypes.c_int, WPARAM, LPARAM)
+    user32.CallNextHookEx.restype = LRESULT
+    kernel32.GetModuleHandleW.restype = ctypes.c_void_p
+
+    def hook(struct, injected):
+        def proc(code, message, data):
+            # Kept to a flag and a clock: every key and click on the machine waits on it.
+            if code == 0 and message in _WM_PRESSES:
+                if not ctypes.cast(data, ctypes.POINTER(struct)).contents.flags & injected:
+                    _watch["at"] = time.time()
+            return user32.CallNextHookEx(None, code, message, data)
+        return HOOKPROC(proc)
+
+    procs = (hook(_KeyHook, 0x10), hook(_MouseHook, 0x01))   # LLKHF_INJECTED, LLMHF_INJECTED
+    _watch["procs"] = procs                                  # kept alive for the callbacks
+    took = threading.Event()
+    ok = []
+
+    def pump():
+        module = kernel32.GetModuleHandleW(None)
+        ok.append(all(user32.SetWindowsHookExW(kind, proc, module, 0)
+                      for kind, proc in zip((13, 14), procs)))   # WH_KEYBOARD_LL, WH_MOUSE_LL
+        took.set()
+        msg = ctypes.create_string_buffer(64)                # a MSG; only ever handed back
+        while user32.GetMessageW(msg, None, 0, 0) > 0:
+            pass
+
+    threading.Thread(target=pump, name="person-watch", daemon=True).start()
+    return took.wait(2) and ok == [True]
+
+
+def person_input_at():
+    """When the person last clicked, typed or scrolled (time.time()); None if not since the watch began.
+
+    The first call starts the watch. Where the hooks cannot be set, falls back
+    to idle_seconds, which also counts moves and the agent's own input.
+    """
+    if not _watch["started"]:
+        _watch["started"] = True
+        _watch["hooked"] = _start_watch()
+    if _watch.get("hooked"):
+        return _watch["at"]
+    idle = idle_seconds()
+    return None if idle is None else time.time() - idle
+
+
 def bring_back(window):
     """Put `window` back in front. True if it is in front afterwards.
 

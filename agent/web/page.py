@@ -87,6 +87,10 @@ def fingerprint(state):
 
 
 class Page:
+    # Clicks and keys go to the page over CDP, never through the OS: the person
+    # using the machine meanwhile does not collide with them (Run.person_active).
+    os_input = False
+
     def __init__(self, cdp, url, visible=True, size=(1120, 780), load_timeout=15):
         """Open `url` in a new tab.
 

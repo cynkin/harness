@@ -157,6 +157,9 @@ def _centre(element):
 class Window:
     """Every top-level window of process `pid`, as one page."""
 
+    # Clicks and keys go through the OS, as the person's do (Run.person_active).
+    os_input = True
+
     def __init__(self, pid, bring_to_front=True):
         self.pid = pid
         self.bring_to_front = bring_to_front
