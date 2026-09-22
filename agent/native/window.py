@@ -87,9 +87,10 @@ GAP_TYPES = {"TreeControl": "treeitem", "ListControl": "listitem", "DataGridCont
 GAP_MIN = (80, 60)          # smaller than this, it is a separator or an icon
 
 
-# In a file dialog only these are sent to TypeSafe, with its fields: what it
-# lists — folders, files, a path in the address bar — stays on this machine.
+# In a file dialog only these are sent to TypeSafe: what it lists — folders,
+# files, the path in its address box, its search — stays on this machine.
 FILE_DIALOG_BUTTONS = {"save", "open", "cancel", "ok", "yes", "no", "replace", "new folder"}
+FILE_DIALOG_FIELDS = ("file name", "save as type", "files of type", "file type", "encoding")
 
 
 def process_name(pid):
@@ -232,8 +233,9 @@ class Window:
             if self._file_dialog(w, controls[before:]):
                 # Its fields and its Save or Open go; the folders, files and path
                 # it shows stay here (docs/jev/05-engine-graph.md, privacy).
-                controls[before:] = [c for c in controls[before:] if c["kind"] != "click"
-                                     or c["label"].lower().strip(".") in FILE_DIALOG_BUTTONS]
+                controls[before:] = [c for c in controls[before:] if (
+                    c["label"].lower().strip(".") in FILE_DIALOG_BUTTONS if c["kind"] == "click"
+                    else c["label"].lower().startswith(FILE_DIALOG_FIELDS))]
                 del words[said:]
                 del self._gaps[gaps:]
                 kept_local.append(f"the folders, files and path shown in '{title}'")

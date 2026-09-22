@@ -163,6 +163,28 @@ def test_a_value_nobody_gave_is_asked_for_and_typed(open_page, monkeypatch, atte
     assert [r["question"] for r in asked] == ["The form asks for: Phone", "Type the Phone:"]
 
 
+def test_what_the_person_types_for_one_field_is_not_used_for_another(open_page, monkeypatch,
+                                                                     attended):
+    # Live, on the wizard: the name typed for Name came back as the Email.
+    replies, asked = attended
+    replies["choice"] += [engine.TYPE_IT, engine.LEAVE_EMPTY]
+    replies["question"] += ["Owner V"]
+    monkeypatch.setattr(engine.ollama, "generate", lambda *a, **k: '{"text": "Owner V"}')
+    page = open_page("required")
+    go(page, REQUIRED, scripted([("TYPE_TEXT", "Name", "Owner V"), ("TYPE_TEXT", "Email", "x"),
+                                 ("DONE", None, None)]), monkeypatch)
+    values = {c["label"]: c.get("value") for c in page.observe()["controls"]}
+    assert values["Name"] == "Owner V" and values["Email"] == ""
+    assert [r["question"] for r in asked] == ["The form asks for: Name", "Type the Name:",
+                                              "The form asks for: Email"]
+
+
+def test_a_value_must_look_like_its_field():
+    assert engine.fits("Email", "ana@gmail.com") and not engine.fits("Email address", "Owner V")
+    assert engine.fits("Phone", "555-0100") and not engine.fits("Phone number", "Ana")
+    assert engine.fits("Name", "Owner V")
+
+
 def test_a_value_left_empty_is_not_asked_again_and_the_rest_is_reported(open_page, monkeypatch,
                                                                          attended):
     replies, asked = attended

@@ -118,6 +118,17 @@ def goal_parts(goal):
     return [part.strip(" .") for part in parts if part.strip(" .")]
 
 
+def fits(label, value):
+    """Could `value` be what a field called `label` holds? Checked where a
+    field's kind is plain from its name: an email has an @, a phone digits."""
+    words = primitives.label_words(label)
+    if words & {"email", "e-mail", "mail"}:
+        return bool(re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", value.strip()))
+    if words & {"phone", "telephone", "mobile", "tel"}:
+        return len(re.sub(r"\D", "", value)) >= 5
+    return True
+
+
 def _field(label):
     """One name for a field however it is worded, as graph._field_key."""
     return " ".join(sorted(primitives.label_words(label))) or label.strip().lower()
@@ -373,7 +384,7 @@ class Run:
         self.chosen = {}        # field -> the text they chose ("" = leave it empty)
         self.consented = []     # words naming consent boxes they said yes to
         self.consent_all = None # their answer for every remaining consent box
-        self.said = []          # what they typed when asked: a source of values
+        self.said = []          # what they told the agent when it was stuck: a source of values
         self.helped = 0         # times they were asked what to do when stuck
         self.asking = None      # how to go on once the pending question is answered
         # Input before now is the person starting the run, not using the machine.
@@ -507,7 +518,9 @@ class Run:
             value = json.loads(reply).get("text")
         except (ValueError, AttributeError):
             value = None
-        if value and str(value).strip():
+        if value and str(value).strip() and not fits(label, str(value)):
+            why = f"{value!r} does not look like a {label}"
+        elif value and str(value).strip():
             source, _ = loop.value_source(value, self.goal, read=[text] + earlier + self.said)
             if source != "nowhere":
                 return str(value), f"the {source}", None
@@ -788,9 +801,9 @@ class Run:
 
     def _typed(self, typed, field, op, view, answers, state, target):
         typed = (typed or "").strip()
+        # Theirs for this field only. Kept as a source for any field, the name
+        # typed for Name was read back as the Email (a live wizard run).
         self.chosen[field] = typed
-        if typed:
-            self.said.append(typed)
         return self.prepare(op, view, answers, state, target=target)
 
     def _consent_answered(self, reply, label, key, op, view, answers, state, target):
