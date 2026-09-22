@@ -73,8 +73,9 @@ def show(name, a):
     target = f"  ->  {a['target']}" if a["target"] else ""
     sure = f" (p={a['target_p']:.2f})" if a["target_p"] is not None else ""
     cut = ""
-    if a["cut"]:
-        cut = f"   [state cut for {a['cut']}/{a['asked']} questions, {a['state_tokens']} tokens]"
+    if a["state_tokens"] is not None:
+        cut = f"   [state {a['state_tokens']} tokens"
+        cut += f", cut for {a['cut']}/{a['asked']} questions]" if a["cut"] else ", all of it read]"
     print(f"    {name:<6} {a['seconds'] * 1000:>6.0f}ms  {a['operation']} (p={a['p']:.2f})"
           f"{target}{sure}   finished={a['finished']:.2f}{cut}")
 

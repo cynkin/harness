@@ -83,6 +83,31 @@ the risk gate and the change detection all still live in `loop.py`, `vision.py`
 and `primitives.py`. Only the wiring differs, which is the point: it isolates
 what the framework actually buys.
 
+## Two decision models
+
+The browser engine (`agent/engine.py`) does not generate text to decide. It asks
+a *System One* model typed questions — which operation, which control, is this
+done — and gets a probability for every option. Two models can answer, and
+`agent/decide.py` chooses:
+
+```bash
+CUSE_DECIDER=jev   python scripts/bench.py     # the default: TypeSafe's Jev, hosted
+CUSE_DECIDER=laya  python scripts/bench.py     # Laya, open weights, on this machine
+```
+
+Jev needs `TYPESAFE_API_KEY` in `.env`. Laya needs `pip install laya`; its
+weights download on first use (~2.3 GB) and load in about a minute. The back end
+is imported when it is first asked, so choosing one never costs the other.
+
+```bash
+python scripts/compare_deciders.py             # both, on every bench fixture
+```
+
+That opens each fixture in a headless Chrome and puts the same request to both
+models without clicking anything. As measured, Jev is far ahead on this task:
+`docs/jev/06-laya.md` has the numbers and why the gap is mostly in the shape of
+the questions, which are written for Jev.
+
 What the graph adds:
 
 | `loop.py` | `graph.py` |
