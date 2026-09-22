@@ -122,7 +122,7 @@ def test_the_goal_goes_on_in_an_app_it_names(open_page, monkeypatch):
     first.tabs, second.tabs = first._page_targets(), second._page_targets()
     monkeypatch.setattr(surface, "apps_named", lambda goal, installed=None: {"Notepad": "notepad-id"})
     opened = []
-    monkeypatch.setattr(surface, "open_app", lambda app_id: opened.append(app_id) or second)
+    monkeypatch.setattr(surface, "open_app", lambda app_id, **kw: opened.append(app_id) or second)
     claimed, why, run, title = go(first, "open the Reviews tab, then launch notepad and fill the name "
                                   "as 'Ana'", scripted([
                                       ("CLICK", "Reviews", None), ("OPEN_APP", None, None),
@@ -462,7 +462,7 @@ def two_apps(open_page, monkeypatch, approve=True):
     chat.tabs, notes.tabs = chat._page_targets(), notes._page_targets()
     monkeypatch.setattr(surface, "apps_mentioned", lambda goal, installed=None: {"Notes": "notes-id"})
     opened, asked = [], []
-    monkeypatch.setattr(surface, "open_app", lambda app_id: opened.append(app_id) or notes)
+    monkeypatch.setattr(surface, "open_app", lambda app_id, **kw: opened.append(app_id) or notes)
     monkeypatch.setattr(engine_graph, "_approve", lambda r: asked.append((r["verb"], r["arg"])) or approve)
     return chat, notes, opened, asked
 
@@ -606,3 +606,20 @@ def test_a_dialog_the_agents_own_enter_raised_is_not_dismissed():
                            "covered_by": "Leave site?"}]}
     run._raised_by(before, after)
     assert "Leave site?" in run.raised
+
+
+def test_a_browser_opens_at_the_goals_address_not_its_home_page(monkeypatch):
+    # Edge's home page is a feed of news and adverts, and a live run clicked one.
+    started = []
+    monkeypatch.setattr(surface.subprocess, "Popen", lambda cmd, **kw: started.append(cmd))
+    monkeypatch.setattr(surface, "browser_exe", lambda name: "msedge.exe" if "Edge" in name else None)
+    monkeypatch.setattr(surface, "_top_windows", lambda: [])
+    monkeypatch.setattr(surface.user32, "GetForegroundWindow", lambda: 0)
+    surface.open_app("edge-id", timeout=0, name="Microsoft Edge", url="https://chatgpt.com")
+    assert started == [["msedge.exe", "https://chatgpt.com"]]
+    started.clear()
+    surface.open_app("edge-id", timeout=0, name="Microsoft Edge")
+    assert started == [["msedge.exe", surface.BLANK]]        # nothing to click on a blank page
+    started.clear()
+    surface.open_app("np-id", timeout=0, name="Notepad", url="https://chatgpt.com")
+    assert started == [["explorer.exe", "shell:AppsFolder\\np-id"]]

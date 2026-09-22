@@ -19,8 +19,10 @@ import re
 import subprocess
 import time
 import urllib.request
+import winreg
 from ctypes import wintypes
 from functools import lru_cache
+from pathlib import Path
 
 from . import config
 from .native.window import Window, _pid, process_name
@@ -175,11 +177,44 @@ def ask_before_opening(name):
     return None
 
 
-def open_app(app_id, timeout=20):
-    """Start the app, and return the window it opens as a surface, or None."""
+# A browser started on its own opens its home page: Edge's is a feed of news and
+# adverts, and a live run clicked one. Started at an address — the one the goal
+# names, or a blank page — there is nothing there but the task.
+BROWSER_EXE = {"edge": "msedge.exe", "chrome": "chrome.exe", "firefox": "firefox.exe",
+               "brave": "brave.exe", "opera": "opera.exe", "vivaldi": "vivaldi.exe"}
+BLANK = "about:blank"
+
+
+def browser_exe(name):
+    """The browser `name`'s program, from Windows' own App Paths, or None."""
+    exe = next((exe for word, exe in BROWSER_EXE.items() if word in name.lower()), None)
+    if not exe:
+        return None
+    for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            with winreg.OpenKey(root, rf"SOFTWARE\Microsoft\Windows\CurrentVersion"
+                                      rf"\App Paths\{exe}") as key:
+                path = winreg.QueryValueEx(key, "")[0]
+                if path and Path(path).exists():
+                    return path
+        except OSError:
+            continue
+    return None
+
+
+def open_app(app_id, timeout=20, name="", url=None):
+    """Start the app, and return the window it opens as a surface, or None.
+
+    A browser is started at `url`, or at a blank page, rather than at whatever
+    its home page shows.
+    """
     before = set(_top_windows())
     front_before = user32.GetForegroundWindow()
-    subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{app_id}"])
+    program = browser_exe(name) if name else None
+    if program:
+        subprocess.Popen([program, url or BLANK])
+    else:
+        subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{app_id}"])
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         time.sleep(0.4)

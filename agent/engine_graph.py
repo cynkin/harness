@@ -147,7 +147,10 @@ def open_app(state, config):
     if not allowed:
         run.record("OPEN_APP", name, result="refused: the person did not allow it", step=False)
         return {"move": "again"}
-    window = surface.open_app(app_id)
+    # A browser opens at the address the goal names, never at its own home page.
+    site = engine.loop.SITE_IN_GOAL.search(state["goal"])
+    url = f"https://{site.group(1)}" if site else None
+    window = surface.open_app(app_id, name=name, url=url)
     if window is None:
         run.record("OPEN_APP", name, result="not done: no window of it appeared", step=False)
         return {"move": "again"}
@@ -155,7 +158,8 @@ def open_app(state, config):
         run.pending = (False, f"{name} is on the local-only list: its windows are never sent to TypeSafe")
         return {"move": "stop"}
     run.page = window
-    run.record("OPEN_APP", name, result=f"opened {name}; working in it now", done=True)
+    where = f" at {url}" if url and surface.browser_exe(name) else ""
+    run.record("OPEN_APP", name, result=f"opened {name}{where}; working in it now", done=True)
     return {"move": "again", "working_in": state.get("working_in", []) + [name]}
 
 
