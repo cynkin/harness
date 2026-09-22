@@ -107,6 +107,9 @@ MARK_MIN_SIZE = 12           # ignore controls smaller than this many pixels
 # Chrome with it. Chrome refuses a debugging port on the person's own profile.
 CDP_PORT = 9222
 CHROME_PROFILE = RUNS_DIR / "chrome-profile"   # its own logins, kept between runs
+# The same for Edge, which speaks CDP too: `python -m agent.browser --edge`.
+EDGE_CDP_PORT = 9223
+EDGE_PROFILE = RUNS_DIR / "edge-profile"
 
 # Below this probability for the control it chose, Jev is unsure, and a person
 # who is there picks from its best guesses (engine.Run.prepare).

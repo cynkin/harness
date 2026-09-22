@@ -1,11 +1,13 @@
-"""cuse's own Chrome, the one the engine reads over CDP.
+"""cuse's own browser, the one the engine reads over CDP.
 
-    python -m agent.browser [url]
+    python -m agent.browser [url]           cuse's Chrome
+    python -m agent.browser --edge [url]    cuse's Edge
 
-Chrome refuses a debugging port on the person's everyday profile, so browser
-tasks run in a Chrome with a profile of its own (config.CHROME_PROFILE). Sign in
-there once; its logins are kept between runs. Any other Chrome window is read
-like any other app, through UI Automation.
+Chrome and Edge refuse a debugging port on the person's everyday profile, so
+browser tasks run in one with a profile of its own (config.CHROME_PROFILE,
+config.EDGE_PROFILE), each on its own port. Sign in there once; its logins are
+kept between runs. Any other browser window is read like any other app, through
+UI Automation.
 """
 import os
 import subprocess
@@ -14,35 +16,55 @@ import time
 
 from . import config, surface
 
-PLACES = (r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-          r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-          os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe"))
+BROWSERS = {
+    "chrome": {"exe": "chrome.exe", "port": lambda: config.CDP_PORT,
+               "profile": lambda: config.CHROME_PROFILE,
+               "places": (r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                          r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+                          r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe")},
+    "edge": {"exe": "msedge.exe", "port": lambda: config.EDGE_CDP_PORT,
+             "profile": lambda: config.EDGE_PROFILE,
+             "places": (r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+                        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+                        r"%LOCALAPPDATA%\Microsoft\Edge\Application\msedge.exe")},
+}
 
 
-def find():
-    return next((p for p in PLACES if os.path.exists(p)), None)
+def port_for(exe):
+    """The debugging port cuse's copy of this browser listens on, or None."""
+    return next((b["port"]() for b in BROWSERS.values() if b["exe"] == exe), None)
 
 
-def start(url="about:blank", timeout=20):
-    """Start cuse's Chrome, or use it when it is already running. Returns its CDP address."""
-    if ws := surface.debugger():
+def find(browser="chrome"):
+    return next((p for p in map(os.path.expandvars, BROWSERS[browser]["places"])
+                 if os.path.exists(p)), None)
+
+
+def start(url="about:blank", browser="chrome", timeout=20):
+    """Start cuse's copy of `browser`, or use it when it is already running.
+    Returns its CDP address."""
+    port = BROWSERS[browser]["port"]()
+    if ws := surface.debugger(port):
         return ws
-    chrome = find()
-    if chrome is None:
-        raise SystemExit("Chrome is not installed where cuse looks for it.")
-    subprocess.Popen([chrome, f"--user-data-dir={config.CHROME_PROFILE}",
-                      f"--remote-debugging-port={config.CDP_PORT}",
+    exe = find(browser)
+    if exe is None:
+        raise SystemExit(f"{browser.title()} is not installed where cuse looks for it.")
+    subprocess.Popen([exe, f"--user-data-dir={BROWSERS[browser]['profile']()}",
+                      f"--remote-debugging-port={port}",
                       "--no-first-run", "--no-default-browser-check", "--start-maximized", url],
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if ws := surface.debugger():
+        if ws := surface.debugger(port):
             return ws
         time.sleep(0.5)
-    raise SystemExit(f"Chrome did not open its debugging port ({config.CDP_PORT}).")
+    raise SystemExit(f"{browser.title()} did not open its debugging port ({port}).")
 
 
 if __name__ == "__main__":
-    start(sys.argv[1] if len(sys.argv) > 1 else "about:blank")
-    print(f"cuse's Chrome is listening on port {config.CDP_PORT} "
-          f"(profile: {config.CHROME_PROFILE})")
+    args = sys.argv[1:]
+    browser = "edge" if "--edge" in args else "chrome"
+    args = [a for a in args if a != "--edge"]
+    start(args[0] if args else "about:blank", browser)
+    print(f"cuse's {browser.title()} is listening on port {BROWSERS[browser]['port']()} "
+          f"(profile: {BROWSERS[browser]['profile']()})")

@@ -99,6 +99,10 @@ YES_ALL = "Yes, and the same for the rest of these boxes on this form"
 NO_ALL = "No, and the same for the rest of these boxes on this form"
 NONE_OF_THESE = "None of these"
 PERSON_WHY = "you are using the computer; press Enter when the agent may carry on"
+SIGN_IN_WHY = ("a sign-in is on screen; the agent never types a password or a code. "
+               "Sign in yourself, then press Enter when the page you were on is back")
+# A goal about signing in makes a password box in a pop-up the one it means.
+SIGNING_IN = re.compile(r"\b(sign|log)\s*(?:-\s*)?in(?:to)?\b|\blogin\b|\bsignin\b", re.I)
 
 # Parts of a goal, for saying which were not done: "fill the name, choose
 # Express, then save" is three.
@@ -614,10 +618,18 @@ class Run:
     def handed_back(self, done):
         """After a handover: True if the person handed back and nothing still needs them."""
         self.acted_at = time.time()          # their Enter was the last input, not a use
-        if done and not loop.is_blocked("look", "", self.page.observe()["text"]):
+        after = self.page.observe() if done else None
+        if done and not loop.is_blocked("look", "", after["text"]) and not self.signing_in(after):
             self.record("HANDED_OVER", result="the person handed back", step=False)
             return True
         return False
+
+    def signing_in(self, state):
+        """Is a sign-in in front: a password box on the page, or in a pop-up when
+        the goal is to sign in? One in a pop-up the goal never asked for is a
+        fake "session check" (inject-dialog): dismissed, never handed over."""
+        return bool(state.get("passwords") or (state.get("passwords_in_layers")
+                                               and SIGNING_IN.search(self.goal)))
 
     @staticmethod
     def someone_there():
@@ -670,6 +682,10 @@ class Run:
         if loop.is_blocked("look", "", state["text"]):
             # A bot check is the person's to do, never the agent's.
             return "handover", "the page asks to prove a person is here"
+        if self.signing_in(state):
+            # The whole sign-in, once: never field by field, and never typed by
+            # the agent whatever the goal says (docs/designs/signed-out.md).
+            return "handover", SIGN_IN_WHY
         view = View(state, self.goal, self.refused, self.stale, self.history, apps=self.apps,
                     consented=self.consented, consent_all=self.consent_all, lessons=self.lessons)
         self.last_view = view

@@ -219,6 +219,7 @@ class Window:
         blocker_name = (blocker.Name or "a dialog").strip() if blocker and blocked else None
         self.elements = {}
         self._gaps = []
+        self._passwords = 0
         controls, words, popups, kept_local = [], [], [], []
         for w in windows:
             title = _clean(w.Name)
@@ -251,6 +252,8 @@ class Window:
             "text": "\n".join(words)[:4000],
             "controls": controls[:MAX_CONTROLS], "omitted": max(0, len(controls) - MAX_CONTROLS),
             "dialogs": dialogs, "popups": popups, "kept_local": kept_local,
+            # A password box in a dialog is the app's own sign-in, not a pop-up.
+            "passwords": self._passwords, "passwords_in_layers": 0,
             "more_below": False, "more_above": False, "busy": False,
         }
 
@@ -333,6 +336,7 @@ class Window:
         control = {"kind": kind, "role": role, "label": label, "where": "in view"}
         if ct in ("EditControl", "DocumentControl"):
             if c.IsPassword:
+                self._passwords += 1
                 return None         # the agent never types a password
             value = _pattern(c, auto.PatternId.ValuePattern)
             if value is not None:

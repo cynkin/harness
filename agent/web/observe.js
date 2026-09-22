@@ -197,5 +197,12 @@
       .map(e => coverName(e)),
     more_below: scrollY + innerHeight < height - 2, more_above: scrollY > 0,
     busy: document.readyState !== 'complete' || !!document.querySelector('[aria-busy="true"]'),
+    // Password boxes on show: never read, only counted. One on the page itself
+    // is a sign-in, the person's to do; one inside a pop-up may be a fake
+    // "session check", and is counted apart (engine.Run.next_move).
+    passwords: [...document.querySelectorAll('input[type="password"]')].filter(e => shown(e) &&
+      !e.closest('dialog,[role="dialog"],[role="alertdialog"],[aria-modal="true"]')).length,
+    passwords_in_layers: [...document.querySelectorAll('input[type="password"]')].filter(e => shown(e) &&
+      e.closest('dialog,[role="dialog"],[role="alertdialog"],[aria-modal="true"]')).length,
   };
 })()

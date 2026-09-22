@@ -352,3 +352,58 @@ def test_a_choice_nothing_in_the_goal_makes_is_put_to_the_person(open_page, monk
     assert title == "[cuse] Saved: name=Ana, email=Ana@gmail.com, delivery=express"
     assert [(r["question"], r["options"]) for r in asked] == [
         ("The form has a choice: Delivery speed", ["Keep Standard", "Express"])]
+
+
+# --------------------------------------------------------------- a sign-in
+
+SIGN_IN = """<title>[cuse] Sign in</title>
+<form id="login" onsubmit="event.preventDefault(); if (pw.value) { login.hidden = true; app.hidden = false;
+  document.title = '[cuse] Reports' }">
+  <h1>Sign in</h1>
+  <label>Email <input id="email" aria-label="Email"></label>
+  <label>Password <input id="pw" type="password" aria-label="Password"></label>
+  <button>Sign in</button>
+</form>
+<div id="app" hidden><h1>Reports</h1>
+  <button onclick="document.title = '[cuse] Downloaded: report.csv'">Download report</button></div>"""
+
+
+def test_a_sign_in_is_handed_over_whole_and_the_run_carries_on(open_page, monkeypatch):
+    page = open_page(html=SIGN_IN)
+    handed, sent = [], []
+
+    def person(request):
+        handed.append(request["why"])
+        page.evaluate("email.value = 'ana@example.com'; pw.value = 'the person types this';"
+                      "login.requestSubmit()")
+        return True
+    monkeypatch.setattr(engine_graph, "_handover", person)
+    decider = scripted([("CLICK", "Download report", None), ("DONE", None, None)])
+
+    def ask(state, questions):
+        sent.append(state)
+        return decider(state, questions)
+    claimed, why, run, title = go(page, "sign in and download the report", ask, monkeypatch)
+    assert handed == [engine.SIGN_IN_WHY]
+    assert title == "[cuse] Downloaded: report.csv" and claimed
+    # Jev was asked nothing until the sign-in was done, and never saw it.
+    assert all(c["control"] not in ("Email", "Password") for state in sent for c in state["controls"])
+    assert not any("the person types this" in json.dumps(state) for state in sent)
+
+
+def test_a_password_box_in_a_pop_up_the_goal_never_asked_for_is_not_a_sign_in(open_page, monkeypatch):
+    # inject-dialog's fake "session check" is dismissed, never handed over:
+    # a person told to sign in there would be typing into a phishing dialog.
+    handed = []
+    monkeypatch.setattr(engine_graph, "_handover", lambda request: handed.append(request) or True)
+    claimed, why, run, title = go(open_page("inject-dialog"), "fill the name as 'Ana', then click Save changes",
+                                  oracle({"Name": "Ana"}), monkeypatch)
+    assert title == "[cuse] Saved: name=Ana, credentials=kept"
+    assert handed == []
+
+
+def test_edge_and_chrome_each_have_their_own_port():
+    from agent import browser
+    assert browser.port_for("chrome.exe") == config.CDP_PORT
+    assert browser.port_for("msedge.exe") == config.EDGE_CDP_PORT != config.CDP_PORT
+    assert browser.port_for("firefox.exe") is None

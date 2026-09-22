@@ -5,10 +5,11 @@ front()       the window in front of the person when the run starts, as a
 apps_named()  the installed apps the goal names, for the OPEN_APP operation
 open_app()    start one and return its window as a surface
 
-Chrome is read over CDP when it was started with a debugging port
-(config.CDP_PORT): `python -m agent.browser` starts cuse's own Chrome that way.
-Chrome refuses a debugging port on the person's everyday profile, so their
-usual Chrome is read like any other app, through UI Automation.
+Chrome and Edge are read over CDP when started with a debugging port
+(config.CDP_PORT, config.EDGE_CDP_PORT): `python -m agent.browser [--edge]`
+starts cuse's own copy that way. Both refuse a debugging port on the person's
+everyday profile, so their usual browser is read like any other app, through
+UI Automation.
 """
 import ctypes
 import json
@@ -52,13 +53,18 @@ def front():
         return None, "no window is in front"
     pid = _pid(hwnd)
     name = process_name(pid)
-    if name == "chrome.exe" and (ws := debugger()):
+    from .browser import port_for
+    if (port := port_for(name)) and (ws := debugger(port)):
         cdp = CDP(ws)
-        title = _title(hwnd).rsplit(" - ", 1)[0]
+        # "Checkout - Google Chrome", "Checkout and 2 more pages - Personal -
+        # Microsoft Edge": the tab in front is the one the window's title starts with.
+        title = _title(hwnd)
         tabs = [t for t in cdp.call("Target.getTargets")["targetInfos"] if t["type"] == "page"]
-        tab = next((t for t in tabs if t["title"] == title), tabs[0] if tabs else None)
+        tab = max((t for t in tabs if t["title"] and title.startswith(t["title"])),
+                  key=lambda t: len(t["title"]), default=tabs[0] if tabs else None)
         if tab is not None:
-            return Page.existing(cdp, tab["targetId"]), f"the Chrome tab '{tab['title']}' (over CDP)"
+            browser = "Edge" if name == "msedge.exe" else "Chrome"
+            return Page.existing(cdp, tab["targetId"]), f"the {browser} tab '{tab['title']}' (over CDP)"
     return Window(pid), f"the app '{_title(hwnd)}' ({name or 'unknown'}, over UI Automation)"
 
 

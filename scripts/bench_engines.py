@@ -1,7 +1,7 @@
 """cuse's engines, one set of tasks, one verdict rule.
 
-    python scripts/bench_engines.py --arm web
-    python scripts/bench_engines.py --arm graph --arm web --task form --task cookies
+    python scripts/bench_engines.py --arm jev
+    python scripts/bench_engines.py --arm jev --arm uia --task form --task cookies
 
 The arms:
 
@@ -11,6 +11,9 @@ The arms:
            rebuilt inside cuse with Jev deciding, as a LangGraph graph. A browser
            task is read over CDP (agent/web), a desktop one through UI Automation
            (agent/native). (docs/jev/04-rework.md)
+  uia      the same graph, with every page opened in a plain Chrome that has no
+           debugging port — the person's everyday browser — and so read through
+           UI Automation like any app. Desktop tasks run as in `jev`.
 
 Every arm is judged the same way: the fixture page says in its own title what
 state it is in, and only that decides pass or fail. The agent's own claim is
@@ -21,8 +24,8 @@ machine while it runs. The `jev` arm drives a Chrome tab over CDP, brought to
 the front so the run can be watched, or brings a desktop app to the front and
 posts its clicks to the app's windows: the mouse stays where it is.
 
-The JEV arms (`jev`, `jev+`) and the `indexed` engine were measured and removed:
-docs/jev/03-results.md has their numbers.
+JEV UltraFast itself (its `jev` and `jev+` arms, as shipped) and the `indexed`
+engine were measured and removed: docs/jev/03-results.md has their numbers.
 """
 import argparse
 import contextlib
@@ -44,9 +47,10 @@ from agent import config, graph, primitives, profile, timing  # noqa: E402
 
 import bench  # noqa: E402  the task list, the fixtures and the verdict rule
 
-ARMS = ("graph", "jev")
+ARMS = ("graph", "jev", "uia")
 RESULTS = config.RUNS_DIR / "engine-bench"
-DEBUG_PORT = 9222
+# Not 9222: that is cuse's own Chrome (config.CDP_PORT), which may be open.
+DEBUG_PORT = 9229
 
 
 class Row(NamedTuple):
@@ -297,6 +301,55 @@ def native_trial(task, n):
         bench.close_app(app)
 
 
+def uia_trial(chrome, task, n):
+    """A browser task in a Chrome with no debugging port, through UI Automation."""
+    from agent.native.window import Window
+    browser_dir = config.RUNS_DIR / f"chrome-bench-{task.name}-uia-{n}"
+    bench.open_page(chrome, task, browser_dir)
+    transcript = io.StringIO()
+    try:
+        if not bench.wait_ready(task):
+            return Row(task.name, "uia", "setup failed", 0.0, None, 0, 0)
+        window = Window(bench.fixture_window().ProcessId)
+
+        def stand_in(page, why):
+            # As bench.standing_in does for graph.py: the box ticked through UI
+            # Automation, as the person would tick it.
+            kind, _, name = task.handover.partition(":")
+            control = bench._find(bench.fixture_window(), name) if kind == "toggle" else None
+            if control is None:
+                print("  (nobody is here to take over)")
+                return False
+            control.GetTogglePattern().Toggle()
+            print(f"  (the bench, standing in for the person, ticked {name!r})")
+            time.sleep(1)
+            return True
+        timing.reset()
+        t0 = time.time()
+        try:
+            with contextlib.redirect_stdout(bench._Tee(sys.stdout, transcript)), \
+                    profile.use(task.facts or {}):
+                claimed, stop, r = through_graph(window, task, stand_in if task.handover else None)
+        except Exception as e:
+            traceback.print_exc(file=bench._Tee(sys.stdout, transcript))
+            return Row(task.name, "uia", "error", time.time() - t0, None, 0, 0, str(e)[:60])
+        seconds = time.time() - t0
+        w = bench.fixture_window()
+        title = w.Name if w is not None else None
+        verdict = bench.judge(title, task.expect, claimed, ready=task.ready)
+        calls = r.decisions + timing.totals().get("value calls", (0, 0))[1]
+        if verdict != "pass":
+            shot = None
+            with contextlib.suppress(Exception):
+                shot = primitives.screenshot()
+            result = bench.Result(task.name, "uia", verdict, seconds, title)
+            print(f"      saved {bench.record(result, task, transcript.getvalue(), shot, RESULTS)}")
+        return Row(task.name, "uia", verdict, seconds, bench.page_title(title), r.steps, calls,
+                   stop if stop != "done" else "")
+    finally:
+        bench.close_chrome(browser_dir)
+
+
 # -------------------------------------------------------------------- driver
 
 def summarize(rows, arms):
@@ -383,6 +436,7 @@ def main():
                     try:
                         row = (graph_trial(chrome, task, n) if arm == "graph"
                                else native_trial(task, n) if bench.is_app(task)
+                               else uia_trial(chrome, task, n) if arm == "uia"
                                else web_trial(task, n))
                     except ScreenGone as e:
                         print(f"\n!! {e}")
