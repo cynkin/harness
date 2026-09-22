@@ -17,6 +17,13 @@ focus, and leaves the person's mouse where it is.
 
 What covers what: a window disabled by a modal dialog has its controls marked
 covered by that dialog, and a click is hit-tested with WindowFromPoint first.
+
+Where the tree has a gap — a tree, a list or a custom-drawn area that UI
+Automation shows as empty although it is on screen — the vision model reads
+that region only, and what it lists joins the controls like any other row:
+Jev chooses from it, the gates judge it, and a click on it is posted at the
+point the vision model finds (desktop-list's folders, open issue 23). The run is
+still judged by what the app reports, never by what the vision model says.
 """
 import ctypes
 import hashlib
@@ -25,8 +32,9 @@ import time
 from ctypes import wintypes
 
 import uiautomation as auto
+from PIL import ImageGrab
 
-from .. import primitives, timing
+from .. import primitives, timing, vision
 from ..web.page import PageChanged
 
 user32 = ctypes.windll.user32
@@ -66,6 +74,15 @@ LEAVES = {"ListItemControl", "DataItemControl", "ComboBoxControl", "HyperlinkCon
           "ButtonControl", "CheckBoxControl", "RadioButtonControl"}
 MAX_DEPTH = 14
 MAX_CONTROLS = 200
+WM_LBUTTONDBLCLK = 0x203
+VK_RIGHT = 0x27
+
+# Controls that hold items. Shown on screen with nothing usable or readable in
+# the tree, they are a gap only the vision model can fill. An empty list that
+# says so ("No items match your search") has text, so it is not one.
+GAP_TYPES = {"TreeControl": "treeitem", "ListControl": "listitem", "DataGridControl": "listitem",
+             "TableControl": "listitem", "CustomControl": "button"}
+GAP_MIN = (80, 60)          # smaller than this, it is a separator or an icon
 
 
 def _pid(hwnd):
@@ -100,6 +117,8 @@ class Window:
         self.elements = {}          # control id -> UI Automation element
         self._options = {}          # (window, label) -> a dropdown's options, read once
         self._known = set()         # top-level windows already seen, for follow_new_tab
+        self._gaps = []             # regions the tree leaves empty, in the current read
+        self._seen = {}             # a region's pixels -> what the vision model listed in it
         self._tops = set()          # top-level windows in the current read
         self._fronted = False
 
@@ -162,6 +181,7 @@ class Window:
             (w for w in enabled if w.ControlTypeName == "WindowControl"), None)
         blocker_name = (blocker.Name or "a dialog").strip() if blocker and blocked else None
         self.elements = {}
+        self._gaps = []
         controls, words, popups = [], [], []
         for w in windows:
             title = _clean(w.Name)
@@ -171,7 +191,13 @@ class Window:
                 words.append(f"[window] {title}")
             covered = blocker_name if w in blocked else None
             inside = blocker_name if (blocker_name and w is blocker) else None
+            before = len(controls)
             self._walk(w, 0, set(), controls, words, covered, inside, title)
+            if len(controls) == before and w.ControlTypeName == "WindowControl" and not self._popup(w):
+                # Nothing in it UI Automation can name: all of it is a gap.
+                self._gaps.append((w, "button", covered, inside))
+        for gap in self._gaps:
+            controls += self._fill_gap(*gap, start=len(controls))
         front = windows[0]
         dialogs = [blocker_name] if blocker_name else []
         return {
@@ -234,8 +260,16 @@ class Window:
                         control["id"] = str(len(controls) + 1)
                         self.elements[control["id"]] = c
                         controls.append(control)
+                had = len(controls), len(words)
                 if ct not in LEAVES and depth < MAX_DEPTH:
                     self._walk(c, depth + 1, seen, controls, words, covered, inside, window)
+                # A container that yielded nothing to use or read. desktop-list's
+                # folders come back as two more trees called "Folders", nameless
+                # and actionless (open issue 23).
+                if ct in GAP_TYPES and not c.IsOffscreen and (len(controls), len(words)) == had:
+                    r = c.BoundingRectangle
+                    if r.right - r.left >= GAP_MIN[0] and r.bottom - r.top >= GAP_MIN[1]:
+                        self._gaps.append((c, GAP_TYPES[ct], covered, inside))
             except PageChanged:
                 raise
             except Exception:
@@ -279,6 +313,33 @@ class Window:
             control["inside"] = inside
         return control
 
+    def _fill_gap(self, element, role, covered, inside, start):
+        """Rows for what the vision model sees in a region the tree leaves empty."""
+        r = element.BoundingRectangle
+        box = (r.left, r.top, r.right, r.bottom)
+        try:
+            image = ImageGrab.grab(bbox=box, all_screens=True)
+        except OSError:
+            return []
+        # Keyed by the pixels: a region that looks the same is not read twice,
+        # and one that changed (a folder opened) is.
+        key = (box, image.resize((64, 48)).tobytes())
+        if key not in self._seen:
+            name = _clean(element.Name)
+            what = f"a {role.replace('item', '')} called '{name}'" if name else "part of a window"
+            self._seen[key] = vision.list_items(image, what)
+        rows = []
+        for n, label in enumerate(self._seen[key]):
+            control = {"id": str(start + n + 1), "kind": "click", "role": role, "label": label,
+                       "where": "in view", "seen": "by the vision model, not UI Automation"}
+            if covered:
+                control["covered_by"] = covered
+            if inside:
+                control["inside"] = inside
+            self.elements[control["id"]] = {"image": image, "box": box, "label": label, "role": role}
+            rows.append(control)
+        return rows
+
     def _read_options(self, combo):
         """A closed dropdown's options: opened, read, and closed again with Escape."""
         try:
@@ -312,6 +373,9 @@ class Window:
         element = self.elements.get(control["id"])
         if element is None:
             return False, {"why": "it is no longer there"}
+        if isinstance(element, dict):
+            self._front()
+            return self._click_seen(element)
         try:
             if not element.Exists(0, 0) or not element.IsEnabled:
                 return False, {"why": "it is no longer there or not enabled"}
@@ -375,13 +439,39 @@ class Window:
                 return True, {}
         return self._post_click(element)
 
+    def _click_seen(self, seen):
+        """A click on an item only the vision model saw, at the point it finds.
+
+        A tree item is also expanded, as a UI Automation one is: selected, then
+        the Right arrow, which opens a closed node and does nothing to an open
+        one or a leaf.
+        """
+        try:
+            x, y = vision.locate(seen["image"], f"the item labelled '{seen['label']}'")
+        except ValueError as e:
+            return False, {"why": f"the vision model could not find it again: {e}"}
+        left, top, right, bottom = seen["box"]
+        point = (round(left + x), round(top + y))
+        if not (left <= point[0] < right and top <= point[1] < bottom):
+            return False, {"why": "the vision model put it outside its region"}
+        ok, detail = self._post_click_at(*point)
+        if ok and seen["role"] == "treeitem":
+            time.sleep(0.1)
+            hwnd = user32.WindowFromPoint(wintypes.POINT(*point))
+            user32.PostMessageW(hwnd, WM_KEYDOWN, VK_RIGHT, 0)
+            user32.PostMessageW(hwnd, WM_KEYUP, VK_RIGHT, 0xC0000001)
+        return ok, detail
+
     def _post_click(self, element):
-        """A left click posted to the window under `element`'s centre.
+        """A left click posted to the window under `element`'s centre."""
+        return self._post_click_at(*_centre(element))
+
+    def _post_click_at(self, x, y):
+        """A left click posted to the window under screen point (x, y).
 
         Hit-tested first: if the point is on another process's window, the
         control is covered and nothing is sent.
         """
-        x, y = _centre(element)
         hwnd = user32.WindowFromPoint(wintypes.POINT(x, y))
         if not hwnd or _pid(hwnd) != self.pid:
             by = auto.ControlFromHandle(hwnd).Name if hwnd else "the screen's edge"

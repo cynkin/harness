@@ -85,13 +85,32 @@ def test_a_menu_opens_a_modal_dialog_that_covers_the_window(open_app, monkeypatc
 
 
 @desktop
-def test_a_list_row_is_selected(open_app, monkeypatch):
+def test_a_tree_ui_automation_cannot_name_is_read_by_vision(open_app, monkeypatch):
     window = open_app("list")
-    claimed, why, r, title = run(window, "select order A-1042 in the list", scripted([
-        ("CLICK", "A-1042", None), ("DONE", None, None)]), monkeypatch)
-    assert title.startswith("[cuse] Selected: A-1042")
-    # Open issue 23: the WinForms tree's nodes are not in UI Automation at all.
-    assert not any(c["label"] == "Archive" for c in window.observe()["controls"])
+    # Open issue 23: the WinForms tree's nodes come back as nameless "Folders"
+    # trees. Their boxes are real, so the stand-in for the vision model names
+    # them in order and points at the one asked for.
+    tree = next(c for c in window.windows()[0].GetChildren() if c.ControlTypeName == "TreeControl")
+    listed = []
+
+    def list_items(img, what):
+        listed.append(what)
+        return ["Current", "Archive"][:len(tree.GetChildren())]
+
+    def locate(img, description):
+        box, nodes = tree.BoundingRectangle, tree.GetChildren()
+        r = nodes[["Current", "Archive"].index(description.split("'")[1])].BoundingRectangle
+        return (r.left + r.right) / 2 - box.left, (r.top + r.bottom) / 2 - box.top
+    monkeypatch.setattr("agent.native.window.vision.list_items", list_items)
+    monkeypatch.setattr("agent.native.window.vision.locate", locate)
+    calls = []
+    claimed, why, r, title = run(window, "select order A-1042 in the list and expand the Archive folder",
+                                 scripted([("CLICK", "A-1042", None), ("CLICK", "Archive", None),
+                                           ("DONE", None, None)], calls=calls), monkeypatch)
+    assert title == "[cuse] Selected: A-1042, expanded=Archive"
+    # Read again only when its pixels changed: once before, once the folder opened.
+    assert set(listed) == {"a tree called 'Folders'"} and len(listed) <= 3
+    assert any(c["control"] == "Archive" for c in calls[0][0]["controls"])
 
 
 @desktop

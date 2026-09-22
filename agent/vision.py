@@ -93,6 +93,39 @@ def is_true(img, claim):
         return bool(said) and said.group(1).lower() in ("yes", "true")
 
 
+ITEMS_SCHEMA = {
+    "type": "object",
+    "properties": {"items": {"type": "array", "items": {"type": "string"}, "maxItems": 40}},
+    "required": ["items"],
+}
+
+
+def list_items(img, what):
+    """The text of each item a person could click in `img`, top to bottom.
+
+    For a region UI Automation shows as empty although something is drawn in
+    it (agent/native/window.py): `what` says what the region is, "a tree called
+    'Folders'". Only text that is visibly there; [] when nothing is readable.
+    """
+    raw = ollama.generate(
+        config.VLM, image=img, num_predict=200, schema=ITEMS_SCHEMA,
+        label="vision: listing items UI Automation cannot see",
+        prompt=f"This image is {what} in a Windows app. List the text of every item in it "
+               f"a person could click, from top to bottom, exactly as it is written. "
+               f"Only text you can see in this image. If there is none, give an empty list.")
+    try:
+        items = json.loads(re.sub(r"<think>.*?</think>", "", raw, flags=re.S).strip())["items"]
+    except (json.JSONDecodeError, KeyError, TypeError):
+        return []
+    seen, out = set(), []
+    for item in items if isinstance(items, list) else []:
+        text = str(item).strip()
+        if text and text not in seen:
+            seen.add(text)
+            out.append(text)
+    return out
+
+
 def _extract_xy(raw):
     """Pull x,y out of the model's reply.
 
