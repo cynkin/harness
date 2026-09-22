@@ -73,8 +73,12 @@ def attach(state, config):
             print(f"  memory: {lesson}")
     # Apps the goal names, less one already in front: the goal goes on in them.
     title = (run.page.observe()["title"] or "").lower()
-    run.apps = {name: app for name, app in surface.apps_named(state["goal"]).items()
+    named = surface.apps_named(state["goal"])
+    mentioned = surface.apps_mentioned(state["goal"])
+    run.apps = {name: app for name, app in {**named, **mentioned}.items()
                 if name.lower() not in title}
+    # Only mentioned, never said to open: the person says yes before it is.
+    run.ask_to_open = set(mentioned)
     if run.apps:
         print(f"apps the goal names: {', '.join(run.apps)}")
     return {"working_in": [what]}
@@ -132,9 +136,15 @@ def open_app(state, config):
     """Start an app the goal names and go on in it."""
     run = _run(config)
     name = run.pending
-    app_id = run.apps.pop(name)
     reason = loop.needs_approval("launch", name, state["goal"])
-    if reason and not interrupt({"kind": "approval", "reason": reason, "verb": "launch", "arg": name}):
+    if name in run.ask_to_open:
+        reason = reason or "LAUNCH: the goal mentions it, but never says to open it"
+    # Nothing is changed before the question: resumed, LangGraph runs this node
+    # again from the top, and an app already taken off the list was a KeyError.
+    allowed = not reason or interrupt({"kind": "approval", "reason": reason, "verb": "launch",
+                                       "arg": name})
+    app_id = run.apps.pop(name)
+    if not allowed:
         run.record("OPEN_APP", name, result="refused: the person did not allow it", step=False)
         return {"move": "again"}
     window = surface.open_app(app_id)

@@ -3,6 +3,8 @@
 front()       the window in front of the person when the run starts, as a
               surface the engine can drive
 apps_named()  the installed apps the goal names, for the OPEN_APP operation
+apps_mentioned()  the ones it only mentions ("into a new Notepad file"): offered
+              too, and opened only with the person's yes
 open_app()    start one and return its window as a surface
 
 Chrome and Edge are read over CDP when started with a debugging port
@@ -116,6 +118,36 @@ def apps_named(goal, installed=None):
         if re.search(started, lowered) or re.search(opened, lowered):
             named[name] = app_id
     return named
+
+
+# Words around an app's name that say the goal goes on in it without saying to
+# open it: "into a new notepad file", "in Paint", "a Word document".
+_INTO = r"\b(?:in|into|to|with|using|on)\s+(?:(?:a|an|the|my)\s+)?(?:(?:new|blank|empty)\s+)?"
+_THING = r"\s+(?:file|document|doc|window|note|notes|app|application|sheet|spreadsheet)\b"
+# ...and the words that make it part of the page instead: "in the notes field".
+_PART = r"(?!\s+(?:field|box|section|column|area|input|menu|button|tab|page|list|panel)\b)"
+
+
+def apps_mentioned(goal, installed=None):
+    """The installed apps the goal mentions as where the work goes on, without
+    saying to open them: {name: AppID}. Not the ones apps_named() finds.
+
+    "Paste it into a new Notepad file" means Notepad, but so might "the Notes
+    field in Settings" mean nothing of the kind: these are offered to OPEN_APP
+    and opened only with the person's yes (engine_graph.open_app).
+    """
+    installed = start_menu() if installed is None else installed
+    lowered = " ".join(goal.lower().split())
+    named = apps_named(goal, installed)
+    found = {}
+    for name, app_id in installed.items():
+        words = _words(name)
+        if name in named or not words or len("".join(words)) < 3:
+            continue
+        said = r"\s+".join(re.escape(part) for part in name.lower().split()) + r"(?![\w+])"
+        if re.search(_INTO + said + _PART, lowered) or re.search(r"\b" + said + _THING, lowered):
+            found[name] = app_id
+    return found
 
 
 def open_app(app_id, timeout=20):

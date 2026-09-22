@@ -17,7 +17,8 @@ from test_web import FIXTURES, _answer, oracle, scripted, unattended  # noqa: F4
 
 pytestmark = pytest.mark.skipif(web_chrome.find() is None, reason="Chrome is not installed")
 
-APPS_NAMED = surface.apps_named     # the real one: a fixture below stands in for it
+APPS_NAMED = surface.apps_named     # the real ones: a fixture below stands in for them
+APPS_MENTIONED = surface.apps_mentioned
 
 RISKY = """<title>[cuse] Account</title><h1>Account</h1>
 <button onclick="document.title='[cuse] Deleted'">Delete account</button>"""
@@ -47,6 +48,7 @@ def open_page(browser):
 def no_apps(monkeypatch, tmp_path):
     # The Start menu is the machine's own; only the app test gives it apps.
     monkeypatch.setattr(surface, "apps_named", lambda goal, installed=None: {})
+    monkeypatch.setattr(surface, "apps_mentioned", lambda goal, installed=None: {})
     # Memory and trajectories go to a folder of the test's, never runs/.
     monkeypatch.setattr(config, "RUNS_DIR", tmp_path)
     monkeypatch.setattr(config, "MEMORY_PATH", tmp_path / "memory.json")
@@ -407,3 +409,107 @@ def test_edge_and_chrome_each_have_their_own_port():
     assert browser.port_for("chrome.exe") == config.CDP_PORT
     assert browser.port_for("msedge.exe") == config.EDGE_CDP_PORT != config.CDP_PORT
     assert browser.port_for("firefox.exe") is None
+
+
+# ------------------------------------------------- carrying text between apps
+
+NOTES = """<title>[cuse] Notes</title><h1>Notes</h1><textarea aria-label="Notes"></textarea>
+<button onclick="document.title='[cuse] Saved: '+document.querySelector('textarea').value">Save</button>"""
+PROMPT = "name the three primary colours"
+REPLY = f'You asked: "{PROMPT}". Red, yellow and blue are the three primary colours of paint.'
+CHAT_GOAL = (f"send '{PROMPT}' in this chat, then copy the answer into a new Notes file "
+             f"and save it")
+
+
+def two_apps(open_page, monkeypatch, approve=True):
+    """The chat, and a page standing in for the Notes app the goal mentions."""
+    chat, notes = open_page("chat"), open_page(html=NOTES)
+    chat.tabs, notes.tabs = chat._page_targets(), notes._page_targets()
+    monkeypatch.setattr(surface, "apps_mentioned", lambda goal, installed=None: {"Notes": "notes-id"})
+    opened, asked = [], []
+    monkeypatch.setattr(surface, "open_app", lambda app_id: opened.append(app_id) or notes)
+    monkeypatch.setattr(engine_graph, "_approve", lambda r: asked.append((r["verb"], r["arg"])) or approve)
+    return chat, notes, opened, asked
+
+
+def test_a_reply_is_waited_for_copied_and_pasted_into_another_app(open_page, monkeypatch):
+    chat, notes, opened, asked = two_apps(open_page, monkeypatch)
+    claimed, why, run, title = go(chat, CHAT_GOAL, scripted([
+        ("TYPE_TEXT", "Message", PROMPT), ("PRESS_ENTER", None, None),
+        ("COPY", "You asked", None), ("OPEN_APP", None, None),
+        ("PASTE", "Notes", None), ("CLICK", "Save", None), ("DONE", None, None)]), monkeypatch)
+    # All of the reply: copied while it was still being written, it was half.
+    assert title == f"[cuse] Saved: {REPLY}" and claimed
+    assert any(h["action"] == "WAIT" and "still writing" in h["result"] for h in run.history)
+    # Only mentioned, never said to open: Notes waited for a yes.
+    assert opened == ["notes-id"] and asked == [("launch", "Notes")]
+
+
+def test_a_mentioned_app_is_not_opened_without_a_yes(open_page, monkeypatch):
+    chat, notes, opened, asked = two_apps(open_page, monkeypatch, approve=False)
+    claimed, why, run, title = go(chat, CHAT_GOAL, scripted([
+        ("OPEN_APP", None, None), ("DONE", None, None)]), monkeypatch)
+    assert asked == [("launch", "Notes")] and opened == [] and run.page is chat
+
+
+def test_a_pages_own_copy_button_is_what_is_carried(open_page, monkeypatch, unattended):
+    chat = open_page("chat")
+    unattended.write("what the person had copied before the run")
+    act = chat.act
+
+    def and_the_clipboard(control, **kw):
+        ok, detail = act(control, **kw)
+        if control["label"] == "Copy":
+            unattended.write(REPLY)          # what the button put on the machine's clipboard
+        return ok, detail
+    chat.act = and_the_clipboard
+    states = []
+    decider = scripted([("TYPE_TEXT", "Message", PROMPT), ("PRESS_ENTER", None, None),
+                        ("CLICK", "Send", None), ("CLICK", "Copy", None), ("DONE", None, None)])
+
+    def ask(state, questions):
+        states.append((state, questions))
+        return decider(state, questions)
+    monkeypatch.setattr(engine_graph, "_approve", lambda r: True)
+    claimed, why, run, title = go(chat, CHAT_GOAL, ask, monkeypatch)
+    assert run.carried == REPLY
+    assert "copied_text" not in states[2][0] and states[-1][0]["copied_text"] == REPLY
+    # The clicks before the Copy changed nothing on the clipboard, so what the
+    # person had copied was never read.
+    assert [h["action"] for h in run.history].count("COPY") == 1
+
+
+def test_paste_is_offered_only_with_something_copied(open_page, unattended):
+    page = open_page("form")
+    goal = "paste the copied text into the name"
+    plain = engine.View(page.observe(), goal, {}, {}, [])
+    carrying = engine.View(page.observe(), goal, {}, {}, [], carried="Ana")
+    assert "PASTE" not in plain.operations() and "PASTE" in carrying.operations()
+    assert "COPY" in plain.operations()
+    # A goal that moves no text is asked nothing new.
+    form = engine.View(page.observe(), "fill the name as 'Ana'", {}, {}, [])
+    assert "COPY" not in form.operations() and "copy_target" not in form.questions("fill the name as 'Ana'")
+
+
+def test_apps_the_goal_only_mentions_are_found_apart():
+    installed = {"Notepad": "a", "Notepad++": "b", "Notes": "c", "Paint": "d"}
+    assert APPS_MENTIONED("copy the result into a new notepad file and save it", installed) == {"Notepad": "a"}
+    assert APPS_MENTIONED("draw a circle in Paint", installed) == {"Paint": "d"}
+    assert APPS_MENTIONED("paste it into notepad++", installed) == {"Notepad++": "b"}
+    # Part of the page, not an app: the Notes field.
+    assert APPS_MENTIONED("put it in the notes field", installed) == {}
+    # Said to open: apps_named's, and opened without asking.
+    assert APPS_MENTIONED("launch notepad and type 'hi'", installed) == {}
+    assert APPS_MENTIONED("fill the name as 'Ana'", installed) == {}
+
+
+def test_the_chat_notes_bench_task_expects_what_the_chat_replies():
+    # The bench judges chat-notes by the file saved: it must hold what the
+    # fixture writes, and the goal must reach Notes and nothing else.
+    import sys
+    sys.path.insert(0, str(FIXTURES.parents[1] / "scripts"))
+    import bench_engines
+    task = bench_engines.CHAT_NOTES
+    assert bench_engines.PROMPT == PROMPT and task.expect_file == ("answer.txt", REPLY)
+    names = {n: n for n in bench_engines.CROSS["chat-notes"]["apps"]}
+    assert APPS_MENTIONED(task.goal, names) == {"Notes": "Notes"} and APPS_NAMED(task.goal, names) == {}

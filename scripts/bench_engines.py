@@ -15,6 +15,12 @@ The arms:
            debugging port — the person's everyday browser — and so read through
            UI Automation like any app. Desktop tasks run as in `jev`.
 
+One task goes from app to app: chat-notes sends a prompt in a chat page (over
+CDP), waits for the reply, copies it, opens the Notes fixture the goal mentions,
+pastes it there and saves it through the Save As dialog. It is judged by the
+file saved, and runs only in the `jev` arm. It uses the machine's clipboard, as
+a person's copy and paste would.
+
 Every arm is judged the same way: the fixture page says in its own title what
 state it is in, and only that decides pass or fail. The agent's own claim is
 never trusted; it is used only to tell a failure from a false claim.
@@ -51,6 +57,23 @@ ARMS = ("graph", "jev", "uia")
 RESULTS = config.RUNS_DIR / "engine-bench"
 # Not 9222: that is cuse's own Chrome (config.CDP_PORT), which may be open.
 DEBUG_PORT = 9229
+
+
+# Tasks that go from app to app, run only through the graph (`jev`). The bench
+# stands in for the Start menu — these are the only apps a run may open — and
+# for the person's yes to exactly the steps listed.
+PROMPT = "name the three primary colours"
+CHAT_NOTES = bench.Task(
+    "chat-notes", "chat/index.html",
+    f"send the prompt '{PROMPT}' in this chat, copy the answer into a new Notes file "
+    f"and save it as 'answer.txt'",
+    ready="Chat", expect="Saved: answer.txt", steps=20,
+    workspace="files/desktop-save/workspace",
+    expect_file=("answer.txt", f'You asked: "{PROMPT}". Red, yellow and blue are the three '
+                               f'primary colours of paint.'))
+CROSS = {"chat-notes": {"apps": {"Notes": bench.Task("notes", "desktop/save.ps1", "", "Notes", "", 0)},
+                        "allow": {("launch", "Notes"), ("click", "Send")}}}
+TASKS = bench.TASKS + [CHAT_NOTES]
 
 
 class Row(NamedTuple):
@@ -204,23 +227,43 @@ def answers_for(task):
     return choose
 
 
-def through_graph(page, task, stand_in=None):
-    """engine_graph.run on `page`, with the bench standing in for the person."""
+def approver(allowed):
+    """The person's yes to exactly the (verb, what) pairs in `allowed`, and no to
+    anything else, as nobody being there gives."""
+    def approve(request):
+        ok = (request["verb"], request["arg"]) in allowed
+        print(f"\n  !! {request.get('reason', 'RISKY')}: {request['verb']}: {request['arg']}"
+              f"\n  > {'yes' if ok else 'no'}   (answered by the bench)")
+        return ok
+    return approve
+
+
+def through_graph(page, task, stand_in=None, apps=None, allow=()):
+    """engine_graph.run on `page`, with the bench standing in for the person.
+
+    `apps`: {name: a function that starts it and returns its Window}, the only
+    apps the run may open — the goal's words are matched against these names
+    alone, and nothing on this machine's Start menu is ever started.
+    """
     from agent import engine_graph, surface
+    apps = apps or {}
     saved = (engine_graph._handover, engine_graph._choose, engine_graph._answer,
-             surface.apps_named)
+             engine_graph._approve, surface.apps_named, surface.apps_mentioned, surface.open_app)
+    named, mentioned = surface.apps_named, surface.apps_mentioned
     if stand_in:
         engine_graph._handover = lambda request: stand_in(page, request["why"])
     engine_graph._choose = answers_for(task)
     engine_graph._answer = lambda request: request.get("default", "")
-    # No task opens an app, and a bench run must never start one on this machine.
-    surface.apps_named = lambda goal, installed=None: {}
+    engine_graph._approve = approver(allow)
+    surface.apps_named = lambda goal, installed=None: named(goal, {n: n for n in apps})
+    surface.apps_mentioned = lambda goal, installed=None: mentioned(goal, {n: n for n in apps})
+    surface.open_app = lambda app_id: apps[app_id]()
     try:
         # Nothing learned here reaches the person's memory: a bench page is not their site.
         return engine_graph.run(task.goal, max_steps=task.steps, page=page, learn=False)
     finally:
         (engine_graph._handover, engine_graph._choose, engine_graph._answer,
-         surface.apps_named) = saved
+         engine_graph._approve, surface.apps_named, surface.apps_mentioned, surface.open_app) = saved
 
 
 def web_trial(task, n):
@@ -260,6 +303,78 @@ def web_trial(task, n):
     connection.close()
     return Row(task.name, "jev", verdict, seconds, bench.page_title(title), r.steps, calls,
                stop if stop != "done" else "")
+
+
+def _window_of(pid):
+    """The top-level window of process `pid` that shows a fixture, or None."""
+    import uiautomation as auto
+    for w in auto.GetRootControl().GetChildren():
+        try:
+            if w.ProcessId == pid and (w.Name or "").startswith(bench.MARK):
+                return w
+        except Exception:
+            continue
+    return None
+
+
+def cross_trial(task, n):
+    """A task that starts in a page over CDP and goes on in a desktop fixture it
+    opens. Judged by that app's title and the file it saved."""
+    from agent.native.window import Window
+    from agent.web import cdp as web_cdp
+    from agent.web.page import Page
+    spec = CROSS[task.name]
+    workspace = bench.fresh_workspace(task, config.RUNS_DIR / f"ws-{task.name}-jev-{n}")
+    before = bench.snapshot(workspace)
+    started = []            # the apps this run opened: the only processes the bench closes
+
+    def opener(app_task):
+        def start():
+            process = bench.open_app(app_task, workspace)
+            started.append(process)
+            deadline = time.time() + 30
+            while time.time() < deadline:
+                w = _window_of(process.pid)
+                if w is not None and bench.page_title(w.Name) == app_task.ready:
+                    time.sleep(1.0)         # let its controls fill in
+                    return Window(process.pid)
+                time.sleep(0.5)
+            return None
+        return start
+    apps = {name: opener(app_task) for name, app_task in spec["apps"].items()}
+    connection = web_cdp.CDP(os.environ["BU_CDP_WS"])
+    page = Page(connection, (bench.FIXTURES / task.page).as_uri())
+    transcript = io.StringIO()
+    timing.reset()
+    t0 = time.time()
+    try:
+        try:
+            with contextlib.redirect_stdout(bench._Tee(sys.stdout, transcript)), \
+                    profile.use(task.facts or {}):
+                claimed, stop, r = through_graph(page, task, apps=apps, allow=spec["allow"])
+        except Exception as e:
+            traceback.print_exc(file=bench._Tee(sys.stdout, transcript))
+            return Row(task.name, "jev", "error", time.time() - t0, None, 0, 0, str(e)[:60])
+        seconds = time.time() - t0
+        w = _window_of(started[0].pid) if started else None
+        title = w.Name if w is not None else page.evaluate("document.title")
+        verdict = bench.judge(title, task.expect, claimed, ready=task.ready)
+        if verdict == "pass" and not bench.files_ok(task, workspace, before):
+            verdict = "false claim" if claimed else "fail"
+        calls = r.decisions + timing.totals().get("value calls", (0, 0))[1]
+        if verdict != "pass":
+            shot = None
+            with contextlib.suppress(Exception):
+                shot = primitives.screenshot()
+            result = bench.Result(task.name, "jev", verdict, seconds, title)
+            print(f"      saved {bench.record(result, task, transcript.getvalue(), shot, RESULTS)}")
+        return Row(task.name, "jev", verdict, seconds, bench.page_title(title), r.steps, calls,
+                   stop if stop != "done" else "")
+    finally:
+        for process in started:
+            bench.close_app(process)
+        page.close()
+        connection.close()
 
 
 def native_trial(task, n):
@@ -353,7 +468,7 @@ def uia_trial(chrome, task, n):
 # -------------------------------------------------------------------- driver
 
 def summarize(rows, arms):
-    tasks = sorted({r.task for r in rows}, key=lambda t: [x.name for x in bench.TASKS].index(t))
+    tasks = sorted({r.task for r in rows}, key=lambda t: [x.name for x in TASKS].index(t))
     width = max(len(t) for t in tasks) + 2
     print("\n" + "=" * (width + 13 * len(arms)))
     print(f"{'task':<{width}}" + "".join(f"{a:>13}" for a in arms))
@@ -396,12 +511,13 @@ def main():
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--arm", action="append", choices=ARMS + ("all",), default=None)
     p.add_argument("--reps", type=int, default=1)
-    p.add_argument("--task", action="append", choices=[t.name for t in bench.TASKS])
+    p.add_argument("--task", action="append", choices=[t.name for t in TASKS])
     p.add_argument("--chrome")
     args = p.parse_args()
 
     arms = list(ARMS) if not args.arm or "all" in args.arm else args.arm
-    tasks = [t for t in bench.TASKS if not args.task or t.name in args.task]
+    # chat-notes only when asked for: it opens an app and uses the clipboard.
+    tasks = [t for t in TASKS if t.name in (args.task or [x.name for x in bench.TASKS])]
     chrome = args.chrome or bench.find_chrome()
 
     config.UNATTENDED = True
@@ -434,7 +550,12 @@ def main():
                 for arm in arms:
                     print(f"\n===== {task.name}  [{arm}]  run {n + 1}/{args.reps}")
                     try:
-                        row = (graph_trial(chrome, task, n) if arm == "graph"
+                        if task.name in CROSS and arm != "jev":
+                            rows.append(Row(task.name, arm, "n/a", 0.0, None, 0, 0))
+                            print("----- only the jev arm goes from app to app")
+                            continue
+                        row = (cross_trial(task, n) if task.name in CROSS
+                               else graph_trial(chrome, task, n) if arm == "graph"
                                else native_trial(task, n) if bench.is_app(task)
                                else uia_trial(chrome, task, n) if arm == "uia"
                                else web_trial(task, n))

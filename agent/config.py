@@ -114,6 +114,9 @@ EDGE_PROFILE = RUNS_DIR / "edge-profile"
 # Below this probability for the control it chose, Jev is unsure, and a person
 # who is there picks from its best guesses (engine.Run.prepare).
 ASK_BELOW = 0.5
+# How long a run waits, in all, on pages that say they are busy: loading, or a
+# chat still writing its reply behind a Stop button (engine.Run.wait_while_busy).
+BUSY_SECONDS = 90
 # Apps whose windows are never read into a request to TypeSafe: the run stops
 # rather than send them. Process names, without .exe.
 LOCAL_ONLY_APPS = ("keepass", "keepassxc", "bitwarden", "1password", "lastpass", "dashlane",

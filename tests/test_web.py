@@ -38,13 +38,34 @@ def open_page(browser):
         p.close()
 
 
+class FakeClipboard:
+    """The clipboard, for tests: never the machine's own, which is the person's."""
+
+    def __init__(self):
+        self.text, self.n = None, 0
+
+    def sequence(self):
+        return self.n
+
+    def read(self):
+        return self.text
+
+    def write(self, text):
+        self.text, self.n = text, self.n + 1
+        return True
+
+
 @pytest.fixture(autouse=True)
 def unattended(monkeypatch):
     monkeypatch.setattr(config, "UNATTENDED", True)
+    fake = FakeClipboard()
+    for name in ("sequence", "read", "write"):
+        monkeypatch.setattr(engine.clipboard, name, getattr(fake, name))
     # Nobody at the keyboard, whatever the machine running the tests is doing,
     # and no model asked whether a profile value might differ.
     monkeypatch.setattr(engine.primitives, "idle_seconds", lambda: None)
     monkeypatch.setattr(engine.loop, "might_differ", lambda *a: False)
+    return fake
 
 
 def _choice(options, pick):
@@ -66,9 +87,14 @@ def _answer(questions, op, label=None, value=None, finished=False, layers=False)
         else:
             answers[qid] = _choice(q["criteria"], next(iter(q["criteria"])))
     answers["operation"] = _choice(questions["operation"]["criteria"], op)
-    head = {"CLICK": "click_target", "TYPE_TEXT": "type_text_target",
+    head = {"CLICK": "click_target", "TYPE_TEXT": "type_text_target", "PASTE": "type_text_target",
             "SELECT": "select_target"}.get(op)
-    if head:
+    if op == "COPY":
+        # `label`: words the block's text starts with.
+        criteria = questions["copy_target"]["criteria"]
+        answers["copy_target"] = _choice(criteria, next(k for k, c in criteria.items()
+                                                        if c["text"].startswith(label)))
+    elif head:
         criteria = questions[head]["criteria"]
         key = next(k for k, c in criteria.items() if c["control"] == label
                    and (op != "SELECT" or c["option"] == value))

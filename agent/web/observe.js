@@ -49,6 +49,7 @@
   const TEXT = ['text', 'email', 'url', 'tel', 'search', 'number'];
   const DATES = {date: 'YYYY-MM-DD', time: 'HH:MM', 'datetime-local': 'YYYY-MM-DDTHH:MM',
                  month: 'YYYY-MM', week: 'YYYY-Www'};
+  const STILL_WRITING = /^stop (generating|streaming|responding|response|answering)\b/i;
   const CLICK_ROLES = ['button', 'link', 'checkbox', 'radio', 'switch', 'tab', 'menuitem',
     'menuitemcheckbox', 'menuitemradio', 'option', 'treeitem'];
   const kindOf = e => {
@@ -171,6 +172,21 @@
     return e;
   };
   const words = [];
+  // Blocks of text the agent may copy: each paragraph read, and every article,
+  // section, quote or code block around one — a chat's whole reply is its
+  // article. Each keeps its text with its line breaks, as a copy would.
+  const blocks = [], blocked = new Set(), copied = new Set();
+  const CONTAINERS = 'article,[role="article"],section,blockquote,pre,figure,table,li';
+  const offerBlock = e => {
+    if (!e || blocked.has(e) || e === document.body || blocks.length >= 30) return;
+    blocked.add(e);
+    if (e.closest('a,button,label,select,textarea,[contenteditable="true"],[role="button"],' +
+                  '[role="textbox"],[role="dialog"],[aria-modal="true"]')) return;
+    const text = (e.innerText || '').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+    if (text.length < 3 || copied.has(text)) return;
+    copied.add(text);
+    blocks.push({id: idOf(e), text: text.slice(0, 20000)});
+  };
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   const range = document.createRange();
   let node, length = 0, lastBlock = null;
@@ -183,6 +199,9 @@
       const block = blockOf(node);
       if (block === lastBlock && words.length) words[words.length - 1] += ' ' + text;
       else words.push(text);
+      offerBlock(block);
+      for (let a = block && block.parentElement && block.parentElement.closest(CONTAINERS); a;
+           a = a.parentElement && a.parentElement.closest(CONTAINERS)) offerBlock(a);
       lastBlock = block;
       length += text.length + 1;
     }
@@ -196,7 +215,10 @@
     popups: [...document.querySelectorAll('[role="listbox"],[role="menu"]')].filter(shown)
       .map(e => coverName(e)),
     more_below: scrollY + innerHeight < height - 2, more_above: scrollY > 0,
-    busy: document.readyState !== 'complete' || !!document.querySelector('[aria-busy="true"]'),
+    blocks,
+    // Loading, or still writing: a chat's reply streams in behind a Stop button.
+    busy: document.readyState !== 'complete' || !!document.querySelector('[aria-busy="true"]') ||
+      controls.some(c => STILL_WRITING.test(c.label)),
     // Password boxes on show: never read, only counted. One on the page itself
     // is a sign-in, the person's to do; one inside a pop-up may be a fake
     // "session check", and is counted apart (engine.Run.next_move).

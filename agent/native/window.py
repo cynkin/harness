@@ -35,7 +35,7 @@ from ctypes import wintypes
 import uiautomation as auto
 from PIL import ImageGrab
 
-from .. import primitives, timing, vision
+from .. import clipboard, primitives, timing, vision
 from ..web.page import PageChanged
 
 user32 = ctypes.windll.user32
@@ -92,6 +92,9 @@ GAP_MIN = (80, 60)          # smaller than this, it is a separator or an icon
 FILE_DIALOG_BUTTONS = {"save", "open", "cancel", "ok", "yes", "no", "replace", "new folder"}
 FILE_DIALOG_FIELDS = ("file name", "save as type", "files of type", "file type", "encoding")
 
+# A chat still writing its reply shows a Stop button: the page is busy until it goes.
+STILL_WRITING = re.compile(r"^stop (generating|streaming|responding|response|answering)\b", re.I)
+
 
 def process_name(pid):
     """The executable's file name for process `pid`, lower case, or ""."""
@@ -139,6 +142,11 @@ def _text_of(element):
         return text.DocumentRange.GetText(-1)
     value = _pattern(element, auto.PatternId.ValuePattern)
     return value.Value if value is not None else ""
+
+
+def _same(now, text):
+    """Does a field hold `text`? Line breaks as the app keeps them, \\r\\n or \\n."""
+    return (now or "").replace("\r\n", "\n").strip() == text.replace("\r\n", "\n").strip()
 
 
 def _centre(element):
@@ -247,6 +255,11 @@ class Window:
             controls += self._fill_gap(*gap, start=len(controls))
         front = windows[0]
         dialogs = [blocker_name] if blocker_name else []
+        # What may be copied: each piece of text, and what each field holds.
+        texts = [w for w in words if not w.startswith("[window] ")]
+        texts += [c["value"] for c in controls if c["kind"] == "fill" and c.get("value")]
+        blocks = [{"id": f"t{n}", "text": t} for n, t in
+                  enumerate(dict.fromkeys(t.strip() for t in texts if len(t.strip()) >= 3), 1)][:30]
         return {
             "url": "", "title": (front.Name or "").strip(),
             "text": "\n".join(words)[:4000],
@@ -254,7 +267,9 @@ class Window:
             "dialogs": dialogs, "popups": popups, "kept_local": kept_local,
             # A password box in a dialog is the app's own sign-in, not a pop-up.
             "passwords": self._passwords, "passwords_in_layers": 0,
-            "more_below": False, "more_above": False, "busy": False,
+            "blocks": blocks,
+            "more_below": False, "more_above": False,
+            "busy": any(STILL_WRITING.match(c["label"]) for c in controls if c["kind"] == "click"),
         }
 
     @staticmethod
@@ -457,16 +472,21 @@ class Window:
         value = _pattern(element, auto.PatternId.ValuePattern)
         if value is None or value.IsReadOnly:
             # A rich text area (Notepad's page) takes no value through UI
-            # Automation: typed at the keyboard, into the app now in front.
+            # Automation: typed at the keyboard, into the app now in front, or
+            # pasted when it is long — a reply carried over from a chat.
             element.SetFocus()
             element.SendKeys("{Ctrl}a{Del}", waitTime=0.05)
-            element.SendKeys(_keys(text), interval=0.01, waitTime=0.1)
+            if len(text) > 40 and clipboard.write(text):
+                element.SendKeys("{Ctrl}v", waitTime=0.3)
+            else:
+                element.SendKeys(_keys(text), interval=0.01, waitTime=0.1)
             now = _text_of(element)
-            return now.strip() == text.strip(), {"value": now}
+            return _same(now, text), {"value": now}
         element.SetFocus()
         value.SetValue(text)
         now = value.Value
-        return now == text, {"value": now, **({} if now == text else {"why": f"it holds {now!r}"})}
+        ok = _same(now, text)
+        return ok, {"value": now, **({} if ok else {"why": f"it holds {now!r}"})}
 
     def _select(self, combo, label):
         ok, detail = self._post_click(combo)
