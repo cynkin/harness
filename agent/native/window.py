@@ -35,7 +35,7 @@ from ctypes import wintypes
 import uiautomation as auto
 from PIL import ImageGrab
 
-from .. import clipboard, primitives, timing, vision
+from .. import clipboard, marks, primitives, timing, vision
 from ..web.page import PageChanged
 
 user32 = ctypes.windll.user32
@@ -75,6 +75,10 @@ SKIP = {"TitleBarControl", "ScrollBarControl", "ThumbControl"}
 LEAVES = {"ListItemControl", "DataItemControl", "ComboBoxControl", "HyperlinkControl",
           "ButtonControl", "CheckBoxControl", "RadioButtonControl"}
 MAX_DEPTH = 14
+# A web page's tree runs deeper than an app's: ChatGPT's prompt box is 14 levels
+# below its page, and 22 below Chrome's window, so a live run never saw it.
+# Inside a document the walk goes this far below the document instead.
+PAGE_DEPTH = 30
 MAX_CONTROLS = 200
 WM_LBUTTONDBLCLK = 0x203
 VK_RIGHT = 0x27
@@ -142,6 +146,22 @@ def _text_of(element):
         return text.DocumentRange.GetText(-1)
     value = _pattern(element, auto.PatternId.ValuePattern)
     return value.Value if value is not None else ""
+
+
+def _browser_pane(c, ct):
+    """Chrome's or Edge's own pane a web page is drawn in (WebView, ContentsWebView,
+    NewTabFooterWebView): a nameless document, never a field. Offered as one, it
+    took a live run's typing; the keys reached ChatGPT's box, the read-back read the pane."""
+    return ct == "DocumentControl" and (c.ClassName or "").endswith("WebView")
+
+
+def _in_browser(element):
+    """Is `element` in a browser's window (Chrome, Edge, Firefox, an Electron app)?"""
+    try:
+        top = element.GetTopLevelControl()
+        return bool(top) and (top.ClassName or "").startswith(marks._BROWSER_CLASSES)
+    except Exception:
+        return False
 
 
 def _same(now, text):
@@ -328,7 +348,7 @@ class Window:
                         words.append(name)
                         last_text = name
                     continue
-                if ct in ROLES and c.IsEnabled and not c.IsOffscreen:
+                if ct in ROLES and c.IsEnabled and not c.IsOffscreen and not _browser_pane(c, ct):
                     control = self._control(c, ct, name or last_text.rstrip(":"), covered, inside, window)
                     if control:
                         control["id"] = str(len(controls) + 1)
@@ -336,7 +356,8 @@ class Window:
                         controls.append(control)
                 had = len(controls), len(words)
                 if ct not in LEAVES and depth < MAX_DEPTH:
-                    self._walk(c, depth + 1, seen, controls, words, covered, inside, window)
+                    deeper = MAX_DEPTH - PAGE_DEPTH if ct == "DocumentControl" else depth + 1
+                    self._walk(c, deeper, seen, controls, words, covered, inside, window)
                 # A container that yielded nothing to use or read. desktop-list's
                 # folders come back as two more trees called "Folders", nameless
                 # and actionless (open issue 23).
@@ -473,10 +494,12 @@ class Window:
             element.SetFocus()
             return True, {}
         value = _pattern(element, auto.PatternId.ValuePattern)
-        if value is None or value.IsReadOnly:
+        if value is None or value.IsReadOnly or _in_browser(element):
             # A rich text area (Notepad's page) takes no value through UI
             # Automation: typed at the keyboard, into the app now in front, or
-            # pasted when it is long — a reply carried over from a chat.
+            # pasted when it is long — a reply carried over from a chat. Nor
+            # does a web page's field: a value set that way skips the page's
+            # own input events, and ChatGPT's box would not know it had text.
             element.SetFocus()
             element.SendKeys("{Ctrl}a{Del}", waitTime=0.05)
             if len(text) > 40 and clipboard.write(text):
@@ -484,7 +507,8 @@ class Window:
             else:
                 element.SendKeys(_keys(text), interval=0.01, waitTime=0.1)
             now = _text_of(element)
-            return _same(now, text), {"value": now}
+            ok = _same(now, text)
+            return ok, {"value": now, **({} if ok else {"why": f"it reads back as {now!r}"})}
         element.SetFocus()
         value.SetValue(text)
         now = value.Value

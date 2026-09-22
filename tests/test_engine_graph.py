@@ -274,10 +274,22 @@ def test_the_run_waits_while_the_person_uses_the_computer(open_page, monkeypatch
     monkeypatch.setattr(engine_graph, "_handover", lambda request: handed.append(request["why"]) or True)
     busy = iter([True])                             # the person is at it once, then leaves
     monkeypatch.setattr(engine.Run, "person_active", lambda self: next(busy, False))
+    monkeypatch.setattr(engine.Run, "wait_for_person", lambda self: 2.0)
     claimed, why, run, title = go(open_page("tabs"), "open the Reviews tab", scripted([
         ("CLICK", "Reviews", None), ("DONE", None, None)]), monkeypatch)
-    assert handed == [engine.PERSON_WHY]
+    assert handed == []                             # it waited and went on: nobody pressed Enter
+    assert any(h["action"] == "WAIT" and "using the computer" in h["result"] for h in run.history)
     assert title == "[cuse] Trail Shoe - Reviews tab"
+
+
+def test_the_wait_for_the_person_ends_once_they_are_still(monkeypatch):
+    run = engine.Run(type("P", (), {"settle": lambda self: None})(), "goal")
+    clicks = iter([engine.time.time()] * 2)        # clicking now, twice; then still
+    monkeypatch.setattr(engine.primitives, "person_input_at",
+                        lambda: next(clicks, engine.time.time() - 60))
+    monkeypatch.setattr(engine.time, "sleep", lambda s: None)
+    run.wait_for_person()
+    assert not run.person_active()                  # their input is now before the agent's
 
 
 def test_only_input_after_the_agents_own_is_the_persons(monkeypatch):

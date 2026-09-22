@@ -102,7 +102,6 @@ YES_TICK, NO_TICK = "Yes, tick it", "No, leave it unticked"
 YES_ALL = "Yes, and the same for the rest of these boxes on this form"
 NO_ALL = "No, and the same for the rest of these boxes on this form"
 NONE_OF_THESE = "None of these"
-PERSON_WHY = "you are using the computer; press Enter when the agent may carry on"
 SIGN_IN_WHY = ("a sign-in is on screen; the agent never types a password or a code. "
                "Sign in yourself, then press Enter when the page you were on is back")
 # A goal about signing in makes a password box in a pop-up the one it means.
@@ -524,6 +523,20 @@ class Run:
         self.page.settle()
         return took
 
+    def wait_for_person(self):
+        """Wait until the person has not clicked or typed for config.PERSON_QUIET s.
+        Returns the seconds waited."""
+        start = time.monotonic()
+        print("  .. you are using the computer: the agent carries on once you stop")
+        while True:
+            at = primitives.person_input_at()
+            if at is None or time.time() - at >= config.PERSON_QUIET:
+                break
+            time.sleep(0.5)
+        self.acted_at = time.time()
+        self.page.settle()
+        return time.monotonic() - start
+
     def wait_for_change(self, state, seconds):
         """Poll until the page differs from `state`. True if it did."""
         deadline = time.monotonic() + seconds
@@ -743,7 +756,13 @@ class Run:
           ("open_app", name)          the goal goes on in an app (Run.apps)
         """
         if self.person_active():
-            return "handover", PERSON_WHY
+            # Their input and the agent's would collide: it waits for them to
+            # stop, then reads the page afresh. Never a handover — a click while
+            # the page was being read stopped a live ChatGPT run for an Enter.
+            took = self.wait_for_person()
+            self.record("WAIT", result=f"the person was using the computer for {took:.0f} s",
+                        step=False)
+            return "again", None
         try:
             state = self.observe()
         except PageChanged:
@@ -1055,6 +1074,7 @@ class Run:
         text, option, state = decision["text"], decision["option"], decision["state"]
         copies = clipboard.sequence()
         ok, detail = self.page.act(control, text=text, option=option)
+        self.acted_at = time.time()          # a failed act may still have typed or clicked
         if not ok:
             why = detail.get("why")
             if why == "covered":

@@ -171,3 +171,73 @@ def test_a_code_read_in_one_window_is_typed_in_another(open_app, monkeypatch):
                   ("CLICK", "OK", None), ("DONE", None, None)]), monkeypatch)
     assert title == "[cuse] Second: 4817"
     assert len(prompts) == 1
+
+
+# ------------------------------------------- web pages read through UI Automation
+
+class _El:
+    """A UI Automation element, as much of one as Window._walk reads."""
+
+    def __init__(self, ct, name="", cls="", children=(), value=None):
+        self.ControlTypeName, self.Name, self.ClassName = ct, name, cls
+        self.children, self.value = list(children), value
+        self.ProcessId, self.IsEnabled, self.IsOffscreen, self.IsPassword = 1, True, False, False
+        self.NativeWindowHandle = 0
+        self.BoundingRectangle = type("R", (), {"left": 0, "top": 0, "right": 10, "bottom": 10})()
+
+    def GetChildren(self):
+        return self.children
+
+    def GetRuntimeId(self):
+        return [id(self)]
+
+    def GetPattern(self, pattern_id):
+        if self.value is None:
+            return None
+        return type("V", (), {"Value": self.value, "IsReadOnly": False})()
+
+
+def _walked(root):
+    win = Window(1, bring_to_front=False)
+    controls, words = [], []
+    win._walk(root, 0, set(), controls, words, None, None, None)
+    return controls
+
+
+def test_a_web_pages_deep_field_is_read_and_chromes_own_panes_are_not_fields():
+    box = _El("EditControl", "Chat with ChatGPT", "ProseMirror", value="")
+    for _ in range(20):                             # ChatGPT's box: 14 levels below its page
+        box = _El("GroupControl", children=[box])
+    page = _El("DocumentControl", "ChatGPT", children=[box])
+    page.GetPattern = lambda pattern_id: type("V", (), {"Value": "https://chatgpt.com/",
+                                                         "IsReadOnly": True})()
+    pane = _El("DocumentControl", cls="ContentsWebView", children=[page])
+    frame = pane
+    for _ in range(7):                              # the page: 7 levels below Chrome's window
+        frame = _El("PaneControl", children=[frame])
+    assert [c["label"] for c in _walked(frame) if c["kind"] == "fill"] == ["Chat with ChatGPT"]
+
+
+def test_a_field_in_a_browser_is_typed_not_set(monkeypatch):
+    from agent.native import window
+    typed, set_to = [], []
+
+    class Box:
+        def GetPattern(self, pattern_id):
+            if pattern_id == window.auto.PatternId.ValuePattern:
+                return type("V", (), {"IsReadOnly": False, "Value": "",
+                                      "SetValue": lambda s, t: set_to.append(t)})()
+            return None
+
+        def GetTopLevelControl(self):
+            return type("T", (), {"ClassName": "Chrome_WidgetWin_1"})()
+
+        def SetFocus(self):
+            pass
+
+        def SendKeys(self, keys, **kw):
+            typed.append(keys)
+
+    monkeypatch.setattr(window, "_text_of", lambda e: "hello")
+    ok, detail = Window(1, bring_to_front=False)._fill(Box(), "hello")
+    assert ok and set_to == [] and typed[-1] == "hello"
