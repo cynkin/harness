@@ -441,7 +441,6 @@ class Run:
         # Apps the goal names that are not open yet: {name: how to start it}.
         # Offered as OPEN_APP; whoever drives the run opens one and swaps `page`.
         self.apps = dict(apps or {})
-        self.ask_to_open = set()    # of those, the ones only mentioned: opened with a yes
         # Every page's text this run has read, so a value seen on page 1 is
         # still there to be typed on page 3 — the page no longer shows it.
         self.read = []

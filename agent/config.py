@@ -132,6 +132,17 @@ PERSON_SECONDS = 30
 # The engine pauses while the person clicks or types, and goes on by itself once
 # they have been still this long: no Enter to press (engine.Run.wait_for_person).
 PERSON_QUIET = 4
+# Apps opened only after the person's yes, even when the goal names them: each is
+# signed in as them, reaches other people, or can run commands or change the
+# machine. Any other app the goal names or mentions opens unasked
+# (engine_graph.open_app). Matched as whole words of the app's name.
+ASK_BEFORE_OPENING = (
+    "claude", "teams", "outlook", "mail", "slack", "discord", "whatsapp", "telegram",
+    "signal", "zoom", "skype", "messenger",
+    "chrome", "edge", "firefox", "brave", "opera",
+    "terminal", "powershell", "command prompt", "cmd", "visual studio", "code", "cursor",
+    "settings", "control panel", "registry editor", "task manager", "services",
+)
 NOTIFY_SOUND = True        # play a sound when the agent asks you a question
 STUCK_LIMIT = 4
 # After this many steps without progress, the planner stops to reflect on why

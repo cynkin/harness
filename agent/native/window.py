@@ -155,6 +155,63 @@ def _browser_pane(c, ct):
     return ct == "DocumentControl" and (c.ClassName or "").endswith("WebView")
 
 
+def _other_tab(c, ct):
+    """A tab of the app's own tab strip that is not the one in front: Chrome's or
+    Edge's tabs ("Tab"), Notepad's or Terminal's (a XAML "ListViewItem").
+    A web page's own tabs are its content, and are kept."""
+    if ct != "TabItemControl" or c.ClassName not in ("Tab", "ListViewItem"):
+        return False
+    selection = _pattern(c, auto.PatternId.SelectionItemPattern)
+    return selection is not None and not selection.IsSelected
+
+
+# The text pieces a web page's paragraph is split into, as Chrome hands them to
+# UI Automation: "🔴 ", "Red", "\n". Joined inline; paragraphs joined by lines.
+_NOT_TEXT = {"ButtonControl", "HyperlinkControl", "EditControl", "ComboBoxControl",
+             "CheckBoxControl", "RadioButtonControl", "MenuItemControl", "ImageControl"}
+
+
+def _page_blocks(document, limit=30):
+    """Blocks of a web page's text that may be copied, the way observe.js offers
+    them over CDP: each paragraph, and each group of them — a chat's whole reply.
+
+    Through UI Automation a reply came as separate pieces, and a live run copied
+    'The three primary colours are:' without the colours.
+    """
+    blocks = []
+
+    def text_of(e, depth):
+        if depth > PAGE_DEPTH:
+            return ""
+        try:
+            if e.ControlTypeName in _NOT_TEXT or e.IsOffscreen:
+                return ""
+            children = e.GetChildren()
+            if not children:
+                return (e.Name or "") if e.ControlTypeName == "TextControl" else ""
+            parts, inline = [], ""
+            for ch in children:
+                t = text_of(ch, depth + 1)
+                if ch.ControlTypeName == "TextControl":
+                    inline += t                  # a piece of the same paragraph
+                elif t:
+                    parts += [inline, t] if inline.strip() else [t]
+                    inline = ""
+            if inline.strip():
+                parts.append(inline)
+            text = "\n".join(p.strip("\n") for p in parts if p.strip())
+        except Exception:
+            return ""
+        if e.ControlTypeName != "TextControl" and len(text.strip()) >= 3:
+            blocks.append((depth, text.strip()))
+        return text
+
+    text_of(document, 0)
+    # Outer blocks first, as a page reads: the reply before its paragraphs.
+    ordered = [t for _, t in sorted(blocks, key=lambda b: b[0])]
+    return list(dict.fromkeys(ordered))[:limit]
+
+
 def _in_browser(element):
     """Is `element` in a browser's window (Chrome, Edge, Firefox, an Electron app)?"""
     try:
@@ -251,6 +308,8 @@ class Window:
         self.elements = {}
         self._gaps = []
         self._passwords = 0
+        self._other_tabs = 0
+        self._documents = []
         controls, words, popups, kept_local = [], [], [], []
         for w in windows:
             title = _clean(w.Name)
@@ -276,10 +335,15 @@ class Window:
                 self._gaps.append((w, "button", covered, inside))
         for gap in self._gaps:
             controls += self._fill_gap(*gap, start=len(controls))
+        if self._other_tabs:
+            kept_local.append(f"the names of {self._other_tabs} other tabs")
         front = windows[0]
         dialogs = [blocker_name] if blocker_name else []
-        # What may be copied: each piece of text, and what each field holds.
+        # What may be copied: each piece of text, and what each field holds. On
+        # a web page, its paragraphs and what holds them (_page_blocks).
         texts = [w for w in words if not w.startswith("[window] ")]
+        if self._documents:
+            texts = [t for d in self._documents for t in _page_blocks(d)]
         texts += [c["value"] for c in controls if c["kind"] == "fill" and c.get("value")]
         blocks = [{"id": f"t{n}", "text": t} for n, t in
                   enumerate(dict.fromkeys(t.strip() for t in texts if len(t.strip()) >= 3), 1)][:30]
@@ -337,6 +401,13 @@ class Window:
                 seen.add(identity)
                 if ct in SKIP:
                     continue
+                if _other_tab(c, ct):
+                    # The person's other tabs: their names are theirs, not the
+                    # task's. Notepad's tab strip held a token in a tab's name.
+                    self._other_tabs += 1
+                    continue
+                if ct == "DocumentControl" and not _browser_pane(c, ct) and _in_browser(c):
+                    self._documents.append(c)
                 name = _clean(c.Name)
                 if ct == "ComboBoxControl":
                     # An editable dropdown is its text box: Save As's "File name:".
@@ -552,6 +623,10 @@ class Window:
             if selection is not None:
                 selection.Select()
                 return True, {}
+        if element.FrameworkId in ("XAML", "WinUI"):
+            # XAML takes pointer input only from the OS: Notepad's File menu,
+            # clicked twice by posted messages, never opened.
+            return self._real_click_at(*_centre(element))
         return self._post_click(element)
 
     def _click_seen(self, seen):
@@ -603,6 +678,15 @@ class Window:
         for message, wparam in ((WM_MOUSEMOVE, 0), (WM_LBUTTONDOWN, MK_LBUTTON), (WM_LBUTTONUP, 0)):
             user32.PostMessageW(hwnd, message, wparam, lparam)
             time.sleep(0.08)
+        return True, {}
+
+    def _real_click_at(self, x, y):
+        """A real left click at screen point (x, y), hit-tested as a posted one is."""
+        hwnd = user32.WindowFromPoint(wintypes.POINT(x, y))
+        if not hwnd or _pid(hwnd) != self.pid:
+            by = auto.ControlFromHandle(hwnd).Name if hwnd else "the screen's edge"
+            return False, {"why": "covered", "by": by or "another window"}
+        primitives.pyautogui.click(x, y)
         return True, {}
 
     def _post_key(self, hwnd, name):

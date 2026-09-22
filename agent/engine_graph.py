@@ -35,7 +35,7 @@ from langgraph.types import Command, interrupt
 import json
 
 from . import config as settings  # nodes take LangGraph's `config`
-from . import engine, loop, memory, surface, timing
+from . import engine, memory, surface, timing
 
 
 class State(TypedDict, total=False):
@@ -77,8 +77,6 @@ def attach(state, config):
     mentioned = surface.apps_mentioned(state["goal"])
     run.apps = {name: app for name, app in {**named, **mentioned}.items()
                 if name.lower() not in title}
-    # Only mentioned, never said to open: the person says yes before it is.
-    run.ask_to_open = set(mentioned)
     if run.apps:
         print(f"apps the goal names: {', '.join(run.apps)}")
     return {"working_in": [what]}
@@ -137,9 +135,9 @@ def open_app(state, config):
     """Start an app the goal names and go on in it."""
     run = _run(config)
     name = run.pending
-    reason = loop.needs_approval("launch", name, state["goal"])
-    if name in run.ask_to_open:
-        reason = reason or "LAUNCH: the goal mentions it, but never says to open it"
+    # Only an app on the list is asked about (config.ASK_BEFORE_OPENING): Notepad
+    # for "into a new Notepad file" opens unasked.
+    reason = surface.ask_before_opening(name)
     # Nothing is changed before the question: resumed, LangGraph runs this node
     # again from the top, and an app already taken off the list was a KeyError.
     allowed = not reason or interrupt({"kind": "approval", "reason": reason, "verb": "launch",

@@ -241,3 +241,49 @@ def test_a_field_in_a_browser_is_typed_not_set(monkeypatch):
     monkeypatch.setattr(window, "_text_of", lambda e: "hello")
     ok, detail = Window(1, bring_to_front=False)._fill(Box(), "hello")
     assert ok and set_to == [] and typed[-1] == "hello"
+
+
+def test_a_chat_reply_split_into_pieces_is_one_block_to_copy():
+    from agent.native.window import _page_blocks
+    T = lambda text: _El("TextControl", text)
+    reply = _El("GroupControl", children=[
+        _El("GroupControl", children=[T("The three primary colours are:")]),
+        _El("GroupControl", children=[T("🔴 "), _El("TextControl", children=[T("Red")]), T("\n"),
+                                      T("🟡 "), _El("TextControl", children=[T("Yellow")])])])
+    page = _El("DocumentControl", "ChatGPT", children=[
+        reply, _El("ButtonControl", "Copy response", children=[T("Copy")])])
+    blocks = _page_blocks(page)
+    assert "The three primary colours are:\n🔴 Red\n🟡 Yellow" in blocks
+    assert "The three primary colours are:" in blocks        # and each paragraph
+    assert not any("Copy" in b for b in blocks)               # a button's words are its label
+
+
+def test_the_persons_other_tabs_are_not_read(monkeypatch):
+    from agent.native import window
+
+    class Tab(_El):
+        def __init__(self, name, selected):
+            super().__init__("TabItemControl", name, "ListViewItem")
+            self.selected = selected
+
+        def GetPattern(self, pattern_id):
+            return type("S", (), {"IsSelected": self.selected})()
+
+    strip = _El("TabControl", children=[Tab("ghp_secret. Modified.", False), Tab("answer. Modified.", True)])
+    win = Window(1, bring_to_front=False)
+    win._other_tabs, win._documents = 0, []
+    controls, words = [], []
+    win._walk(strip, 0, set(), controls, words, None, None, None)
+    assert [c["label"] for c in controls] == ["answer. Modified."] and win._other_tabs == 1
+
+
+def test_a_xaml_control_gets_a_real_click(monkeypatch):
+    from agent.native import window
+    clicks = []
+    monkeypatch.setattr(window.primitives.pyautogui, "click", lambda x, y: clicks.append((x, y)))
+    monkeypatch.setattr(window.user32, "WindowFromPoint", lambda point: 5)
+    monkeypatch.setattr(window, "_pid", lambda hwnd: 1)
+    item = _El("MenuItemControl", "File")
+    item.FrameworkId = "XAML"
+    ok, _ = Window(1, bring_to_front=False)._click(item, "menuitem")
+    assert ok and clicks == [(5, 5)]

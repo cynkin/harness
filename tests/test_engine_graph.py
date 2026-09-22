@@ -476,12 +476,13 @@ def test_a_reply_is_waited_for_copied_and_pasted_into_another_app(open_page, mon
     # All of the reply: copied while it was still being written, it was half.
     assert title == f"[cuse] Saved: {REPLY}" and claimed
     assert any(h["action"] == "WAIT" and "still writing" in h["result"] for h in run.history)
-    # Only mentioned, never said to open: Notes waited for a yes.
-    assert opened == ["notes-id"] and asked == [("launch", "Notes")]
+    # Not on the list of apps asked about: Notes opened unasked.
+    assert opened == ["notes-id"] and asked == []
 
 
-def test_a_mentioned_app_is_not_opened_without_a_yes(open_page, monkeypatch):
+def test_an_app_on_the_list_is_not_opened_without_a_yes(open_page, monkeypatch):
     chat, notes, opened, asked = two_apps(open_page, monkeypatch, approve=False)
+    monkeypatch.setattr(engine_graph.settings, "ASK_BEFORE_OPENING", ("notes",))
     claimed, why, run, title = go(chat, CHAT_GOAL, scripted([
         ("OPEN_APP", None, None), ("DONE", None, None)]), monkeypatch)
     assert asked == [("launch", "Notes")] and opened == [] and run.page is chat
@@ -548,3 +549,22 @@ def test_the_chat_notes_bench_task_expects_what_the_chat_replies():
     assert bench_engines.PROMPT == PROMPT and task.expect_file == ("answer.txt", REPLY)
     names = {n: n for n in bench_engines.CROSS["chat-notes"]["apps"]}
     assert APPS_MENTIONED(task.goal, names) == {"Notes": "Notes"} and APPS_NAMED(task.goal, names) == {}
+
+
+def test_the_apps_asked_about_are_the_ones_on_the_list():
+    assert surface.ask_before_opening("Microsoft Teams")
+    assert surface.ask_before_opening("Claude")
+    assert surface.ask_before_opening("Visual Studio Code")
+    assert surface.ask_before_opening("Notepad") is None
+    assert surface.ask_before_opening("Calculator") is None
+    assert surface.ask_before_opening("Gmail Notifier") is None      # 'mail' as a word only
+
+
+def test_a_risky_button_the_goal_asks_for_needs_no_yes():
+    goal = "send the prompt 'name the three primary colours' in this chat"
+    assert engine.loop.needs_approval("click", "Send prompt", goal) is None
+    assert engine.loop.needs_approval("click", "Send", goal) is None
+    assert engine.loop.needs_approval("click", "Send money", goal) == "RISKY"
+    assert engine.loop.needs_approval("click", "Submit order", "submit the form") == "RISKY"
+    assert engine.loop.needs_approval("click", "Delete", "delete the draft") == "RISKY"
+    assert engine.loop.needs_approval("click", "Send prompt", "open the chat") == "RISKY"

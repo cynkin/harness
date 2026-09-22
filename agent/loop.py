@@ -129,6 +129,25 @@ RISKY_TICK = re.compile(
 LEAVES_WINDOW = re.compile(r"^\s*(win\b|alt\+(tab|esc)|ctrl\+esc)", re.I)
 
 
+# Risky words the person's goal can say yes to by itself: "send the prompt" is
+# the yes for a "Send prompt" button, and asking again stopped a live ChatGPT
+# run for it. Paying, passwords, deleting and the rest are asked whatever it says.
+GOAL_CAN_ALLOW = frozenset({"send", "submit", "post", "publish", "confirm"})
+
+
+def goal_asks_for(arg, goal):
+    """Does the goal ask for this risky control by its own words?
+
+    Each risky word on it must be one the goal can allow and says, and the rest
+    of its label must be in the goal too, or be nothing: "Send prompt" for "send
+    the prompt", a bare "Send" for it too, never "Submit order" for "submit the form".
+    """
+    risky = {w.lower() for w in RISKY.findall(arg)}
+    said = set(re.findall(r"[a-z]+", goal.lower()))
+    rest = {w for w in re.findall(r"[a-z]+", arg.lower()) if w not in _VAGUE} - risky
+    return bool(risky) and risky <= GOAL_CAN_ALLOW & said and rest <= said
+
+
 def needs_approval(verb, arg, goal="", tickable=None, off_site=False, covered=False):
     """Why this action needs a human's yes, or None to go ahead unasked.
 
@@ -157,7 +176,7 @@ def needs_approval(verb, arg, goal="", tickable=None, off_site=False, covered=Fa
         if consent:
             return None if named_in_goal(arg, goal) else "CONSENT"
         return "RISKY" if RISKY_TICK.search(arg) else None
-    if RISKY.search(f"{verb} {arg}"):
+    if RISKY.search(f"{verb} {arg}") and not goal_asks_for(arg, goal):
         return "RISKY"
     if (off_site or covered) and verb == "click" and SIGN_IN.search(arg):
         return "RISKY"

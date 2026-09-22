@@ -150,6 +150,15 @@ def apps_mentioned(goal, installed=None):
     return found
 
 
+def ask_before_opening(name):
+    """Why opening app `name` needs the person's yes, or None to open it unasked."""
+    lowered = " ".join(name.lower().split())
+    for risky in config.ASK_BEFORE_OPENING:
+        if re.search(r"(?<![\w])" + re.escape(risky) + r"(?![\w])", lowered):
+            return f"LAUNCH: {name} is on the list of apps opened only with your yes"
+    return None
+
+
 def open_app(app_id, timeout=20):
     """Start the app, and return the window it opens as a surface, or None."""
     before = set(_top_windows())
