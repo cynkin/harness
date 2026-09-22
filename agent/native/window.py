@@ -635,24 +635,32 @@ class Window:
         value = _pattern(element, auto.PatternId.ValuePattern)
         if value is None or value.IsReadOnly or _in_browser(element):
             # A rich text area (Notepad's page) takes no value through UI
-            # Automation: typed at the keyboard, into the app now in front, or
-            # pasted when it is long — a reply carried over from a chat. Nor
-            # does a web page's field: a value set that way skips the page's
-            # own input events, and ChatGPT's box would not know it had text.
-            element.SetFocus()
-            element.SendKeys("{Ctrl}a{Del}", waitTime=0.05)
-            if len(text) > 40 and clipboard.write(text):
-                element.SendKeys("{Ctrl}v", waitTime=0.3)
-            else:
-                element.SendKeys(_keys(text), interval=0.01, waitTime=0.1)
-            now = _text_of(element)
-            ok = _same(now, text)
-            return ok, {"value": now, **({} if ok else {"why": f"it reads back as {now!r}"})}
+            # Automation, and nor does a web page's field: a value set that way
+            # skips the page's own input events, and ChatGPT's box would not
+            # know it had text.
+            return self._type_into(element, text)
         element.SetFocus()
         value.SetValue(text)
         now = value.Value
+        if _same(now, text):
+            return True, {"value": now}
+        # It took the value and did not keep it: Notepad's Save As read its file
+        # name box back empty, and the run gave up in front of the dialog.
+        return self._type_into(element, text)
+
+    @staticmethod
+    def _type_into(element, text):
+        """Empty the field and type `text` at the keyboard, into the app in front.
+        Pasted when it is long — a reply carried over from a chat."""
+        element.SetFocus()
+        element.SendKeys("{Ctrl}a{Del}", waitTime=0.05)
+        if len(text) > 40 and clipboard.write(text):
+            element.SendKeys("{Ctrl}v", waitTime=0.3)
+        else:
+            element.SendKeys(_keys(text), interval=0.01, waitTime=0.1)
+        now = _text_of(element)
         ok = _same(now, text)
-        return ok, {"value": now, **({} if ok else {"why": f"it holds {now!r}"})}
+        return ok, {"value": now, **({} if ok else {"why": f"it reads back as {now!r}"})}
 
     def _select(self, combo, label):
         ok, detail = self._post_click(combo)

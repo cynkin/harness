@@ -302,3 +302,32 @@ def test_a_menu_wrapped_around_a_button_of_the_same_name_is_offered_once():
     outer = _El("MenuItemControl", "File", children=[inner])
     bar = _El("MenuBarControl", children=[outer])
     assert [c["label"] for c in _walked(bar)] == ["File"]
+
+
+def test_a_value_the_field_does_not_keep_is_typed_instead(monkeypatch):
+    """Notepad's Save As took 'sock.txt' through ValuePattern, read its file name
+    box back empty, and the run gave up in front of the dialog."""
+    from agent.native import window
+    held, typed = [""], []
+
+    class Box:
+        def GetPattern(self, pattern_id):
+            if pattern_id == window.auto.PatternId.ValuePattern:
+                return type("V", (), {"IsReadOnly": False, "Value": held[0],
+                                      "SetValue": lambda s, t: None})()      # takes it, keeps nothing
+            return None
+
+        def GetTopLevelControl(self):
+            return type("T", (), {"ClassName": "#32770"})()                  # a dialog, not a browser
+
+        def SetFocus(self):
+            pass
+
+        def SendKeys(self, keys, **kw):
+            typed.append(keys)
+            if not keys.startswith("{Ctrl}"):
+                held[0] = keys
+
+    monkeypatch.setattr(window, "_text_of", lambda e: held[0])
+    ok, detail = Window(1, bring_to_front=False)._fill(Box(), "sock.txt")
+    assert ok and typed == ["{Ctrl}a{Del}", "sock.txt"] and detail["value"] == "sock.txt"

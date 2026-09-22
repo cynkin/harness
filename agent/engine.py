@@ -895,9 +895,34 @@ class Run:
         if op == "OPEN_APP":
             return "open_app", answers["app_target"]["choice"]
         if op == "COPY":
-            self.copy(view.blocks[answers["copy_target"]["choice"]])
-            return "again", None
+            return self.copying(view, answers["copy_target"])
         return self.prepare(op, view, answers, state)
+
+    def copying(self, view, answer):
+        """Copy the block Jev chose — or ask, when the page offers more than one
+        that could be what the goal means.
+
+        A chat asked for one snippet can answer with two, a client and a server,
+        and which of them the goal wants is the person's to say, not a guess
+        between two blocks a model rates 0.4 and 0.35.
+        """
+        choice, probs = answer["choice"], answer.get("probabilities") or {}
+        if self.someone_there() and len(probs) > 1 and probs.get(choice, 1) < config.ASK_BELOW:
+            blocks = {preview(view.blocks[b], 70): b
+                      for b in sorted(probs, key=probs.get, reverse=True)[:3] if b in view.blocks}
+            return self._ask({"kind": "choice", "default": next(iter(blocks)),
+                              "question": "Which text does the goal mean? (copy)",
+                              "note": f"The agent's best guess is {probs[choice]:.0%} likely.",
+                              "options": list(blocks) + [NONE_OF_THESE]},
+                             lambda reply: self._copy_picked(reply, blocks, view))
+        self.copy(view.blocks[choice])
+        return "again", None
+
+    def _copy_picked(self, reply, blocks, view):
+        if reply not in blocks:
+            return "again", None            # none of these: read the page again
+        self.copy(view.blocks[blocks[reply]])
+        return "again", None
 
     def copy(self, text, how="copied"):
         """Carry `text` on: kept by the run, and put on the clipboard as a person's

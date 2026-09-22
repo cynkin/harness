@@ -642,3 +642,18 @@ def test_the_app_a_run_starts_in_is_offered_again_once_it_has_moved_on():
     run.page = Surface("msedge")
     in_edge = {"title": "ChatGPT and 14 more pages - Profile 1 - Microsoft Edge"}
     assert list(run.apps_elsewhere(in_edge)) == ["Notepad"]      # its way back
+
+
+def test_two_snippets_the_goal_could_mean_are_put_to_the_person(attended):
+    """Asked for one snippet, a chat can answer with a client and a server."""
+    run = engine.Run(None, "copy the code it gives and paste it in notepad")
+    view = type("V", (), {"blocks": {"b1": "// client\nconnect(sock, ...)",
+                                     "b2": "// server\nlisten(sock, 5)"}})()
+    kind, request = run.copying(view, {"choice": "b1", "probabilities": {"b1": 0.4, "b2": 0.35}})
+    assert kind == "ask" and "Which text" in request["question"]
+    assert len(request["options"]) == 3                     # both, and none of these
+    kind, _ = run.answer(request["options"][1])             # the server one
+    assert kind == "again" and run.carried.startswith("// server")
+    # Sure enough of one of them: copied without asking.
+    run.copying(view, {"choice": "b1", "probabilities": {"b1": 0.9, "b2": 0.05}})
+    assert run.carried.startswith("// client")
