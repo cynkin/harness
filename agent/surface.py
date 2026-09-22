@@ -96,9 +96,6 @@ def _words(text):
     return re.findall(r"[a-z0-9]+", text.lower())
 
 
-_MAKERS = frozenset("microsoft google apple mozilla adobe windows intel nvidia".split())
-
-
 def _said(name):
     """`name` as the goal writes it, whatever the spacing.
 
@@ -108,7 +105,7 @@ def _said(name):
     """
     words = name.lower().split()
     # The maker's name is usually left off: "open Edge" is "Microsoft Edge".
-    ways = [words, words[1:]] if len(words) > 1 and words[0] in _MAKERS else [words]
+    ways = [words, words[1:]] if len(words) > 1 and words[0] in config.APP_MAKERS else [words]
     spelt = "|".join(r"\s+".join(re.escape(part) for part in way) for way in ways if way)
     return r"(?<![\w./@-])(?:" + spelt + r")(?![\w+]|\.[a-z]{2,})"
 

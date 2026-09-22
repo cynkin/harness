@@ -32,7 +32,7 @@ p.add_argument("--steps", type=int, default=20)
 args = p.parse_args()
 
 print(f"GOAL: {args.goal}\nSwitch to the window to work in. Starting in...")
-for i in range(5, 0, -1):
+for i in range(3, 0, -1):
     print(i, end=" ", flush=True)
     time.sleep(1)
 print()

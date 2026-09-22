@@ -71,12 +71,11 @@ def attach(state, config):
         run.lessons = memory.recall(site)
         for lesson in run.lessons:
             print(f"  memory: {lesson}")
-    # Apps the goal names, less one already in front: the goal goes on in them.
-    title = (run.page.observe()["title"] or "").lower()
-    named = surface.apps_named(state["goal"])
-    mentioned = surface.apps_mentioned(state["goal"])
-    run.apps = {name: app for name, app in {**named, **mentioned}.items()
-                if name.lower() not in title}
+    # Apps the goal names or mentions: the goal goes on in them. Kept whole, and
+    # the one the run is working in at the time is the one left out of the
+    # offer (Run.apps_elsewhere) — a run that started in Notepad had Notepad
+    # dropped for good, moved to Edge, and had nowhere to paste the answer.
+    run.apps = {**surface.apps_named(state["goal"]), **surface.apps_mentioned(state["goal"])}
     if run.apps:
         print(f"apps the goal names: {', '.join(run.apps)}")
     return {"working_in": [what]}

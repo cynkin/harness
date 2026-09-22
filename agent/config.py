@@ -132,6 +132,10 @@ PERSON_SECONDS = 30
 # The engine pauses while the person clicks or types, and goes on by itself once
 # they have been still this long: no Enter to press (engine.Run.wait_for_person).
 PERSON_QUIET = 4
+# The maker's word in an app's name, which people leave off: "open Edge" is
+# "Microsoft Edge", and a window titled "Microsoft Word" is not Teams.
+APP_MAKERS = frozenset("microsoft google apple mozilla adobe windows intel nvidia".split())
+
 # Apps opened only after the person's yes, even when the goal names them: each is
 # signed in as them, reaches other people, or can run commands or change the
 # machine. Any other app the goal names or mentions opens unasked

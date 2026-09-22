@@ -623,3 +623,22 @@ def test_a_browser_opens_at_the_goals_address_not_its_home_page(monkeypatch):
     started.clear()
     surface.open_app("np-id", timeout=0, name="Notepad", url="https://chatgpt.com")
     assert started == [["explorer.exe", "shell:AppsFolder\\np-id"]]
+
+
+def test_the_app_a_run_starts_in_is_offered_again_once_it_has_moved_on():
+    """A live run began in a Notepad window, so Notepad was dropped from its apps
+    for good; it moved to Edge for the answer and pasted it back into the chat."""
+    class Surface:
+        def __init__(self, app):
+            self.name = app
+
+        def app(self):
+            return self.name
+
+    run = engine.Run(Surface("notepad"), "send the prompt in chatgpt.com, paste it in notepad")
+    run.apps = {"Notepad": "np-id", "Microsoft Edge": "edge-id"}
+    in_notepad = {"title": "*answer - Notepad"}
+    assert list(run.apps_elsewhere(in_notepad)) == ["Microsoft Edge"]
+    run.page = Surface("msedge")
+    in_edge = {"title": "ChatGPT and 14 more pages - Profile 1 - Microsoft Edge"}
+    assert list(run.apps_elsewhere(in_edge)) == ["Notepad"]      # its way back
