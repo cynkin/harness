@@ -72,7 +72,7 @@ def attended(monkeypatch):
 
 
 def go(page, goal, decider, monkeypatch, max_steps=12, learn=False):
-    monkeypatch.setattr(engine_graph.engine.jev, "ask", decider)
+    monkeypatch.setattr(engine_graph.engine.decide, "ask", decider)
     claimed, why, run = engine_graph.run(goal, max_steps=max_steps, page=page, log=lambda *_: None,
                                          learn=learn)
     return claimed, why, run, run.page.observe()["title"]
@@ -231,7 +231,7 @@ def test_a_consent_box_is_left_when_the_person_says_no(open_page, monkeypatch, a
     assert title == "[cuse] Saved: name=Ana, newsletter=no"
 
 
-def test_when_jev_is_unsure_the_person_picks_from_its_best_guesses(open_page, monkeypatch, attended):
+def test_when_the_model_is_unsure_the_person_picks_from_its_best_guesses(open_page, monkeypatch, attended):
     replies, asked = attended
     replies["choice"] += ["Download report (CSV)"]
     decider = scripted([("CLICK", "Download report (PDF)", None), ("DONE", None, None)])
@@ -254,7 +254,7 @@ def test_when_jev_is_unsure_the_person_picks_from_its_best_guesses(open_page, mo
                                    "Download invoice (CSV)", engine.NONE_OF_THESE]
 
 
-def test_stuck_the_agent_asks_what_to_do_and_jev_reads_the_answer(open_page, monkeypatch, attended):
+def test_stuck_the_agent_asks_what_to_do_and_the_model_reads_the_answer(open_page, monkeypatch, attended):
     replies, asked = attended
     replies["question"] += ["open the Reviews tab"]
     seen = []

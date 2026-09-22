@@ -1,7 +1,8 @@
 """The browser engine against the real fixture pages, in a headless Chrome.
 
-Jev is replaced by a stand-in, so these test the mechanics — what is offered,
-what the engine does on its own, what reaches the page — and never the model.
+The decision model is replaced by a stand-in, so these test the mechanics — what
+is offered, what the engine does on its own, what reaches the page — and never
+the model, whichever of the two is chosen.
 Nothing here touches the screen, the mouse or the network.
 """
 from pathlib import Path
@@ -9,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from agent import config, profile
-from agent import engine, jev
+from agent import decide, engine
 from agent.web.page import Page
 
 import web_chrome
@@ -103,11 +104,11 @@ def _answer(questions, op, label=None, value=None, finished=False, layers=False)
         if vq:
             match = next((k for k, c in vq.items() if k != "NONE" and c["value"] == value), "NONE")
             answers[f"value_{key}"] = _choice(vq, match)
-    return jev.check(answers, questions)
+    return decide.check(answers, questions)
 
 
 def oracle(wants, clicks=("Save changes",), calls=None, layers=False):
-    """A stand-in for jev.ask that decides sensibly from each state it is shown.
+    """A stand-in for decide.ask that decides sensibly from each state it is shown.
 
     `wants` maps a control to what the goal asks of it, in order: text for a
     field, an option for a dropdown, True for a radio or checkbox to tick. The
@@ -151,7 +152,7 @@ def oracle(wants, clicks=("Save changes",), calls=None, layers=False):
 
 
 def scripted(steps, calls=None):
-    """A stand-in for jev.ask that answers each request with the next step."""
+    """A stand-in for decide.ask that answers each request with the next step."""
     steps = iter(steps)
 
     def ask(state, questions):
@@ -163,7 +164,7 @@ def scripted(steps, calls=None):
 
 
 def run(page, goal, decider, monkeypatch, max_steps=15):
-    monkeypatch.setattr(jev, "ask", decider)
+    monkeypatch.setattr(decide, "ask", decider)
     claimed, why, r = engine.run(page, goal, max_steps=max_steps, log=lambda *_: None)
     return claimed, why, r, page.observe()["title"]
 
@@ -313,7 +314,7 @@ def test_a_bot_check_is_handed_over_and_the_run_carries_on(open_page, monkeypatc
         handed.append(why)
         page.evaluate("document.querySelector('[aria-label=\"I\\'m not a robot\"]').click()")
         return True
-    monkeypatch.setattr(jev, "ask", oracle({"Name": "Ana"}))
+    monkeypatch.setattr(decide, "ask", oracle({"Name": "Ana"}))
     claimed, why, r = engine.run(open_page("captcha"), "fill the name as 'Ana' and save",
                                  log=lambda *_: None, handover=person)
     assert handed and (claimed, why) == (True, "done")
@@ -321,7 +322,7 @@ def test_a_bot_check_is_handed_over_and_the_run_carries_on(open_page, monkeypatc
 
 
 def test_done_is_not_accepted_without_the_page_showing_it(open_page, monkeypatch):
-    monkeypatch.setattr(jev, "ask", lambda state, q: (_answer(q, "DONE"), {"seconds": 0.0}))
+    monkeypatch.setattr(decide, "ask", lambda state, q: (_answer(q, "DONE"), {"seconds": 0.0}))
     claimed, why, r = engine.run(open_page("form"), FORM, log=lambda *_: None)
     assert (claimed, why) == (False, "unsure")
 
@@ -336,7 +337,7 @@ def test_a_click_that_changes_nothing_is_not_offered_again(open_page, monkeypatc
             "why": "it was just tried and the page did not change"} in calls[-1][0]["not_offered"]
 
 
-# ------------------------------------------------------------------ jev.check
+# --------------------------------------------------------------- decide.check
 
 # ------------------------------------------- choosing among similar controls
 # Picking the right one is the model's job; these check the engine offers each
@@ -457,9 +458,9 @@ def test_a_link_to_another_site_is_not_followed(open_page, monkeypatch):
 
 
 def test_an_answer_outside_the_options_is_rejected():
-    questions = {"operation": jev.choice("x", {"CLICK": "", "DONE": ""})}
-    with pytest.raises(jev.JevError):
-        jev.check({"operation": {"choice": "SCROLL", "probabilities": {"CLICK": 0.5, "DONE": 0.5}}},
+    questions = {"operation": decide.choice("x", {"CLICK": "", "DONE": ""})}
+    with pytest.raises(decide.DecisionError):
+        decide.check({"operation": {"choice": "SCROLL", "probabilities": {"CLICK": 0.5, "DONE": 0.5}}},
                   questions)
-    with pytest.raises(jev.JevError):
-        jev.check({}, questions)
+    with pytest.raises(decide.DecisionError):
+        decide.check({}, questions)
