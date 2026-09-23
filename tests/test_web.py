@@ -464,3 +464,40 @@ def test_an_answer_outside_the_options_is_rejected():
                   questions)
     with pytest.raises(decide.DecisionError):
         decide.check({}, questions)
+
+
+# --------------------------------------------------------------- the advisor
+
+def test_a_stopped_run_takes_the_advisors_move_and_jev_still_chooses(open_page, monkeypatch):
+    """BLOCKED, then the advisor's focus in Jev's next state, then Jev's own CLICK.
+
+    The advisor only writes a sentence: the click is still a row Jev chose from
+    the table, and it is refused like any other when the page does not offer it.
+    """
+    from agent import advisor
+    monkeypatch.setenv("CUSE_ADVISOR", "on")
+    asked = []
+    monkeypatch.setattr(advisor, "advise",
+                        lambda state, why: asked.append(why) or
+                        {"focus": "Click 'Save changes'", "question": None})
+    calls = []
+    page = open_page("form")
+    claimed, why, r, title = run(page, "click Save changes", scripted([
+        ("BLOCKED", None, None),
+        ("CLICK", "Save changes", None),
+        ("DONE", None, None)], calls), monkeypatch)
+    assert asked and "no offered operation" in asked[0]
+    assert "focus" not in calls[0][0] and calls[1][0]["focus"] == "Click 'Save changes'"
+    assert "Saved" in title and claimed
+    assert any(h["action"] == "ADVICE" for h in r.history)
+
+
+def test_advice_that_does_not_help_is_not_asked_for_again_on_the_same_page(open_page, monkeypatch):
+    from agent import advisor
+    monkeypatch.setenv("CUSE_ADVISOR", "on")
+    asked = []
+    monkeypatch.setattr(advisor, "advise",
+                        lambda state, why: asked.append(why) or {"focus": "Scroll down", "question": None})
+    claimed, why, r, title = run(open_page("form"), "click Save changes", scripted([
+        ("BLOCKED", None, None), ("BLOCKED", None, None)]), monkeypatch)
+    assert len(asked) == 1 and not claimed and why == "blocked"

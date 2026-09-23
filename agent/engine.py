@@ -32,7 +32,7 @@ import json
 import re
 import time
 
-from . import clipboard, config, decide, loop, ollama, primitives, profile
+from . import advisor, clipboard, config, decide, loop, ollama, primitives, profile
 from .web.page import PageChanged
 
 OPERATIONS = {
@@ -69,6 +69,8 @@ RULES = [
     "it into a field; do not COPY it again.",
     "PASTE only where the goal says the copied text goes. When that is an app in `apps`, "
     "OPEN_APP first: pasting it back into the app it came from does nothing for the goal.",
+    "`focus`, when present, is the next move suggested by someone who read this page. Choose "
+    "the operation and control it names, unless `recent_actions` show that it did not work.",
 ]
 
 # Answers to a pop-up that decline it. Only ever clicked on a control inside the
@@ -215,7 +217,7 @@ class View:
     """One observation, filtered: what Jev is shown and what it may choose."""
 
     def __init__(self, state, goal, refused, stale, history, apps=None, consented=(),
-                 consent_all=None, lessons=(), carried=None):
+                 consent_all=None, lessons=(), carried=None, focus=None):
         self.state = state
         self.apps = apps or {}
         self.carried = carried
@@ -293,6 +295,8 @@ class View:
             self.model_state["lessons_from_earlier_runs_here"] = list(lessons)
         if carried:
             self.model_state["copied_text"] = preview(carried, 300)
+        if focus:
+            self.model_state["focus"] = focus
 
     @staticmethod
     def _row(index, c):
@@ -476,6 +480,8 @@ class Run:
         # clipboard does. Kept here as well: the person may copy something else.
         self.carried = None
         self.busy_waited = 0.0  # seconds spent waiting on busy pages, bounded per run
+        self.focus = None       # the advisor's next move, until the page changes (advise)
+        self.advised = 0
 
     # ------------------------------------------------------------- recording
 
@@ -495,6 +501,7 @@ class Run:
         state = self.page.observe()
         if state["fingerprint"] != self.stale_fp:
             self.stale.clear()
+            self.focus = None
             self.stale_fp = state["fingerprint"]
         text, _ = loop.strip_addressed(state["text"] or "", rest=False)
         if text and text not in self.read:
@@ -818,7 +825,7 @@ class Run:
         elsewhere = self.apps_elsewhere(state)
         view = View(state, self.goal, self.refused, self.stale, self.history, apps=elsewhere,
                     consented=self.consented, consent_all=self.consent_all, lessons=self.lessons,
-                    carried=self.carried)
+                    carried=self.carried, focus=self.focus)
         self.last_view = view
         if not view.offered and not elsewhere:
             if self.wait_for_change(state, 10 if not state["controls"] else 3):
@@ -861,6 +868,11 @@ class Run:
             self.record("DONE", result="not accepted: the page does not show every part of "
                                        "the goal finished", step=False)
             if self.doubts >= 3:
+                move = self.advise(view, "it keeps answering that the goal is done, but the "
+                                         "page does not show every part of it finished")
+                if move is not None:
+                    self.doubts = 1
+                    return move
                 return "stop", (False, "unsure")
             if not self.wait_for_change(state, 2):
                 self.recover(view)
@@ -868,6 +880,9 @@ class Run:
         if op == "BLOCKED":
             if self.recover(view):
                 return "again", None
+            move = self.advise(view, "it answered that no offered operation can move the goal forward")
+            if move is not None:
+                return move
             if self.someone_there() and self.helped < 2:
                 # Before giving up, the person may know the way: what they say
                 # goes into the history Jev reads, and into what values come from.
@@ -933,6 +948,30 @@ class Run:
                     result=f"{how} {len(text)} characters"
                            + ("" if on_clipboard else " (kept by the agent; the clipboard was busy)"),
                     done=True)
+
+    def advise(self, view, why):
+        """Ask the advisor for the next move when Jev has stopped: ("again", None)
+        with its focus in Jev's next state, a question for the person, or None.
+
+        Bounded per run, and a focus counts once: when Jev stops again on the
+        same page with it in view, the advice did not help and is not asked for twice.
+        """
+        if self.focus or self.advised >= config.ADVISOR_LIMIT:
+            return None
+        self.advised += 1
+        reply = advisor.advise(view.model_state, why)
+        if not reply:
+            return None
+        if reply["question"] and self.someone_there():
+            self.helped += 1
+            return self._ask({"kind": "question", "default": "",
+                              "question": f"{reply['question']} (leave it empty to stop)"},
+                             self._helped)
+        if not reply["focus"]:
+            return None
+        self.focus = reply["focus"]
+        self.record("ADVICE", result=f"{advisor.name()} suggests: {self.focus}", step=False)
+        return "again", None
 
     def _helped(self, reply):
         reply = (reply or "").strip()
