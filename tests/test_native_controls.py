@@ -405,3 +405,13 @@ def test_window_image_takes_printwindows_pixels_at_the_windows_own_scale(monkeyp
     image = primitives.window_image(5, frame)
     assert image.size == (150, 90)
     assert image.getpixel((5, 5)) == (0, 0, 255) and image.getpixel((145, 85)) == (0, 0, 255)
+
+
+def test_typed_text_is_sent_as_the_characters_themselves():
+    """Braces were typed wrong: SendKeys reads them as key names, and the escape
+    cuse wrote for it had a control character where a backreference was meant."""
+    from agent import primitives
+    assert primitives.unicode_units("a{b}c") == [ord(c) for c in "a{b}c"]
+    assert primitives.unicode_units("é") == [0xE9]
+    assert primitives.unicode_units("\U0001F600") == [0xD83D, 0xDE00]       # two units, as Windows expects
+    assert primitives.unicode_units("x\r\ny") == [ord("x"), 10, ord("y")]

@@ -200,13 +200,12 @@ class Tab(Dom):
         if control["kind"] == "fill" and text is not None:
             time.sleep(0.05)
             auto.SendKeys("{Ctrl}a{Del}", waitTime=0.05)
-            # Long or awkward text is pasted, as UI Automation's fill does: a
-            # reply carried from a chat, a line break a chat box would take
-            # for Enter, a brace SendKeys would read as a key name.
-            if (len(text) > 40 or any(ch in text for ch in "{}\n")) and clipboard.write(text):
+            # Long text is pasted, as UI Automation's fill does: a reply carried
+            # from a chat. So is a line break, which a chat box takes for Enter.
+            if (len(text) > 40 or "\n" in text) and clipboard.write(text):
                 auto.SendKeys("{Ctrl}v", waitTime=0.2)
             elif text:
-                auto.SendKeys(text, interval=0.01, waitTime=0.05)
+                primitives.type_text(text)
             detail["value"] = self.run("value", control["id"])
         return True, detail
 

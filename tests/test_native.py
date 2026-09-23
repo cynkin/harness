@@ -239,6 +239,7 @@ def test_a_field_in_a_browser_is_typed_not_set(monkeypatch):
             typed.append(keys)
 
     monkeypatch.setattr(window, "_text_of", lambda e: "hello")
+    monkeypatch.setattr(window.primitives, "type_text", typed.append)
     ok, detail = Window(1, bring_to_front=False)._fill(Box(), "hello")
     assert ok and set_to == [] and typed[-1] == "hello"
 
@@ -328,6 +329,10 @@ def test_a_value_the_field_does_not_keep_is_typed_instead(monkeypatch):
             if not keys.startswith("{Ctrl}"):
                 held[0] = keys
 
+    def type_text(text):
+        typed.append(text)
+        held[0] = text
     monkeypatch.setattr(window, "_text_of", lambda e: held[0])
+    monkeypatch.setattr(window.primitives, "type_text", type_text)
     ok, detail = Window(1, bring_to_front=False)._fill(Box(), "sock.txt")
     assert ok and typed == ["{Ctrl}a{Del}", "sock.txt"] and detail["value"] == "sock.txt"

@@ -282,6 +282,45 @@ def idle_seconds():
         return None
 
 
+# Typing as Unicode key events (SendInput with KEYEVENTF_UNICODE), the way
+# typesafe-computer-use's Windows adapter types. SendKeys reads braces and some
+# words as key names and needs its own escaping, which cuse got wrong: "{" and
+# "}" both became "{}". A Unicode event is the character itself, whatever it is,
+# and Windows marks it injected, so person_input_at never takes it for the person.
+KEYEVENTF_KEYUP, KEYEVENTF_UNICODE = 0x0002, 0x0004
+
+
+class _KeyInput(ctypes.Structure):
+    _fields_ = [("wVk", ctypes.c_uint16), ("wScan", ctypes.c_uint16), ("dwFlags", ctypes.c_uint32),
+                ("time", ctypes.c_uint32), ("dwExtraInfo", ctypes.c_size_t)]
+
+
+class _Input(ctypes.Structure):
+    class _Union(ctypes.Union):
+        # The union's size is its largest member, MOUSEINPUT (32 bytes on x64).
+        _fields_ = [("ki", _KeyInput), ("pad", ctypes.c_byte * 32)]
+    _anonymous_ = ("u",)
+    _fields_ = [("type", ctypes.c_uint32), ("u", _Union)]
+
+
+def unicode_units(text):
+    """The UTF-16 code units of `text`, one key down and up each: what type_text sends.
+    A character outside the basic plane is two units, as Windows expects."""
+    data = text.replace("\r\n", "\n").encode("utf-16-le")
+    return [int.from_bytes(data[i:i + 2], "little") for i in range(0, len(data), 2)]
+
+
+def type_text(text, interval=0.005):
+    """Type `text` into whatever has the keyboard focus, character for character."""
+    for unit in unicode_units(text):
+        for flags in (KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP):
+            event = _Input(type=1)
+            event.ki = _KeyInput(wVk=0, wScan=unit, dwFlags=flags)
+            ctypes.windll.user32.SendInput(1, ctypes.byref(event), ctypes.sizeof(_Input))
+        if interval:
+            time.sleep(interval)
+
+
 # The person's own clicks and keys, told apart from the agent's: Windows marks
 # input sent by a program (pyautogui's SendInput) as injected. A mouse that only
 # moves is not counted. idle_seconds counted it, and a nudged mouse handed a

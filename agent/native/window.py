@@ -135,11 +135,6 @@ def _clean(name):
     return (name or "").replace("‎", "").replace("‏", "").strip()
 
 
-def _keys(text):
-    """`text` for SendKeys, which reads braces as key names."""
-    return re.sub(r"([{}])", r"{}", text)
-
-
 def _text_of(element):
     """What a text area holds: its TextPattern, else its value, else ""."""
     text = _pattern(element, auto.PatternId.TextPattern)
@@ -657,7 +652,8 @@ class Window:
         if len(text) > 40 and clipboard.write(text):
             element.SendKeys("{Ctrl}v", waitTime=0.3)
         else:
-            element.SendKeys(_keys(text), interval=0.01, waitTime=0.1)
+            primitives.type_text(text)
+            time.sleep(0.1)
         now = _text_of(element)
         ok = _same(now, text)
         return ok, {"value": now, **({} if ok else {"why": f"it reads back as {now!r}"})}
