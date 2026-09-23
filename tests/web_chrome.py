@@ -33,19 +33,20 @@ def _free_port():
 
 
 @contextlib.contextmanager
-def with_extension(show=False):
+def with_extension(*flags, show=False):
     """(a CDP connection, the extension's bridge Link) for one throwaway headless
     Chrome with extension/ loaded. CDP is used only to install the extension,
     which Chrome no longer takes from the command line; the Link never uses it.
 
     `show`: a real window instead, for the live bench, whose clicks need one.
+    `flags`: more for Chrome's command line.
     """
     from agent.web import bridge
     b = bridge.get()                        # listening before the extension calls
     if b is None:
         raise RuntimeError(f"port {bridge.config.BRIDGE_PORT} is taken by another process")
     # The size a background Page emulates, so the two read the same viewport.
-    with headless("--enable-unsafe-extension-debugging", "--window-size=1120,780",
+    with headless("--enable-unsafe-extension-debugging", "--window-size=1120,780", *flags,
                   show=show) as connection:
         connection.call("Extensions.loadUnpacked", path=str(EXTENSION))
         # Only the Chrome started here: the person's own may be connected too,

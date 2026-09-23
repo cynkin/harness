@@ -490,7 +490,9 @@ def ext_trial(task, n):
         print(f"  (the bench, standing in for the person, ticked {name!r})")
         time.sleep(1)
         return True
-    with web_chrome.with_extension(show=True) as (_, link):
+    # The page in UI Automation too, as uia_trial's Chrome has it, so the stand-in
+    # can find the box a person would tick at a handover (captcha).
+    with web_chrome.with_extension("--force-renderer-accessibility", show=True) as (_, link):
         tab = None
         timing.reset()
         t0 = time.time()
