@@ -711,3 +711,98 @@ def test_over_cdp_a_locked_screen_does_not_matter(monkeypatch):
     monkeypatch.setattr(engine.primitives, "screen_locked", lambda: True)
     with pytest.raises(StopIteration):
         engine.Run(Page(), "goal").next_move()
+
+
+def test_a_click_that_leads_back_to_the_same_page_is_not_offered_there_again(monkeypatch):
+    """booking.com, live: "Show all 20 filters", "Show fewer filters", round and round."""
+    class Filters:
+        os_input = False
+
+        def __init__(self):
+            self.open = False
+
+        def observe(self):
+            label = "Show fewer filters" if self.open else "Show all 20 filters"
+            state = {"url": "https://example.com/hotels", "title": "Hotels", "text": "Brands",
+                     "controls": [{"id": 1, "kind": "click", "role": "button", "label": label,
+                                   "where": "in view", "guard": label}],
+                     "more_below": False, "more_above": False, "blocks": [], "dialogs": [],
+                     "popups": [], "busy": False, "passwords": 0, "passwords_in_layers": 0}
+            state["fingerprint"] = label
+            return state
+
+        def act(self, control, text=None, option=None):
+            self.open = not self.open
+            return True, {}
+
+        def settle(self, *a, **k):
+            pass
+
+        def follow_new_tab(self):
+            return False
+
+        def app(self):
+            return "chrome"
+
+        def site(self):
+            return ""
+
+    page, seen = Filters(), []
+
+    def ask(state, questions):
+        seen.append([r["control"] for r in state["controls"]])
+        label = state["controls"][0]["control"] if state["controls"] else None
+        return _answer(questions, "CLICK" if label else "BLOCKED", label), {"seconds": 0.0}
+    monkeypatch.setattr(engine.decide, "ask", ask)
+    claimed, why, r = engine.run(page, "find the Ritz-Carlton", max_steps=6, log=lambda *_: None)
+    # Back on the first page, the click that left it is no longer offered: the
+    # run ends there instead of going round until it is out of steps.
+    assert seen == [["Show all 20 filters"], ["Show fewer filters"]]
+    assert not claimed and r.steps == 2
+    assert any("came back here" in why for why in r.stale.values())
+
+
+def _app_state(url=""):
+    state = {"url": url, "title": "*milk - Notepad", "text": "milk", "controls": [
+        {"id": 1, "kind": "fill", "role": "textbox", "label": "Text editor", "where": "in view",
+         "guard": "g", "value": "milk"}], "more_below": False, "more_above": False,
+        "blocks": [], "dialogs": [], "popups": [], "busy": False, "passwords": 0,
+        "passwords_in_layers": 0}
+    state["fingerprint"] = url or "app"
+    return state
+
+
+def test_saving_is_offered_as_ctrl_s_in_an_app_and_never_on_a_web_page():
+    """Windows 11 Notepad: the run typed the checklist, then its clicks on File
+    did nothing it could see. A person saves with Ctrl+S."""
+    goal = "write a checklist with milk, eggs and bread and save it as list.txt"
+    assert "SAVE_FILE" in engine.View(_app_state(), goal, {}, {}, []).operations()
+    assert "SAVE_FILE" not in engine.View(_app_state("https://example.com"), goal, {}, {}, []).operations()
+    assert "SAVE_FILE" not in engine.View(_app_state(), "write a checklist", {}, {}, []).operations()
+
+
+def test_save_file_presses_ctrl_s_and_its_dialog_is_the_runs_own(monkeypatch):
+    class Notepad:
+        os_input = True
+        pressed = []
+
+        def observe(self):
+            return _app_state()
+
+        def shortcut(self, keys):
+            self.pressed.append(keys)
+
+        def settle(self, *a, **k):
+            pass
+
+        def follow_new_tab(self):
+            return False
+
+        def app(self):
+            return "notepad"
+
+    monkeypatch.setattr(engine.decide, "ask",
+                        lambda state, q: (_answer(q, "SAVE_FILE"), {"seconds": 0.0}))
+    run = engine.Run(Notepad(), "type milk and save it as list.txt")
+    assert run.next_move() == ("again", None)
+    assert Notepad.pressed == ["ctrl+s"] and run.history[-1]["action"] == "SAVE_FILE"

@@ -794,6 +794,12 @@ class Window:
         focus = self._focus(windows[0].NativeWindowHandle) or windows[0].NativeWindowHandle
         self._post_key(focus, name)
 
+    def shortcut(self, keys):
+        """A keyboard shortcut ("ctrl+s") as real input, in this app's window in
+        front: a posted key has no Ctrl held down, so it would type an s."""
+        self._front()
+        primitives.pyautogui.hotkey(*keys.split("+"))
+
     @staticmethod
     def _focus(hwnd):
         class GUITHREADINFO(ctypes.Structure):

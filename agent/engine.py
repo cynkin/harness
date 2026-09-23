@@ -46,6 +46,8 @@ OPERATIONS = {
     "SCROLL_UP": "Scroll up to read more of the page.",
     "WAIT": "Wait for the page: it says it is loading or saving, or the control the goal needs is not there yet.",
     "OPEN_APP": "Open one offered app: the goal goes on in it.",
+    "SAVE_FILE": "Save the file with the app's own Save command, Ctrl+S, as a person would. "
+                 "A file never saved before then asks for its name.",
     "DONE": "The page shows every part of the goal finished.",
     "BLOCKED": "No offered operation can move the goal forward.",
 }
@@ -119,6 +121,11 @@ SIGNING_IN = re.compile(r"\b(sign|log)\s*(?:-\s*)?in(?:to)?\b|\blogin\b|\bsignin
 # A goal that moves text: only then is COPY offered, so a form's run is asked
 # nothing new.
 COPYING = re.compile(r"\b(cop(y|ies|ied)|paste[sd]?|clipboard)\b", re.I)
+# A goal that saves a file: only then, and only in an app, is SAVE_FILE offered.
+# Every agent here that reads the screen (Agent-S, UI-TARS, typesafe) has keys to
+# press; cuse's only way to save was the File menu, and in Windows 11's Notepad
+# a live run's clicks on File did nothing it could see.
+SAVING = re.compile(r"\bsav(e|ed|ing)\b", re.I)
 PARTS = re.compile(r",\s*(?:and\s+)?(?:then\s+)?|;\s*|\s+(?:and\s+)?then\s+", re.I)
 
 
@@ -222,6 +229,7 @@ class View:
     def __init__(self, state, goal, refused, stale, history, apps=None, consented=(),
                  consent_all=None, lessons=(), carried=None, focus=None):
         self.state = state
+        self.saving = bool(SAVING.search(goal))
         self.apps = apps or {}
         self.carried = carried
         # A consent box the person said yes to is as good as named in the goal.
@@ -349,6 +357,8 @@ class View:
             ops.append("SCROLL_UP")
         if self.apps:
             ops.append("OPEN_APP")
+        if self.saving and not self.state.get("url"):
+            ops.append("SAVE_FILE")         # an app, not a web page: Ctrl+S there saves the page
         return ops + ["WAIT", "DONE", "BLOCKED"]
 
     def questions(self, goal):
@@ -458,6 +468,11 @@ class Run:
         self.history = []
         self.refused = {}   # for the whole run: the goal does not allow these
         self.stale = {}     # until the page changes: tried here, and it did not work
+        # Clicks that changed the page, by the screen they were made on. Back on
+        # that screen, they are not offered again: a live booking.com run spent
+        # its steps on "Show all 20 filters" and "Show fewer filters", round and
+        # round (typesafe-computer-use stops the same way on a repeat).
+        self.clicked_on = {}
         self.stale_fp = None
         self.steps = self.decisions = 0
         self.doubts = 0
@@ -509,6 +524,8 @@ class Run:
             self.stale.clear()
             self.focus = None
             self.stale_fp = state["fingerprint"]
+            for key in self.clicked_on.get(self.stale_fp, ()):
+                self.stale[key] = "it was clicked on this same page before, and the run came back here"
         text, _ = loop.strip_addressed(state["text"] or "", rest=False)
         if text and text not in self.read:
             self.read.append(text)
@@ -671,9 +688,11 @@ class Run:
         text, _ = loop.strip_addressed(state["text"] or "", rest=False)
         earlier = [t for t in reversed(self.read) if t != text]
         pages = "\n\n--- an earlier page ---\n".join([text] + earlier + self.said)
-        reply = ollama.generate(config.PLANNER, VALUE_PROMPT.format(
-            goal=self.goal, field=label, text=pages[:3000]),
-            schema=VALUE_SCHEMA, num_predict=96, label="value calls")
+        prompt = VALUE_PROMPT.format(goal=self.goal, field=label, text=pages[:3000])
+        # The advisor's model writes it when that is DeepSeek, as
+        # typesafe-computer-use's writer does; otherwise the local planner.
+        reply = advisor.write(prompt) or ollama.generate(
+            config.PLANNER, prompt, schema=VALUE_SCHEMA, num_predict=96, label="value calls")
         try:
             value = json.loads(reply).get("text")
         except (ValueError, AttributeError):
@@ -916,6 +935,12 @@ class Run:
             self.after_input()
             self.note_raised(state)
             self.record(op, self.history[-1]["control"], done=True)
+            return "again", None
+        if op == "SAVE_FILE":
+            self.page.shortcut("ctrl+s")
+            self.after_input()
+            self.note_raised(state)          # its Save As dialog is this action's, not an interruption
+            self.record(op, result="pressed Ctrl+S", done=True)
             return "again", None
         if op == "OPEN_APP":
             return "open_app", answers["app_target"]["choice"]
@@ -1225,6 +1250,8 @@ class Run:
         if not changed:
             result = "did nothing: the page did not change"
             self.stale[key] = "it was just tried and the page did not change"
+        elif op == "CLICK":
+            self.clicked_on.setdefault(state["fingerprint"], set()).add(key)
         shown = option["label"] if op == "SELECT" else preview(text, 60) if op == "PASTE" else text
         self.record(op, label, shown, result=result, done=changed)
 

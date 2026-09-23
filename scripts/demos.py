@@ -151,6 +151,11 @@ def main():
         return
     config.UNATTENDED = True
     OUT.mkdir(parents=True, exist_ok=True)
+    # The display kept on while this process runs, as a video player does: a
+    # batch was lost to the screen locking itself half-way. Nothing is changed
+    # in Windows' settings; it ends with the process.
+    import ctypes
+    ctypes.windll.kernel32.SetThreadExecutionState(0x80000000 | 0x00000001 | 0x00000002)
     from agent import primitives
     rows = []
     for demo in (d for d in DEMOS if not args.only or d[0] in args.only):
