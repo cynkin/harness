@@ -135,20 +135,24 @@ def open_app(state, config):
     run = _run(config)
     name = run.pending
     # Only an app on the list is asked about (config.ASK_BEFORE_OPENING): Notepad
-    # for "into a new Notepad file" opens unasked.
-    reason = surface.ask_before_opening(name)
+    # for "into a new Notepad file" opens unasked. A yes holds for the run: going
+    # back to Edge for Gmail after Notepad is the same app the person allowed.
+    reason = None if name in run.apps_opened else surface.ask_before_opening(name)
     # Nothing is changed before the question: resumed, LangGraph runs this node
-    # again from the top, and an app already taken off the list was a KeyError.
+    # again from the top.
     allowed = not reason or interrupt({"kind": "approval", "reason": reason, "verb": "launch",
                                        "arg": name})
-    app_id = run.apps.pop(name)
+    # Kept on the list: a goal can come back to an app ("... save it in Notepad,
+    # then send it from gmail.com on Edge"). Run.apps_elsewhere leaves out the
+    # one the run is in.
+    app_id = run.apps[name]
     run.answered()
     if not allowed:
         run.record("OPEN_APP", name, result="refused: the person did not allow it", step=False)
         return {"move": "again"}
-    # A browser opens at the address the goal names, never at its own home page.
-    site = engine.loop.SITE_IN_GOAL.search(state["goal"])
-    url = f"https://{site.group(1)}" if site else None
+    # A browser opens at the address the goal names next, never at its own home page.
+    site = next_site(state["goal"], run.sites_opened) if surface.browser_exe(name) else None
+    url = f"https://{site}" if site else None
     window = surface.open_app(app_id, name=name, url=url)
     if window is None:
         run.record("OPEN_APP", name, result="not done: no window of it appeared", step=False)
@@ -157,9 +161,22 @@ def open_app(state, config):
         run.pending = (False, f"{name} is on the local-only list: its windows are never sent to TypeSafe")
         return {"move": "stop"}
     run.page = window
-    where = f" at {url}" if url and surface.browser_exe(name) else ""
+    run.apps_opened.add(name)
+    if site:
+        run.sites_opened.append(site)
+    where = f" at {url}" if url else ""
     run.record("OPEN_APP", name, result=f"opened {name}{where}; working in it now", done=True)
     return {"move": "again", "working_in": state.get("working_in", []) + [name]}
+
+
+def next_site(goal, opened):
+    """The first website the goal names that this run has not opened yet, else None.
+
+    "open chatgpt.com on edge ... then go to gmail.com on edge": the first time
+    Edge opens it is ChatGPT, the second time Gmail. It used to be ChatGPT both times.
+    """
+    return next((s for s in engine.loop.SITE_IN_GOAL.findall(goal) if s.lower() not in
+                 {o.lower() for o in opened}), None)
 
 
 def finish(state, config):

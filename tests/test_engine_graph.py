@@ -657,3 +657,33 @@ def test_two_snippets_the_goal_could_mean_are_put_to_the_person(attended):
     # Sure enough of one of them: copied without asking.
     run.copying(view, {"choice": "b1", "probabilities": {"b1": 0.9, "b2": 0.05}})
     assert run.carried.startswith("// client")
+
+
+def test_a_goal_that_comes_back_to_edge_reopens_it_at_the_next_site(monkeypatch):
+    """ChatGPT on Edge, then Notepad, then Gmail on Edge: Edge was taken off the
+    run's apps after its first opening, and would have opened at chatgpt.com again."""
+    goal = ("open chatgpt.com on edge, paste this prompt 'hi'. Copy the answer. Save it in a "
+            "notepad file and then send it to me by going to gmail.com on edge")
+    run = engine.Run(None, goal)
+    run.apps = {"Microsoft Edge": "edge-id", "Notepad": "np-id"}
+    asked, opened = [], []
+    monkeypatch.setattr(engine_graph, "interrupt", lambda request: asked.append(request["arg"]) or True)
+    monkeypatch.setattr(surface, "browser_exe", lambda name: "msedge.exe" if "Edge" in name else None)
+    monkeypatch.setattr(surface, "local_only", lambda window: None)
+    monkeypatch.setattr(surface, "open_app",
+                        lambda app_id, name="", url=None: opened.append((name, url)) or object())
+    cfg = {"configurable": {"run": run}}
+    for name in ("Microsoft Edge", "Notepad", "Microsoft Edge"):
+        run.pending = name
+        assert engine_graph.open_app({"goal": goal}, cfg)["move"] == "again"
+    assert opened == [("Microsoft Edge", "https://chatgpt.com"), ("Notepad", None),
+                      ("Microsoft Edge", "https://gmail.com")]
+    assert asked == ["Microsoft Edge"]                  # one yes for Edge, for the whole run
+    assert set(run.apps) == {"Microsoft Edge", "Notepad"}
+
+
+def test_the_next_site_is_the_first_the_run_has_not_opened():
+    goal = "open chatgpt.com, then gmail.com, then ChatGPT.com again"
+    assert engine_graph.next_site(goal, []) == "chatgpt.com"
+    assert engine_graph.next_site(goal, ["chatgpt.com"]) == "gmail.com"
+    assert engine_graph.next_site(goal, ["chatgpt.com", "gmail.com"]) is None

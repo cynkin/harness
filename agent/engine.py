@@ -480,6 +480,8 @@ class Run:
         # clipboard does. Kept here as well: the person may copy something else.
         self.carried = None
         self.busy_waited = 0.0  # seconds spent waiting on busy pages, bounded per run
+        self.apps_opened = set()  # apps this run opened: a yes to one holds for the run
+        self.sites_opened = []  # websites the goal names that a browser was opened at
         self.focus = None       # the advisor's next move, until the page changes (advise)
         self.advised = 0
 
