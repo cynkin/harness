@@ -851,7 +851,9 @@ def test_reflection_notices_a_move_already_made_on_this_screen():
     assert run.reflect() is None
     run.screens.append((_screen("Results", lines + ["20 filters", "12:01"]),
                         ("CLICK", "Show all"), more))
-    assert "already did click 'Show all' on this same screen" in run.reflect()
+    assert run.reflect() is None                    # one repeat: often a retry that works
+    run.screens.append((more, ("CLICK", "Show fewer"), results))
+    assert "already made on these same screens" in run.reflect()
 
 
 def test_reflection_notices_three_moves_that_left_the_screen_as_it_was():

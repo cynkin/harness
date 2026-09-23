@@ -1594,10 +1594,15 @@ class Run:
             last3 = self.screens[-3:]
             if len(last3) == 3 and all(same_screen(b, a) for b, _, a in last3):
                 return "its last three moves left the screen as it was"
-            before, move, _ = self.screens[-1]
-            if any(m == move and same_screen(b, before) for b, m, _ in self.screens[:-1]):
-                return (f"it is going round: it already did {move[0].lower()} "
-                        f"'{move[1]}' on this same screen earlier")
+            # Two in a row, as typesafe has it: one repeat is often a retry
+            # that works (a Search pressed again once a suggestion is picked).
+            def repeated(i):
+                before, move, _ = self.screens[i]
+                return any(m == move and same_screen(b, before) for b, m, _ in self.screens[:i])
+            if len(self.screens) >= 3 and repeated(-1) and repeated(-2):
+                move = self.screens[-1][1]
+                return (f"it is going round: its last two moves were already made "
+                        f"on these same screens, the last {move[0].lower()} '{move[1]}'")
         return None
 
 def run(page, goal, max_steps=20, log=print, handover=hand_over, ask=None):
