@@ -4,8 +4,9 @@
     python scripts/demos.py --only stars    # one, by name
     python scripts/demos.py --list
 
-Browser demos run in the person's own Chrome, over CDP when its debugging
-port is open (chrome://inspect/#remote-debugging, agent/web/everyday.py),
+Browser demos run in the person's own Chrome (or Edge: --browser edge), over
+CDP when its debugging port is open (chrome://inspect/#remote-debugging, or
+edge://inspect in Edge; agent/web/everyday.py),
 else through cuse's extension (extension/, docs/reference-repos.md): each opens its start page in a new tab
 there, and closes that tab afterwards. Desktop demos start in the app they
 name. Nobody is asked anything (config.UNATTENDED): a step that needs a yes is
@@ -59,18 +60,20 @@ DEMOS = [
 ]
 
 
-def _browser_start(url):
+def _browser_start(url, browser="chrome"):
     from agent.web import bridge, everyday
     from agent.web.page import Page
     from agent.web.tab import Tab
-    if (cdp := everyday.connect("chrome")) is not None:
-        print("route: CDP into the person's Chrome")
-        return Page(cdp, url)               # over CDP, the debugging port opened at chrome://inspect
-    print("route: the cuse extension")
-    link = bridge.link("chrome", wait=10)
+    if (cdp := everyday.connect(browser)) is not None:
+        print(f"route: CDP into the person's {browser}")
+        page = Page(cdp, url)               # the debugging port opened at chrome:// or edge://inspect
+        page.browser = "msedge" if browser == "edge" else "chrome"
+        return page
+    print(f"route: the cuse extension in {browser}")
+    link = bridge.link(browser, wait=10)
     if link is None:
-        raise SystemExit("Chrome's cuse extension did not connect: is Chrome open, with "
-                         "extension/ loaded (README, 'Your everyday browser')?")
+        raise SystemExit(f"the cuse extension in {browser} did not connect: is {browser} open, "
+                         f"with extension/ loaded (README, 'Your everyday browser')?")
     return Tab.open(link, url)
 
 
@@ -95,13 +98,13 @@ def _end_of(page):
     return end
 
 
-def run_one(name, source, start, goal, steps):
+def run_one(name, source, start, goal, steps, browser="chrome"):
     print(f"\n===== {name}  ({source})\nGOAL: {goal}\nstart: {start}")
     transcript = io.StringIO()
     page = final = None
     t0 = time.time()
     try:
-        page = _browser_start(start) if start.startswith("http") else _app_start(start)
+        page = _browser_start(start, browser) if start.startswith("http") else _app_start(start)
         t0 = time.time()
         with contextlib.redirect_stdout(_Tee(sys.stdout, transcript)):
             claimed, why, r = engine_graph.run(goal, max_steps=steps, page=page, learn=False)
@@ -150,6 +153,8 @@ def main():
     p.add_argument("--only", action="append", choices=[d[0] for d in DEMOS])
     p.add_argument("--list", action="store_true")
     p.add_argument("--steps", type=int, default=25)
+    p.add_argument("--browser", choices=["chrome", "edge"], default="chrome",
+                   help="the person's own browser the web demos run in")
     args = p.parse_args()
     if args.list:
         for name, source, start, goal in DEMOS:
@@ -168,7 +173,7 @@ def main():
         if primitives.screen_locked():
             print(f"\n!! the screen is locked: {demo[0]} and the demos after it were not run")
             break
-        rows.append(run_one(*demo, steps=args.steps))
+        rows.append(run_one(*demo, steps=args.steps, browser=args.browser))
     print("\n" + "=" * 72)
     for r in rows:
         print(f"{r['name']:10} claimed={str(r['claimed']):5} {r['seconds']:>6}s {r['steps']:>3} steps  "
