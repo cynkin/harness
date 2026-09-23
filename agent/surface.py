@@ -17,6 +17,7 @@ other app, through UI Automation.
 """
 import ctypes
 import json
+import os
 import re
 import subprocess
 import time
@@ -278,10 +279,44 @@ def open_app(app_id, timeout=20, name="", url=None):
     before = set(_top_windows())
     front_before = user32.GetForegroundWindow()
     program = browser_exe(name) if name else None
-    if program:
+    if app_id.startswith(PATH):
+        os.startfile(app_id[len(PATH):])    # its default app, as a double-click would
+    elif program:
         subprocess.Popen([program, url or BLANK])
     else:
         subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{app_id}"])
+    return _new_window(before, front_before, timeout)
+
+
+# A file or folder the goal names by its full path, opened with the app Windows
+# gives it (cua's Computer.open): "open E:\notes\plan.md", "show me
+# C:\Users\me\Downloads". Only what exists, and never a program or script:
+# a path the goal names is opened, not run.
+PATH = "path:"
+PATH_IN_GOAL = re.compile(r"[A-Za-z]:\\[^\s\"'<>|?*]*")
+OPENING = re.compile(r"\b(open|show|view|play|edit|look at|display)\b", re.I)
+NEVER_OPENED = {".exe", ".bat", ".cmd", ".ps1", ".psm1", ".vbs", ".vbe", ".js", ".jse", ".wsf",
+                ".msi", ".msc", ".scr", ".com", ".lnk", ".reg", ".hta", ".cpl", ".jar", ".py"}
+
+
+def paths_named(goal):
+    """{name: "path:<full path>"} for existing files and folders a goal asks to
+    open by their full path: offered beside apps (OPEN_APP), opened by open_app."""
+    if not OPENING.search(goal):
+        return {}
+    quoted = [q for m in re.finditer(r"'([^']+)'|\"([^\"]+)\"", goal) for q in m.groups() if q]
+    found = {}
+    for raw in quoted + PATH_IN_GOAL.findall(goal):
+        path = Path(raw.rstrip(".,;:!)"))
+        if not path.is_absolute() or path.suffix.lower() in NEVER_OPENED:
+            continue
+        if path.exists():
+            found[path.name or str(path)] = PATH + str(path)
+    return found
+
+
+def _new_window(before, front_before, timeout):
+    """The window a start just opened, as a surface, or None."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         time.sleep(0.4)

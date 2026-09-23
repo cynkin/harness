@@ -1007,3 +1007,50 @@ def test_the_text_advisor_when_the_vision_model_sees_no_move(monkeypatch):
     run.log = lambda *a: None
     run.advise(type("V", (), {"model_state": {}, "state": {"url": "https://x"}})(), "stuck")
     assert run.focus == "Click 'Next'"
+
+
+# --------------------------------------------------------- opening files (cua's Computer.open)
+
+def test_a_file_or_folder_the_goal_asks_to_open_is_offered(tmp_path):
+    doc = tmp_path / "plan.md"
+    doc.write_text("x")
+    tool = tmp_path / "setup.exe"
+    tool.write_text("x")
+    named = surface.paths_named(f"open {doc} and read it")
+    assert named == {"plan.md": f"path:{doc}"}
+    assert surface.paths_named(f"show me '{tmp_path}'") == {tmp_path.name: f"path:{tmp_path}"}
+    assert surface.paths_named(f"open {tool}") == {}                      # never run a program
+    assert surface.paths_named(f"upload {doc} to the form") == {}          # not asked to open
+    assert surface.paths_named(r"open C:\no\such\file.txt") == {}
+
+
+def test_opening_a_path_uses_its_default_app(monkeypatch, tmp_path):
+    doc = tmp_path / "plan.md"
+    started = []
+    monkeypatch.setattr(surface.os, "startfile", lambda p: started.append(p))
+    monkeypatch.setattr(surface, "_top_windows", lambda: [])
+    monkeypatch.setattr(surface.user32, "GetForegroundWindow", lambda: 0)
+    assert surface.open_app(f"path:{doc}", timeout=0, name="plan.md") is None
+    assert started == [str(doc)]
+
+
+def test_a_run_comes_to_a_typed_outcome(tmp_path):
+    run = engine.Run(None, "goal")
+    assert engine_graph.outcome(False, "out of steps", run) == "budget_exhausted"
+    assert engine_graph.outcome(False, "the run's time (600 s) is spent", run) == "budget_exhausted"
+    assert engine_graph.outcome(False, "going round: x", run) == "abstained"
+    assert engine_graph.outcome(True, "done", run) == "unknown"
+    run.found = "116k stars"
+    assert engine_graph.outcome(True, "done", run) == "verified"
+    run.found, run.written = None, tmp_path / "list.txt"
+    assert engine_graph.outcome(True, "done", run) == "refuted"            # not there
+    run.written.write_text("milk\n")
+    assert engine_graph.outcome(True, "done", run) == "verified"
+
+
+def test_a_run_stops_when_its_time_is_spent(monkeypatch):
+    monkeypatch.setattr(config, "RUN_SECONDS", 1)
+    run = engine.Run(None, "goal")
+    run.started -= 5
+    state = engine_graph.decide({"goal": "goal"}, {"configurable": {"run": run}})
+    assert state == {"move": "stop"} and "time" in run.pending[1]

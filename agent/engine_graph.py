@@ -76,7 +76,8 @@ def attach(state, config):
     # the one the run is working in at the time is the one left out of the
     # offer (Run.apps_elsewhere) — a run that started in Notepad had Notepad
     # dropped for good, moved to Edge, and had nowhere to paste the answer.
-    run.apps = {**surface.apps_named(state["goal"]), **surface.apps_mentioned(state["goal"])}
+    run.apps = {**surface.apps_named(state["goal"]), **surface.apps_mentioned(state["goal"]),
+                **surface.paths_named(state["goal"])}
     if run.apps:
         print(f"apps the goal names: {', '.join(run.apps)}")
     return {"working_in": [what]}
@@ -86,6 +87,11 @@ def decide(state, config):
     run = _run(config)
     if run.steps >= run.max_steps or run.decisions >= run.max_decisions:
         run.pending = (False, run.out_of())
+        return {"move": "stop"}
+    # cua's budget callback: a run stops cleanly once its time is spent, rather
+    # than going on for as long as its steps last.
+    if settings.RUN_SECONDS and run.ms() / 1000 > settings.RUN_SECONDS:
+        run.pending = (False, f"the run's time ({settings.RUN_SECONDS} s) is spent")
         return {"move": "stop"}
     kind, value = run.next_move()
     run.pending = value
@@ -189,6 +195,7 @@ def finish(state, config):
     unmet = [] if claimed else run.unmet()
     # "Find the number of stars": reaching the page is not the end; saying it is.
     run.found = advisor.answer(state["goal"], list(reversed(run.read)))
+    run.outcome = outcome(claimed, why, run)
     if claimed and config["configurable"].get("learn") and run.page is not None \
             and (site := run.page.site()):
         kept = memory.learn(site, [l for l in run.lessons_learned() if memory.usable(l)],
@@ -200,10 +207,34 @@ def finish(state, config):
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("w", encoding="utf-8") as f:
             f.write(json.dumps({"type": "run", "goal": state["goal"], "claimed": claimed,
-                                "why": why, "unmet": unmet, "answer": run.found}) + "\n")
+                                "why": why, "unmet": unmet, "answer": run.found,
+                                "outcome": run.outcome}) + "\n")
             for entry in run.trace:
                 f.write(json.dumps(entry, default=str) + "\n")
     return {"claimed": claimed, "why": why, "unmet": unmet, "answer": run.found}
+
+
+def outcome(claimed, why, run):
+    """What the run came to, in cua's jev-use words, checked where cuse can check.
+
+    verified          claimed, and a postcondition cuse checked holds: the file it
+                      wrote is there with its text, or the answer it gives is
+                      read off the pages (advisor.answer checks every number)
+    refuted           claimed, and a postcondition it can check does not hold
+    unknown           claimed, and nothing cuse can check: the page's word
+    abstained         stopped on purpose: blocked, going round, unsure, a person needed
+    budget_exhausted  out of steps or time
+    """
+    if not claimed:
+        return "budget_exhausted" if why.startswith(("out of", "the run's time")) else "abstained"
+    if run.written is not None:
+        try:
+            return "verified" if run.written.read_text(encoding="utf-8").strip() else "refuted"
+        except OSError:
+            return "refuted"
+    if run.found:
+        return "verified"
+    return "unknown"
 
 
 def route(state):

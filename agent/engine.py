@@ -638,6 +638,7 @@ class Run:
         self.advised = 0
         self.uploaded = set()   # file inputs given a file: not offered again
         self.written = None     # the file WRITE_FILE wrote
+        self.outcome = None     # verified, refuted, unknown, abstained, budget_exhausted
         self.searched = {}      # app -> how-to snippets from the web (websearch.py)
         self.screens = []       # the screen after each input, for reflect()
         self.reflection = None  # why the last moves did not work, for the advisor

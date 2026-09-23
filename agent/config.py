@@ -119,6 +119,9 @@ BRIDGE_WAIT = 1.5
 # How long the first CDP connection to the person's own browser waits for them to
 # answer Chrome's "Allow remote debugging?" (agent/web/everyday.py).
 EVERYDAY_WAIT = 20
+# The most seconds one run may take before it stops cleanly (cua's budget
+# callback). 0: no limit beyond the run's steps.
+RUN_SECONDS = 600
 # Below this probability for its operation, Jev is unsure, and the helper is
 # asked for the next move (typesafe-computer-use hands over under 0.4).
 UNSURE_BELOW = 0.4

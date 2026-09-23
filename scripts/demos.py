@@ -110,7 +110,7 @@ def run_one(name, source, start, goal, steps, browser="chrome"):
             claimed, why, r = engine_graph.run(goal, max_steps=steps, page=page, learn=False)
         final = r.page                      # where it ended: a tab it followed, an app it opened
         row = {"claimed": claimed, "why": why, "steps": r.steps, "decisions": r.decisions,
-               "advised": r.advised, "answer": r.found}
+               "advised": r.advised, "answer": r.found, "outcome": r.outcome}
     except SystemExit:
         raise
     except Exception as e:
