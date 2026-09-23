@@ -974,3 +974,34 @@ def test_a_list_that_keeps_coming_back_is_left_open():
     assert run.dismiss(view, "Your recent searches")
     assert not run.dismiss(view, "Your recent searches")        # the third time, it stays
     assert Page.pressed == ["Escape", "Escape"] and "Your recent searches" in run.raised
+
+
+def test_the_vision_model_looks_at_the_screen_first_when_stuck(monkeypatch):
+    from PIL import Image
+    monkeypatch.setenv("CUSE_ADVISOR", "on")
+
+    class Page:
+        def screenshot(self):
+            return Image.new("RGB", (40, 30))
+
+    seen = {}
+    monkeypatch.setattr(engine.vision, "next_move",
+                        lambda img, goal, why: seen.update(size=img.size) or "Click 'The Ritz-Carlton'")
+    monkeypatch.setattr(engine.advisor, "advise", lambda *a: {"focus": "text advice", "question": None})
+    run = engine.Run(Page(), "open the Ritz-Carlton")
+    run.log = lambda *a: None
+    view = type("V", (), {"model_state": {}})()
+    assert run.advise(view, "going round") == ("again", None)
+    assert run.focus == "Click 'The Ritz-Carlton'" and seen["size"] == (40, 30)
+    assert "MAI-UI" in run.history[-1]["result"]
+
+
+def test_the_text_advisor_when_the_vision_model_sees_no_move(monkeypatch):
+    from PIL import Image
+    monkeypatch.setenv("CUSE_ADVISOR", "on")
+    monkeypatch.setattr(engine.vision, "next_move", lambda *a: "NONE")
+    monkeypatch.setattr(engine.advisor, "advise", lambda *a: {"focus": "Click 'Next'", "question": None})
+    run = engine.Run(type("P", (), {"screenshot": lambda self: Image.new("RGB", (4, 4))})(), "goal")
+    run.log = lambda *a: None
+    run.advise(type("V", (), {"model_state": {}})(), "stuck")
+    assert run.focus == "Click 'Next'"

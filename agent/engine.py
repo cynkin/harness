@@ -34,7 +34,7 @@ import re
 import time
 from pathlib import Path
 
-from . import advisor, clipboard, config, decide, loop, ollama, primitives, profile
+from . import advisor, clipboard, config, decide, loop, ollama, primitives, profile, vision
 from .web.page import PageChanged
 
 OPERATIONS = {
@@ -1218,6 +1218,30 @@ class Run:
                            + ("" if on_clipboard else " (kept by the agent; the clipboard was busy)"),
                     done=True)
 
+    def look_for_move(self, why):
+        """The next move, from the vision model looking at the screen, as an
+        advisor's reply — or None, and the text advisor is asked instead.
+
+        typesafe-computer-use's writer sees the capture as well as the text: a
+        page read as lines cannot tell ten similar listings apart, which is
+        where a live booking.com run stayed stuck. The model is local, so the
+        screen never leaves the machine. Not with the advisor off.
+        """
+        if advisor.name() is None or getattr(self.page, "screenshot", None) is None:
+            return None
+        try:
+            from PIL import Image
+            import io
+            shot = self.page.screenshot()
+            img = shot if hasattr(shot, "size") else Image.open(io.BytesIO(shot))
+            move = vision.next_move(img, self.goal, why)
+        except Exception as e:
+            self.log(f"  !! the vision model gave no move: {str(e)[:100]}")
+            return None
+        if not move or move.upper().startswith("NONE"):
+            return None
+        return {"focus": move[:300], "question": None, "who": f"ollama:{config.VLM}"}
+
     def advise(self, view, why):
         """Ask the advisor for the next move when Jev has stopped: ("again", None)
         with its focus in Jev's next state, a question for the person, or None.
@@ -1228,7 +1252,7 @@ class Run:
         if self.focus or self.advised >= config.ADVISOR_LIMIT:
             return None
         self.advised += 1
-        reply = advisor.advise(view.model_state, why)
+        reply = self.look_for_move(why) or advisor.advise(view.model_state, why)
         if not reply:
             return None
         if reply["question"] and self.someone_there():
@@ -1239,7 +1263,8 @@ class Run:
         if not reply["focus"]:
             return None
         self.focus = reply["focus"]
-        self.record("ADVICE", result=f"{advisor.name()} suggests: {self.focus}", step=False)
+        self.record("ADVICE", result=f"{reply.get('who') or advisor.name()} suggests: {self.focus}",
+                    step=False)
         return "again", None
 
     def _helped(self, reply):
