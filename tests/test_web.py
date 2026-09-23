@@ -478,7 +478,7 @@ def test_a_stopped_run_takes_the_advisors_move_and_jev_still_chooses(open_page, 
     monkeypatch.setenv("CUSE_ADVISOR", "on")
     asked = []
     monkeypatch.setattr(advisor, "advise",
-                        lambda state, why: asked.append(why) or
+                        lambda state, why, **k: asked.append(why) or
                         {"focus": "Click 'Save changes'", "question": None})
     calls = []
     page = open_page("form")
@@ -497,7 +497,7 @@ def test_advice_that_does_not_help_is_not_asked_for_again_on_the_same_page(open_
     monkeypatch.setenv("CUSE_ADVISOR", "on")
     asked = []
     monkeypatch.setattr(advisor, "advise",
-                        lambda state, why: asked.append(why) or {"focus": "Scroll down", "question": None})
+                        lambda state, why, **k: asked.append(why) or {"focus": "Scroll down", "question": None})
     claimed, why, r, title = run(open_page("form"), "click Save changes", scripted([
         ("BLOCKED", None, None), ("BLOCKED", None, None)]), monkeypatch)
     assert len(asked) == 1 and not claimed and why == "blocked"

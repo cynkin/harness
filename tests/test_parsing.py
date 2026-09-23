@@ -1195,3 +1195,12 @@ def test_profile_values_are_masked_for_hosted_models():
     assert masked["text"] == "Signed in as <your email>. Subscribe? yes"
     assert profile.mask("nothing here", facts) == "nothing here"
     assert profile.mask(state, {}) is state
+
+
+def test_web_search_results_are_read_as_title_and_snippet():
+    from agent import websearch
+    page = ('<a class="result__a" href="x">Save as <b>UTF-8</b> in Notepad</a>'
+            '<a class="result__snippet" href="x">Go to File &gt; Save as, pick UTF-8.</a>'
+            '<a class="result__a" href="y">No snippet</a>')
+    assert websearch.parse(page) == "- Save as UTF-8 in Notepad: Go to File > Save as, pick UTF-8."
+    assert websearch.how_to("Notepad", "save") == ""             # off in tests

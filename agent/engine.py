@@ -34,7 +34,7 @@ import re
 import time
 from pathlib import Path
 
-from . import advisor, clipboard, config, decide, loop, ollama, primitives, profile, vision
+from . import advisor, clipboard, config, decide, loop, ollama, primitives, profile, vision, websearch
 from .web.page import PageChanged
 
 OPERATIONS = {
@@ -638,6 +638,7 @@ class Run:
         self.advised = 0
         self.uploaded = set()   # file inputs given a file: not offered again
         self.written = None     # the file WRITE_FILE wrote
+        self.searched = {}      # app -> how-to snippets from the web (websearch.py)
         self.screens = []       # the screen after each input, for reflect()
         self.reflection = None  # why the last moves did not work, for the advisor
         self.found = None       # what the goal asked to know, when it asked (advisor.answer)
@@ -1239,6 +1240,20 @@ class Run:
                            + ("" if on_clipboard else " (kept by the agent; the clipboard was busy)"),
                     done=True)
 
+    def how_to(self, view):
+        """Web search snippets on doing the goal in the app the run is stuck in,
+        searched once per app per run. A web page has its own text to go on;
+        a desktop app's screen often does not say how."""
+        if view.state.get("url") or self.page is None:
+            return ""
+        app = self.page.app()
+        if app not in self.searched:
+            self.searched[app] = websearch.how_to(app, self.goal)
+            if self.searched[app]:
+                self.record("SEARCH", app, result="looked up how this is done in the app",
+                            step=False)
+        return self.searched[app]
+
     def look_for_move(self, why):
         """The next move, from the vision model looking at the screen, as an
         advisor's reply — or None, and the text advisor is asked instead.
@@ -1273,7 +1288,8 @@ class Run:
         if self.focus or self.advised >= config.ADVISOR_LIMIT:
             return None
         self.advised += 1
-        reply = self.look_for_move(why) or advisor.advise(view.model_state, why)
+        reply = self.look_for_move(why) or advisor.advise(view.model_state, why,
+                                                          how_to=self.how_to(view))
         if not reply:
             return None
         if reply["question"] and self.someone_there():

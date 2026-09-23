@@ -989,7 +989,7 @@ def test_the_vision_model_looks_at_the_screen_first_when_stuck(monkeypatch):
     seen = {}
     monkeypatch.setattr(engine.vision, "next_move",
                         lambda img, goal, why: seen.update(size=img.size) or "Click 'The Ritz-Carlton'")
-    monkeypatch.setattr(engine.advisor, "advise", lambda *a: {"focus": "text advice", "question": None})
+    monkeypatch.setattr(engine.advisor, "advise", lambda *a, **k: {"focus": "text advice", "question": None})
     run = engine.Run(Page(), "open the Ritz-Carlton")
     run.log = lambda *a: None
     view = type("V", (), {"model_state": {}})()
@@ -1002,8 +1002,8 @@ def test_the_text_advisor_when_the_vision_model_sees_no_move(monkeypatch):
     from PIL import Image
     monkeypatch.setenv("CUSE_ADVISOR", "on")
     monkeypatch.setattr(engine.vision, "next_move", lambda *a: "NONE")
-    monkeypatch.setattr(engine.advisor, "advise", lambda *a: {"focus": "Click 'Next'", "question": None})
+    monkeypatch.setattr(engine.advisor, "advise", lambda *a, **k: {"focus": "Click 'Next'", "question": None})
     run = engine.Run(type("P", (), {"screenshot": lambda self: Image.new("RGB", (4, 4))})(), "goal")
     run.log = lambda *a: None
-    run.advise(type("V", (), {"model_state": {}})(), "stuck")
+    run.advise(type("V", (), {"model_state": {}, "state": {"url": "https://x"}})(), "stuck")
     assert run.focus == "Click 'Next'"
