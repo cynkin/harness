@@ -173,9 +173,18 @@ globalThis.__cuseRun = {
   const selector = 'a[href],button,input,textarea,select,summary,[contenteditable="true"],' +
     '[role="textbox"],[role="searchbox"],[role="combobox"],' +
     CLICK_ROLES.map(r => `[role="${r}"]`).join(',');
-  for (const e of roots.flatMap(root => [...root.querySelectorAll(selector)])) {
+  for (let e of roots.flatMap(root => [...root.querySelectorAll(selector)])) {
     const kind = kindOf(e);
-    if (!kind || !shown(e) || e.matches(':disabled') || e.closest('[aria-disabled="true"]')) continue;
+    if (!kind) continue;
+    // A styled checkbox or radio: the real input is hidden, its <label> is what
+    // a person sees and clicks, and a click there ticks it. booking.com's
+    // filters are all like this, and none reached Jev.
+    let box = null;
+    if (!shown(e) && ['checkbox', 'radio'].includes(e.type)) {
+      const label = [...(e.labels || [])].find(shown) || e.closest('label');
+      if (label && shown(label)) { box = e; e = label; }
+    }
+    if (!shown(e) || (box || e).matches(':disabled') || e.closest('[aria-disabled="true"]')) continue;
     if (kind[0] === 'fill' && (e.readOnly || e.getAttribute('aria-readonly') === 'true')) continue;
     const r = c.rectOf(e);
     if (r.width <= 0 || r.height <= 0) continue;
@@ -202,13 +211,14 @@ globalThis.__cuseRun = {
       control.options = [...e.options].filter(o => !o.disabled && !o.closest('optgroup[disabled]'))
         .map(o => ({label: squash(o.label), value: o.value}));
     }
-    if (['checkbox', 'radio'].includes(e.type)) control.checked = e.checked;
+    if (box) control.checked = box.checked;
+    else if (['checkbox', 'radio'].includes(e.type)) control.checked = e.checked;
     // Which choice a radio button is one answer to: its fieldset's legend, its
     // radiogroup's name, or failing both its form name.
     if (kind[1] === 'radio') {
-      const set = e.closest('fieldset'), legend = set && set.querySelector('legend');
+      const set = (box || e).closest('fieldset'), legend = set && set.querySelector('legend');
       const group = e.closest('[role="radiogroup"]');
-      control.group = squash(legend ? legend.innerText : group ? name(group) : e.name || '');
+      control.group = squash(legend ? legend.innerText : group ? name(group) : (box || e).name || '');
     }
     for (const key of ['checked', 'selected', 'expanded', 'pressed']) {
       const v = e.getAttribute('aria-' + key);

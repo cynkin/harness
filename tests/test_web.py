@@ -536,3 +536,14 @@ def test_a_hidden_file_input_is_listed_and_given_a_file(open_page, tmp_path):
     ok, detail = page.upload(uploads[0]["id"], [cv])
     assert ok and detail["files"] == ["cv.txt"]
     assert page.title() == "[cuse] got cv.txt"
+
+
+def test_a_styled_checkbox_is_offered_by_its_label_and_ticked(open_page):
+    page = open_page("styled-boxes")
+    boxes = {c["label"]: c for c in page.observe()["controls"] if c["role"] == "checkbox"}
+    assert set(boxes) == {"Marriott", "The Ritz-Carlton"}
+    assert boxes["The Ritz-Carlton"]["checked"] is False
+    ok, _ = page.act(boxes["The Ritz-Carlton"])
+    assert ok and page.title() == "[cuse] ritz"
+    boxes = {c["label"]: c for c in page.observe()["controls"] if c["role"] == "checkbox"}
+    assert boxes["The Ritz-Carlton"]["checked"] is True

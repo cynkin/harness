@@ -1,0 +1,20 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Filters</title>
+<style>
+  /* As booking.com's filters: the real input hidden, the label drawn instead. */
+  .box input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+  .box span::before { content: "\2610  "; }
+  .box input:checked + span::before { content: "\2611  "; }
+</style>
+</head>
+<body>
+<h1>Brands</h1>
+<label class="box"><input type="checkbox" name="brand" value="marriott"
+  onchange="document.title = '[cuse] ' + [...document.querySelectorAll('input:checked')].map(i => i.value).join(',')"><span>Marriott</span></label><br>
+<label class="box"><input type="checkbox" name="brand" value="ritz"
+  onchange="document.title = '[cuse] ' + [...document.querySelectorAll('input:checked')].map(i => i.value).join(',')"><span>The Ritz-Carlton</span></label>
+</body>
+</html>
