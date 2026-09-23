@@ -908,11 +908,29 @@ def test_write_file_writes_the_goals_lines(monkeypatch, tmp_path):
 def test_reflection_notices_two_moves_that_undo_each_other():
     run = engine.Run(None, "goal")
     run.log = lambda *a: None
-    for _ in range(3):
+    for _ in range(4):
         run.record("CLICK", "Where are you going?", result="done", done=True)
         run.record("PRESS_ESCAPE", "Your recent searches", result="closed a list", step=False)
     run.record("CLICK", "Where are you going?", result="done", done=True)
-    assert "undo each other" in run.reflect()
+    assert "going round" in run.reflect()
+
+
+def test_reflection_notices_toggling_with_a_stray_click_between():
+    run = engine.Run(None, "goal")
+    run.log = lambda *a: None
+    for label in ["Find properties", "Show fewer", "Show all", "Show fewer", "Show all",
+                  "Show fewer", "Landmarks", "Show all", "Show fewer"]:
+        run.record("CLICK", label, result="done", done=True)
+    assert "going round" in run.reflect()
+
+
+def test_a_wizard_moving_on_is_not_going_round():
+    run = engine.Run(None, "goal")
+    run.log = lambda *a: None
+    for field in ["Name", "Email", "Phone", "City"]:
+        run.record("TYPE_TEXT", field, "x", result="done", done=True)
+        run.record("CLICK", "Next", result="done", done=True)
+    assert run.reflect() is None
 
 
 def test_a_list_that_keeps_coming_back_is_left_open():

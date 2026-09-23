@@ -1507,11 +1507,16 @@ class Run:
             action, control = last[0]
             what = f"{action.lower().replace('_', ' ')} '{control}'" if control else action.lower()
             return f"it did the same move three times in a row ({what}) and the goal is no nearer"
-        # Two moves undoing each other: a click opens a list, Escape closes it.
-        if len(moves) >= 6 and moves[-6:] == moves[-2:] * 3 and moves[-1] != moves[-2]:
-            (a, x), (b, y) = moves[-2:]
-            return (f"it is going round: '{x or a.lower()}' and '{y or b.lower()}', "
-                    f"three times each, undo each other")
+        # A few moves undoing each other, in any order: a click opens a list and
+        # Escape closes it; "Show all 20 filters" and "Show fewer filters", with
+        # a stray click between. Eight moves among three controls at most, one of
+        # them three times, is a circle; a form or a wizard moves on to new fields.
+        last = moves[-8:]
+        if len(last) == 8 and len(set(last)) <= 3:
+            (a, x), n = max(((m, last.count(m)) for m in set(last)), key=lambda p: p[1])
+            if n >= 3:
+                return (f"it is going round: its last eight moves were among "
+                        f"{len(set(last))} controls, '{x or a.lower()}' {n} times")
         if self.screens and self.screens.count(self.screens[-1]) >= 3:
             return "it has come back to the same screen three times: it is going round"
         return None
