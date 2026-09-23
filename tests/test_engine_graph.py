@@ -722,7 +722,7 @@ def test_a_click_that_leads_back_to_the_same_page_is_not_offered_there_again(mon
             self.open = False
 
         def observe(self):
-            label = "Show fewer filters" if self.open else "Show all 20 filters"
+            label = "Map view" if self.open else "List view"
             state = {"url": "https://example.com/hotels", "title": "Hotels", "text": "Brands",
                      "controls": [{"id": 1, "kind": "click", "role": "button", "label": label,
                                    "where": "in view", "guard": label}],
@@ -757,7 +757,7 @@ def test_a_click_that_leads_back_to_the_same_page_is_not_offered_there_again(mon
     claimed, why, r = engine.run(page, "find the Ritz-Carlton", max_steps=6, log=lambda *_: None)
     # Back on the first page, the click that left it is no longer offered: the
     # run ends there instead of going round until it is out of steps.
-    assert seen == [["Show all 20 filters"], ["Show fewer filters"]]
+    assert seen == [["List view"], ["Map view"]]
     assert not claimed and r.steps == 2
     assert any("came back here" in why for why in r.stale.values())
 

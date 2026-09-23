@@ -134,6 +134,7 @@ COPYING = re.compile(r"\b(cop(y|ies|ied)|paste[sd]?|clipboard)\b", re.I)
 # press; cuse's only way to save was the File menu, and in Windows 11's Notepad
 # a live run's clicks on File did nothing it could see.
 SAVING = re.compile(r"\bsav(e|ed|ing)\b", re.I)
+SHOW_LESS = re.compile(r"\s*(show|see|view)\s+(fewer|less)\b", re.I)
 # A file the goal names by its full path: only a file named so is ever given to a
 # page (UPLOAD_FILE), as browser-use's available_file_paths allows only listed ones.
 FILE_PATH = re.compile(r"[A-Za-z]:\\[^\s\"'<>|?*]+(?: [^\s\"'<>|?*\\]+)*?\.\w{1,5}\b")
@@ -372,6 +373,11 @@ class View:
                 why = refused[_key(c)]
             elif _key(c) in stale:
                 why = stale[_key(c)]
+            elif c["kind"] == "click" and SHOW_LESS.match(label) and not SHOW_LESS.search(goal):
+                # Collapsing a list hides choices and moves no goal forward: a
+                # live booking.com run expanded the Brands filter and collapsed
+                # it again, round and round, instead of ticking the brand.
+                why = "it only hides choices the list has just shown"
             elif c["kind"] == "fill" and loop.private_field(label, goal):
                 why = refused[_key(c)] = ("it asks for a password, a code or proof of identity "
                                           "the goal never mentions")
