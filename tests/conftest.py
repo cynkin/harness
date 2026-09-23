@@ -53,6 +53,10 @@ def opened_by_tests(hwnd=None):
 @pytest.fixture(autouse=True)
 def no_advisor(monkeypatch):
     monkeypatch.setenv("CUSE_ADVISOR", "off")
+    # Nor the vision model's look at a stuck screen: a test that turns the
+    # advisor on is about the advisor, and stands in its own look if it wants one.
+    from agent import vision
+    monkeypatch.setattr(vision, "next_move", lambda *a, **k: "NONE")
 
 
 @pytest.fixture(autouse=True)

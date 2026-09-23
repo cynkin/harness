@@ -1037,6 +1037,13 @@ class Run:
         if any(self.dismiss(view, name) for name in intrusive):
             return "again", None
 
+        if p < config.UNSURE_BELOW and op not in ("DONE", "BLOCKED") and not self.focus:
+            # typesafe-computer-use's third hand-off: the classifier unsure of
+            # its own operation. The helper's move goes into Jev's next state.
+            move = self.advise(view, f"it is unsure what to do next ({op} at p={p:.2f})")
+            if move is not None:
+                return move
+
         if op == "DONE":
             waiting = sorted(set(view.layers) & self.raised)
             if waiting:
@@ -1059,11 +1066,14 @@ class Run:
                 self.recover(view)
             return "again", None
         if op == "BLOCKED":
-            if self.recover(view):
-                return "again", None
+            # The helper first, as typesafe-computer-use hands "none" to its
+            # writer; the engine's own recovery (scrolling on) only after. A live
+            # booking.com run scrolled away its last steps under that recovery.
             move = self.advise(view, "it answered that no offered operation can move the goal forward")
             if move is not None:
                 return move
+            if self.recover(view):
+                return "again", None
             if self.someone_there() and self.helped < 2:
                 # Before giving up, the person may know the way: what they say
                 # goes into the history Jev reads, and into what values come from.
@@ -1081,6 +1091,11 @@ class Run:
             self.page.scroll("down" if op == "SCROLL_DOWN" else "up")
             self.page.settle()
             self.record(op)
+            try:                            # every action counts toward a stall, as in typesafe
+                self.screens.append((signature(state), (op, None), signature(self.page.observe())))
+                self.reflection = self.reflect()
+            except PageChanged:
+                pass
             return "again", None
         if op == "PRESS_ENTER":
             self.page.key("Enter")

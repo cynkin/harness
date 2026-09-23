@@ -119,6 +119,9 @@ BRIDGE_WAIT = 1.5
 # How long the first CDP connection to the person's own browser waits for them to
 # answer Chrome's "Allow remote debugging?" (agent/web/everyday.py).
 EVERYDAY_WAIT = 20
+# Below this probability for its operation, Jev is unsure, and the helper is
+# asked for the next move (typesafe-computer-use hands over under 0.4).
+UNSURE_BELOW = 0.4
 # Where the browser saves a download, watched after each click (engine.downloaded),
 # and how long a download still being written is waited for.
 DOWNLOADS = Path.home() / "Downloads"
