@@ -56,6 +56,23 @@ would take without sending a single click. Because it changes nothing on screen,
 the first description is cached for the whole run — so `--dry` checks the first
 action or two, not a whole sequence.
 
+## Your everyday browser
+
+cuse reads a page in your own Chrome or Edge through a small extension, with the
+same page reader the CDP engine uses, and clicks and types with real input. It
+never uses the debugging protocol, and nothing else in your browser changes.
+Once per browser:
+
+1. `chrome://extensions` (or `edge://extensions`), switch on Developer mode.
+2. Load unpacked, and choose this repo's `extension/` folder.
+3. For local `file://` pages, open the extension's Details and allow access to file URLs.
+
+A run started with a tab in front then works in that tab. Without the extension,
+the browser is read through UI Automation as before. When the decision model
+stops, `agent/advisor.py` asks DeepSeek (`DEEPSEEK_API_KEY` in `.env`) or the
+local planner for one next move; `CUSE_ADVISOR=off` turns that off. Why, and
+what else was considered: [docs/reference-repos.md](docs/reference-repos.md).
+
 ## Two engines
 
 The agent exists twice, deliberately.
