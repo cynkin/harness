@@ -239,6 +239,12 @@ class Tab(Dom):
             detail["value"] = self.run("value", control["id"])
         return True, detail
 
+    def upload(self, upload_id, paths):
+        """No extension may give a page a file: only the person's pick in the
+        file dialog can. Over CDP (everyday.py) the same page can."""
+        return False, {"why": "a file can be given to a page over CDP only, not through the "
+                              "extension: open the debugging port at chrome://inspect"}
+
     def key(self, name):
         if self._front():
             primitives.pyautogui.press(KEYS[name])

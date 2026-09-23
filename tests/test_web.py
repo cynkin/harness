@@ -501,3 +501,38 @@ def test_advice_that_does_not_help_is_not_asked_for_again_on_the_same_page(open_
     claimed, why, r, title = run(open_page("form"), "click Save changes", scripted([
         ("BLOCKED", None, None), ("BLOCKED", None, None)]), monkeypatch)
     assert len(asked) == 1 and not claimed and why == "blocked"
+
+
+# --------------------------------------------------------- shadow roots and iframes
+
+def test_controls_inside_shadow_roots_and_same_origin_iframes(open_page):
+    page = open_page("frames")
+    controls = {c["label"]: c for c in page.observe()["controls"]}
+    assert {"Apply coupon", "Card holder", "Pay now"} <= set(controls)
+    assert not any("covered_by" in controls[k] for k in ("Apply coupon", "Card holder", "Pay now"))
+
+
+def test_input_reaches_shadow_and_iframe_controls(open_page):
+    page = open_page("frames")
+    controls = {c["label"]: c for c in page.observe()["controls"]}
+    ok, _ = page.act(controls["Apply coupon"])
+    assert ok and page.title() == "[cuse] coupon applied"
+    controls = {c["label"]: c for c in page.observe()["controls"]}
+    ok, detail = page.act(controls["Card holder"], text="Ana Diaz")
+    assert ok and detail["value"] == "Ana Diaz"
+    controls = {c["label"]: c for c in page.observe()["controls"]}
+    ok, _ = page.act(controls["Pay now"])
+    assert ok and page.title() == "[cuse] paid by Ana Diaz"
+
+
+# --------------------------------------------------------- uploads
+
+def test_a_hidden_file_input_is_listed_and_given_a_file(open_page, tmp_path):
+    cv = tmp_path / "cv.txt"
+    cv.write_text("Ana Diaz")
+    page = open_page("upload")
+    uploads = page.observe()["uploads"]
+    assert [u["label"] for u in uploads] == ["CV"]
+    ok, detail = page.upload(uploads[0]["id"], [cv])
+    assert ok and detail["files"] == ["cv.txt"]
+    assert page.title() == "[cuse] got cv.txt"

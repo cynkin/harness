@@ -806,3 +806,62 @@ def test_save_file_presses_ctrl_s_and_its_dialog_is_the_runs_own(monkeypatch):
     run = engine.Run(Notepad(), "type milk and save it as list.txt")
     assert run.next_move() == ("again", None)
     assert Notepad.pressed == ["ctrl+s"] and run.history[-1]["action"] == "SAVE_FILE"
+
+
+# --------------------------------------------------------- reflection
+
+def test_reflection_notices_three_moves_that_changed_nothing():
+    run = engine.Run(None, "goal")
+    run.log = lambda *a: None
+    for label in ("Search", "Go", "Search"):
+        run.record("CLICK", label, result="did nothing: the page did not change")
+    assert "changed nothing" in run.reflect()
+
+
+def test_reflection_is_quiet_while_moves_work():
+    run = engine.Run(None, "goal")
+    run.log = lambda *a: None
+    run.record("CLICK", "Search", result="did nothing: the page did not change")
+    run.record("TYPE_TEXT", "Query", "raft", result="done", done=True)
+    run.record("CLICK", "Go", result="did nothing: the page did not change")
+    run.screens = ["a", "b", "c"]
+    assert run.reflect() is None
+
+
+def test_reflection_notices_going_round():
+    run = engine.Run(None, "goal")
+    run.screens = ["list", "item", "list", "item", "list"]
+    assert "going round" in run.reflect()
+
+
+# --------------------------------------------------------- files in and out
+
+def test_only_files_the_goal_names_by_path_and_that_exist(tmp_path):
+    cv = tmp_path / "my cv.pdf"
+    cv.write_text("x")
+    other = tmp_path / "cv.txt"
+    other.write_text("x")
+    assert engine.goal_files(f"upload '{cv}' to the form") == [str(cv)]
+    assert engine.goal_files(f"attach {other} please") == [str(other)]
+    assert engine.goal_files(r"upload C:\nowhere\cv.pdf") == []
+    assert engine.goal_files("upload my cv") == []
+
+
+def test_a_finished_download_is_found_and_a_partial_one_waited_for(tmp_path, monkeypatch):
+    monkeypatch.setattr(engine.config, "DOWNLOADS", tmp_path)
+    (tmp_path / "old.pdf").write_text("x")
+    before = engine.downloads()
+    (tmp_path / "report.pdf").write_text("x")
+    (tmp_path / "big.zip.crdownload").write_text("x")
+    assert engine.downloaded(before, wait=0) == ["report.pdf"]
+    assert engine.downloaded(None) == []
+
+
+def test_reflection_notices_the_same_move_again_and_again():
+    run = engine.Run(None, "goal")
+    run.log = lambda *a: None
+    for _ in range(3):
+        run.record("CLICK", "Find properties", result="done", done=True)
+    assert "same move three times" in run.reflect() and "Find properties" in run.reflect()
+    run.record("TYPE_TEXT", "Destination", "LAX", result="done", done=True)
+    assert run.reflect() is None

@@ -1,0 +1,14 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Upload</title>
+</head>
+<body>
+<h1>Send your CV</h1>
+<!-- As most pages do it: the real input hidden behind a styled button. -->
+<input type="file" id="cv" name="cv" aria-label="CV" style="display:none"
+       onchange="document.title = '[cuse] got ' + [...this.files].map(f => f.name).join(', ')">
+<button onclick="document.getElementById('cv').click()">Choose a file</button>
+</body>
+</html>

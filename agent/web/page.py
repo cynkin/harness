@@ -42,7 +42,7 @@ ACT = """(a => {
   if (c.guard(e) !== a.guard) return {ok: false, why: 'changed'};
   if (e.matches(':disabled') || !c.shown(e)) return {ok: false, why: 'disabled or hidden'};
   e.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
-  const r = e.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2;
+  const r = c.rectOf(e), x = r.x + r.width / 2, y = r.y + r.height / 2;
   const [ok, hit] = c.reaches(e, x, y);
   if (!ok) return {ok: false, why: 'covered', by: hit ? c.coverName(hit) : 'something in front of it'};
   const fire = () => {
@@ -77,6 +77,8 @@ SCRIPTS = {
     "watch": f"(() => {WATCH})",
     "act": ACT,
     "value": VALUE,
+    "uploaded": """(id => { const e = window.__cuse && window.__cuse.nodes.get(id);
+      return e ? [...e.files].map(f => f.name) : null; })""",
     "scroll": "(d => { scrollBy(0, (d === 'down' ? 1 : -1) * innerHeight * 0.8); return true; })",
     "loaded": "(() => location.href !== 'about:blank' && document.readyState)",
     "href": "(() => location.href)",
@@ -295,6 +297,24 @@ class Page(Dom):
             self.call("Input.insertText", text=text)
             detail["value"] = self.run("value", control["id"])
         return True, detail
+
+    def upload(self, upload_id, paths):
+        """Give the files at `paths` to the file input observed as `upload_id`,
+        as a person picking them in the file dialog would. Returns (ok, detail)."""
+        try:
+            node = self.call("Runtime.evaluate", returnByValue=False,
+                             expression=f"window.__cuse && window.__cuse.nodes.get({int(upload_id)})")
+            object_id = node.get("result", {}).get("objectId")
+            if not object_id:
+                return False, {"why": "gone"}
+            self.call("DOM.setFileInputFiles", files=[str(p) for p in paths], objectId=object_id)
+        except CDPError as e:
+            return False, {"why": str(e)}
+        # Chrome fires the input's change event itself, as for a person's pick.
+        held = self.run("uploaded", upload_id) or []
+        if held != [Path(p).name for p in paths]:
+            return False, {"why": f"the input holds {held!r}"}
+        return True, {"files": held}
 
     def key(self, name):
         key, code, text = KEYS[name]

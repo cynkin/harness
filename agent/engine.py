@@ -29,6 +29,7 @@ Personal details never leave the machine: Jev chooses a field's value only from
 what the goal itself says, and the person's profile is matched to fields here.
 """
 import json
+import os
 import re
 import time
 
@@ -48,6 +49,8 @@ OPERATIONS = {
     "OPEN_APP": "Open one offered app: the goal goes on in it.",
     "SAVE_FILE": "Save the file with the app's own Save command, Ctrl+S, as a person would. "
                  "A file never saved before then asks for its name.",
+    "UPLOAD_FILE": "Give the file the goal names to the page's file upload, as picking it "
+                   "in the file dialog would.",
     "DONE": "The page shows every part of the goal finished.",
     "BLOCKED": "No offered operation can move the goal forward.",
 }
@@ -109,6 +112,8 @@ YES_TICK, NO_TICK = "Yes, tick it", "No, leave it unticked"
 YES_ALL = "Yes, and the same for the rest of these boxes on this form"
 NO_ALL = "No, and the same for the rest of these boxes on this form"
 NONE_OF_THESE = "None of these"
+# The moves that are input to the page: what reflect() reads to judge progress.
+INPUTS = {"CLICK", "TYPE_TEXT", "PASTE", "SELECT"}
 SIGN_IN_WHY = ("a sign-in is on screen; the agent never types a password or a code. "
                "Sign in yourself, then press Enter when the page you were on is back")
 LOCKED_WHY = ("the screen is locked, so no click or key can reach the app. "
@@ -126,6 +131,44 @@ COPYING = re.compile(r"\b(cop(y|ies|ied)|paste[sd]?|clipboard)\b", re.I)
 # press; cuse's only way to save was the File menu, and in Windows 11's Notepad
 # a live run's clicks on File did nothing it could see.
 SAVING = re.compile(r"\bsav(e|ed|ing)\b", re.I)
+# A file the goal names by its full path: only a file named so is ever given to a
+# page (UPLOAD_FILE), as browser-use's available_file_paths allows only listed ones.
+FILE_PATH = re.compile(r"[A-Za-z]:\\[^\s\"'<>|?*]+(?: [^\s\"'<>|?*\\]+)*?\.\w{1,5}\b")
+
+
+PARTIAL = (".crdownload", ".part", ".tmp", ".partial")
+
+
+def downloads():
+    """The names in the Downloads folder, or None when it cannot be read."""
+    try:
+        return set(os.listdir(config.DOWNLOADS))
+    except OSError:
+        return None
+
+
+def downloaded(before, wait=None):
+    """The files that arrived in Downloads since `before`, once finished.
+
+    A browser writes a download under a partial name first; its real name
+    appears when it is done, waited for up to config.DOWNLOAD_WAIT seconds.
+    """
+    if before is None:
+        return []
+    deadline = time.monotonic() + (config.DOWNLOAD_WAIT if wait is None else wait)
+    while True:
+        new = (downloads() or set()) - before
+        partial = [n for n in new if n.lower().endswith(PARTIAL)]
+        if not partial or time.monotonic() > deadline:
+            return sorted(n for n in new if not n.lower().endswith(PARTIAL))
+        time.sleep(0.5)
+
+
+def goal_files(goal):
+    """The existing files the goal names by path, quoted or not."""
+    found = [m.group(0) for m in FILE_PATH.finditer(goal)]
+    found += [q for m in QUOTED.finditer(goal) for q in m.groups() if q and FILE_PATH.fullmatch(q)]
+    return [p for p in dict.fromkeys(found) if os.path.isfile(p)]
 PARTS = re.compile(r",\s*(?:and\s+)?(?:then\s+)?|;\s*|\s+(?:and\s+)?then\s+", re.I)
 
 
@@ -229,7 +272,8 @@ class View:
     def __init__(self, state, goal, refused, stale, history, apps=None, consented=(),
                  consent_all=None, lessons=(), carried=None, focus=None):
         self.state = state
-        self.saving = bool(SAVING.search(goal))
+        self.saving = bool(SAVING.search(goal)) and "op:SAVE_FILE" not in stale
+        self.files = goal_files(goal)
         self.apps = apps or {}
         self.carried = carried
         # A consent box the person said yes to is as good as named in the goal.
@@ -359,6 +403,8 @@ class View:
             ops.append("OPEN_APP")
         if self.saving and not self.state.get("url"):
             ops.append("SAVE_FILE")         # an app, not a web page: Ctrl+S there saves the page
+        if self.files and self.state.get("uploads"):
+            ops.append("UPLOAD_FILE")
         return ops + ["WAIT", "DONE", "BLOCKED"]
 
     def questions(self, goal):
@@ -502,6 +548,9 @@ class Run:
         self.sites_opened = []  # websites the goal names that a browser was opened at
         self.focus = None       # the advisor's next move, until the page changes (advise)
         self.advised = 0
+        self.uploaded = set()   # file inputs given a file: not offered again
+        self.screens = []       # the screen after each input, for reflect()
+        self.reflection = None  # why the last moves did not work, for the advisor
         self.found = None       # what the goal asked to know, when it asked (advisor.answer)
 
     # ------------------------------------------------------------- recording
@@ -852,6 +901,7 @@ class Run:
                                        f"{took:.0f} s", step=False)
             return "again", None
         elsewhere = self.apps_elsewhere(state)
+        state["uploads"] = [u for u in state.get("uploads") or () if u["id"] not in self.uploaded]
         view = View(state, self.goal, self.refused, self.stale, self.history, apps=elsewhere,
                     consented=self.consented, consent_all=self.consent_all, lessons=self.lessons,
                     carried=self.carried, focus=self.focus)
@@ -863,6 +913,16 @@ class Run:
             if self.recover(view):
                 return "again", None
             return "stop", (False, "nothing on the page can be used")
+
+        if self.reflection:
+            why, self.reflection = self.reflection, None
+            self.record("REFLECT", result=why, step=False)
+            if (move := self.advise(view, why)) is not None:
+                return move
+            if "going round" in why:
+                # Nobody to suggest another way: going round only spends the
+                # steps that are left, and ends "out of steps" saying less.
+                return "stop", (False, f"going round: {why}")
 
         questions = view.questions(self.goal)
         answers, info = decide.ask(view.model_state, questions)
@@ -935,18 +995,47 @@ class Run:
             self.after_input()
             self.note_raised(state)
             self.record(op, self.history[-1]["control"], done=True)
+            self.reflection = self.reflect()
             return "again", None
         if op == "SAVE_FILE":
             self.page.shortcut("ctrl+s")
             self.after_input()
+            if not self.wait_for_change(state, 2):
+                # No Save As, no change of title: the keys did not reach the
+                # app, and pressing them again will not either (a live Notepad
+                # run pressed Ctrl+S seven times).
+                self.stale["op:SAVE_FILE"] = "Ctrl+S was pressed and nothing changed"
+                self.record(op, result="did nothing: pressed Ctrl+S, and nothing changed")
+                self.reflection = self.reflect()
+                return "again", None
             self.note_raised(state)          # its Save As dialog is this action's, not an interruption
             self.record(op, result="pressed Ctrl+S", done=True)
+            self.reflection = self.reflect()
+            return "again", None
+        if op == "UPLOAD_FILE":
+            self.upload(view)
             return "again", None
         if op == "OPEN_APP":
             return "open_app", answers["app_target"]["choice"]
         if op == "COPY":
             return self.copying(view, answers["copy_target"])
         return self.prepare(op, view, answers, state)
+
+    def upload(self, view):
+        """Give the goal's files to the page's first file input not given one yet."""
+        target = view.state["uploads"][0]
+        files = view.files if target.get("multiple") else view.files[:1]
+        if not hasattr(self.page, "upload"):
+            ok, detail = False, {"why": "this app takes a file only through its own dialog"}
+        else:
+            ok, detail = self.page.upload(target["id"], files)
+        if ok:
+            self.uploaded.add(target["id"])
+            self.after_input()
+            self.record("UPLOAD_FILE", target["label"], ", ".join(detail["files"]),
+                        result="done: the page has the file", done=True)
+        else:
+            self.record("UPLOAD_FILE", target["label"], result=f"not done: {detail['why']}")
 
     def copying(self, view, answer):
         """Copy the block Jev chose — or ask, when the page offers more than one
@@ -1207,6 +1296,7 @@ class Run:
         op, control, label, key = decision["op"], decision["control"], decision["label"], decision["key"]
         text, option, state = decision["text"], decision["option"], decision["state"]
         copies = clipboard.sequence()
+        files_before = downloads() if op == "CLICK" else None
         ok, detail = self.page.act(control, text=text, option=option)
         self.acted_at = time.time()          # a failed act may still have typed or clicked
         if not ok:
@@ -1234,6 +1324,7 @@ class Run:
                 self.carried = copied
                 self.record("COPY", label, preview(copied, 60),
                             result=f"the click copied {len(copied)} characters", done=True, step=False)
+        after = None
         try:
             after = self.page.observe()
             changed = after["fingerprint"] != state["fingerprint"]
@@ -1241,8 +1332,16 @@ class Run:
         except PageChanged:
             changed = True
         result = "done"
+        if files_before is not None and (got := downloaded(files_before)):
+            # A download leaves the page as it was; it is still the click's
+            # doing, and what the goal may have asked for.
+            changed = True
+            self.record("DOWNLOAD", label, ", ".join(got),
+                        result=f"the click downloaded it to {config.DOWNLOADS}", done=True, step=False)
         if op == "TYPE_TEXT":
-            result = f"done: the field now holds {detail.get('value')!r}"
+            result = (f"done: typed {detail['value']!r}, but {detail['unverified']}"
+                      if detail.get("unverified") else
+                      f"done: the field now holds {detail.get('value')!r}")
         elif op == "PASTE":
             result = f"done: pasted {len(text)} characters"
         elif op == "SELECT":
@@ -1252,8 +1351,43 @@ class Run:
             self.stale[key] = "it was just tried and the page did not change"
         elif op == "CLICK":
             self.clicked_on.setdefault(state["fingerprint"], set()).add(key)
+        if op == "TYPE_TEXT" and changed and text and not detail.get("unverified") \
+                and not (detail.get("value") or "").strip():
+            # The page changed, but not the way typing should have: the field is
+            # empty. A page that clears a field it does not like, or a caret that
+            # went elsewhere.
+            result = f"did not stick: the field is empty after typing {preview(text, 40)!r}"
+            self.stale[key] = "text typed into it did not stay"
+            changed = False
         shown = option["label"] if op == "SELECT" else preview(text, 60) if op == "PASTE" else text
         self.record(op, label, shown, result=result, done=changed)
+        if after is not None:               # None: the page was changing, nothing to compare
+            self.screens.append(after["fingerprint"])
+        self.reflection = self.reflect()
+
+    def reflect(self):
+        """Whether the last moves are getting anywhere; why not, when they are not.
+
+        Checked after every input, as Agent-S's reflection reads the trajectory
+        each step, but by rule, with no model call: the moves themselves say
+        whether they worked. When they do not, the advisor is asked for the next
+        move before Jev decides again (next_move).
+        """
+        moves = [h for h in self.history if h["action"] in INPUTS][-3:]
+        if len(moves) == 3 and not any(h["done"] for h in moves):
+            return "its last three moves changed nothing the goal needs"
+        # The same move again and again, each time "done": a live booking.com run
+        # clicked "Find properties" six times, and a Notepad run pressed Ctrl+S
+        # seven, each changing the screen a little and nothing the goal needed.
+        last = [(h["action"], h["control"]) for h in self.history
+                if h["action"] in INPUTS | {"SAVE_FILE", "PRESS_ENTER"}][-3:]
+        if len(last) == 3 and len(set(last)) == 1:
+            action, control = last[0]
+            what = f"{action.lower().replace('_', ' ')} '{control}'" if control else action.lower()
+            return f"it did the same move three times in a row ({what}) and the goal is no nearer"
+        if self.screens and self.screens.count(self.screens[-1]) >= 3:
+            return "it has come back to the same screen three times: it is going round"
+        return None
 
 def run(page, goal, max_steps=20, log=print, handover=hand_over, ask=None):
     """Work `goal` on an open Page. Returns (claimed_done, why_it_stopped, run)."""

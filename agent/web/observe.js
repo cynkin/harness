@@ -23,14 +23,71 @@
   };
   for (const [id, e] of c.nodes) if (!e.isConnected) c.nodes.delete(id);
 
+  // Every part of the page a person sees: the document, each open shadow root
+  // (web components: a design system's buttons live in one), and each iframe
+  // of the same origin (an embedded form, a payment step, an editor). What a
+  // cross-origin iframe holds is out of a page script's reach, as it is for
+  // any script the page runs.
+  const roots = [];
+  const addRoot = root => {
+    roots.push(root);
+    for (const e of root.querySelectorAll('*')) {
+      if (e.shadowRoot) addRoot(e.shadowRoot);
+      if (e.tagName === 'IFRAME' || e.tagName === 'FRAME') {
+        let doc = null;
+        try { doc = e.contentDocument; } catch (_) {}
+        if (doc && doc.body) addRoot(doc);
+      }
+    }
+  };
+  addRoot(document);
+  // Where e is in the top page's coordinates: an iframe's own are offset by
+  // the iframe's place in its parent, all the way up.
+  c.rectOf = e => {
+    const r = e.getBoundingClientRect();
+    let x = r.x, y = r.y;
+    for (let w = e.ownerDocument.defaultView; w && w !== window && w.frameElement; w = w.parent) {
+      const f = w.frameElement, fr = f.getBoundingClientRect();
+      x += fr.x + f.clientLeft; y += fr.y + f.clientTop;
+    }
+    return {x, y, width: r.width, height: r.height};
+  };
+  // What a click at the top page's (x, y) lands on: through shadow roots and
+  // same-origin iframes, to the element that would take it.
+  c.hitAt = (x, y) => {
+    let hit = document.elementFromPoint(x, y);
+    for (let i = 0; hit && i < 20; i++) {
+      let inner = null;
+      if (hit.shadowRoot) inner = hit.shadowRoot.elementFromPoint(x, y);
+      else if (hit.tagName === 'IFRAME' || hit.tagName === 'FRAME') {
+        let doc = null;
+        try { doc = hit.contentDocument; } catch (_) {}
+        if (doc) {
+          const fr = hit.getBoundingClientRect();
+          x -= fr.x + hit.clientLeft; y -= fr.y + hit.clientTop;
+          inner = doc.elementFromPoint(x, y);
+        }
+      }
+      if (!inner || inner === hit) break;
+      hit = inner;
+    }
+    return hit;
+  };
+  // Whether `hit` is e or inside it, across shadow boundaries.
+  const within = (e, hit) => {
+    for (let n = hit; n; n = n.parentNode || n.host) if (n === e) return true;
+    return false;
+  };
+
   const squash = s => (s || '').replace(/\s+/g, ' ').trim();
   const shown = e => !e.closest('[aria-hidden="true"],[inert]') &&
     e.checkVisibility({checkOpacity: true, checkVisibilityCSS: true});
   const name = (e, seen = new Set()) => {
     if (!e || seen.has(e)) return '';
     seen.add(e);
-    const by = (e.getAttribute('aria-labelledby') || '').split(/\s+/)
-      .map(id => name(document.getElementById(id), seen)).filter(Boolean).join(' ');
+    const root = e.getRootNode(), byId = root.getElementById ? root : document;
+    const by = (e.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
+      .map(id => name(byId.getElementById(id), seen)).filter(Boolean).join(' ');
     if (by) return squash(by);
     if (e.getAttribute('aria-label')) return squash(e.getAttribute('aria-label'));
     const labels = [...(e.labels || [])].map(l => squash(l.innerText)).filter(Boolean).join(' ');
@@ -94,9 +151,9 @@
   };
   // Did a hit at (x, y) reach e? A click on a checkbox's own label reaches it.
   const reaches = (e, x, y) => {
-    const hit = document.elementFromPoint(x, y);
+    const hit = c.hitAt(x, y);
     if (!hit) return [false, null];
-    if (e === hit || e.contains(hit)) return [true, null];
+    if (within(e, hit)) return [true, null];
     const label = hit.closest('label');
     if (label && (label.control === e || label.contains(e))) return [true, null];
     return [false, hit];
@@ -112,11 +169,11 @@
   const selector = 'a[href],button,input,textarea,select,summary,[contenteditable="true"],' +
     '[role="textbox"],[role="searchbox"],[role="combobox"],' +
     CLICK_ROLES.map(r => `[role="${r}"]`).join(',');
-  for (const e of document.querySelectorAll(selector)) {
+  for (const e of roots.flatMap(root => [...root.querySelectorAll(selector)])) {
     const kind = kindOf(e);
     if (!kind || !shown(e) || e.matches(':disabled') || e.closest('[aria-disabled="true"]')) continue;
     if (kind[0] === 'fill' && (e.readOnly || e.getAttribute('aria-readonly') === 'true')) continue;
-    const r = e.getBoundingClientRect();
+    const r = c.rectOf(e);
     if (r.width <= 0 || r.height <= 0) continue;
     const x = r.x + r.width / 2, y = r.y + r.height / 2;
     if (x < 0 || x >= innerWidth) continue;         // off to the side: not reachable by scrolling down
@@ -207,7 +264,15 @@
     }
   }
   const height = document.documentElement.scrollHeight;
+  // File inputs, shown or not: a page often hides its <input type=file> behind
+  // a styled "Upload" button. A file is given to one directly, never through
+  // the file picker the button opens (Page.upload).
+  const uploads = roots.flatMap(root => [...root.querySelectorAll('input[type="file"]')])
+    .filter(e => !e.disabled)
+    .map(e => ({id: idOf(e), label: name(e) || squash(e.getAttribute('name') || '') || 'file',
+                multiple: e.multiple, accept: e.accept || ''}));
   return {
+    uploads,
     url: location.href, title: document.title, text: words.join('\n').slice(0, 4000),
     controls: controls.slice(0, 200), omitted: Math.max(0, controls.length - 200),
     dialogs: dialogs.map(d => name(d) || 'a dialog'),

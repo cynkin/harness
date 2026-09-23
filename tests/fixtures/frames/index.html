@@ -1,0 +1,35 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Frames</title>
+<style>
+  body { font-family: sans-serif; margin: 20px; }
+  iframe { width: 420px; height: 160px; border: 4px solid #888; margin-top: 30px; }
+</style>
+</head>
+<body>
+<h1>Checkout</h1>
+<p>A web component and an embedded payment form, as real pages have them.</p>
+
+<!-- A design system's button: its <button> is inside an open shadow root. -->
+<fancy-button id="coupon" label="Apply coupon"></fancy-button>
+<script>
+  customElements.define('fancy-button', class extends HTMLElement {
+    connectedCallback() {
+      const root = this.attachShadow({mode: 'open'});
+      root.innerHTML = '<button id="b">' + this.getAttribute('label') + '</button>';
+      root.getElementById('b').addEventListener('click', () => {
+        document.title = '[cuse] coupon applied';
+      });
+    }
+  });
+</script>
+
+<!-- A same-origin embedded form (srcdoc shares the page's origin). -->
+<iframe id="pay" srcdoc='
+  <label>Card holder <input id="holder"></label>
+  <button id="pay" onclick="parent.document.title = &apos;[cuse] paid by &apos; + document.getElementById(&apos;holder&apos;).value">Pay now</button>
+'></iframe>
+</body>
+</html>
