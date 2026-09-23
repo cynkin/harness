@@ -1,0 +1,170 @@
+"""The demo tasks from the READMEs of the projects cuse learned from, run by cuse.
+
+    python scripts/demos.py                 # every demo
+    python scripts/demos.py --only stars    # one, by name
+    python scripts/demos.py --list
+
+Browser demos run in the person's own Chrome through cuse's extension
+(extension/, docs/reference-repos.md): each opens its start page in a new tab
+there, and closes that tab afterwards. Desktop demos start in the app they
+name. Nobody is asked anything (config.UNATTENDED): a step that needs a yes is
+refused and a sign-in or bot check ends the run, so what is reported is what
+the agent could do alone. Demos that end in booking, paying or sending stop
+one step before it; the words of each goal say where.
+
+Unlike the bench there is no fixture to judge a run by. Each run's end is kept
+in runs/demos/: the page's title, address and text, and a screenshot, to judge
+by hand. The agent's own claim is printed and never taken as the verdict.
+"""
+import argparse
+import contextlib
+import io
+import json
+import pathlib
+import sys
+import time
+import traceback
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from agent import config, engine_graph, surface  # noqa: E402
+
+OUT = config.RUNS_DIR / "demos"
+
+# (name, from, start, goal). `start` is a URL for the browser, or an app's
+# Start-menu name for the desktop.
+DEMOS = [
+    ("stars", "browser-use README", "https://github.com/browser-use/browser-use",
+     "Find the number of stars of the browser-use repo"),
+    ("godel", "jev-ultrafast README", "https://en.wikipedia.org/wiki/Main_Page",
+     "Find and open the Wikipedia article about Gödel's incompleteness theorems."),
+    ("flights", "jev-ultrafast README", "https://www.google.com/travel/flights?hl=en",
+     "Find one-way flights from Zurich to London on October 20, 2026, for one adult in "
+     "economy. Stop when matching flight options are visible."),
+    ("tickets", "typesafe-computer-use README", "https://techcrunch.com",
+     "take me to the checkout page for the cheapest tickets to TechCrunch's next upcoming "
+     "event. Do not pay or enter any details."),
+    ("hotel", "UI-TARS-desktop README (booking left out)", "https://www.booking.com",
+     "Find the Ritz-Carlton hotel closest to the Los Angeles airport for October 1 to "
+     "October 6, 2026, and open its page. Do not book it."),
+    ("weather", "UI-TARS-desktop README (the chart left out)", "https://www.timeanddate.com/weather/",
+     "Find the weather forecast for Hangzhou for the next two weeks"),
+    ("raft", "cuse README", "https://duckduckgo.com",
+     "search for raft consensus"),
+    ("checklist", "cua docs (Apple Notes, on Windows)", "Notepad",
+     "write a checklist with milk, eggs and bread, one per line, and save it as "
+     "cuse-checklist.txt"),
+]
+
+
+def _browser_start(url):
+    from agent.web import bridge
+    from agent.web.tab import Tab
+    link = bridge.link("chrome", wait=10)
+    if link is None:
+        raise SystemExit("Chrome's cuse extension did not connect: is Chrome open, with "
+                         "extension/ loaded (README, 'Your everyday browser')?")
+    return Tab.open(link, url)
+
+
+def _app_start(name):
+    apps = surface.start_menu()
+    app_id = apps.get(name) or next((i for n, i in apps.items() if n.lower() == name.lower()), None)
+    if app_id is None:
+        raise SystemExit(f"{name} is not in the Start menu")
+    window = surface.open_app(app_id, name=name)
+    if window is None:
+        raise SystemExit(f"{name} did not open a window")
+    return window
+
+
+def _end_of(page):
+    """What the run ended on: for judging it by hand."""
+    end = {}
+    with contextlib.suppress(Exception):
+        state = page.observe()
+        end = {"title": state.get("title"), "url": state.get("url"),
+               "text": (state.get("text") or "")[:3000]}
+    return end
+
+
+def run_one(name, source, start, goal, steps):
+    print(f"\n===== {name}  ({source})\nGOAL: {goal}\nstart: {start}")
+    transcript = io.StringIO()
+    page = final = None
+    t0 = time.time()
+    try:
+        page = _browser_start(start) if start.startswith("http") else _app_start(start)
+        t0 = time.time()
+        with contextlib.redirect_stdout(_Tee(sys.stdout, transcript)):
+            claimed, why, r = engine_graph.run(goal, max_steps=steps, page=page, learn=False)
+        final = r.page                      # where it ended: a tab it followed, an app it opened
+        row = {"claimed": claimed, "why": why, "steps": r.steps, "decisions": r.decisions,
+               "advised": r.advised, "answer": r.found}
+    except SystemExit:
+        raise
+    except Exception as e:
+        traceback.print_exc(file=_Tee(sys.stdout, transcript))
+        row = {"claimed": False, "why": f"error: {str(e)[:120]}", "steps": 0, "decisions": 0}
+    row.update(name=name, source=source, goal=goal, seconds=round(time.time() - t0, 1))
+    final = final or page
+    if final is not None:
+        row["end"] = _end_of(final)
+        with contextlib.suppress(Exception):
+            shot = final.screenshot()
+            (OUT / f"{name}.png").write_bytes(shot if isinstance(shot, bytes) else _png(shot))
+    (OUT / f"{name}.log").write_text(transcript.getvalue(), encoding="utf-8")
+    (OUT / f"{name}.json").write_text(json.dumps(row, indent=1, ensure_ascii=False), encoding="utf-8")
+    print(f"----- claimed={row['claimed']}  why={row['why']!r}  {row['seconds']}s  "
+          f"{row['steps']} steps  ended on: {row.get('end', {}).get('title')!r}")
+    if page is not None and hasattr(page, "close"):
+        page.close()
+    return row
+
+
+def _png(image):
+    buf = io.BytesIO()
+    image.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+class _Tee(io.TextIOBase):
+    def __init__(self, *streams):
+        self.streams = streams
+
+    def write(self, s):
+        for stream in self.streams:
+            stream.write(s)
+        return len(s)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--only", action="append", choices=[d[0] for d in DEMOS])
+    p.add_argument("--list", action="store_true")
+    p.add_argument("--steps", type=int, default=25)
+    args = p.parse_args()
+    if args.list:
+        for name, source, start, goal in DEMOS:
+            print(f"{name:10} {source}\n           {goal}")
+        return
+    config.UNATTENDED = True
+    OUT.mkdir(parents=True, exist_ok=True)
+    from agent import primitives
+    rows = []
+    for demo in (d for d in DEMOS if not args.only or d[0] in args.only):
+        if primitives.screen_locked():
+            print(f"\n!! the screen is locked: {demo[0]} and the demos after it were not run")
+            break
+        rows.append(run_one(*demo, steps=args.steps))
+    print("\n" + "=" * 72)
+    for r in rows:
+        print(f"{r['name']:10} claimed={str(r['claimed']):5} {r['seconds']:>6}s {r['steps']:>3} steps  "
+              f"{r['why']!s:28.28}  {r.get('end', {}).get('title')!s:.40}")
+    (OUT / "summary.json").write_text(json.dumps(rows, indent=1, ensure_ascii=False), encoding="utf-8")
+    print(f"\nkept in {OUT}")
+
+
+if __name__ == "__main__":
+    main()

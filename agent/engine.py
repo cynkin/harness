@@ -89,7 +89,8 @@ QUOTED = re.compile(r"'([^']+)'|\"([^\"]+)\"|‘([^’]+)’|“([^”]+)”")
 VALUE_SCHEMA = {"type": "object", "properties": {"text": {"type": ["string", "null"]}},
                 "required": ["text"]}
 VALUE_PROMPT = """Give the exact text to enter in one field of a form, for this goal.
-Use only a value the goal states or the page shows. Never invent personal information.
+Use only a value the goal states or the page shows, in its own words; lay it out the
+way the goal asks, such as one item per line. Never invent personal information.
 If neither gives a value for this field, answer {{"text": null}}.
 
 GOAL: {goal}
@@ -108,6 +109,8 @@ NO_ALL = "No, and the same for the rest of these boxes on this form"
 NONE_OF_THESE = "None of these"
 SIGN_IN_WHY = ("a sign-in is on screen; the agent never types a password or a code. "
                "Sign in yourself, then press Enter when the page you were on is back")
+LOCKED_WHY = ("the screen is locked, so no click or key can reach the app. "
+              "Unlock it, then press Enter to carry on")
 # A goal about signing in makes a password box in a pop-up the one it means.
 SIGNING_IN = re.compile(r"\b(sign|log)\s*(?:-\s*)?in(?:to)?\b|\blogin\b|\bsignin\b", re.I)
 
@@ -484,6 +487,7 @@ class Run:
         self.sites_opened = []  # websites the goal names that a browser was opened at
         self.focus = None       # the advisor's next move, until the page changes (advise)
         self.advised = 0
+        self.found = None       # what the goal asked to know, when it asked (advisor.answer)
 
     # ------------------------------------------------------------- recording
 
@@ -797,6 +801,10 @@ class Run:
           ("act", decision)           an input to make, once the gates allow it
           ("open_app", name)          the goal goes on in an app (Run.apps)
         """
+        if getattr(self.page, "os_input", True) and primitives.screen_locked():
+            # Real input cannot reach an app behind the lock screen. Only the
+            # person can unlock it; trying anyway refuses every click as covered.
+            return "handover", LOCKED_WHY
         if self.person_active():
             # Their input and the agent's would collide: it waits for them to
             # stop, then reads the page afresh. Never a handover — a click while

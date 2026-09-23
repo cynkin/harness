@@ -687,3 +687,27 @@ def test_the_next_site_is_the_first_the_run_has_not_opened():
     assert engine_graph.next_site(goal, []) == "chatgpt.com"
     assert engine_graph.next_site(goal, ["chatgpt.com"]) == "gmail.com"
     assert engine_graph.next_site(goal, ["chatgpt.com", "gmail.com"]) is None
+
+
+def test_a_locked_screen_is_handed_over_before_any_click(monkeypatch):
+    """A demo batch met the lock screen: every click was refused as covered by
+    'Backstop Window', and each run spent its decisions finding that out."""
+    class Surface:
+        os_input = True
+
+        def observe(self):
+            raise AssertionError("nothing is read behind a lock screen")
+    monkeypatch.setattr(engine.primitives, "screen_locked", lambda: True)
+    kind, why = engine.Run(Surface(), "search for raft consensus").next_move()
+    assert kind == "handover" and why == engine.LOCKED_WHY
+
+
+def test_over_cdp_a_locked_screen_does_not_matter(monkeypatch):
+    class Page:
+        os_input = False
+
+        def observe(self):
+            raise StopIteration          # reached: it went on to read the page
+    monkeypatch.setattr(engine.primitives, "screen_locked", lambda: True)
+    with pytest.raises(StopIteration):
+        engine.Run(Page(), "goal").next_move()

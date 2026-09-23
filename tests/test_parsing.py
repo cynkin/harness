@@ -1168,3 +1168,16 @@ def test_refusal_judges_tried_on_this_screen():
                         screen_fp=black), "tried on this screen before, then another"
     assert loop.refusal("click", "the Save button", [], barred=[save],
                         tried_on={save: [black]}, screen_fp=white)
+
+
+def test_a_value_may_be_the_goals_own_words_laid_out_but_nothing_added():
+    """A live Notepad run left "a checklist with milk, eggs and bread, one per line"
+    empty: the value was the goal's words, but not spelled out as one string."""
+    from agent import loop
+    goal = "write a checklist with milk, eggs and bread, one per line, and save it"
+    assert loop.value_source("milk\neggs\nbread", goal) == ("goal", None)
+    assert loop.value_source("milk\nbutter\nbread", goal) == ("nowhere", None)   # a word added
+    assert loop.value_source("bread\nmilk", goal) == ("nowhere", None)          # not the goal's order
+    # Loose words never make an address or a number.
+    assert loop.value_source("ana@gmail.com", "email ana at gmail.com") == ("nowhere", None)
+    assert loop.value_source("555 0100", "call 555 and then 0100") == ("nowhere", None)

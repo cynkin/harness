@@ -58,3 +58,22 @@ def test_deepseek_is_called_with_the_key_and_json_mode(monkeypatch):
     assert sent["url"].endswith("/chat/completions")
     assert sent["headers"]["Authorization"] == "Bearer sk-test"
     assert sent["body"]["response_format"] == {"type": "json_object"}
+
+
+def test_a_goal_that_asks_to_know_something_gets_an_answer_from_the_pages(monkeypatch):
+    monkeypatch.setenv("CUSE_ADVISOR", "on")
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.setattr(advisor.ollama, "generate",
+                        lambda *a, **k: '{"answer": "The repo has 116k stars."}')
+    pages = ["browser-use / browser-use  Star 116k  Fork 13k"]
+    assert advisor.answer("Find the number of stars of the browser-use repo", pages) == \
+        "The repo has 116k stars."
+    assert advisor.answer("search for raft consensus", pages) is None     # asks for nothing
+
+
+def test_a_number_the_pages_do_not_show_is_no_answer(monkeypatch):
+    monkeypatch.setenv("CUSE_ADVISOR", "on")
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.setattr(advisor.ollama, "generate",
+                        lambda *a, **k: '{"answer": "The repo has 118k stars."}')
+    assert advisor.answer("Find the number of stars", ["Star 116k  Fork 13k"]) is None

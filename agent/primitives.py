@@ -1,5 +1,6 @@
 """Everything that touches the actual machine: grabbing the screen, moving the mouse."""
 import ctypes
+import ctypes.wintypes
 import os
 import re
 import time
@@ -280,6 +281,40 @@ def idle_seconds():
         return ((now - info.dwTime) & 0xFFFFFFFF) / 1000     # the tick count wraps
     except Exception:
         return None
+
+
+def screen_locked():
+    """Is the workstation locked? Then no real click or key can reach an app.
+
+    Two facts Windows gives: the input desktop is not "Default" (the sign-in
+    screen has its own, which a user process cannot even open), or the lock
+    screen's full-screen backstop is what a click in the middle of the screen
+    would land on (Windows 11's lock screen keeps the Default desktop, with
+    LockApp's window in front of the backstop). A live demo batch ran
+    into the lock: every click was refused as "covered by 'Backstop Window'",
+    and each run spent its decisions and the advisor's on a screen no input
+    could reach.
+    """
+    user32 = ctypes.windll.user32
+    desk = user32.OpenInputDesktop(0, False, 0x0001)      # DESKTOP_READOBJECTS
+    if not desk:
+        return True
+    try:
+        name = ctypes.create_unicode_buffer(64)
+        user32.GetUserObjectInformationW(desk, 2, name, ctypes.sizeof(name), None)   # UOI_NAME
+        if name.value.lower() != "default":
+            return True
+    finally:
+        user32.CloseDesktop(desk)
+    user32.WindowFromPoint.restype = ctypes.c_void_p
+    user32.WindowFromPoint.argtypes = [ctypes.wintypes.POINT]
+    user32.GetAncestor.restype = ctypes.c_void_p
+    user32.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+    middle = ctypes.wintypes.POINT(user32.GetSystemMetrics(0) // 2, user32.GetSystemMetrics(1) // 2)
+    top = user32.GetAncestor(user32.WindowFromPoint(middle), 2)          # GA_ROOT
+    cls = ctypes.create_unicode_buffer(64)
+    user32.GetClassNameW(ctypes.c_void_p(top), cls, 64)
+    return cls.value == "LockScreenBackstopFrame"
 
 
 # Typing as Unicode key events (SendInput with KEYEVENTF_UNICODE), the way

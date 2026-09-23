@@ -36,6 +36,7 @@ user32.WindowFromPoint.restype = wintypes.HWND
 user32.GetAncestor.restype = wintypes.HWND
 user32.GetForegroundWindow.restype = wintypes.HWND
 GA_ROOT = 2
+SW_RESTORE = 9
 KEYS = {"Enter": "enter", "Escape": "esc"}
 
 
@@ -117,6 +118,35 @@ class Tab(Dom):
         tab._wait_loaded(load_timeout)
         tab.settle()
         return tab
+
+    def observe(self, attempts=10):
+        self._shown()
+        return super().observe(attempts)
+
+    def _shown(self, wait=3.0):
+        """The tab's window restored when it is minimized. A minimized window's
+        page has no viewport, and observe.js reads nothing outside the viewport:
+        every demo run in the person's Chrome read an empty page, because the
+        window the extension opened its tabs in was minimized."""
+        try:
+            width, height, _ = self.run("viewport")
+        except (PageChanged, TypeError, ValueError):
+            return
+        if width and height:
+            return
+        hwnd = self._window()
+        if hwnd and user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, SW_RESTORE)
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline:
+            time.sleep(0.1)
+            try:
+                width, height, _ = self.run("viewport")
+            except (PageChanged, TypeError, ValueError):
+                continue
+            if width and height:
+                self.settle()
+                return
 
     def run(self, fn, arg=None):
         try:

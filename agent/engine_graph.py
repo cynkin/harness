@@ -35,7 +35,7 @@ from langgraph.types import Command, interrupt
 import json
 
 from . import config as settings  # nodes take LangGraph's `config`
-from . import engine, memory, surface, timing
+from . import advisor, engine, memory, surface, timing
 
 
 class State(TypedDict, total=False):
@@ -45,6 +45,7 @@ class State(TypedDict, total=False):
     claimed: bool               # the engine's claim, checked against the page before it is made
     working_in: list[str]       # every surface the run has worked in, in order
     unmet: list[str]            # parts of the goal nothing showed done, when not claimed
+    answer: Optional[str]       # what the goal asked to know, read off the pages (advisor.answer)
 
 
 def _run(cfg):
@@ -186,6 +187,8 @@ def finish(state, config):
         return {}
     claimed, why = run.pending
     unmet = [] if claimed else run.unmet()
+    # "Find the number of stars": reaching the page is not the end; saying it is.
+    run.found = advisor.answer(state["goal"], list(reversed(run.read)))
     if claimed and config["configurable"].get("learn") and run.page is not None \
             and (site := run.page.site()):
         kept = memory.learn(site, [l for l in run.lessons_learned() if memory.usable(l)],
@@ -197,10 +200,10 @@ def finish(state, config):
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("w", encoding="utf-8") as f:
             f.write(json.dumps({"type": "run", "goal": state["goal"], "claimed": claimed,
-                                "why": why, "unmet": unmet}) + "\n")
+                                "why": why, "unmet": unmet, "answer": run.found}) + "\n")
             for entry in run.trace:
                 f.write(json.dumps(entry, default=str) + "\n")
-    return {"claimed": claimed, "why": why, "unmet": unmet}
+    return {"claimed": claimed, "why": why, "unmet": unmet, "answer": run.found}
 
 
 def route(state):
@@ -337,6 +340,8 @@ def run(goal, max_steps=20, page=None, app=None, thread_id=None, log=print, lear
     print(f"{'DONE' if claimed else 'NOT DONE'}: {why}"
           f"  ({work.decisions} decisions, {work.steps} steps, "
           f"in {', '.join(state.get('working_in') or ['nothing'])})")
+    if state.get("answer"):
+        print(f"ANSWER: {state['answer']}")
     if state.get("unmet"):
         print("  not done:")
         for part in state["unmet"]:

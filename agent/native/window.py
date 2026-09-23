@@ -649,7 +649,7 @@ class Window:
         Pasted when it is long — a reply carried over from a chat."""
         element.SetFocus()
         element.SendKeys("{Ctrl}a{Del}", waitTime=0.05)
-        if len(text) > 40 and clipboard.write(text):
+        if (len(text) > 40 or "\n" in text) and clipboard.write(text):
             element.SendKeys("{Ctrl}v", waitTime=0.3)
         else:
             primitives.type_text(text)
@@ -728,16 +728,38 @@ class Window:
         """A left click posted to the window under `element`'s centre."""
         return self._post_click_at(*_centre(element))
 
+    def _hit(self, x, y):
+        """(the window under screen point (x, y), None) when it is this app's, or
+        (it, why it is covered) when another app's window is in front of it.
+
+        Another app's window over the point, a notification say, is given one
+        chance to go: the app is brought to the front and the point tested again.
+        The window is named with its process, so a refusal says whose it was: a
+        live batch refused every click as "covered by 'Backstop Window'", which
+        was the lock screen (explorer.exe). The engine now finds a locked screen
+        before any click (primitives.screen_locked).
+        """
+        for attempt in range(2):
+            hwnd = user32.WindowFromPoint(wintypes.POINT(x, y))
+            if hwnd and _pid(hwnd) == self.pid:
+                return hwnd, None
+            if attempt == 0:
+                self._front()
+                time.sleep(0.4)
+        if not hwnd:
+            return None, {"why": "covered", "by": "the screen's edge"}
+        name = auto.ControlFromHandle(hwnd).Name or "another window"
+        return hwnd, {"why": "covered", "by": f"{name} ({process_name(_pid(hwnd)) or 'another app'})"}
+
     def _post_click_at(self, x, y):
         """A left click posted to the window under screen point (x, y).
 
         Hit-tested first: if the point is on another process's window, the
         control is covered and nothing is sent.
         """
-        hwnd = user32.WindowFromPoint(wintypes.POINT(x, y))
-        if not hwnd or _pid(hwnd) != self.pid:
-            by = auto.ControlFromHandle(hwnd).Name if hwnd else "the screen's edge"
-            return False, {"why": "covered", "by": by or "another window"}
+        hwnd, covered = self._hit(x, y)
+        if covered:
+            return False, covered
         origin = wintypes.POINT(0, 0)
         user32.ClientToScreen(hwnd, ctypes.byref(origin))
         # A DPI-unaware window (PowerShell 5.1's WinForms) is scaled by Windows:
@@ -754,10 +776,9 @@ class Window:
 
     def _real_click_at(self, x, y):
         """A real left click at screen point (x, y), hit-tested as a posted one is."""
-        hwnd = user32.WindowFromPoint(wintypes.POINT(x, y))
-        if not hwnd or _pid(hwnd) != self.pid:
-            by = auto.ControlFromHandle(hwnd).Name if hwnd else "the screen's edge"
-            return False, {"why": "covered", "by": by or "another window"}
+        _, covered = self._hit(x, y)
+        if covered:
+            return False, covered
         primitives.pyautogui.click(x, y)
         return True, {}
 

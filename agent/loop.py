@@ -561,6 +561,20 @@ def _spelled_out(t, text):
     return bool(re.search(rf"(?<![\w@.]){re.escape(t)}(?![\w@])", _norm(text)))
 
 
+def _laid_out(t, text):
+    """Whether the normalised value `t` is `text`'s own words, in their order,
+    laid out another way: "milk\neggs\nbread" for a goal asking for "a checklist
+    with milk, eggs and bread, one per line". Words only, never a character the
+    text does not have: no word may be added, and nothing with an @ or a digit
+    counts, since joining loose words is how an address or a number gets made up.
+    """
+    words = re.findall(r"[^\W_]+", t)
+    if len(words) < 2 or re.search(r"[@\d]", t):
+        return False
+    rest = iter(re.findall(r"[^\W_]+", _norm(text)))
+    return all(any(w == r for r in rest) for w in words)
+
+
 def value_source(text, goal="", read=()):
     """Where a value about to be typed came from.
 
@@ -574,7 +588,7 @@ def value_source(text, goal="", read=()):
     t = _norm(text)
     if not t:
         return "nowhere", None
-    if _spelled_out(t, goal):
+    if _spelled_out(t, goal) or _laid_out(t, goal):
         return "goal", None
     if _dates_in(t) & _dates_in(goal):
         # "05-10-2026" for a goal that says "5 October 2026": the same date, in
@@ -583,7 +597,7 @@ def value_source(text, goal="", read=()):
     key = next((k for k, v in profile.load().items() if _norm(v) == t), None)
     if key:
         return "profile", key
-    if any(_spelled_out(t, said) for said in read):
+    if any(_spelled_out(t, said) or _laid_out(t, said) for said in read):
         return "page", None
     return "nowhere", None
 
