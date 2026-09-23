@@ -173,6 +173,27 @@ def goal_file_name(goal):
     return path if path.is_absolute() else config.WRITE_DIR / path.name
 
 
+def signature(state):
+    """What a screen is, for telling whether two are the same: its address, its
+    title and its lines of text."""
+    return (state.get("url") or "", state.get("title") or "",
+            tuple(line for line in (state.get("text") or "").splitlines() if line.strip()))
+
+
+def same_screen(a, b):
+    """Two signatures of one screen, as typesafe-computer-use compares captures:
+    the same page, and at most one line different, in a screen of ten lines or
+    more. A clock or a counter changing is still the same screen; an exact
+    fingerprint took booking.com's reloads for new screens every time."""
+    if a[:2] != b[:2]:
+        return False
+    x, y = a[2], b[2]
+    if x == y:
+        return True
+    differ = len(set(x) ^ set(y))
+    return differ <= 2 and abs(len(x) - len(y)) <= 1 and max(len(x), len(y)) >= 10
+
+
 def saving_ends(goal, name):
     """Whether saving the file `name` is the goal's last part: nothing but a
     word or two ("please", "in Documents") follows it."""
@@ -420,6 +441,9 @@ class View:
             row["options"] = [o["label"] for o in c["options"]]
         if c.get("inside"):
             row["part_of"] = c["inside"]
+        if c.get("row"):
+            # Which of several same-named controls it is (observe.js).
+            row["in_row_of"] = [loop.strip_addressed(t)[0] for t in c["row"]]
         return row
 
     def options_of(self, name):
@@ -1483,7 +1507,7 @@ class Run:
         shown = option["label"] if op == "SELECT" else preview(text, 60) if op == "PASTE" else text
         self.record(op, label, shown, result=result, done=changed)
         if after is not None:               # None: the page was changing, nothing to compare
-            self.screens.append(after["fingerprint"])
+            self.screens.append((signature(state), (op, label), signature(after)))
         self.reflection = self.reflect()
 
     def reflect(self):
@@ -1517,8 +1541,17 @@ class Run:
             if n >= 3:
                 return (f"it is going round: its last eight moves were among "
                         f"{len(set(last))} controls, '{x or a.lower()}' {n} times")
-        if self.screens and self.screens.count(self.screens[-1]) >= 3:
-            return "it has come back to the same screen three times: it is going round"
+        # typesafe-computer-use's two stalls, on screens compared as it compares
+        # them (same_screen): three inputs in a row that left the screen as it
+        # was, or an input already made on this same screen earlier.
+        if self.screens:
+            last3 = self.screens[-3:]
+            if len(last3) == 3 and all(same_screen(b, a) for b, _, a in last3):
+                return "its last three moves left the screen as it was"
+            before, move, _ = self.screens[-1]
+            if any(m == move and same_screen(b, before) for b, m, _ in self.screens[:-1]):
+                return (f"it is going round: it already did {move[0].lower()} "
+                        f"'{move[1]}' on this same screen earlier")
         return None
 
 def run(page, goal, max_steps=20, log=print, handover=hand_over, ask=None):

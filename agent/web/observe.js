@@ -215,6 +215,29 @@
     if (kind[1] === 'link') control.href = e.href;
     controls.push(control);
   }
+  // A label that appears more than once carries its row, as typesafe-computer-use
+  // writes it: "'Book' (in the row of 'The Ritz-Carlton, Los Angeles', '2.1 km
+  // from LAX')". Ten "See availability" buttons are otherwise one choice to Jev.
+  const counts = {};
+  for (const ctl of controls) counts[ctl.label] = (counts[ctl.label] || 0) + 1;
+  const ROW = 'tr,li,article,[role="row"],[role="listitem"],[role="article"],' +
+    '[data-testid*="card" i],[class*="card" i]';
+  for (const ctl of controls) {
+    if (counts[ctl.label] < 2) continue;
+    const e = c.nodes.get(ctl.id);
+    let row = e.closest(ROW);
+    if (!row) {                                     // no row markup: the nearest block with more to say
+      for (let p = e.parentElement; p && p !== document.body; p = p.parentElement) {
+        const t = squash(p.innerText);
+        if (t.length > ctl.label.length + 10) { row = p; break; }
+      }
+    }
+    if (!row) continue;
+    const parts = (row.innerText || '').split('\n').map(squash)
+      .filter(t => t && t !== ctl.label && t.length > 2).slice(0, 2).map(t => t.slice(0, 60));
+    if (parts.length) ctl.row = parts;
+  }
+
   // In view first, so a long page loses its far-away controls rather than the
   // ones in front of the person.
   const order = {'in view': 0, below: 1, above: 2};

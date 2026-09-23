@@ -827,14 +827,38 @@ def test_reflection_is_quiet_while_moves_work():
     run.record("CLICK", "Search", result="did nothing: the page did not change")
     run.record("TYPE_TEXT", "Query", "raft", result="done", done=True)
     run.record("CLICK", "Go", result="did nothing: the page did not change")
-    run.screens = ["a", "b", "c"]
     assert run.reflect() is None
 
 
-def test_reflection_notices_going_round():
+def _screen(title, lines):
+    return engine.signature({"url": "u", "title": title, "text": "\n".join(lines)})
+
+
+def test_screens_that_differ_by_a_clock_are_the_same():
+    lines = [f"line {n}" for n in range(12)]
+    assert engine.same_screen(_screen("t", lines + ["10:01"]), _screen("t", lines + ["10:02"]))
+    assert not engine.same_screen(_screen("t", lines), _screen("t", lines[:6] + ["new"] * 6))
+    assert not engine.same_screen(_screen("t", lines), _screen("other", lines))
+    assert not engine.same_screen(_screen("t", ["a"]), _screen("t", ["b"]))     # short: exact only
+
+
+def test_reflection_notices_a_move_already_made_on_this_screen():
     run = engine.Run(None, "goal")
-    run.screens = ["list", "item", "list", "item", "list"]
-    assert "going round" in run.reflect()
+    lines = [f"hotel {n}" for n in range(12)]
+    results, more = _screen("Results", lines + ["20 filters"]), _screen("Results", lines + ["5 filters"])
+    run.screens = [(results, ("CLICK", "Show all"), more),
+                   (more, ("CLICK", "Show fewer"), results)]
+    assert run.reflect() is None
+    run.screens.append((_screen("Results", lines + ["20 filters", "12:01"]),
+                        ("CLICK", "Show all"), more))
+    assert "already did click 'Show all' on this same screen" in run.reflect()
+
+
+def test_reflection_notices_three_moves_that_left_the_screen_as_it_was():
+    run = engine.Run(None, "goal")
+    s = _screen("t", ["x"])
+    run.screens = [(s, ("CLICK", f"b{n}"), s) for n in range(3)]
+    assert "left the screen as it was" in run.reflect()
 
 
 # --------------------------------------------------------- files in and out
