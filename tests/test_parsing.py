@@ -1181,3 +1181,17 @@ def test_a_value_may_be_the_goals_own_words_laid_out_but_nothing_added():
     # Loose words never make an address or a number.
     assert loop.value_source("ana@gmail.com", "email ana at gmail.com") == ("nowhere", None)
     assert loop.value_source("555 0100", "call 555 and then 0100") == ("nowhere", None)
+
+
+def test_profile_values_are_masked_for_hosted_models():
+    from agent import profile
+    facts = {"name": "Ana Diaz", "email": "ana@example.com", "newsletter": "yes", "x": "ab"}
+    state = {"goal": "fill in my details", "controls": [
+        {"control": "Email", "value": "ANA@example.com"}, {"control": "Name", "value": "Ana Diaz"}],
+        "text": "Signed in as ana@example.com. Subscribe? yes"}
+    masked = profile.mask(state, facts)
+    assert masked["controls"][0]["value"] == "<your email>"
+    assert masked["controls"][1]["value"] == "<your name>"
+    assert masked["text"] == "Signed in as <your email>. Subscribe? yes"
+    assert profile.mask("nothing here", facts) == "nothing here"
+    assert profile.mask(state, {}) is state

@@ -65,6 +65,36 @@ def use(facts):
         _override = previous
 
 
+def mask(obj, facts=None):
+    """`obj` with every profile value in its strings replaced by a placeholder,
+    "<your email>", for anything sent to a hosted model (Jev, DeepSeek).
+
+    browser-use's `sensitive_data`: the model reads that a field holds the
+    person's email, and never the email. The placeholder is enough to judge a
+    field filled; the value itself is typed by cuse, not by the model. Values
+    of two characters or fewer, and yes/no answers, are left: they are not
+    details, and would match everywhere.
+    """
+    facts = load() if facts is None else facts
+    pairs = sorted(((v, f"<your {k}>") for k, v in facts.items()
+                    if len(v.strip()) > 2 and v.strip().lower() not in ("yes", "no")),
+                   key=lambda p: -len(p[0]))
+    if not pairs:
+        return obj
+    pattern = re.compile("|".join(re.escape(v) for v, _ in pairs), re.I)
+    lookup = {v.lower(): p for v, p in pairs}
+
+    def walk(o):
+        if isinstance(o, str):
+            return pattern.sub(lambda m: lookup[m.group(0).lower()], o)
+        if isinstance(o, dict):
+            return {k: walk(v) for k, v in o.items()}
+        if isinstance(o, (list, tuple)):
+            return type(o)(walk(v) for v in o)
+        return o
+    return walk(obj)
+
+
 def as_prompt():
     """The facts as a prompt section, or "" when there are none."""
     facts = load()

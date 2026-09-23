@@ -78,4 +78,6 @@ def ask(state, questions):
     Returns (answers, info) where info has the model id, token usage and
     seconds.
     """
-    return backend().ask(state, questions)
+    # The person's details never reach a hosted decider: placeholders instead.
+    from . import profile
+    return backend().ask(profile.mask(state), profile.mask(questions))

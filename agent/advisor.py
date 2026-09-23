@@ -108,6 +108,8 @@ def advise(state, why):
 
 
 def _deepseek(prompt):
+    from . import profile
+    prompt = profile.mask(prompt)           # hosted: the person's details stay here
     r = requests.post(
         os.getenv("CUSE_ADVISOR_URL", "https://api.deepseek.com/v1") + "/chat/completions",
         headers={"Authorization": f"Bearer {os.environ['DEEPSEEK_API_KEY']}"},
