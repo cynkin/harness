@@ -731,6 +731,15 @@ class Run:
         this is the engine's job, like scrolling in graph._look_further.
         """
         if name in view.state["popups"]:
+            closed = sum(1 for h in self.history
+                         if h["action"] == "PRESS_ESCAPE" and h["control"] == name)
+            if closed >= 2:
+                # It keeps coming back: the agent's own click on a field opens
+                # it (booking.com's "Your recent searches" under Destination),
+                # so it belongs to that input, and closing it again undoes the
+                # click again. A live run went round eight times.
+                self.raised.add(name)
+                return False
             self.page.key("Escape")
             self.page.settle()
             self.record("PRESS_ESCAPE", name, result="closed a list the goal did not ask for")
@@ -1491,12 +1500,18 @@ class Run:
         # The same move again and again, each time "done": a live booking.com run
         # clicked "Find properties" six times, and a Notepad run pressed Ctrl+S
         # seven, each changing the screen a little and nothing the goal needed.
-        last = [(h["action"], h["control"]) for h in self.history
-                if h["action"] in INPUTS | {"SAVE_FILE", "PRESS_ENTER"}][-3:]
+        moves = [(h["action"], h["control"]) for h in self.history
+                 if h["action"] in INPUTS | {"SAVE_FILE", "PRESS_ENTER", "PRESS_ESCAPE"}]
+        last = moves[-3:]
         if len(last) == 3 and len(set(last)) == 1:
             action, control = last[0]
             what = f"{action.lower().replace('_', ' ')} '{control}'" if control else action.lower()
             return f"it did the same move three times in a row ({what}) and the goal is no nearer"
+        # Two moves undoing each other: a click opens a list, Escape closes it.
+        if len(moves) >= 6 and moves[-6:] == moves[-2:] * 3 and moves[-1] != moves[-2]:
+            (a, x), (b, y) = moves[-2:]
+            return (f"it is going round: '{x or a.lower()}' and '{y or b.lower()}', "
+                    f"three times each, undo each other")
         if self.screens and self.screens.count(self.screens[-1]) >= 3:
             return "it has come back to the same screen three times: it is going round"
         return None

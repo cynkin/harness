@@ -903,3 +903,32 @@ def test_write_file_writes_the_goals_lines(monkeypatch, tmp_path):
     assert (tmp_path / "list.txt").read_text() == "milk\neggs\nbread\n"
     view = engine.View(_app_state(), goal, run.refused, run.stale, run.history)
     assert "WRITE_FILE" not in view.operations()                  # once per run
+
+
+def test_reflection_notices_two_moves_that_undo_each_other():
+    run = engine.Run(None, "goal")
+    run.log = lambda *a: None
+    for _ in range(3):
+        run.record("CLICK", "Where are you going?", result="done", done=True)
+        run.record("PRESS_ESCAPE", "Your recent searches", result="closed a list", step=False)
+    run.record("CLICK", "Where are you going?", result="done", done=True)
+    assert "undo each other" in run.reflect()
+
+
+def test_a_list_that_keeps_coming_back_is_left_open():
+    class Page:
+        pressed = []
+
+        def key(self, name):
+            self.pressed.append(name)
+
+        def settle(self, *a, **k):
+            pass
+
+    run = engine.Run(Page(), "goal")
+    run.log = lambda *a: None
+    view = type("V", (), {"state": {"popups": ["Your recent searches"]}})()
+    assert run.dismiss(view, "Your recent searches")
+    assert run.dismiss(view, "Your recent searches")
+    assert not run.dismiss(view, "Your recent searches")        # the third time, it stays
+    assert Page.pressed == ["Escape", "Escape"] and "Your recent searches" in run.raised
