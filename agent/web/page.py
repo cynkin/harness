@@ -311,8 +311,10 @@ class Page(Dom):
     def screenshot(self):
         return base64.b64decode(self.call("Page.captureScreenshot", format="png")["data"])
 
+    browser = "chrome"              # "msedge" for a tab of the person's Edge
+
     def app(self):
-        return "chrome"
+        return self.browser
 
     def close(self):
         """Close every tab this Page opened or followed, and nothing else."""

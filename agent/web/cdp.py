@@ -23,8 +23,8 @@ def browser_url(port):
 
 
 class CDP:
-    def __init__(self, ws_url):
-        self.ws = connect(ws_url, max_size=None, open_timeout=10)
+    def __init__(self, ws_url, open_timeout=10):
+        self.ws = connect(ws_url, max_size=None, open_timeout=open_timeout)
         self.ids = itertools.count(1)
 
     def call(self, method, session=None, timeout=15, **params):

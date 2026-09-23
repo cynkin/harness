@@ -116,6 +116,9 @@ BRIDGE_PORT = 17891
 # How long a run starting in a browser waits for the extension to connect. It
 # retries every second, so this only matters in the first second after cuse starts.
 BRIDGE_WAIT = 1.5
+# How long the first CDP connection to the person's own browser waits for them to
+# answer Chrome's "Allow remote debugging?" (agent/web/everyday.py).
+EVERYDAY_WAIT = 20
 
 # Below this probability for the control it chose, Jev is unsure, and a person
 # who is there picks from its best guesses (engine.Run.prepare).

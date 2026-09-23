@@ -1,0 +1,72 @@
+"""agent/web/everyday.py: CDP into a running browser found by its DevToolsActivePort.
+
+A headless Chrome started with a debugging port writes the same file the
+person's Chrome writes when they tick the box at chrome://inspect, so it
+stands in for theirs. Nothing here touches the person's own browser.
+"""
+import socket
+
+import pytest
+
+from agent.web import everyday
+from agent.web.page import Page
+
+import web_chrome
+
+needs_chrome = pytest.mark.skipif(web_chrome.find() is None, reason="Chrome is not installed")
+
+
+@pytest.fixture(autouse=True)
+def fresh():
+    everyday.forget()
+    yield
+    everyday.forget()
+
+
+def test_no_file_means_no_endpoint(tmp_path):
+    assert everyday.endpoint("chrome", tmp_path) is None
+    assert everyday.connect("chrome", tmp_path) is None
+
+
+def test_a_stale_file_is_not_trusted(tmp_path):
+    # A crashed browser leaves the file behind; its port now belongs to
+    # something else, here a socket of this test's own.
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        s.listen()
+        port = s.getsockname()[1]
+        (tmp_path / "DevToolsActivePort").write_text(f"{port}\n/devtools/browser/x\n")
+        assert everyday.endpoint("chrome", tmp_path) is None
+
+
+def test_garbage_in_the_file(tmp_path):
+    (tmp_path / "DevToolsActivePort").write_text("not a port\n")
+    assert everyday.endpoint("chrome", tmp_path) is None
+
+
+@needs_chrome
+def test_reads_a_running_chrome_through_its_file():
+    with web_chrome.headless(any_port=True) as own:
+        ws = everyday.endpoint("chrome", own.folder)
+        assert ws and ws.startswith("ws://127.0.0.1:")
+        cdp = everyday.connect("chrome", own.folder, timeout=5)
+        assert cdp is not None
+        assert everyday.connect("chrome", own.folder) is cdp        # kept, asked once
+        page = Page(cdp, "data:text/html,<title>Hi</title><button>Go</button>", visible=False)
+        try:
+            assert page.title() == "Hi"
+            assert "Go" in str(page.observe()["controls"])
+        finally:
+            page.close()
+
+
+@needs_chrome
+def test_edge_tab_says_it_is_edge():
+    with web_chrome.headless(any_port=True) as own:
+        cdp = everyday.connect("chrome", own.folder, timeout=5)
+        page = Page(cdp, "about:blank", visible=False)
+        page.browser = "msedge"
+        try:
+            assert page.app() == "msedge"
+        finally:
+            page.close()

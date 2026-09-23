@@ -4,8 +4,9 @@
     python scripts/demos.py --only stars    # one, by name
     python scripts/demos.py --list
 
-Browser demos run in the person's own Chrome through cuse's extension
-(extension/, docs/reference-repos.md): each opens its start page in a new tab
+Browser demos run in the person's own Chrome, over CDP when its debugging
+port is open (chrome://inspect/#remote-debugging, agent/web/everyday.py),
+else through cuse's extension (extension/, docs/reference-repos.md): each opens its start page in a new tab
 there, and closes that tab afterwards. Desktop demos start in the app they
 name. Nobody is asked anything (config.UNATTENDED): a step that needs a yes is
 refused and a sign-in or bot check ends the run, so what is reported is what
@@ -59,8 +60,11 @@ DEMOS = [
 
 
 def _browser_start(url):
-    from agent.web import bridge
+    from agent.web import bridge, everyday
+    from agent.web.page import Page
     from agent.web.tab import Tab
+    if (cdp := everyday.connect("chrome")) is not None:
+        return Page(cdp, url)               # over CDP, the debugging port opened at chrome://inspect
     link = bridge.link("chrome", wait=10)
     if link is None:
         raise SystemExit("Chrome's cuse extension did not connect: is Chrome open, with "

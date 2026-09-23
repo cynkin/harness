@@ -7,9 +7,10 @@ apps_mentioned()  the ones it only mentions ("into a new Notepad file"): offered
               too, and opened only with the person's yes
 open_app()    start one and return its window as a surface
 
-The person's own Chrome or Edge is read through cuse's extension (extension/,
-agent/web/tab.py) when it is loaded there: the page's DOM, as over CDP, with
-real clicks and typing. cuse's own copy of either browser, started with a
+The person's own Chrome or Edge is read over CDP when they have opened its
+debugging port at chrome://inspect/#remote-debugging (agent/web/everyday.py),
+else through cuse's extension (extension/, agent/web/tab.py) when it is loaded
+there: the page's DOM, as over CDP, with real clicks and typing. cuse's own copy of either browser, started with a
 debugging port by `python -m agent.browser [--edge]`, is read over CDP. A
 browser with neither, and a page no extension may script, is read like any
 other app, through UI Automation.
@@ -94,22 +95,49 @@ def front():
         return None, "no window is in front"
     pid = _pid(hwnd)
     name = process_name(pid)
+    browser = "Edge" if name == "msedge.exe" else "Chrome"
+    if (page := _everyday_tab(hwnd, name)) is not None:
+        return page, f"the {browser} tab '{page.title()}' (over CDP, your own browser)"
     if (tab := _extension_tab(hwnd, name)) is not None:
-        browser = "Edge" if name == "msedge.exe" else "Chrome"
         return tab, f"the {browser} tab '{tab.title()}' (through the cuse extension)"
     from .browser import port_for
     if (port := port_for(name)) and (ws := debugger(port)):
-        cdp = CDP(ws)
-        # "Checkout - Google Chrome", "Checkout and 2 more pages - Personal -
-        # Microsoft Edge": the tab in front is the one the window's title starts with.
-        title = _title(hwnd)
-        tabs = [t for t in cdp.call("Target.getTargets")["targetInfos"] if t["type"] == "page"]
-        tab = max((t for t in tabs if t["title"] and title.startswith(t["title"])),
-                  key=lambda t: len(t["title"]), default=tabs[0] if tabs else None)
-        if tab is not None:
-            browser = "Edge" if name == "msedge.exe" else "Chrome"
-            return Page.existing(cdp, tab["targetId"]), f"the {browser} tab '{tab['title']}' (over CDP)"
+        if (page := _front_tab(CDP(ws), hwnd, name)) is not None:
+            return page, f"the {browser} tab '{page.title()}' (over CDP)"
     return Window(pid, anchor=hwnd), f"the app '{_title(hwnd)}' ({name or 'unknown'}, over UI Automation)"
+
+
+def _front_tab(cdp, hwnd, name):
+    """The tab in front in browser window `hwnd`, over `cdp`, or None.
+
+    "Checkout - Google Chrome", "Checkout and 2 more pages - Personal -
+    Microsoft Edge": the tab in front is the one the window's title starts with.
+    """
+    title = _title(hwnd)
+    tabs = [t for t in cdp.call("Target.getTargets")["targetInfos"] if t["type"] == "page"]
+    tab = max((t for t in tabs if t["title"] and title.startswith(t["title"])),
+              key=lambda t: len(t["title"]), default=tabs[0] if tabs else None)
+    if tab is None:
+        return None
+    page = Page.existing(cdp, tab["targetId"])
+    page.browser = "msedge" if name == "msedge.exe" else "chrome"
+    return page
+
+
+def _everyday_tab(hwnd, name):
+    """The tab in front, over CDP into the person's own running browser, or None
+    when its debugging port is not open (agent/web/everyday.py)."""
+    browser = EXTENSION_BROWSERS.get(name)
+    if not browser:
+        return None
+    from .web import everyday
+    cdp = everyday.connect(browser)
+    if cdp is None:
+        return None
+    try:
+        return _front_tab(cdp, hwnd, name)
+    except Exception:
+        return None
 
 
 def local_only(page):
@@ -245,7 +273,7 @@ def open_app(app_id, timeout=20, name="", url=None):
     A browser is started at `url`, or at a blank page, rather than at whatever
     its home page shows.
     """
-    if url and (tab := _extension_open(name, url)) is not None:
+    if url and (tab := _everyday_open(name, url) or _extension_open(name, url)) is not None:
         return tab
     before = set(_top_windows())
     front_before = user32.GetForegroundWindow()
@@ -268,11 +296,33 @@ def open_app(app_id, timeout=20, name="", url=None):
     return None
 
 
+def _browser_named(name):
+    exe = next((exe for word, exe in BROWSER_EXE.items() if word in name.lower()), None)
+    return exe, EXTENSION_BROWSERS.get(exe)
+
+
+def _everyday_open(name, url):
+    """`url` in a new tab of the person's own browser `name` over CDP, when its
+    debugging port is open; None otherwise."""
+    exe, browser = _browser_named(name)
+    if not browser:
+        return None
+    from .web import everyday
+    cdp = everyday.connect(browser)
+    if cdp is None:
+        return None
+    try:
+        page = Page(cdp, url)
+    except Exception:
+        return None
+    page.browser = "msedge" if exe == "msedge.exe" else "chrome"
+    return page
+
+
 def _extension_open(name, url):
     """`url` in a new tab of the person's own browser `name`, when cuse's
     extension is connected there; None otherwise."""
-    exe = next((exe for word, exe in BROWSER_EXE.items() if word in name.lower()), None)
-    browser = EXTENSION_BROWSERS.get(exe)
+    _, browser = _browser_named(name)
     if not browser:
         return None
     from .web import bridge

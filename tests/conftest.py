@@ -1,12 +1,53 @@
 """What every test shares: no advisor, so no test ever asks a text model, and
-no typing, so no test ever sends keys to whatever window has the focus.
+typing only into windows the tests opened themselves.
 
-A test that is about either stands one in with monkeypatch. The desktop tests,
-which drive real windows on purpose, are asked for with CUSE_DESKTOP_TESTS=1.
+Typing into real windows is what cuse is for, and the tests may do it; what
+they may not do is type into the person's own windows, as two early tests did
+("hello" into whatever had the focus). So text reaches the keyboard only when
+the window in front belongs to a process started after this test session
+began: a Notepad a test opened, never the terminal or an editor already open.
+Anything else is refused, and the test fails saying where the text would
+have gone.
+
+A test about the advisor stands one in with monkeypatch.
 """
+import ctypes
 import os
+import time
+from ctypes import wintypes
 
 import pytest
+
+SESSION_START = time.time()
+
+
+def _started(pid):
+    """When process `pid` started, in time.time() seconds, or None."""
+    kernel32 = ctypes.windll.kernel32
+    handle = kernel32.OpenProcess(0x1000, False, pid)       # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return None
+    try:
+        created, *_ = (wintypes.FILETIME() for _ in range(4))
+        rest = [wintypes.FILETIME() for _ in range(3)]
+        if not kernel32.GetProcessTimes(handle, ctypes.byref(created), *map(ctypes.byref, rest)):
+            return None
+        ticks = (created.dwHighDateTime << 32) | created.dwLowDateTime
+        return ticks / 1e7 - 11644473600                     # 1601 epoch to 1970
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def opened_by_tests(hwnd=None):
+    """Whether the window in front (or `hwnd`) belongs to a process started
+    after this test session began."""
+    user32 = ctypes.windll.user32
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    hwnd = hwnd or user32.GetForegroundWindow()
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    started = _started(pid.value) if pid.value else None
+    return started is not None and started >= SESSION_START
 
 
 @pytest.fixture(autouse=True)
@@ -15,14 +56,15 @@ def no_advisor(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def no_typing(monkeypatch):
-    if os.getenv("CUSE_DESKTOP_TESTS"):
-        return
+def typing_only_into_own_windows(monkeypatch):
     from agent import primitives
+    real = primitives.type_text
 
-    def refuse(text, *a, **k):
-        raise AssertionError(f"a test tried to type {text!r} at the real keyboard")
-    monkeypatch.setattr(primitives, "type_text", refuse)
+    def guarded(text, *a, **k):
+        if not opened_by_tests():
+            raise AssertionError(f"a test tried to type {text!r} into a window it did not open")
+        return real(text, *a, **k)
+    monkeypatch.setattr(primitives, "type_text", guarded)
 
 
 @pytest.fixture(autouse=True)

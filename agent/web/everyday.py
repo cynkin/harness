@@ -1,0 +1,107 @@
+"""CDP into the person's own, running Chrome or Edge: the first way cuse reads a tab.
+
+Chrome 144 and later can open its debugging port in a browser that is already
+running, profile and sign-ins included: the person ticks "Allow remote
+debugging for this browser instance" at chrome://inspect/#remote-debugging,
+and Chrome asks "Allow remote debugging?" when a client connects. cuse never
+ticks the box or answers the question itself (cua-driver does both; cuse
+leaves them to the person, since they open the whole browser). Neither lasts
+past the browser's restart.
+
+With the box ticked, Chrome writes its port and websocket path to
+DevToolsActivePort in its user-data folder. cuse reads that file, checks the
+port is held by a process of that browser, and connects: one connection per
+browser for the life of the process, so the question is asked once.
+
+Over CDP a page is read as in cuse's own browser (Page), and clicks and typing
+go to the page, not through the mouse, so the person may keep working. When
+the box is not ticked, or the person does not answer, connect() returns None
+and the caller goes on to the extension (tab.py), then to UI Automation.
+"""
+import os
+import subprocess
+from pathlib import Path
+
+from .. import config
+from .cdp import CDP
+
+USER_DATA = {
+    "chrome": (r"%LOCALAPPDATA%\Google\Chrome\User Data", "chrome.exe"),
+    "edge": (r"%LOCALAPPDATA%\Microsoft\Edge\User Data", "msedge.exe"),
+}
+
+_connections = {}                   # browser -> CDP, or None once refused
+
+
+def endpoint(browser, user_data=None):
+    """The websocket of `browser`'s own debugging port, or None when it is not open.
+
+    `user_data`: the browser's user-data folder, when not the default one.
+    """
+    folder, exe = USER_DATA[browser]
+    path = Path(user_data or os.path.expandvars(folder)) / "DevToolsActivePort"
+    try:
+        port, ws_path = path.read_text(encoding="utf-8").split()[:2]
+        port = int(port)
+    except (OSError, ValueError):
+        return None
+    # The file outlives a browser that crashed; the port may since belong to
+    # anything. Only a port the browser itself listens on is used.
+    if exe not in _listeners(port):
+        return None
+    return f"ws://127.0.0.1:{port}{ws_path}"
+
+
+def _listeners(port):
+    """The image names of the processes listening on 127.0.0.1:`port`."""
+    try:
+        out = subprocess.run(["netstat", "-ano", "-p", "tcp"], capture_output=True, text=True,
+                             timeout=5, creationflags=subprocess.CREATE_NO_WINDOW).stdout
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    pids = {line.split()[-1] for line in out.splitlines()
+            if "LISTENING" in line and line.split()[1].endswith(f":{port}")}
+    from ..native.window import process_name
+    return {process_name(int(pid)) for pid in pids if pid.isdigit()}
+
+
+def connect(browser, user_data=None, timeout=None):
+    """One CDP connection to the person's `browser`, kept; None when there is none.
+
+    The first call waits up to `timeout` seconds for the person to allow the
+    connection in the browser. A refusal or a timeout is remembered, so the
+    question is not asked again on every step of the run.
+    """
+    if browser in _connections:
+        cdp = _connections[browser]
+        if cdp is None or _alive(cdp):
+            return cdp
+    ws = endpoint(browser, user_data)
+    if ws is None:
+        return None                     # not remembered: the box may be ticked later
+    try:
+        cdp = CDP(ws, open_timeout=timeout or config.EVERYDAY_WAIT)
+        cdp.call("Browser.getVersion", timeout=timeout or config.EVERYDAY_WAIT)
+    except Exception:
+        cdp = None
+    _connections[browser] = cdp
+    return cdp
+
+
+def _alive(cdp):
+    try:
+        cdp.call("Browser.getVersion", timeout=2)
+        return True
+    except Exception:
+        return False
+
+
+def forget(browser=None):
+    """Drop the kept connection(s): for tests, or after the browser restarted."""
+    for name in [browser] if browser else list(_connections):
+        cdp = _connections.pop(name, None)
+        if cdp is not None:
+            try:
+                cdp.close()
+            except Exception:
+                pass

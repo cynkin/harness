@@ -79,10 +79,15 @@ def _instance(connection, timeout=15):
 
 
 @contextlib.contextmanager
-def headless(*flags, show=False):
-    """A CDP connection to a throwaway headless Chrome (`show`: with a window)."""
+def headless(*flags, show=False, any_port=False):
+    """A CDP connection to a throwaway headless Chrome (`show`: with a window).
+
+    `any_port`: Chrome picks its own port and writes it to DevToolsActivePort,
+    as the person's Chrome does when its debugging port is opened from
+    chrome://inspect.
+    """
     folder = tempfile.mkdtemp(prefix="cuse-chrome-")
-    port = _free_port()
+    port = 0 if any_port else _free_port()
     process = subprocess.Popen(
         [find(), *([] if show else ["--headless=new"]), f"--remote-debugging-port={port}",
          f"--user-data-dir={folder}",
@@ -93,13 +98,16 @@ def headless(*flags, show=False):
         deadline = time.time() + 20
         while True:
             try:
+                if any_port:
+                    port = int((Path(folder) / "DevToolsActivePort").read_text().split()[0])
                 url = cdp.browser_url(port)
                 break
-            except OSError:
+            except (OSError, ValueError, IndexError):
                 if time.time() > deadline:
                     raise
                 time.sleep(0.2)
         connection = cdp.CDP(url)
+        connection.folder = folder          # its user-data folder, for DevToolsActivePort
         try:
             yield connection
         finally:
