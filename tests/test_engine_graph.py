@@ -775,10 +775,13 @@ def _app_state(url=""):
 def test_saving_is_offered_as_ctrl_s_in_an_app_and_never_on_a_web_page():
     """Windows 11 Notepad: the run typed the checklist, then its clicks on File
     did nothing it could see. A person saves with Ctrl+S."""
-    goal = "write a checklist with milk, eggs and bread and save it as list.txt"
+    goal = "write a checklist with milk, eggs and bread and save it"
     assert "SAVE_FILE" in engine.View(_app_state(), goal, {}, {}, []).operations()
     assert "SAVE_FILE" not in engine.View(_app_state("https://example.com"), goal, {}, {}, []).operations()
     assert "SAVE_FILE" not in engine.View(_app_state(), "write a checklist", {}, {}, []).operations()
+    # A text file the goal names is written directly, not through the app's Save.
+    ops = engine.View(_app_state(), goal + " as list.txt", {}, {}, []).operations()
+    assert "WRITE_FILE" in ops and "SAVE_FILE" not in ops
 
 
 def test_save_file_presses_ctrl_s_and_its_dialog_is_the_runs_own(monkeypatch):
@@ -803,7 +806,7 @@ def test_save_file_presses_ctrl_s_and_its_dialog_is_the_runs_own(monkeypatch):
 
     monkeypatch.setattr(engine.decide, "ask",
                         lambda state, q: (_answer(q, "SAVE_FILE"), {"seconds": 0.0}))
-    run = engine.Run(Notepad(), "type milk and save it as list.txt")
+    run = engine.Run(Notepad(), "type milk and save it")
     assert run.next_move() == ("again", None)
     assert Notepad.pressed == ["ctrl+s"] and run.history[-1]["action"] == "SAVE_FILE"
 
@@ -865,3 +868,38 @@ def test_reflection_notices_the_same_move_again_and_again():
     assert "same move three times" in run.reflect() and "Find properties" in run.reflect()
     run.record("TYPE_TEXT", "Destination", "LAX", result="done", done=True)
     assert run.reflect() is None
+
+
+def test_the_file_a_goal_saves_by_name(monkeypatch, tmp_path):
+    monkeypatch.setattr(engine.config, "WRITE_DIR", tmp_path)
+    goal = "write a checklist with milk, eggs and bread, one per line, and save it as cuse-checklist.txt"
+    assert engine.goal_file_name(goal) == tmp_path / "cuse-checklist.txt"
+    assert engine.goal_file_name("save it as 'my list.txt'") == tmp_path / "my list.txt"
+    assert engine.goal_file_name(r"save the notes to E:\notes\today.md") == \
+        engine.Path(r"E:\notes\today.md")
+    assert engine.goal_file_name("open notes.txt") is None          # not saving
+    assert engine.goal_file_name("save the report as report.docx") is None   # not text
+    assert engine.saving_ends(goal, "cuse-checklist.txt")
+    assert not engine.saving_ends("save it as a.txt, then email it to me", "a.txt")
+
+
+def test_a_file_is_never_overwritten(tmp_path):
+    (tmp_path / "a.txt").write_text("mine")
+    (tmp_path / "a (2).txt").write_text("mine too")
+    assert engine.free_path(tmp_path / "a.txt") == tmp_path / "a (3).txt"
+    assert engine.free_path(tmp_path / "b.txt") == tmp_path / "b.txt"
+
+
+def test_write_file_writes_the_goals_lines(monkeypatch, tmp_path):
+    monkeypatch.setattr(engine.config, "WRITE_DIR", tmp_path)
+    monkeypatch.setattr(engine.advisor, "write", lambda prompt, schema=None:
+                        '{"text": "milk\\neggs\\nbread"}')
+    goal = "write a checklist with milk, eggs and bread, one per line, and save it as list.txt"
+    run = engine.Run(None, goal)
+    run.log = lambda *a: None
+    view = engine.View(_app_state(), goal, run.refused, run.stale, run.history)
+    assert "WRITE_FILE" in view.operations() and "SAVE_FILE" not in view.operations()
+    assert run.write_file(view, {"text": ""})
+    assert (tmp_path / "list.txt").read_text() == "milk\neggs\nbread\n"
+    view = engine.View(_app_state(), goal, run.refused, run.stale, run.history)
+    assert "WRITE_FILE" not in view.operations()                  # once per run

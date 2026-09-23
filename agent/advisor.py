@@ -15,10 +15,12 @@ through every gate. A move that cannot be made is simply not chosen.
 
 The advisor reads what Jev reads — the filtered state, with the page's notices
 to AI agents already cut and the person's details never in it — and nothing
-else. Which model:
+else. Which model, asked afresh each time:
 
-    DEEPSEEK_API_KEY set     DeepSeek's API (CUSE_ADVISOR_MODEL, default deepseek-flash)
-    otherwise                the planner on the Ollama host (config.PLANNER)
+    the local planner (config.PLANNER, qwen3:8b) first: free, and nothing
+        leaves the machine
+    DeepSeek's API (DEEPSEEK_API_KEY; CUSE_ADVISOR_MODEL, default deepseek-flash)
+        when the planner fails: the host is down, or it gave no usable answer
     CUSE_ADVISOR=off         none: the engine stops or asks the person, as before
 """
 import json
@@ -57,12 +59,34 @@ Answer as JSON: {{"focus": "..." or null, "question": "..." or null}}"""
 
 
 def name():
-    """Which advisor answers, or None when there is none."""
+    """Which advisor answers first, or None when there is none."""
     if os.getenv("CUSE_ADVISOR", "").lower() == "off":
         return None
+    return f"ollama:{config.PLANNER}"
+
+
+def fallback():
+    """The advisor asked when the local planner fails, or None."""
     if os.getenv("DEEPSEEK_API_KEY"):
         return f"deepseek:{os.getenv('CUSE_ADVISOR_MODEL', 'deepseek-flash')}"
-    return f"ollama:{config.PLANNER}"
+    return None
+
+
+def _ask(who, prompt, schema, label):
+    """The reply text from `who`; a local planner that fails, or answers with
+    nothing usable, falls back to DeepSeek."""
+    if who.startswith("ollama:"):
+        try:
+            text = ollama.generate(config.PLANNER, prompt, num_predict=300, schema=schema,
+                                   label=label)
+            json.loads(text)
+            return text
+        except Exception as e:
+            if fallback() is None:
+                raise
+            print(f"  .. the local planner gave no answer ({str(e)[:80]}); asking {fallback()}")
+    with timing.timed(label):
+        return _deepseek(prompt)
 
 
 def advise(state, why):
@@ -73,13 +97,7 @@ def advise(state, why):
         return None
     prompt = PROMPT.format(why=why, state=json.dumps(state, ensure_ascii=False, indent=1))
     try:
-        if who.startswith("deepseek:"):
-            with timing.timed("advisor calls"):
-                text = _deepseek(prompt)
-        else:
-            text = ollama.generate(config.PLANNER, prompt, num_predict=160, schema=SCHEMA,
-                                   label="advisor calls")
-        reply = json.loads(text)
+        reply = json.loads(_ask(who, prompt, SCHEMA, "advisor calls"))
     except Exception as e:
         print(f"  !! the advisor ({who}) gave no answer: {str(e)[:120]}")
         return None
@@ -140,14 +158,8 @@ def answer(goal, pages):
     text = "\n\n--- an earlier page ---\n".join(pages)[:6000]
     prompt = ANSWER_PROMPT.format(goal=goal, pages=text)
     try:
-        if who.startswith("deepseek:"):
-            with timing.timed("advisor calls"):
-                reply = _deepseek(prompt)
-        else:
-            reply = ollama.generate(config.PLANNER, prompt, num_predict=160,
-                                    schema={"type": "object", "properties": {
-                                        "answer": {"type": ["string", "null"]}},
-                                        "required": ["answer"]}, label="advisor calls")
+        reply = _ask(who, prompt, {"type": "object", "properties": {
+            "answer": {"type": ["string", "null"]}}, "required": ["answer"]}, "advisor calls")
         found = (json.loads(reply).get("answer") or "").strip()
     except Exception as e:
         print(f"  !! the advisor ({who}) gave no answer: {str(e)[:120]}")
@@ -158,18 +170,18 @@ def answer(goal, pages):
     return found[:500]
 
 
-def write(prompt):
-    """The text a field needs, from DeepSeek, for engine.value_for: its reply as
-    JSON text, or None when DeepSeek is not the advisor or did not answer. The
-    value is still checked where it came from (loop.value_source) before it is
-    typed, whichever model wrote it. The person's details are never in `prompt`:
-    a profile value is found before any model is asked."""
+def write(prompt, schema=None):
+    """The text a field or a file needs, as JSON text from the advisor, or None
+    when there is no advisor or it did not answer. The value is still checked
+    where it came from (loop.value_source) before it is typed, whichever model
+    wrote it. The person's details are never in `prompt`: a profile value is
+    found before any model is asked."""
     who = name()
-    if not who or not who.startswith("deepseek:"):
+    if not who:
         return None
     try:
-        with timing.timed("value calls"):
-            return _deepseek(prompt)
+        return _ask(who, prompt, schema or {"type": "object", "properties": {
+            "text": {"type": ["string", "null"]}}, "required": ["text"]}, "value calls")
     except Exception as e:
         print(f"  !! the advisor ({who}) wrote no value: {str(e)[:120]}")
         return None

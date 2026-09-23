@@ -32,6 +32,7 @@ import json
 import os
 import re
 import time
+from pathlib import Path
 
 from . import advisor, clipboard, config, decide, loop, ollama, primitives, profile
 from .web.page import PageChanged
@@ -49,7 +50,9 @@ OPERATIONS = {
     "OPEN_APP": "Open one offered app: the goal goes on in it.",
     "SAVE_FILE": "Save the file with the app's own Save command, Ctrl+S, as a person would. "
                  "A file never saved before then asks for its name.",
-    "UPLOAD_FILE": "Give the file the goal names to the page's file upload, as picking it "
+    "WRITE_FILE": "Write the file the goal names straight to disk, with the contents the "
+                  "goal gives, without any app. The file is then saved; no page will show it.",
+    "UPLOAD_FILE":"Give the file the goal names to the page's file upload, as picking it "
                    "in the file dialog would.",
     "DONE": "The page shows every part of the goal finished.",
     "BLOCKED": "No offered operation can move the goal forward.",
@@ -134,6 +137,56 @@ SAVING = re.compile(r"\bsav(e|ed|ing)\b", re.I)
 # A file the goal names by its full path: only a file named so is ever given to a
 # page (UPLOAD_FILE), as browser-use's available_file_paths allows only listed ones.
 FILE_PATH = re.compile(r"[A-Za-z]:\\[^\s\"'<>|?*]+(?: [^\s\"'<>|?*\\]+)*?\.\w{1,5}\b")
+
+
+# A file the goal asks to save by name: "save it as cuse-checklist.txt". Written
+# straight to disk (WRITE_FILE), as Agent-S's code agent or a person at a
+# terminal would, rather than through an editor's menus and dialogs. Only text
+# formats: anything else needs the app that makes it.
+TEXT_FILES = r"\.(?:txt|md|csv|json|html|log|py|js|xml|yaml|yml)\b"
+FILE_NAME = re.compile(r"(?:[A-Za-z]:\\(?:[\w\-. ]+\\)*)?[\w\-.]*\w" + TEXT_FILES, re.I)
+QUOTED_FILE = re.compile(r"[^<>|?*\n]+" + TEXT_FILES, re.I)
+FILE_PROMPT = """Give the exact contents of one text file, for this goal.
+Use only what the goal states or the pages show, in their own words; lay it out the
+way the goal asks, such as one item per line, and nothing more: no title the goal
+does not ask for, no notes. If neither gives the contents, answer {{"text": null}}.
+
+GOAL: {goal}
+FILE: {name}
+PAGE TEXT:
+{text}
+
+Answer as JSON: {{"text": "..."}} or {{"text": null}}"""
+
+
+def goal_file_name(goal):
+    """The text file the goal asks to save, as a path: a full path as given, a
+    bare name in the person's Documents. None when it names none."""
+    if not SAVING.search(goal):
+        return None
+    # A quoted name may have spaces ("save it as 'my list.txt'"); a bare one not.
+    quoted = [q for m in QUOTED.finditer(goal) for q in m.groups() if q and QUOTED_FILE.fullmatch(q)]
+    m = None if quoted else FILE_NAME.search(goal)
+    if not quoted and not m:
+        return None
+    path = Path((quoted[0] if quoted else m.group(0)).strip())
+    return path if path.is_absolute() else config.WRITE_DIR / path.name
+
+
+def saving_ends(goal, name):
+    """Whether saving the file `name` is the goal's last part: nothing but a
+    word or two ("please", "in Documents") follows it."""
+    at = goal.lower().rfind(name.lower())
+    return at >= 0 and len(re.findall(r"[a-z]+", goal[at + len(name):], re.I)) <= 2
+
+
+def free_path(path):
+    """`path`, or `name (2).ext`... when it exists: a file is never overwritten."""
+    n, candidate = 2, path
+    while candidate.exists():
+        candidate = path.with_name(f"{path.stem} ({n}){path.suffix}")
+        n += 1
+    return candidate
 
 
 PARTIAL = (".crdownload", ".part", ".tmp", ".partial")
@@ -272,7 +325,10 @@ class View:
     def __init__(self, state, goal, refused, stale, history, apps=None, consented=(),
                  consent_all=None, lessons=(), carried=None, focus=None):
         self.state = state
-        self.saving = bool(SAVING.search(goal)) and "op:SAVE_FILE" not in stale
+        self.to_write = None if "op:WRITE_FILE" in refused else goal_file_name(goal)
+        # A text file is written directly; an app's Save is for anything else.
+        self.saving = bool(SAVING.search(goal)) and "op:SAVE_FILE" not in stale \
+            and not self.to_write
         self.files = goal_files(goal)
         self.apps = apps or {}
         self.carried = carried
@@ -405,6 +461,8 @@ class View:
             ops.append("SAVE_FILE")         # an app, not a web page: Ctrl+S there saves the page
         if self.files and self.state.get("uploads"):
             ops.append("UPLOAD_FILE")
+        if self.to_write:
+            ops.append("WRITE_FILE")
         return ops + ["WAIT", "DONE", "BLOCKED"]
 
     def questions(self, goal):
@@ -549,6 +607,7 @@ class Run:
         self.focus = None       # the advisor's next move, until the page changes (advise)
         self.advised = 0
         self.uploaded = set()   # file inputs given a file: not offered again
+        self.written = None     # the file WRITE_FILE wrote
         self.screens = []       # the screen after each input, for reflect()
         self.reflection = None  # why the last moves did not work, for the advisor
         self.found = None       # what the goal asked to know, when it asked (advisor.answer)
@@ -738,8 +797,8 @@ class Run:
         earlier = [t for t in reversed(self.read) if t != text]
         pages = "\n\n--- an earlier page ---\n".join([text] + earlier + self.said)
         prompt = VALUE_PROMPT.format(goal=self.goal, field=label, text=pages[:3000])
-        # The advisor's model writes it when that is DeepSeek, as
-        # typesafe-computer-use's writer does; otherwise the local planner.
+        # The advisor's model writes it, as typesafe-computer-use's writer
+        # does: the local planner when it is free, else DeepSeek.
         reply = advisor.write(prompt) or ollama.generate(
             config.PLANNER, prompt, schema=VALUE_SCHEMA, num_predict=96, label="value calls")
         try:
@@ -1015,11 +1074,64 @@ class Run:
         if op == "UPLOAD_FILE":
             self.upload(view)
             return "again", None
+        if op == "WRITE_FILE":
+            if self.write_file(view, state) and saving_ends(self.goal, view.to_write.name):
+                # No page shows a file on disk, so Jev's `finished` cannot see
+                # it; the goal ending with the save is what says the run is done.
+                return "stop", (True, "done")
+            return "again", None
         if op == "OPEN_APP":
             return "open_app", answers["app_target"]["choice"]
         if op == "COPY":
             return self.copying(view, answers["copy_target"])
         return self.prepare(op, view, answers, state)
+
+    def write_file(self, view, state):
+        """Write the goal's text file straight to disk. True if it was written.
+
+        Its contents are what was copied, for a goal that moves text, or else
+        written from the goal and the pages read, and checked like any typed
+        value: every line from the goal or a page (loop.value_source). An
+        existing file is never overwritten; the new one is numbered instead.
+        """
+        path = view.to_write
+        if self.carried and COPYING.search(self.goal):
+            text, source = self.carried, "what was copied"
+        else:
+            page, _ = loop.strip_addressed(state["text"] or "", rest=False)
+            earlier = [t for t in reversed(self.read) if t != page]
+            prompt = FILE_PROMPT.format(goal=self.goal, name=path.name,
+                                        text="\n\n--- an earlier page ---\n".join(
+                                            [page] + earlier + self.said)[:3000])
+            reply = advisor.write(prompt) or ollama.generate(
+                config.PLANNER, prompt, schema=VALUE_SCHEMA, num_predict=300, label="value calls")
+            try:
+                text = (json.loads(reply).get("text") or "").strip()
+            except (ValueError, AttributeError):
+                text = ""
+            source, _ = loop.value_source(text, self.goal, read=[page] + earlier + self.said) \
+                if text else ("nowhere", None)
+        if not text or source == "nowhere":
+            self.refused["op:WRITE_FILE"] = "nothing in the goal or the pages gives its contents"
+            self.record("WRITE_FILE", path.name, result="not done: nothing in the goal or the "
+                                                        "pages gives its contents")
+            return False
+        target = free_path(path)
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text + "\n", encoding="utf-8")
+        except OSError as e:
+            self.refused["op:WRITE_FILE"] = f"it could not be written: {e.strerror}"
+            self.record("WRITE_FILE", path.name, result=f"not done: {e.strerror}")
+            return False
+        self.refused["op:WRITE_FILE"] = f"already written to {target}"
+        self.written = target
+        self.record("WRITE_FILE", str(target), preview(text, 60),
+                    result=f"done: wrote {len(text.splitlines())} lines "
+                           f"({source})" + ("" if target == path else
+                                             f"; {path.name} already existed, so not overwritten"),
+                    done=True)
+        return True
 
     def upload(self, view):
         """Give the goal's files to the page's first file input not given one yet."""

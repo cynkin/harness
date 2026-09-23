@@ -7,13 +7,14 @@ def test_off_means_no_advisor(monkeypatch):
     assert advisor.advise({"goal": "x"}, "stuck") is None
 
 
-def test_deepseek_when_its_key_is_set_else_the_local_planner(monkeypatch):
+def test_the_local_planner_first_and_deepseek_when_it_fails(monkeypatch):
     monkeypatch.setenv("CUSE_ADVISOR", "on")
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
-    assert advisor.name() == f"ollama:{config.PLANNER}"
+    assert advisor.name() == f"ollama:{config.PLANNER}" and advisor.fallback() is None
     monkeypatch.setenv("DEEPSEEK_API_KEY", "k")
     monkeypatch.delenv("CUSE_ADVISOR_MODEL", raising=False)
-    assert advisor.name() == "deepseek:deepseek-flash"
+    assert advisor.name() == f"ollama:{config.PLANNER}"
+    assert advisor.fallback() == "deepseek:deepseek-flash"
 
 
 def test_the_local_advisor_is_asked_for_json_and_read(monkeypatch):
@@ -38,10 +39,14 @@ def test_an_answer_that_is_not_json_is_no_advice(monkeypatch):
     assert advisor.advise({"goal": "x"}, "stuck") is None
 
 
-def test_deepseek_is_called_with_the_key_and_json_mode(monkeypatch):
+def test_deepseek_answers_when_the_local_planner_is_down(monkeypatch):
     monkeypatch.setenv("CUSE_ADVISOR", "on")
     monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test")
     sent = {}
+
+    def down(*a, **k):
+        raise ConnectionError("the Ollama host is down")
+    monkeypatch.setattr(advisor.ollama, "generate", down)
 
     class Reply:
         def raise_for_status(self):

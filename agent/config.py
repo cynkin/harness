@@ -123,6 +123,8 @@ EVERYDAY_WAIT = 20
 # and how long a download still being written is waited for.
 DOWNLOADS = Path.home() / "Downloads"
 DOWNLOAD_WAIT = 30
+# Where a file the goal names without a folder is written (engine WRITE_FILE).
+WRITE_DIR = Path.home() / "Documents"
 
 # Below this probability for the control it chose, Jev is unsure, and a person
 # who is there picks from its best guesses (engine.Run.prepare).
