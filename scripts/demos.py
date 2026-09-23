@@ -64,7 +64,9 @@ def _browser_start(url):
     from agent.web.page import Page
     from agent.web.tab import Tab
     if (cdp := everyday.connect("chrome")) is not None:
+        print("route: CDP into the person's Chrome")
         return Page(cdp, url)               # over CDP, the debugging port opened at chrome://inspect
+    print("route: the cuse extension")
     link = bridge.link("chrome", wait=10)
     if link is None:
         raise SystemExit("Chrome's cuse extension did not connect: is Chrome open, with "
