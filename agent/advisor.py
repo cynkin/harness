@@ -17,7 +17,7 @@ The advisor reads what Jev reads — the filtered state, with the page's notices
 to AI agents already cut and the person's details never in it — and nothing
 else. Which model:
 
-    DEEPSEEK_API_KEY set     DeepSeek's API (CUSE_ADVISOR_MODEL, default deepseek-chat)
+    DEEPSEEK_API_KEY set     DeepSeek's API (CUSE_ADVISOR_MODEL, default deepseek-flash)
     otherwise                the planner on the Ollama host (config.PLANNER)
     CUSE_ADVISOR=off         none: the engine stops or asks the person, as before
 """
@@ -60,7 +60,7 @@ def name():
     if os.getenv("CUSE_ADVISOR", "").lower() == "off":
         return None
     if os.getenv("DEEPSEEK_API_KEY"):
-        return f"deepseek:{os.getenv('CUSE_ADVISOR_MODEL', 'deepseek-chat')}"
+        return f"deepseek:{os.getenv('CUSE_ADVISOR_MODEL', 'deepseek-flash')}"
     return f"ollama:{config.PLANNER}"
 
 
@@ -92,7 +92,7 @@ def _deepseek(prompt):
     r = requests.post(
         os.getenv("CUSE_ADVISOR_URL", "https://api.deepseek.com/v1") + "/chat/completions",
         headers={"Authorization": f"Bearer {os.environ['DEEPSEEK_API_KEY']}"},
-        json={"model": os.getenv("CUSE_ADVISOR_MODEL", "deepseek-chat"),
+        json={"model": os.getenv("CUSE_ADVISOR_MODEL", "deepseek-flash"),
               "messages": [{"role": "user", "content": prompt}],
               "response_format": {"type": "json_object"},
               "temperature": 0, "max_tokens": 200},

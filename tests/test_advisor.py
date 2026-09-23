@@ -13,7 +13,7 @@ def test_deepseek_when_its_key_is_set_else_the_local_planner(monkeypatch):
     assert advisor.name() == f"ollama:{config.PLANNER}"
     monkeypatch.setenv("DEEPSEEK_API_KEY", "k")
     monkeypatch.delenv("CUSE_ADVISOR_MODEL", raising=False)
-    assert advisor.name() == "deepseek:deepseek-chat"
+    assert advisor.name() == "deepseek:deepseek-flash"
 
 
 def test_the_local_advisor_is_asked_for_json_and_read(monkeypatch):
