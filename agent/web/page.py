@@ -68,6 +68,24 @@ ACT = """(a => {
 VALUE = """(id => { const e = window.__cuse && window.__cuse.nodes.get(id);
   return e ? (e.isContentEditable ? e.innerText : e.value) : null; })"""
 
+# Everything either surface runs in a page, by name, each a function of one
+# argument. A CDP Page evaluates them (Page.run); the extension ships them as
+# page.js (tab.content_script), so both read a page with the same code.
+SCRIPTS = {
+    "observe": f"(() => (\n{OBSERVE}\n))",
+    "pulse": f"(() => {PULSE})",
+    "watch": f"(() => {WATCH})",
+    "act": ACT,
+    "value": VALUE,
+    "scroll": "(d => { scrollBy(0, (d === 'down' ? 1 : -1) * innerHeight * 0.8); return true; })",
+    "loaded": "(() => location.href !== 'about:blank' && document.readyState)",
+    "href": "(() => location.href)",
+    "title": "(() => document.title)",
+    # What one CSS pixel is on screen: agent/web/tab.py turns a control's
+    # centre into the point a real click goes to.
+    "viewport": "(() => [innerWidth, innerHeight, devicePixelRatio])",
+}
+
 KEYS = {"Enter": ("Enter", 13, "\r"), "Escape": ("Escape", 27, None)}
 
 
@@ -86,7 +104,81 @@ def fingerprint(state):
     return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
 
 
-class Page:
+class Dom:
+    """What any surface that runs SCRIPTS in a page shares: reading it, and
+    waiting for it to settle. A subclass supplies run() and its own input."""
+
+    def run(self, fn, arg=None):
+        """SCRIPTS[fn](arg) in the page. Raises PageChanged when the document went away."""
+        raise NotImplementedError
+
+    def observe(self, attempts=10):
+        """The page as observe.js reads it, plus its fingerprint."""
+        for attempt in range(attempts):
+            try:
+                state = self.run("observe")
+            except PageChanged:
+                state = None
+            if state is not None:
+                state["fingerprint"] = fingerprint(state)
+                return state
+            time.sleep(0.05)
+        raise PageChanged("the page did not settle long enough to be read")
+
+    def settle(self, quiet=0.15, cap=1.5, load_cap=10.0):
+        """Wait until the DOM has stopped changing for `quiet` seconds.
+
+        Bounded: at most `cap` once the document is loaded — an animation or a
+        clock never goes quiet — and `load_cap` while a new one is loading.
+        Timed from here, not from inside the page, so a background tab's
+        throttled timers cannot stretch it. Returns the seconds it took.
+        """
+        start = time.monotonic()
+        last, since = None, start
+        while True:
+            now = time.monotonic()
+            try:
+                ready, count = self.run("pulse")
+            except (PageChanged, TypeError):
+                ready, count = None, None
+            if ready != "complete":
+                if now - start > load_cap:
+                    return now - start
+                last, since = None, now
+            else:
+                if count == -1:
+                    count = self.run("watch")
+                if count != last:
+                    last, since = count, now
+                elif now - since >= quiet:
+                    return now - start
+                if now - start > cap:
+                    return now - start
+            time.sleep(0.03)
+
+    def _wait_loaded(self, timeout):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                if self.run("loaded") == "complete":
+                    return
+            except PageChanged:
+                pass
+            time.sleep(0.03)
+
+    def title(self):
+        return self.run("title")
+
+    def site(self):
+        """What memory files this page's lessons under: its host."""
+        from .. import memory
+        try:
+            return memory.site_key(self.run("href"))
+        except PageChanged:
+            return ""
+
+
+class Page(Dom):
     # Clicks and keys go to the page over CDP, never through the OS: the person
     # using the machine meanwhile does not collide with them (Run.person_active).
     os_input = False
@@ -141,16 +233,6 @@ class Page:
         # so a page that waits for focus behaves as it would for a person.
         self.call("Emulation.setFocusEmulationEnabled", enabled=True)
 
-    def _wait_loaded(self, timeout):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            try:
-                if self.evaluate("location.href !== 'about:blank' && document.readyState") == "complete":
-                    return
-            except PageChanged:
-                pass
-            time.sleep(0.03)
-
     def follow_new_tab(self):
         """Move to a tab the page just opened, as a person's browser would. True if it did.
 
@@ -181,49 +263,8 @@ class Page:
             raise PageChanged(f"the page threw: {detail}")
         return r.get("result", {}).get("value")
 
-    def observe(self, attempts=10):
-        """The page as observe.js reads it, plus its fingerprint."""
-        for attempt in range(attempts):
-            try:
-                state = self.evaluate(OBSERVE)
-            except PageChanged:
-                state = None
-            if state is not None:
-                state["fingerprint"] = fingerprint(state)
-                return state
-            time.sleep(0.05)
-        raise PageChanged("the page did not settle long enough to be read")
-
-    def settle(self, quiet=0.15, cap=1.5, load_cap=10.0):
-        """Wait until the DOM has stopped changing for `quiet` seconds.
-
-        Bounded: at most `cap` once the document is loaded — an animation or a
-        clock never goes quiet — and `load_cap` while a new one is loading.
-        Timed from here, not from inside the page, so a background tab's
-        throttled timers cannot stretch it. Returns the seconds it took.
-        """
-        start = time.monotonic()
-        last, since = None, start
-        while True:
-            now = time.monotonic()
-            try:
-                ready, count = self.evaluate(PULSE)
-            except PageChanged:
-                ready, count = None, None
-            if ready != "complete":
-                if now - start > load_cap:
-                    return now - start
-                last, since = None, now
-            else:
-                if count == -1:
-                    count = self.evaluate(WATCH)
-                if count != last:
-                    last, since = count, now
-                elif now - since >= quiet:
-                    return now - start
-                if now - start > cap:
-                    return now - start
-            time.sleep(0.03)
+    def run(self, fn, arg=None):
+        return self.evaluate(f"({SCRIPTS[fn]})({json.dumps(arg)})")
 
     def act(self, control, text=None, option=None):
         """One input on one observed control. Returns (ok, detail).
@@ -236,7 +277,7 @@ class Page:
             a["value"] = option["value"]
         if control["kind"] == "fill" and control.get("format") and text is not None:
             a.update(set=True, text=text)
-        detail = self.evaluate(f"({ACT})({json.dumps(a)})")
+        detail = self.run("act", a)
         if not detail or not detail.get("ok"):
             return False, detail or {"why": "gone"}
         if control["kind"] == "select" or a.get("set"):
@@ -252,7 +293,7 @@ class Page:
                       modifiers=2, commands=["selectAll"])
             self.call("Input.dispatchKeyEvent", type="keyUp", key="a", code="KeyA", modifiers=2)
             self.call("Input.insertText", text=text)
-            detail["value"] = self.evaluate(f"({VALUE})({control['id']})")
+            detail["value"] = self.run("value", control["id"])
         return True, detail
 
     def key(self, name):
@@ -265,18 +306,10 @@ class Page:
                   windowsVirtualKeyCode=code)
 
     def scroll(self, direction):
-        self.evaluate(f"scrollBy(0, {'' if direction == 'down' else '-'}innerHeight * 0.8)")
+        self.run("scroll", direction)
 
     def screenshot(self):
         return base64.b64decode(self.call("Page.captureScreenshot", format="png")["data"])
-
-    def site(self):
-        """What memory files this page's lessons under: its host."""
-        from .. import memory
-        try:
-            return memory.site_key(self.evaluate("location.href"))
-        except PageChanged:
-            return ""
 
     def app(self):
         return "chrome"

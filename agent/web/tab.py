@@ -1,0 +1,256 @@
+"""One tab of the person's own browser, read and driven through extension/.
+
+The eyes are a CDP Page's: the same SCRIPTS (observe.js, the freshness and
+cover check before input, the settle watch) run in the tab, only by the
+extension instead of over a debugging port. So the engine sees the same table
+of controls in the person's Chrome as in cuse's own, with none of what UI
+Automation lost: depth, nameless panes, text split into pieces, values a page's
+framework never heard about (docs/jev/06-live-runs.md, 2-4).
+
+The hands are the person's own: a click is a real click at the control's
+centre, and text is typed at the keyboard, both through Windows. The page sees
+trusted input, as it would from a person, and nothing needs the debugging
+protocol. The price is the one every OS-input agent pays: the window must be in
+front and the person must not be using the mouse, which Run.person_active
+already watches for (os_input = True).
+
+    python -m agent.web.tab     rebuild extension/page.js after changing SCRIPTS
+"""
+import base64
+import ctypes
+import json
+import time
+from ctypes import wintypes
+from pathlib import Path
+
+import uiautomation as auto
+
+from .. import clipboard, primitives
+from .bridge import BridgeError
+from .page import SCRIPTS, Dom, PageChanged
+
+SCRIPT = Path(__file__).resolve().parents[2] / "extension" / "page.js"
+
+user32 = ctypes.windll.user32
+user32.WindowFromPoint.restype = wintypes.HWND
+user32.GetAncestor.restype = wintypes.HWND
+user32.GetForegroundWindow.restype = wintypes.HWND
+GA_ROOT = 2
+KEYS = {"Enter": "enter", "Escape": "esc"}
+
+
+def content_script():
+    """extension/page.js: SCRIPTS, as the functions the extension calls by name."""
+    body = ",\n".join(f"  {json.dumps(name)}: {source}" for name, source in SCRIPTS.items())
+    return ("// Generated from agent/web/page.py and observe.js by `python -m agent.web.tab`.\n"
+            "// Do not edit: a test fails when this falls behind them.\n"
+            f"globalThis.__cuseRun = {{\n{body}\n}};\n")
+
+
+def _class(hwnd):
+    buf = ctypes.create_unicode_buffer(128)
+    user32.GetClassNameW(hwnd, buf, 128)
+    return buf.value
+
+
+def _rect(hwnd):
+    r = wintypes.RECT()
+    user32.GetWindowRect(hwnd, ctypes.byref(r))
+    return r.left, r.top, r.right, r.bottom
+
+
+def _render_widgets(hwnd):
+    """The screen rectangles of the browser window's web-content panes."""
+    found = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def visit(child, _):
+        if _class(child) == "Chrome_RenderWidgetHostHWND" and user32.IsWindowVisible(child):
+            found.append(_rect(child))
+        return True
+    user32.EnumChildWindows(hwnd, visit, 0)
+    return found
+
+
+def viewport_on_screen(panes, client, css, dpr):
+    """Where the page's viewport is on screen: (left, top, pixels per CSS pixel).
+
+    `panes`: the render-widget rectangles in the window; `client` its client
+    area; `css` the page's (innerWidth, innerHeight); `dpr` its devicePixelRatio.
+    The pane whose size is the viewport's is the page (a side panel or DevTools
+    is another pane). Without one, the viewport is where Chrome always puts it,
+    at the bottom left of the client area.
+    """
+    want_w, want_h = css[0] * dpr, css[1] * dpr
+    best = min(panes, key=lambda r: abs(r[2] - r[0] - want_w) + abs(r[3] - r[1] - want_h),
+               default=None)
+    if best and abs(best[2] - best[0] - want_w) <= 8 and abs(best[3] - best[1] - want_h) <= 8:
+        return best[0], best[1], (best[2] - best[0]) / css[0]
+    return client[0], client[3] - want_h, dpr
+
+
+class Tab(Dom):
+    os_input = True
+
+    def __init__(self, link, tab, hwnd=None):
+        """`tab`: the extension's row for it. `hwnd`: its browser window, when known.
+
+        Raises PageChanged for a page no extension may script — the new tab
+        page, the browser's settings, its web store — which the caller reads
+        some other way.
+        """
+        self.link, self.tab, self.window_id = link, tab["id"], tab["windowId"]
+        self.hwnd = hwnd
+        self.known = {t["id"] for t in link.call("tabs")}
+        self.opened = []            # tabs this Tab opened or followed, closed with it
+        self.run("href")
+        self.settle()
+
+    @classmethod
+    def open(cls, link, url, hwnd=None, load_timeout=15):
+        """`url` in a new tab of the person's browser, in front."""
+        row = link.call("open", url=url)
+        tab = cls.__new__(cls)
+        tab.link, tab.tab, tab.window_id, tab.hwnd = link, row["id"], row["windowId"], hwnd
+        tab.known = {t["id"] for t in link.call("tabs")}
+        tab.opened = [row["id"]]
+        tab._wait_loaded(load_timeout)
+        tab.settle()
+        return tab
+
+    def run(self, fn, arg=None):
+        try:
+            return self.link.call("run", tab=self.tab, fn=fn, arg=arg)
+        except (BridgeError, TimeoutError) as e:
+            raise PageChanged(str(e)) from None
+
+    # ------------------------------------------------------------ the window
+
+    def _row(self):
+        return next((t for t in self.link.call("tabs") if t["id"] == self.tab), None)
+
+    def _window(self):
+        """The browser window this tab is in: kept once found, found by its title."""
+        if self.hwnd and user32.IsWindow(self.hwnd):
+            return self.hwnd
+        row = self._row()
+        if row is None:
+            return None
+        title, best = row["title"] or row["url"], None
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def visit(hwnd, _):
+            nonlocal best
+            if _class(hwnd) == "Chrome_WidgetWin_1" and user32.IsWindowVisible(hwnd):
+                if primitives.window_title(hwnd).startswith(title):
+                    best = hwnd
+                    return False
+            return True
+        user32.EnumWindows(visit, 0)
+        self.hwnd = best
+        return best
+
+    def _front(self):
+        """This tab, in its window, in front: every real input needs both."""
+        self.link.call("activate", tab=self.tab)
+        hwnd = self._window()
+        if hwnd and user32.GetForegroundWindow() != hwnd:
+            primitives.bring_back(hwnd)
+        return hwnd
+
+    def _on_screen(self, x, y):
+        """The screen point of the page's CSS point (x, y), or None."""
+        hwnd = self._window()
+        if not hwnd:
+            return None
+        iw, ih, dpr = self.run("viewport")
+        c = wintypes.RECT()
+        user32.GetClientRect(hwnd, ctypes.byref(c))
+        origin = wintypes.POINT(0, 0)
+        user32.ClientToScreen(hwnd, ctypes.byref(origin))
+        client = (origin.x, origin.y, origin.x + c.right, origin.y + c.bottom)
+        left, top, scale = viewport_on_screen(_render_widgets(hwnd), client, (iw, ih), dpr)
+        return round(left + x * scale), round(top + y * scale)
+
+    # ------------------------------------------------------------ input
+
+    def act(self, control, text=None, option=None):
+        """One input on one observed control. Returns (ok, detail), as Page.act does."""
+        a = {"id": control["id"], "kind": control["kind"], "guard": control["guard"]}
+        if control["kind"] == "select":
+            a["value"] = option["value"]
+        if control["kind"] == "fill" and control.get("format") and text is not None:
+            a.update(set=True, text=text)
+        hwnd = self._front()
+        detail = self.run("act", a)
+        if not detail or not detail.get("ok"):
+            return False, detail or {"why": "gone"}
+        if control["kind"] == "select" or a.get("set"):
+            return True, detail
+        point = self._on_screen(detail["x"], detail["y"])
+        if point is None:
+            return False, {"why": "the browser window could not be found on screen"}
+        # The page's own check said nothing in the page covers it; this one is
+        # for another window — a notification, the terminal — lying over it.
+        under = user32.WindowFromPoint(wintypes.POINT(*point))
+        if not under or user32.GetAncestor(under, GA_ROOT) != hwnd:
+            name = auto.ControlFromHandle(under).Name if under else "the screen's edge"
+            return False, {"why": "covered", "by": name or "another window"}
+        primitives.pyautogui.click(*point)
+        if control["kind"] == "fill" and text is not None:
+            time.sleep(0.05)
+            auto.SendKeys("{Ctrl}a{Del}", waitTime=0.05)
+            # Long or awkward text is pasted, as UI Automation's fill does: a
+            # reply carried from a chat, a line break a chat box would take
+            # for Enter, a brace SendKeys would read as a key name.
+            if (len(text) > 40 or any(ch in text for ch in "{}\n")) and clipboard.write(text):
+                auto.SendKeys("{Ctrl}v", waitTime=0.2)
+            elif text:
+                auto.SendKeys(text, interval=0.01, waitTime=0.05)
+            detail["value"] = self.run("value", control["id"])
+        return True, detail
+
+    def key(self, name):
+        if self._front():
+            primitives.pyautogui.press(KEYS[name])
+
+    def scroll(self, direction):
+        self.run("scroll", direction)
+
+    # ------------------------------------------------------------ tabs
+
+    def follow_new_tab(self):
+        """Move to a tab this one just opened, as Page.follow_new_tab does. True if it did."""
+        rows = self.link.call("tabs")
+        new = [t for t in rows if t["id"] not in self.known]
+        self.known |= {t["id"] for t in rows}
+        new = [t for t in new if t["openerTabId"] == self.tab] or \
+              [t for t in new if t["windowId"] == self.window_id]
+        if not new:
+            return False
+        self.tab, self.window_id = new[0]["id"], new[0]["windowId"]
+        self.opened.append(self.tab)
+        self._wait_loaded(15)
+        self.settle()
+        return True
+
+    def screenshot(self):
+        data = self.link.call("capture", windowId=self.window_id)
+        return base64.b64decode(data.split(",", 1)[1])
+
+    def app(self):
+        return "msedge" if self.link.browser == "edge" else "chrome"
+
+    def close(self):
+        """Close every tab this Tab opened or followed, and nothing else."""
+        for tab in self.opened:
+            try:
+                self.link.call("close", tab=tab)
+            except (BridgeError, TimeoutError):
+                pass                        # already closed by the page itself
+        self.opened = []
+
+
+if __name__ == "__main__":
+    SCRIPT.write_text(content_script(), encoding="utf-8")
+    print(f"wrote {SCRIPT}")

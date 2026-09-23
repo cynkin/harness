@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "cuse bridge",
+  "version": "0.1.0",
+  "description": "Lets the cuse agent on this computer read and act in your tabs while it runs. It talks only to 127.0.0.1.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAr7p/MdnKLlu2vBQDqbvWiAZycPg57XavJSY471E1cU7Pt6PeKi4+CgXVdxKc/pO9fQhgqC0747mpomZgciOnzfuAYJD2RYiE0ubLPewH0Pn6eETJshIla9ib+f1933S3nNB9Mve8D6zhf1TRVfTtewnjylt83IwmceZKD0/nAd7OCzbmG64pueI3Xbdn3U4hhvqJN+51uPS65R/hKgbuMblAY/4F2UyKhzy8jgxQ0hlT3PJj0oYOCcSRRUSwGV9VbhGOLQPwQ2haSyJXAJEF/mWn78QzQE3xQFERBi2j5qCZQH3QnIwEYGupZ0qT9ZBn7R538PDLhZXeoR8I7qiUxQIDAQAB",
+  "permissions": ["scripting", "tabs", "offscreen", "alarms", "storage"],
+  "host_permissions": ["<all_urls>"],
+  "background": {"service_worker": "background.js"},
+  "action": {"default_title": "cuse bridge: waiting for cuse"}
+}

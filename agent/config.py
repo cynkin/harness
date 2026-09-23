@@ -110,10 +110,19 @@ CHROME_PROFILE = RUNS_DIR / "chrome-profile"   # its own logins, kept between ru
 # The same for Edge, which speaks CDP too: `python -m agent.browser --edge`.
 EDGE_CDP_PORT = 9223
 EDGE_PROFILE = RUNS_DIR / "edge-profile"
+# The person's own Chrome or Edge, with extension/ loaded, connects to cuse here
+# (agent/web/bridge.py). extension/offscreen.js has the same number.
+BRIDGE_PORT = 17891
+# How long a run starting in a browser waits for the extension to connect. It
+# retries every second, so this only matters in the first second after cuse starts.
+BRIDGE_WAIT = 1.5
 
 # Below this probability for the control it chose, Jev is unsure, and a person
 # who is there picks from its best guesses (engine.Run.prepare).
 ASK_BELOW = 0.5
+# How many times a run may ask the advisor (agent/advisor.py) for a next move
+# when Jev has stopped. Each ask is one text-model call.
+ADVISOR_LIMIT = 3
 # How long a run waits, in all, on pages that say they are busy: loading, or a
 # chat still writing its reply behind a Stop button (engine.Run.wait_while_busy).
 BUSY_SECONDS = 90

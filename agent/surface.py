@@ -1,4 +1,4 @@
-"""What a run works in: a Chrome tab over CDP, or a Windows app over UI Automation.
+"""What a run works in: a browser tab, or a Windows app over UI Automation.
 
 front()       the window in front of the person when the run starts, as a
               surface the engine can drive
@@ -7,11 +7,12 @@ apps_mentioned()  the ones it only mentions ("into a new Notepad file"): offered
               too, and opened only with the person's yes
 open_app()    start one and return its window as a surface
 
-Chrome and Edge are read over CDP when started with a debugging port
-(config.CDP_PORT, config.EDGE_CDP_PORT): `python -m agent.browser [--edge]`
-starts cuse's own copy that way. Both refuse a debugging port on the person's
-everyday profile, so their usual browser is read like any other app, through
-UI Automation.
+The person's own Chrome or Edge is read through cuse's extension (extension/,
+agent/web/tab.py) when it is loaded there: the page's DOM, as over CDP, with
+real clicks and typing. cuse's own copy of either browser, started with a
+debugging port by `python -m agent.browser [--edge]`, is read over CDP. A
+browser with neither, and a page no extension may script, is read like any
+other app, through UI Automation.
 """
 import ctypes
 import json
@@ -50,13 +51,52 @@ def debugger(port=None):
         return None
 
 
+def _extension_tab(hwnd, name):
+    """The tab in front in browser window `hwnd`, through cuse's extension, or None.
+
+    Every profile with the extension is its own connection; the tab is the
+    active one whose title the window's title starts with, as over CDP.
+    """
+    browser = EXTENSION_BROWSERS.get(name)
+    if not browser:
+        return None
+    from .web import bridge
+    from .web.page import PageChanged
+    from .web.tab import Tab
+    bridge.link(browser, wait=config.BRIDGE_WAIT)
+    title = _title(hwnd)
+    for link in reversed(bridge.links(browser)):
+        try:
+            rows = [t for t in link.call("tabs", timeout=3)
+                    if t["active"] and t["title"] and title.startswith(t["title"])]
+        except Exception:
+            continue
+        if rows:
+            try:
+                return Tab(link, max(rows, key=lambda t: len(t["title"])), hwnd)
+            except PageChanged:
+                return None                 # a page no extension may script
+    return None
+
+
+EXTENSION_BROWSERS = {"chrome.exe": "chrome", "msedge.exe": "edge"}
+
+
 def front():
-    """The surface in front of the person: (surface, what it is), or (None, why not)."""
+    """The surface in front of the person: (surface, what it is), or (None, why not).
+
+    A browser tab is read, in order of preference, through cuse's extension in
+    the person's own browser, over CDP in cuse's own browser, and failing both
+    through UI Automation like any other app.
+    """
     hwnd = user32.GetForegroundWindow()
     if not hwnd:
         return None, "no window is in front"
     pid = _pid(hwnd)
     name = process_name(pid)
+    if (tab := _extension_tab(hwnd, name)) is not None:
+        browser = "Edge" if name == "msedge.exe" else "Chrome"
+        return tab, f"the {browser} tab '{tab.title()}' (through the cuse extension)"
     from .browser import port_for
     if (port := port_for(name)) and (ws := debugger(port)):
         cdp = CDP(ws)
@@ -205,6 +245,8 @@ def open_app(app_id, timeout=20, name="", url=None):
     A browser is started at `url`, or at a blank page, rather than at whatever
     its home page shows.
     """
+    if url and (tab := _extension_open(name, url)) is not None:
+        return tab
     before = set(_top_windows())
     front_before = user32.GetForegroundWindow()
     program = browser_exe(name) if name else None
@@ -224,6 +266,25 @@ def open_app(app_id, timeout=20, name="", url=None):
         if now and now != front_before and time.monotonic() > deadline - timeout + 3:
             return Window(_pid(now), anchor=now)
     return None
+
+
+def _extension_open(name, url):
+    """`url` in a new tab of the person's own browser `name`, when cuse's
+    extension is connected there; None otherwise."""
+    exe = next((exe for word, exe in BROWSER_EXE.items() if word in name.lower()), None)
+    browser = EXTENSION_BROWSERS.get(exe)
+    if not browser:
+        return None
+    from .web import bridge
+    from .web.page import PageChanged
+    from .web.tab import Tab
+    link = bridge.link(browser, wait=config.BRIDGE_WAIT)
+    if link is None:
+        return None
+    try:
+        return Tab.open(link, url)
+    except PageChanged:
+        return None
 
 
 def _top_windows():

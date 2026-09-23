@@ -14,6 +14,11 @@ The arms:
   uia      the same graph, with every page opened in a plain Chrome that has no
            debugging port — the person's everyday browser — and so read through
            UI Automation like any app. Desktop tasks run as in `jev`.
+  ext      the same graph in the person's everyday browser as it is now read:
+           through cuse's extension (extension/, agent/web/tab.py), the DOM as
+           over CDP, with real clicks and typing through Windows. The throwaway
+           Chrome is given a debugging port only to install the extension;
+           the run never uses it. Takes over the mouse. Desktop tasks as in `jev`.
 
 One task goes from app to app: chat-notes sends a prompt in a chat page (over
 CDP), waits for the reply, copies it, opens the Notes fixture the goal mentions,
@@ -48,12 +53,13 @@ from typing import NamedTuple, Optional
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "tests"))
 
 from agent import config, graph, primitives, profile, timing  # noqa: E402
 
 import bench  # noqa: E402  the task list, the fixtures and the verdict rule
 
-ARMS = ("graph", "jev", "uia")
+ARMS = ("graph", "jev", "uia", "ext")
 RESULTS = config.RUNS_DIR / "engine-bench"
 # Not 9222: that is cuse's own Chrome (config.CDP_PORT), which may be open.
 DEBUG_PORT = 9229
@@ -465,6 +471,51 @@ def uia_trial(chrome, task, n):
         bench.close_chrome(browser_dir)
 
 
+def ext_trial(task, n):
+    """A browser task in a Chrome window through cuse's extension, judged by the page's title."""
+    import PIL.Image
+    import web_chrome
+    from agent.web.tab import Tab
+    url = (bench.FIXTURES / task.page).as_uri()
+    transcript = io.StringIO()
+
+    def stand_in(page, why):
+        # The box ticked through UI Automation, as the person would tick it.
+        kind, _, name = task.handover.partition(":")
+        control = bench._find(bench.fixture_window(), name) if kind == "toggle" else None
+        if control is None:
+            print("  (nobody is here to take over)")
+            return False
+        control.GetTogglePattern().Toggle()
+        print(f"  (the bench, standing in for the person, ticked {name!r})")
+        time.sleep(1)
+        return True
+    with web_chrome.with_extension(show=True) as (_, link):
+        tab = None
+        timing.reset()
+        t0 = time.time()
+        try:
+            tab = Tab.open(link, url)
+            t0 = time.time()
+            with contextlib.redirect_stdout(bench._Tee(sys.stdout, transcript)),                     profile.use(task.facts or {}):
+                claimed, stop, r = through_graph(tab, task, stand_in if task.handover else None)
+            seconds = time.time() - t0
+            title = tab.title()
+        except Exception as e:
+            traceback.print_exc(file=bench._Tee(sys.stdout, transcript))
+            return Row(task.name, "ext", "error", time.time() - t0, None, 0, 0, str(e)[:60])
+        verdict = bench.judge(title, task.expect, claimed, ready=task.ready)
+        calls = r.decisions + timing.totals().get("value calls", (0, 0))[1]
+        if verdict != "pass":
+            shot = None
+            with contextlib.suppress(Exception):
+                shot = PIL.Image.open(io.BytesIO(tab.screenshot()))
+            result = bench.Result(task.name, "ext", verdict, seconds, title)
+            print(f"      saved {bench.record(result, task, transcript.getvalue(), shot, RESULTS)}")
+        return Row(task.name, "ext", verdict, seconds, bench.page_title(title), r.steps, calls,
+                   stop if stop != "done" else "")
+
+
 # -------------------------------------------------------------------- driver
 
 def summarize(rows, arms):
@@ -522,7 +573,7 @@ def main():
 
     config.UNATTENDED = True
 
-    local = [a for a in arms if a == "graph"]
+    local = [a for a in arms if a in ("graph", "ext")]
     cloud = [a for a in arms if a == "jev"] if any(not bench.is_app(t) for t in tasks) else []
     runs = len(tasks) * len(arms) * args.reps
     print(f"{runs} runs: {len(tasks)} tasks x {args.reps} reps across {', '.join(arms)}")
@@ -558,6 +609,7 @@ def main():
                                else graph_trial(chrome, task, n) if arm == "graph"
                                else native_trial(task, n) if bench.is_app(task)
                                else uia_trial(chrome, task, n) if arm == "uia"
+                               else ext_trial(task, n) if arm == "ext"
                                else web_trial(task, n))
                     except ScreenGone as e:
                         print(f"\n!! {e}")
