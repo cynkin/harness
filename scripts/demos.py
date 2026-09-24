@@ -16,7 +16,9 @@ one step before it; the words of each goal say where.
 
 Unlike the bench there is no fixture to judge a run by. Each run's end is kept
 in runs/demos/: the page's title, address and text, and a screenshot, to judge
-by hand. The agent's own claim is printed and never taken as the verdict.
+by hand. The agent's own claim is printed and never taken as the verdict; a
+judge (agent/judge.py, browser-use's) reads the last page and gives its own,
+beside the hand check.
 """
 import argparse
 import contextlib
@@ -30,7 +32,7 @@ import traceback
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from agent import config, engine_graph, surface  # noqa: E402
+from agent import config, engine_graph, judge, surface  # noqa: E402
 
 OUT = config.RUNS_DIR / "demos"
 
@@ -101,7 +103,7 @@ def _end_of(page):
 def run_one(name, source, start, goal, steps, browser="chrome"):
     print(f"\n===== {name}  ({source})\nGOAL: {goal}\nstart: {start}")
     transcript = io.StringIO()
-    page = final = None
+    page = final = r = None
     t0 = time.time()
     try:
         page = _browser_start(start, browser) if start.startswith("http") else _app_start(start)
@@ -110,7 +112,8 @@ def run_one(name, source, start, goal, steps, browser="chrome"):
             claimed, why, r = engine_graph.run(goal, max_steps=steps, page=page, learn=False)
         final = r.page                      # where it ended: a tab it followed, an app it opened
         row = {"claimed": claimed, "why": why, "steps": r.steps, "decisions": r.decisions,
-               "advised": r.advised, "answer": r.found, "outcome": r.outcome}
+               "advised": r.advised, "answer": r.found, "outcome": r.outcome,
+               "written": str(r.written) if r.written else None}
     except SystemExit:
         raise
     except Exception as e:
@@ -120,6 +123,9 @@ def run_one(name, source, start, goal, steps, browser="chrome"):
     final = final or page
     if final is not None:
         row["end"] = _end_of(final)
+        # browser-use's judge: a verdict from the last page, beside the hand check.
+        if r is not None and (judged := judge.verdict(goal, r.history, row["end"], r.found, r.written)):
+            row["judge"] = judged
         with contextlib.suppress(Exception):
             shot = final.screenshot()
             (OUT / f"{name}.png").write_bytes(shot if isinstance(shot, bytes) else _png(shot))
@@ -127,6 +133,8 @@ def run_one(name, source, start, goal, steps, browser="chrome"):
     (OUT / f"{name}.json").write_text(json.dumps(row, indent=1, ensure_ascii=False), encoding="utf-8")
     print(f"----- claimed={row['claimed']}  why={row['why']!r}  {row['seconds']}s  "
           f"{row['steps']} steps  ended on: {row.get('end', {}).get('title')!r}")
+    if row.get("judge"):
+        print(f"      judge: {row['judge']['verdict']} ({row['judge']['why']})")
     if page is not None and hasattr(page, "close"):
         page.close()
     return row
@@ -176,7 +184,8 @@ def main():
         rows.append(run_one(*demo, steps=args.steps, browser=args.browser))
     print("\n" + "=" * 72)
     for r in rows:
-        print(f"{r['name']:10} claimed={str(r['claimed']):5} {r['seconds']:>6}s {r['steps']:>3} steps  "
+        print(f"{r['name']:10} claimed={str(r['claimed']):5} judge={r.get('judge', {}).get('verdict', '-'):6} "
+              f"{r['seconds']:>6}s {r['steps']:>3} steps  "
               f"{r['why']!s:28.28}  {r.get('end', {}).get('title')!s:.40}")
     (OUT / "summary.json").write_text(json.dumps(rows, indent=1, ensure_ascii=False), encoding="utf-8")
     print(f"\nkept in {OUT}")

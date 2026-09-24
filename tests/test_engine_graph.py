@@ -1163,6 +1163,60 @@ def test_navigate_is_offered_in_the_view_only_when_the_run_may():
     assert "NAVIGATE" in engine.View({**state, "can_navigate": True}, "goal", {}, {}, []).operations()
 
 
+class _Deaf:
+    """An app that drops posted clicks: only a real one opens its dialog."""
+
+    def __init__(self):
+        self.opened, self.escalated = False, 0
+
+    def act(self, control, text=None, option=None):
+        return True, {"rung": "posted"}
+
+    def escalate(self, control):
+        self.escalated += 1
+        self.opened = True
+        return True, {"rung": "real"}
+
+    def observe(self):
+        return {"fingerprint": "open" if self.opened else "closed", "dialogs": [], "controls": [],
+                "url": "", "title": "App", "text": ""}
+
+    def settle(self):
+        pass
+
+    def follow_new_tab(self):
+        return False
+
+
+def _decision(page):
+    control = {"id": "1", "kind": "click", "role": "button", "label": "Settings..."}
+    return {"op": "CLICK", "control": control, "label": "Settings...", "key": "click:Settings...",
+            "text": None, "option": None, "state": page.observe()}
+
+
+def test_a_click_that_did_nothing_goes_one_rung_up(monkeypatch):
+    # cua's escalation ladder: posted click -> real click, before it is written off.
+    monkeypatch.setattr(engine, "downloads", lambda: set())
+    page = _Deaf()
+    run = engine.Run(page, "open Settings")
+    run.perform(_decision(page))
+    assert page.escalated == 1
+    last = run.history[-1]
+    assert last["result"] == "done, with a real click: the posted one did nothing"
+    assert last["done"] and last["effect"] == "confirmed"
+
+
+def test_a_click_that_did_nothing_on_every_rung_is_a_suspected_no_op(monkeypatch):
+    monkeypatch.setattr(engine, "downloads", lambda: set())
+    page = _Deaf()
+    page.escalate = lambda control: (True, {"rung": "real"})        # and still nothing opens
+    run = engine.Run(page, "open Settings")
+    run.perform(_decision(page))
+    last = run.history[-1]
+    assert last["result"] == "did nothing: the page did not change"
+    assert not last["done"] and last["effect"] == "suspected_noop"
+
+
 def test_what_a_document_holds_is_read_with_the_page():
     # A live run opened a note to say what it held; the answer never saw its words.
     state = {"text": "[window] plan.txt - Notepad\nFile\nEdit",

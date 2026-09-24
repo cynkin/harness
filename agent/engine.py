@@ -699,8 +699,10 @@ class Run:
     def ms(self):
         return round((time.perf_counter() - self.started) * 1000)
 
-    def record(self, action, control=None, text=None, result="", done=False, step=True):
+    def record(self, action, control=None, text=None, result="", done=False, step=True, effect=None):
         entry = {"action": action, "control": control, "text": text, "result": result, "done": done}
+        if effect:
+            entry["effect"] = effect
         self.history.append(entry)
         self.trace.append({"type": "action", "ms": self.ms(), **entry})
         if step:
@@ -1713,6 +1715,21 @@ class Run:
             result = f"done: pasted {len(text)} characters"
         elif op == "SELECT":
             result = f"done: now {detail.get('value')!r}"
+        if not changed and op == "CLICK" and hasattr(self.page, "escalate")                 and detail.get("rung") in ("pattern", "posted"):
+            # cua's escalation ladder: a click that changed nothing goes one rung
+            # up, to a real click, before it is written off. Some apps drop a
+            # posted click or ignore a pattern without saying so.
+            ok2, detail2 = self.page.escalate(control)
+            if ok2:
+                self.after_input()
+                try:
+                    after = self.page.observe()
+                    changed = after["fingerprint"] != state["fingerprint"]
+                    self._raised_by(state, after)
+                except PageChanged:
+                    changed = True
+                if changed:
+                    result = f"done, with a real click: the {detail['rung']} one did nothing"
         if not changed:
             result = "did nothing: the page did not change"
             self.stale[key] = "it was just tried and the page did not change"
@@ -1727,7 +1744,9 @@ class Run:
             self.stale[key] = "text typed into it did not stay"
             changed = False
         shown = option["label"] if op == "SELECT" else preview(text, 60) if op == "PASTE" else text
-        self.record(op, label, shown, result=result, done=changed)
+        # cua's effect: what can be said of the input, for whoever reads the run.
+        effect = "suspected_noop" if not changed else             "unverifiable" if detail.get("unverified") else "confirmed"
+        self.record(op, label, shown, result=result, done=changed, effect=effect)
         if after is not None:               # None: the page was changing, nothing to compare
             self.screens.append((signature(state), (op, label), signature(after)))
         self.reflection = self.reflect()
