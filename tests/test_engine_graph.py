@@ -1075,6 +1075,14 @@ def test_another_window_is_taken_only_after_a_grace(monkeypatch):
     assert surface._new_window(set(), 0, 20) == 7
 
 
+def test_what_a_document_holds_is_read_with_the_page():
+    # A live run opened a note to say what it held; the answer never saw its words.
+    state = {"text": "[window] plan.txt - Notepad\nFile\nEdit",
+             "blocks": [{"id": "t1", "text": "File"}, {"id": "t2", "text": "Buy oat milk on Friday"}]}
+    assert engine.page_text(state) == "[window] plan.txt - Notepad\nFile\nEdit\nBuy oat milk on Friday"
+    assert engine.page_text({"text": "Stars 116k"}) == "Stars 116k"
+
+
 def test_what_an_open_should_bring(monkeypatch, tmp_path):
     monkeypatch.setattr(surface, "_default_app", lambda suffix: r"C:\Apps\Notepad\Notepad.exe")
     assert surface._expected(f"path:{tmp_path}") == {"exe": "explorer.exe"}

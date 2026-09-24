@@ -174,6 +174,17 @@ def goal_file_name(goal):
     return path if path.is_absolute() else config.WRITE_DIR / path.name
 
 
+def page_text(state):
+    """A page's text, with what its fields and documents hold that the text does
+    not show: a desktop app's text is its labels, and a live run that opened a
+    note to say what it held was never given the note's words."""
+    text, _ = loop.strip_addressed(state.get("text") or "", rest=False)
+    # Cut as the text is: a notice to the agent in a block is not read either.
+    held = [t for b in state.get("blocks") or ()
+            if (t := loop.strip_addressed(b.get("text") or "", rest=False)[0].strip()) and t not in text]
+    return "\n".join([text, *held]).strip() if held else text
+
+
 def signature(state):
     """What a screen is, for telling whether two are the same: its address, its
     title and its lines of text."""
@@ -666,7 +677,7 @@ class Run:
             self.stale_fp = state["fingerprint"]
             for key in self.clicked_on.get(self.stale_fp, ()):
                 self.stale[key] = "it was clicked on this same page before, and the run came back here"
-        text, _ = loop.strip_addressed(state["text"] or "", rest=False)
+        text = page_text(state)
         if text and text not in self.read:
             self.read.append(text)
         return state
@@ -834,7 +845,7 @@ class Run:
             return value, f"the person's {key}", None
         # This page first, then the earlier ones, newest first: a reference read
         # on page 1 is typed on page 3, where nothing shows it.
-        text, _ = loop.strip_addressed(state["text"] or "", rest=False)
+        text = page_text(state)
         earlier = [t for t in reversed(self.read) if t != text]
         pages = "\n\n--- an earlier page ---\n".join([text] + earlier + self.said)
         prompt = VALUE_PROMPT.format(goal=self.goal, field=label, text=pages[:3000])
@@ -1154,7 +1165,7 @@ class Run:
         if self.carried and COPYING.search(self.goal):
             text, source = self.carried, "what was copied"
         else:
-            page, _ = loop.strip_addressed(state["text"] or "", rest=False)
+            page = page_text(state)
             earlier = [t for t in reversed(self.read) if t != page]
             prompt = FILE_PROMPT.format(goal=self.goal, name=path.name,
                                         text="\n\n--- an earlier page ---\n".join(
