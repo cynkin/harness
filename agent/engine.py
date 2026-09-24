@@ -35,7 +35,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from . import advisor, clipboard, config, dates, decide, loop, ollama, primitives, profile, vision, websearch
+from . import advisor, clipboard, config, dates, decide, files, loop, ollama, primitives, profile, vision, websearch
 from .web.page import PageChanged
 
 OPERATIONS = {
@@ -667,6 +667,9 @@ class Run:
         self.consented = []     # words naming consent boxes they said yes to
         self.consent_all = None # their answer for every remaining consent box
         self.said = []          # what they told the agent when it was stuck: a source of values
+        # The text of files the goal names by path: a source of values that
+        # stays on this machine (agent/files.py, cua's fill-a-form-from-a-file).
+        self.from_files = files.sources(goal_files(goal))
         self.helped = 0         # times they were asked what to do when stuck
         self.asking = None      # how to go on once the pending question is answered
         # Input before now is the person starting the run, not using the machine.
@@ -863,6 +866,18 @@ class Run:
 
     # ------------------------------------------------------------ one step
 
+    def write_locally(self, prompt, num_predict):
+        """A value or a file's text, as JSON, from the writer: the advisor's
+        model, as typesafe-computer-use's writer is (the local planner when it
+        is free, else DeepSeek). With a file of the person's in the prompt, the
+        local planner only: what a file holds stays on this machine."""
+        if not self.from_files:
+            reply = advisor.write(prompt)
+            if reply:
+                return reply
+        return ollama.generate(config.PLANNER, prompt, schema=VALUE_SCHEMA,
+                               num_predict=num_predict, label="value calls")
+
     def value_for(self, index, control, answers, state):
         """The text to enter and where it came from, or a question for the person.
 
@@ -874,6 +889,13 @@ class Run:
         pick = answers.get(f"value_{index}", {}).get("choice")
         if pick and pick != "NONE":
             return self.view_values[index][pick], "the goal", None
+        if self.from_files:
+            # A file the goal names is where it says the values are ("fill this
+            # form from resume.pdf"), before the person's own saved details:
+            # the resume may be someone else's.
+            written = self.written_value(label, state)
+            if written[0] is not None:
+                return written
         own = profile_value(label)
         if own:
             key, value = own
@@ -884,16 +906,21 @@ class Run:
                     "options": [f'{USE_PROFILE}: "{shown}"', TYPE_IT, LEAVE_EMPTY],
                     "default": f'{USE_PROFILE}: "{shown}"', "value": value}
             return value, f"the person's {key}", None
+        if self.from_files:
+            return written                  # asked already: nothing new to read
+        return self.written_value(label, state)
+
+    def written_value(self, label, state):
+        """(text, source, None) for a value the writer finds in the goal, the
+        pages, the goal's files or what the person said; else (None, why, a
+        question for the person)."""
         # This page first, then the earlier ones, newest first: a reference read
         # on page 1 is typed on page 3, where nothing shows it.
         text = page_text(state)
         earlier = [t for t in reversed(self.read) if t != text]
-        pages = "\n\n--- an earlier page ---\n".join([text] + earlier + self.said)
-        prompt = VALUE_PROMPT.format(goal=self.goal, field=label, text=pages[:3000])
-        # The advisor's model writes it, as typesafe-computer-use's writer
-        # does: the local planner when it is free, else DeepSeek.
-        reply = advisor.write(prompt) or ollama.generate(
-            config.PLANNER, prompt, schema=VALUE_SCHEMA, num_predict=96, label="value calls")
+        pages = "\n\n--- an earlier page ---\n".join([text] + self.from_files + earlier + self.said)
+        prompt = VALUE_PROMPT.format(goal=self.goal, field=label, text=pages[:4000])
+        reply = self.write_locally(prompt, 96)
         try:
             value = json.loads(reply).get("text")
         except (ValueError, AttributeError):
@@ -901,10 +928,11 @@ class Run:
         if value and str(value).strip() and not fits(label, str(value)):
             why = f"{value!r} does not look like a {label}"
         elif value and str(value).strip():
-            source, _ = loop.value_source(value, self.goal, read=[text] + earlier + self.said)
+            source, _ = loop.value_source(value, self.goal,
+                                          read=[text] + self.from_files + earlier + self.said)
             if source != "nowhere":
                 return str(value), f"the {source}", None
-            why = f"{value!r} is not in the goal, the page or the person's details"
+            why = f"{value!r} is not in the goal, the page, its files or the person's details"
         else:
             why = "the goal, the page and the person's details give no value for it"
         return None, why, {"kind": "choice", "question": f"The form asks for: {label}",
@@ -1319,14 +1347,14 @@ class Run:
             earlier = [t for t in reversed(self.read) if t != page]
             prompt = FILE_PROMPT.format(goal=self.goal, name=path.name,
                                         text="\n\n--- an earlier page ---\n".join(
-                                            [page] + earlier + self.said)[:3000])
-            reply = advisor.write(prompt) or ollama.generate(
-                config.PLANNER, prompt, schema=VALUE_SCHEMA, num_predict=300, label="value calls")
+                                            [page] + self.from_files + earlier + self.said)[:4000])
+            reply = self.write_locally(prompt, 300)
             try:
                 text = (json.loads(reply).get("text") or "").strip()
             except (ValueError, AttributeError):
                 text = ""
-            source, _ = loop.value_source(text, self.goal, read=[page] + earlier + self.said) \
+            source, _ = loop.value_source(text, self.goal,
+                                          read=[page] + self.from_files + earlier + self.said) \
                 if text else ("nowhere", None)
         if not text or source == "nowhere":
             self.refused["op:WRITE_FILE"] = "nothing in the goal or the pages gives its contents"
@@ -1715,7 +1743,8 @@ class Run:
             result = f"done: pasted {len(text)} characters"
         elif op == "SELECT":
             result = f"done: now {detail.get('value')!r}"
-        if not changed and op == "CLICK" and hasattr(self.page, "escalate")                 and detail.get("rung") in ("pattern", "posted"):
+        if not changed and op == "CLICK" and hasattr(self.page, "escalate") \
+                and detail.get("rung") in ("pattern", "posted"):
             # cua's escalation ladder: a click that changed nothing goes one rung
             # up, to a real click, before it is written off. Some apps drop a
             # posted click or ignore a pattern without saying so.
@@ -1745,7 +1774,8 @@ class Run:
             changed = False
         shown = option["label"] if op == "SELECT" else preview(text, 60) if op == "PASTE" else text
         # cua's effect: what can be said of the input, for whoever reads the run.
-        effect = "suspected_noop" if not changed else             "unverifiable" if detail.get("unverified") else "confirmed"
+        effect = "suspected_noop" if not changed else \
+            "unverifiable" if detail.get("unverified") else "confirmed"
         self.record(op, label, shown, result=result, done=changed, effect=effect)
         if after is not None:               # None: the page was changing, nothing to compare
             self.screens.append((signature(state), (op, label), signature(after)))

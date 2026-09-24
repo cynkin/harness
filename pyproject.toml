@@ -16,6 +16,7 @@ dependencies = [
     "langgraph",                                # the graph engine in agent/graph.py
     "websockets",                               # the browser engine's CDP link, agent/web
     "winocr ; sys_platform == 'win32'",         # text UIA leaves unnamed, agent/native/ocr.py
+    "pypdf",                                    # a PDF the goal names, read as data (agent/files.py)
 ]
 
 [project.optional-dependencies]
