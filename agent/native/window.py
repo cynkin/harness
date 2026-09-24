@@ -281,6 +281,7 @@ class Window:
         self._tops = set()          # top-level windows in the current read
         self._screen_text = None    # OCR of the screen, in the current read, when needed
         self._ocr_seen = {}         # the screen's pixels -> what OCR read on it
+        self._rung = None           # how the last click was made: pattern, posted or real
 
     # ---------------------------------------------------------------- reading
 
@@ -727,6 +728,29 @@ class Window:
         return now == label, {"value": now}
 
     def _click(self, element, role):
+        """Press `element` on the lowest rung that works for its kind; the
+        detail says which (`rung`), so a click that did nothing can go one rung
+        up (escalate): cua's escalation ladder."""
+        ok, detail = self._press(element, role)
+        return ok, {"rung": self._rung, **detail}
+
+    def escalate(self, control):
+        """The next rung for a click that did nothing on the page: a real click
+        at the control's centre, after a UI Automation pattern or a posted
+        click. (False, why) when a real click was already the rung."""
+        element = self.elements.get(control["id"])
+        if element is None or isinstance(element, dict) or self._rung == "real":
+            return False, {"why": "no higher rung"}
+        try:
+            self._front()
+            ok, detail = self._real_click_at(*_centre(element))
+        except Exception as e:
+            return False, {"why": f"UI Automation refused it: {e}"}
+        self._rung = "real"
+        return ok, {"rung": "real", **detail}
+
+    def _press(self, element, role):
+        self._rung = "pattern"
         if role == "checkbox":
             toggle = _pattern(element, auto.PatternId.TogglePattern)
             if toggle is not None:
@@ -745,7 +769,9 @@ class Window:
         if element.FrameworkId in ("XAML", "WinUI"):
             # XAML takes pointer input only from the OS: Notepad's File menu,
             # clicked twice by posted messages, never opened.
+            self._rung = "real"
             return self._real_click_at(*_centre(element))
+        self._rung = "posted"
         return self._post_click(element)
 
     def _click_seen(self, seen):
