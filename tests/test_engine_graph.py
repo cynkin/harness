@@ -716,7 +716,7 @@ def test_a_goal_that_comes_back_to_edge_reopens_it_at_the_next_site(monkeypatch)
     monkeypatch.setattr(surface, "browser_exe", lambda name: "msedge.exe" if "Edge" in name else None)
     monkeypatch.setattr(surface, "local_only", lambda window: None)
     monkeypatch.setattr(surface, "open_app",
-                        lambda app_id, name="", url=None: opened.append((name, url)) or object())
+                        lambda app_id, name="", url=None, cdp=False: opened.append((name, url)) or object())
     cfg = {"configurable": {"run": run}}
     for name in ("Microsoft Edge", "Notepad", "Microsoft Edge"):
         run.pending = name
