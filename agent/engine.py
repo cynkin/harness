@@ -34,7 +34,7 @@ import re
 import time
 from pathlib import Path
 
-from . import advisor, clipboard, config, decide, loop, ollama, primitives, profile, vision, websearch
+from . import advisor, clipboard, config, dates, decide, loop, ollama, primitives, profile, vision, websearch
 from .web.page import PageChanged
 
 OPERATIONS = {
@@ -47,6 +47,8 @@ OPERATIONS = {
     "SCROLL_DOWN": "Scroll down to read more of the page.",
     "SCROLL_UP": "Scroll up to read more of the page.",
     "WAIT": "Wait for the page: it says it is loading or saving, or the control the goal needs is not there yet.",
+    "GO_BACK": "Go back to the page before this one, as the browser's Back button does: "
+               "this page does not help the goal.",
     "OPEN_APP": "Open one offered app: the goal goes on in it.",
     "SAVE_FILE": "Save the file with the app's own Save command, Ctrl+S, as a person would. "
                  "A file never saved before then asks for its name.",
@@ -187,9 +189,15 @@ def page_text(state):
 
 def signature(state):
     """What a screen is, for telling whether two are the same: its address, its
-    title and its lines of text."""
+    title, its lines of text, and what its fields hold and which boxes are
+    ticked. typesafe's OCR sees a field's text; cuse's page text does not, and
+    two fills and a tick read as "three moves that left the screen as it was"."""
+    held = tuple((c.get("label"), c.get("value"), c.get("checked"), c.get("selected"),
+                  c.get("expanded")) for c in state.get("controls") or ()
+                 if c.get("kind") in ("fill", "select") or "checked" in c or "selected" in c
+                 or "expanded" in c)
     return (state.get("url") or "", state.get("title") or "",
-            tuple(line for line in (state.get("text") or "").splitlines() if line.strip()))
+            tuple(line for line in (state.get("text") or "").splitlines() if line.strip()), held)
 
 
 def same_screen(a, b):
@@ -197,8 +205,8 @@ def same_screen(a, b):
     the same page, and at most one line different, in a screen of ten lines or
     more. A clock or a counter changing is still the same screen; an exact
     fingerprint took booking.com's reloads for new screens every time."""
-    if a[:2] != b[:2]:
-        return False
+    if a[:2] != b[:2] or a[3:] != b[3:]:
+        return False            # another page, or a field or a box that changed
     x, y = a[2], b[2]
     if x == y:
         return True
@@ -433,7 +441,10 @@ class View:
         self.after_fill = bool(last and last["action"] == "TYPE_TEXT" and last.get("done"))
         self.model_state = {
             "goal": goal,
-            "page": {"url": state["url"], "title": state["title"], "text": text},
+            # Dates with how far away they are (typesafe's dates.py): Jev
+            # compares numbers it is given, not dates it would have to parse.
+            "today": dates.today_line(),
+            "page": {"url": state["url"], "title": state["title"], "text": dates.annotate(text)},
             "controls": [self._row(i, c) for i, c in self.index.items()],
             "not_offered": self.not_offered,
             "page_continues": {"below": state["more_below"], "above": state["more_above"]},
@@ -458,6 +469,8 @@ class View:
             row["options"] = [o["label"] for o in c["options"]]
         if c.get("inside"):
             row["part_of"] = c["inside"]
+        if (when := dates.when(c["label"])):
+            row["date"] = when
         if c.get("row"):
             # Which of several same-named controls it is (observe.js).
             row["in_row_of"] = [loop.strip_addressed(t)[0] for t in c["row"]]
@@ -504,6 +517,8 @@ class View:
             ops.append("UPLOAD_FILE")
         if self.to_write:
             ops.append("WRITE_FILE")
+        if self.state.get("can_go_back"):
+            ops.append("GO_BACK")
         return ops + ["WAIT", "DONE", "BLOCKED"]
 
     def questions(self, goal):
@@ -602,6 +617,8 @@ class Run:
                  handover=hand_over, apps=None):
         self.page, self.goal, self.log = page, goal, log
         self.handover = handover
+        self.dry = False            # one decision, said and not done (engine_graph.run(dry=True))
+        self.first_url = {}         # id(page) -> the address the run found it on (GO_BACK)
         # Apps the goal names that are not open yet: {name: how to start it}.
         # Offered as OPEN_APP; whoever drives the run opens one and swaps `page`.
         self.apps = dict(apps or {})
@@ -1013,11 +1030,12 @@ class Run:
             return "again", None
         elsewhere = self.apps_elsewhere(state)
         state["uploads"] = [u for u in state.get("uploads") or () if u["id"] not in self.uploaded]
+        state["can_go_back"] = self.can_go_back(state)
         view = View(state, self.goal, self.refused, self.stale, self.history, apps=elsewhere,
                     consented=self.consented, consent_all=self.consent_all, lessons=self.lessons,
                     carried=self.carried, focus=self.focus)
         self.last_view = view
-        if not view.offered and not elsewhere:
+        if not view.offered and not elsewhere and not state["can_go_back"]:
             if self.wait_for_change(state, 10 if not state["controls"] else 3):
                 self.record("WAIT", result="the page changed", step=False)
                 return "again", None
@@ -1053,6 +1071,13 @@ class Run:
         # agent's own click raised it (a live wizard run cancelled its own save).
         intrusive = [name for name, qid in view.layer_ids.items()
                      if answers[qid]["noul"] < 0.5 and name not in self.raised]
+        if self.dry:
+            # typesafe's dry run: one decision, said and not done. Nothing is
+            # sent, not even the engine's own dismissing or scrolling.
+            first = f"close '{intrusive[0]}', then " if intrusive else ""
+            self.record(op, result=f"a dry run: would {first}{self.would(op, view, answers)}",
+                        step=False)
+            return "stop", (op == "DONE" and finished >= 0.5, "dry run")
         if any(self.dismiss(view, name) for name in intrusive):
             return "again", None
 
@@ -1102,6 +1127,9 @@ class Run:
                                               f"on '{state['title']}'. What should it do? "
                                               f"(leave it empty to stop)"}, self._helped)
             return "stop", (False, "blocked")
+        if op == "GO_BACK":
+            self.go_back(state)
+            return "again", None
         if op == "WAIT":
             changed = self.wait_for_change(state, 5)
             self.record("WAIT", result="the page changed" if changed else "nothing changed")
@@ -1152,6 +1180,64 @@ class Run:
         if op == "COPY":
             return self.copying(view, answers["copy_target"])
         return self.prepare(op, view, answers, state)
+
+    def can_go_back(self, state):
+        """Is there a page before this one, in this run, to go back to? Only an
+        address this run moved away from: the page it started on is where the
+        person put it, and the Back from there leaves the task."""
+        url = state.get("url")
+        if not url or not hasattr(self.page, "back") or "op:GO_BACK" in self.stale:
+            return False
+        first = self.first_url.get(id(self.page))
+        if first is None:
+            self.first_url[id(self.page)] = url
+            return False
+        return url != first
+
+    def go_back(self, state):
+        """The browser's Back; marked as doing nothing when the address stays."""
+        went = self.page.back()
+        try:
+            now = self.page.observe()
+        except PageChanged:
+            self.page.settle()
+            now = self.page.observe()
+        if not went or now.get("url") == state["url"]:
+            self.stale["op:GO_BACK"] = "Back was pressed and the page stayed"
+            self.record("GO_BACK", result="did nothing: the page stayed")
+        else:
+            self.record("GO_BACK", result=f"went back to '{now.get('title') or now.get('url')}'",
+                        done=True)
+        self.screens.append((signature(state), ("GO_BACK", None), signature(now)))
+        self.reflection = self.reflect()
+
+    @staticmethod
+    def would(op, view, answers):
+        """What decision `op` would do, in words: for a dry run."""
+        def label(qid):
+            row = view.index.get(answers.get(qid, {}).get("choice"))
+            return f"'{row['label']}'" if row else "a control"
+        if op == "CLICK":
+            return f"click {label('click_target')}"
+        if op in ("TYPE_TEXT", "PASTE"):
+            target = answers.get("type_text_target", {}).get("choice")
+            picked = answers.get(f"value_{target}", {}).get("choice")
+            value = view.values.get(target, {}).get(picked)
+            what = f"'{value}'" if value else ("the copied text" if op == "PASTE" else "a value")
+            return f"enter {what} in {label('type_text_target')}"
+        if op == "SELECT":
+            choice = answers.get("select_target", {}).get("choice", "")
+            index, _, n = choice.partition(":")
+            row = view.index.get(index)
+            if row and n.isdigit() and int(n) <= len(row["options"]):
+                return f"choose '{row['options'][int(n) - 1]['label']}' in '{row['label']}'"
+            return "choose an option"
+        if op == "OPEN_APP":
+            return f"open {answers.get('app_target', {}).get('choice', 'an app')}"
+        if op == "WRITE_FILE" and view.to_write:
+            return f"write {view.to_write}"
+        return {"DONE": "say the goal is done", "BLOCKED": "say it is stuck"}.get(
+            op, op.lower().replace("_", " "))
 
     def write_file(self, view, state):
         """Write the goal's text file straight to disk. True if it was written.
@@ -1633,8 +1719,9 @@ class Run:
                         f"on these same screens, the last {move[0].lower()} '{move[1]}'")
         return None
 
-def run(page, goal, max_steps=20, log=print, handover=hand_over, ask=None):
+def run(page, goal, max_steps=20, log=print, handover=hand_over, ask=None, dry=False):
     """Work `goal` on an open Page. Returns (claimed_done, why_it_stopped, run)."""
     r = Run(page, goal, max_steps=max_steps, log=log, handover=handover)
+    r.dry = dry
     claimed, why = r.run(ask=ask)
     return claimed, why, r

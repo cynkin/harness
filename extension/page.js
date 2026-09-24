@@ -378,5 +378,7 @@ globalThis.__cuseRun = {
   "loaded": (() => location.href !== 'about:blank' && document.readyState),
   "href": (() => location.href),
   "title": (() => document.title),
-  "viewport": (() => [innerWidth, innerHeight, devicePixelRatio])
+  "viewport": (() => [innerWidth, innerHeight, devicePixelRatio]),
+  "back": (() => { if (history.length < 2) return false; setTimeout(() => history.back(), 0); return true; }),
+  "navigate": (u => { setTimeout(() => location.assign(u), 0); return true; })
 };

@@ -86,6 +86,10 @@ SCRIPTS = {
     # What one CSS pixel is on screen: agent/web/tab.py turns a control's
     # centre into the point a real click goes to.
     "viewport": "(() => [innerWidth, innerHeight, devicePixelRatio])",
+    # The browser's Back, and opening an address in this tab. Left to a timer,
+    # so the call returns before the document it runs in goes away.
+    "back": "(() => { if (history.length < 2) return false; setTimeout(() => history.back(), 0); return true; })",
+    "navigate": "(u => { setTimeout(() => location.assign(u), 0); return true; })",
 }
 
 KEYS = {"Enter": ("Enter", 13, "\r"), "Escape": ("Escape", 27, None)}
@@ -113,6 +117,27 @@ class Dom:
     def run(self, fn, arg=None):
         """SCRIPTS[fn](arg) in the page. Raises PageChanged when the document went away."""
         raise NotImplementedError
+
+    def back(self):
+        """The browser's Back (browser-use's go_back). False when this tab has
+        no page before this one."""
+        try:
+            went = self.run("back")
+        except PageChanged:
+            went = True                     # it went while answering
+        if went:
+            time.sleep(0.2)                 # the timer, then the old document goes
+            self.settle()
+        return bool(went)
+
+    def navigate(self, url):
+        """Open `url` in this tab, as typing it in the address bar would."""
+        try:
+            self.run("navigate", url)
+        except PageChanged:
+            pass
+        time.sleep(0.2)
+        self.settle()
 
     def observe(self, attempts=10):
         """The page as observe.js reads it, plus its fingerprint."""

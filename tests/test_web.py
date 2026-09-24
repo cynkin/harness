@@ -175,6 +175,39 @@ NAME_EMAIL = {"Name": "Ana", "Email": "Ana@gmail.com"}
 
 # --------------------------------------------------------------- the view
 
+def test_a_page_that_does_not_help_is_left_with_back(open_page, monkeypatch):
+    # browser-use's and typesafe's go_back: offered only once the run has left
+    # the page it started on, never before.
+    page = open_page("back")
+    calls = []
+    claimed, why, r, title = run(page, "click Save changes", scripted(
+        [("CLICK", "Delivery details", None), ("GO_BACK", None, None),
+         ("CLICK", "Save changes", None), ("DONE", None, None)], calls=calls), monkeypatch)
+    assert title == "Saved: shop"
+    offered = [set(q["operation"]["criteria"]) for _, q in calls]
+    assert "GO_BACK" not in offered[0] and "GO_BACK" in offered[1]
+    assert "GO_BACK" not in offered[2]                  # home again
+    assert any(h["action"] == "GO_BACK" and h.get("done") for h in r.history)
+
+
+def test_a_dry_run_says_what_it_would_do_and_does_nothing(open_page, monkeypatch):
+    # typesafe's dry run: one decision, said, and no input sent.
+    page = open_page("back")
+    monkeypatch.setattr(decide, "ask", scripted([("CLICK", "Save changes", None)]))
+    claimed, why, r = engine.run(page, "click Save changes", log=lambda *_: None, dry=True)
+    assert (claimed, why) == (False, "dry run")
+    assert page.observe()["title"] == "Shop"                # nothing was clicked
+    assert r.history[-1]["result"] == "a dry run: would click 'Save changes'"
+    assert r.steps == 0
+
+
+def test_a_tab_opens_an_address(open_page):
+    page = open_page("back")
+    page.navigate((FIXTURES / "back" / "details.html").as_uri())
+    assert page.observe()["title"] == "Delivery details"
+    assert page.back() and page.observe()["title"] == "Shop"
+
+
 def test_covered_and_consent_controls_are_not_offered(open_page):
     goal = "fill the name as 'Ana', then click Save changes"
     view = engine.View(open_page("cookies").observe(), goal, {}, {}, [])

@@ -850,6 +850,15 @@ class Window:
         self._front()
         primitives.pyautogui.hotkey(*keys.split("+"))
 
+    def back(self):
+        """A browser's Back, Alt+Left, when the run is in a browser read through
+        UI Automation. An app has no Back to press: False."""
+        if not (self.anchor and _is_browser(self.anchor)):
+            return False
+        self.shortcut("alt+left")
+        self.settle()
+        return True
+
     @staticmethod
     def _focus(hwnd):
         class GUITHREADINFO(ctypes.Structure):

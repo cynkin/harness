@@ -613,6 +613,10 @@ def test_a_browser_opens_at_the_goals_address_not_its_home_page(monkeypatch):
     started = []
     monkeypatch.setattr(surface.subprocess, "Popen", lambda cmd, **kw: started.append(cmd))
     monkeypatch.setattr(surface, "browser_exe", lambda name: "msedge.exe" if "Edge" in name else None)
+    # Not the person's own Edge, whether or not its debugging port or the
+    # extension is open on the machine running the tests.
+    monkeypatch.setattr(surface, "_everyday_open", lambda name, url: None)
+    monkeypatch.setattr(surface, "_extension_open", lambda name, url: None)
     monkeypatch.setattr(surface, "_top_windows", lambda: [])
     monkeypatch.setattr(surface.user32, "GetForegroundWindow", lambda: 0)
     surface.open_app("edge-id", timeout=0, name="Microsoft Edge", url="https://chatgpt.com")
@@ -840,6 +844,21 @@ def test_screens_that_differ_by_a_clock_are_the_same():
     assert not engine.same_screen(_screen("t", lines), _screen("t", lines[:6] + ["new"] * 6))
     assert not engine.same_screen(_screen("t", lines), _screen("other", lines))
     assert not engine.same_screen(_screen("t", ["a"]), _screen("t", ["b"]))     # short: exact only
+
+
+def test_a_filled_field_or_a_tick_is_a_changed_screen():
+    # Two fills and a tick on the form fixture read as three moves that left the
+    # screen as it was: page text does not show what a field holds.
+    lines = [f"line {n}" for n in range(12)]
+
+    def screen(name="", ticked=False):
+        return engine.signature({"url": "u", "title": "t", "text": "\n".join(lines), "controls": [
+            {"kind": "fill", "label": "Name", "value": name},
+            {"kind": "click", "role": "checkbox", "label": "Offers", "checked": ticked},
+            {"kind": "click", "role": "button", "label": "Save"}]})
+    assert engine.same_screen(screen(), screen())
+    assert not engine.same_screen(screen(), screen(name="Ana"))
+    assert not engine.same_screen(screen(), screen(ticked=True))
 
 
 def test_reflection_notices_a_move_already_made_on_this_screen():

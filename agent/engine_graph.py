@@ -341,8 +341,10 @@ def _handover(request):
     return True
 
 
-def run(goal, max_steps=20, page=None, app=None, thread_id=None, log=print, learn=True):
+def run(goal, max_steps=20, page=None, app=None, thread_id=None, log=print, learn=True, dry=False):
     """Work `goal` in what is in front (or `page`). Returns (claimed, why, engine.Run).
+
+    `dry`: decide once and say what it would do, sending no input at all.
 
     Answering interrupts is the only part that assumes a terminal: a web UI
     would replace this function and nothing else.
@@ -351,6 +353,7 @@ def run(goal, max_steps=20, page=None, app=None, thread_id=None, log=print, lear
     started = time.time()
     app = app or build()
     work = engine.Run(page, goal, max_steps=max_steps, log=log)
+    work.dry = dry                  # one decision, said and not done
     thread = thread_id or f"run-{int(time.time())}"
     cfg = {"configurable": {"thread_id": thread, "run": work, "learn": learn and settings.MEMORY,
                             "trace": settings.RUNS_DIR / "trajectories" / f"{thread}.jsonl"},
