@@ -268,14 +268,18 @@ def browser_exe(name):
     return None
 
 
-def open_app(app_id, timeout=20, name="", url=None):
+def open_app(app_id, timeout=20, name="", url=None, cdp=False):
     """Start the app, and return the window it opens as a surface, or None.
 
     A browser is started at `url`, or at a blank page, rather than at whatever
-    its home page shows.
+    its home page shows. `cdp`: the person said yes to starting a Chromium-based
+    app with its debugging port (chromium_exe); it is then read as a page.
     """
     if url and (tab := _everyday_open(name, url) or _extension_open(name, url)) is not None:
         return tab
+    if cdp and (exe := chromium_exe(name)) and not running(exe):
+        if (page := open_over_cdp(exe, timeout)) is not None:
+            return page
     before = set(_top_windows())
     front_before = user32.GetForegroundWindow()
     program = browser_exe(name) if name else None
@@ -286,6 +290,89 @@ def open_app(app_id, timeout=20, name="", url=None):
     else:
         subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{app_id}"])
     return _new_window(before, front_before, timeout, expect=_expected(app_id, program))
+
+
+# Apps built on Chromium (Electron: Slack, VS Code, Discord, Obsidian, Notion)
+# draw their window as a web page. Started with a debugging port they are read
+# like a browser tab, the DOM and not UI Automation (agent-desktop's
+# `launch --cdp`). Only when the app is not running already: its port can only
+# be opened at start, and cuse never closes the person's app to add one. Only
+# with the person's yes: while the app is open, any program on this PC could
+# reach its port too (engine_graph.open_app asks).
+CDP_REASON = ("LAUNCH WITH DEBUGGING: cuse would start it with a debugging port, to read its "
+              "window like a web page; while it is open, other programs on this PC can reach "
+              "that port too")
+
+
+@lru_cache(maxsize=64)
+def chromium_exe(name):
+    """The program of Start-menu app `name` when it is built on Chromium (it
+    ships Chromium's resource packs), and not a browser; else None."""
+    if browser_exe(name) or not name:
+        return None
+    script = ("$s = New-Object -ComObject WScript.Shell; "
+              "Get-ChildItem @(\"$env:APPDATA\\Microsoft\\Windows\\Start Menu\\Programs\", "
+              "\"$env:ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\") -Recurse "
+              f"-Filter '{name.replace(chr(39), '')}.lnk' -ErrorAction SilentlyContinue | "
+              "ForEach-Object { $s.CreateShortcut($_.FullName).TargetPath } | Select-Object -First 1")
+    try:
+        target = subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True,
+                                text=True, timeout=15,
+                                creationflags=subprocess.CREATE_NO_WINDOW).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    path = Path(target) if target else None
+    if not path or path.suffix.lower() != ".exe" or not path.is_file():
+        return None
+    return str(path) if (path.parent / "chrome_100_percent.pak").is_file() else None
+
+
+def running(exe):
+    """Is a process of program `exe` running?"""
+    name = Path(exe).name.lower()
+    try:
+        out = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {name}", "/FO", "CSV", "/NH"],
+                             capture_output=True, text=True, timeout=10,
+                             creationflags=subprocess.CREATE_NO_WINDOW).stdout
+    except (OSError, subprocess.SubprocessError):
+        return True                 # unknown: treated as running, so nothing is restarted
+    return name in out.lower()
+
+
+def _free_port():
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def open_over_cdp(exe, timeout=20):
+    """Start `exe` with a debugging port on 127.0.0.1 and return its window's page
+    as a surface; None when it will not answer on it, or answers from another
+    process (the port is checked to be the app's own, as everyday.py does)."""
+    from .web import everyday
+    port = _free_port()
+    subprocess.Popen([exe, f"--remote-debugging-port={port}", "--remote-debugging-address=127.0.0.1"])
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        time.sleep(0.5)
+        if not (ws := debugger(port)):
+            continue
+        if Path(exe).name.lower() not in {n.lower() for n in everyday._listeners(port)}:
+            return None
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=2) as r:
+                targets = json.loads(r.read())
+        except (OSError, ValueError):
+            continue
+        pages = [t for t in targets if t.get("type") == "page"
+                 and not t.get("url", "").startswith("devtools://")]
+        if not pages:
+            continue
+        page = Page.existing(CDP(ws), pages[0]["id"])
+        page.browser = Path(exe).stem.lower()
+        return page
+    return None
 
 
 def _expected(app_id, program=None):

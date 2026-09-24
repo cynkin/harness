@@ -62,6 +62,10 @@ def no_advisor(monkeypatch):
     # control would be labelled by it. A test about OCR reads its own image.
     from agent.native import ocr
     monkeypatch.setattr(ocr, "_read", lambda image: [])
+    # Nor which apps this machine has that are built on Chromium: an app a
+    # test opens is a plain one unless the test says otherwise.
+    from agent import surface
+    monkeypatch.setattr(surface, "chromium_exe", lambda name: None)
 
 
 @pytest.fixture(autouse=True)

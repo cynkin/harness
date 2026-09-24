@@ -160,7 +160,13 @@ def open_app(state, config):
     # A browser opens at the address the goal names next, never at its own home page.
     site = next_site(state["goal"], run.sites_opened) if surface.browser_exe(name) else None
     url = f"https://{site}" if site else None
-    window = surface.open_app(app_id, name=name, url=url)
+    # An app built on Chromium, not open yet, can be read as a web page if it
+    # starts with a debugging port: only with the person's own yes, every time
+    # (surface.CDP_REASON). Otherwise it opens as always, read through UIA.
+    exe = surface.chromium_exe(name) if not url else None
+    cdp = bool(exe) and not surface.running(exe) and bool(interrupt(
+        {"kind": "approval", "reason": surface.CDP_REASON, "verb": "launch", "arg": name}))
+    window = surface.open_app(app_id, name=name, url=url, cdp=cdp)
     if window is None:
         run.record("OPEN_APP", name, result="not done: no window of it appeared", step=False)
         return {"move": "again"}
@@ -171,7 +177,8 @@ def open_app(state, config):
     run.apps_opened.add(name)
     if site:
         run.sites_opened.append(site)
-    where = f" at {url}" if url else ""
+    where = f" at {url}" if url else " as a web page, over its debugging port" \
+        if cdp and hasattr(window, "navigate") else ""
     run.record("OPEN_APP", name, result=f"opened {name}{where}; working in it now", done=True)
     return {"move": "again", "working_in": state.get("working_in", []) + [name]}
 

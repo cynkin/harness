@@ -133,6 +133,47 @@ def test_the_goal_goes_on_in_an_app_it_names(open_page, monkeypatch):
     assert first.observe()["title"] == "[cuse] Trail Shoe - Reviews tab"
 
 
+@pytest.mark.parametrize("yes", [True, False])
+def test_a_chromium_app_is_read_as_a_page_only_with_a_yes(open_page, monkeypatch, yes):
+    # agent-desktop's launch --cdp: Obsidian started with its debugging port is
+    # read like a tab. Only with the person's yes, asked every time.
+    first, second = open_page("tabs"), open_page("form")
+    first.tabs, second.tabs = first._page_targets(), second._page_targets()
+    monkeypatch.setattr(surface, "apps_named", lambda goal, installed=None: {"Obsidian": "obsidian-id"})
+    monkeypatch.setattr(surface, "chromium_exe", lambda name: r"E:\Obsidian\Obsidian.exe")
+    monkeypatch.setattr(surface, "running", lambda exe: False)
+    asked, opened = [], []
+    monkeypatch.setattr(engine_graph, "_approve", lambda request: asked.append(request) or yes)
+    monkeypatch.setattr(surface, "open_app", lambda app_id, **kw: opened.append(kw["cdp"]) or second)
+    go(first, "open obsidian and fill the name as 'Ana'", scripted([
+        ("OPEN_APP", None, None), ("TYPE_TEXT", "Name", "Ana"), ("DONE", None, None)]), monkeypatch)
+    assert [r["reason"] for r in asked] == [surface.CDP_REASON]
+    assert opened == [yes]
+
+
+def test_a_chromium_app_already_open_is_not_restarted(monkeypatch):
+    # Its port can only be opened at start, and the person's app is never closed for it.
+    started = []
+    monkeypatch.setattr(surface, "chromium_exe", lambda name: r"E:\Obsidian\Obsidian.exe")
+    monkeypatch.setattr(surface, "running", lambda exe: True)
+    monkeypatch.setattr(surface, "open_over_cdp", lambda exe, timeout: started.append(exe))
+    monkeypatch.setattr(surface.subprocess, "Popen", lambda cmd, **kw: None)
+    monkeypatch.setattr(surface, "_top_windows", lambda: [])
+    monkeypatch.setattr(surface.user32, "GetForegroundWindow", lambda: 0)
+    surface.open_app("obsidian-id", timeout=0, name="Obsidian", cdp=True)
+    assert started == []
+
+
+def test_the_debugging_port_must_be_the_apps_own(monkeypatch):
+    # A port answered by another process is not the app's: nothing is read from it.
+    from agent.web import everyday
+    monkeypatch.setattr(surface.subprocess, "Popen", lambda cmd, **kw: None)
+    monkeypatch.setattr(surface, "debugger", lambda port: "ws://127.0.0.1:1/devtools/browser/x")
+    monkeypatch.setattr(everyday, "_listeners", lambda port: {"evil.exe"})
+    monkeypatch.setattr(surface.time, "sleep", lambda s: None)
+    assert surface.open_over_cdp(r"E:\Obsidian\Obsidian.exe", timeout=1) is None
+
+
 def test_only_apps_the_goal_names_whole_are_offered():
     installed = {"Notepad": "a", "Notepad++": "b", "Paint": "c", "Microsoft Edge": "d"}
     assert APPS_NAMED("launch notepad and type 'good evening'", installed) == {"Notepad": "a"}
