@@ -224,7 +224,10 @@ class Tab(Dom):
         # for another window — a notification, the terminal — lying over it.
         under = user32.WindowFromPoint(wintypes.POINT(*point))
         if not under or user32.GetAncestor(under, GA_ROOT) != hwnd:
-            name = auto.ControlFromHandle(under).Name if under else "the screen's edge"
+            # Named by its top-level window: the one under the point is often a
+            # render widget ("Chrome Legacy Window"), which says nothing.
+            top = user32.GetAncestor(under, GA_ROOT) if under else None
+            name = primitives.window_title(top) if top else "the screen's edge"
             return False, {"why": "covered", "by": name or "another window"}
         primitives.pyautogui.click(*point)
         if control["kind"] == "fill" and text is not None:

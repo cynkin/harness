@@ -79,13 +79,46 @@ def connect(browser, user_data=None, timeout=None):
     ws = endpoint(browser, user_data)
     if ws is None:
         return None                     # not remembered: the box may be ticked later
+    print(f"  .. connecting to your {browser}: if it asks 'Allow remote debugging?', "
+          f"answer it there (waiting up to {timeout or config.EVERYDAY_WAIT} s)")
     try:
         cdp = CDP(ws, open_timeout=timeout or config.EVERYDAY_WAIT)
         cdp.call("Browser.getVersion", timeout=timeout or config.EVERYDAY_WAIT)
     except Exception:
         cdp = None
+    if cdp is None and prompt_open(browser):
+        # Unanswered, not refused: the question is still on screen, and while
+        # it is, it covers the browser for every other route too (a live run's
+        # clicks through the extension were all refused as covered by it).
+        print(f"  !! {browser}'s 'Allow remote debugging?' is still waiting for an answer: "
+              f"answer it, and the next run connects")
+        return None
     _connections[browser] = cdp
     return cdp
+
+
+PROMPT_TITLE = "Allow remote debugging?"
+
+
+def prompt_open(browser):
+    """Is `browser`'s "Allow remote debugging?" question on screen?"""
+    import ctypes
+    from ctypes import wintypes
+    from ..native.window import _pid, process_name
+    user32 = ctypes.windll.user32
+    exe, found = USER_DATA[browser][1], []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def visit(hwnd, _):
+        if user32.IsWindowVisible(hwnd) and process_name(_pid(hwnd)) == exe:
+            buf = ctypes.create_unicode_buffer(128)
+            user32.GetWindowTextW(hwnd, buf, 128)
+            if buf.value == PROMPT_TITLE:
+                found.append(hwnd)
+                return False
+        return True
+    user32.EnumWindows(visit, 0)
+    return bool(found)
 
 
 def _alive(cdp):

@@ -201,6 +201,18 @@ def test_a_dry_run_says_what_it_would_do_and_does_nothing(open_page, monkeypatch
     assert r.steps == 0
 
 
+def test_a_question_is_done_when_its_answer_is_on_the_page(open_page, monkeypatch):
+    # typesafe: when the classifier stops on a goal that asks something, the
+    # writer answers from the screen. A live Obsidian run had its notes on
+    # screen and was refused DONE three times: no page says "saved" for it.
+    page = open_page("back")
+    monkeypatch.setattr(engine.advisor, "answer", lambda goal, pages: "Shop" if "Shop" in pages[0] else None)
+    monkeypatch.setattr(decide, "ask", lambda state, questions: (
+        _answer(questions, "DONE", finished=False), {"seconds": 0.0}))
+    claimed, why, r = engine.run(page, "tell me the name of this page", log=lambda *_: None)
+    assert (claimed, why, r.found) == (True, "done", "Shop")
+
+
 def test_a_tab_opens_an_address(open_page):
     page = open_page("back")
     page.navigate((FIXTURES / "back" / "details.html").as_uri())

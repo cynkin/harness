@@ -70,3 +70,22 @@ def test_edge_tab_says_it_is_edge():
             assert page.app() == "msedge"
         finally:
             page.close()
+
+
+def test_an_unanswered_prompt_is_not_taken_for_a_refusal(monkeypatch):
+    # A live run timed out while Chrome's "Allow remote debugging?" was still on
+    # screen, remembered no, and that question then covered every click.
+    from agent.web import everyday
+    everyday.forget()
+    monkeypatch.setattr(everyday, "endpoint", lambda browser, user_data=None: "ws://127.0.0.1:1/x")
+
+    def refused(*a, **k):
+        raise TimeoutError("no answer")
+    monkeypatch.setattr(everyday, "CDP", refused)
+    monkeypatch.setattr(everyday, "prompt_open", lambda browser: True)
+    assert everyday.connect("chrome", timeout=0.1) is None
+    assert "chrome" not in everyday._connections          # asked again next time
+    monkeypatch.setattr(everyday, "prompt_open", lambda browser: False)
+    assert everyday.connect("chrome", timeout=0.1) is None
+    assert everyday._connections["chrome"] is None          # a real no is remembered
+    everyday.forget()

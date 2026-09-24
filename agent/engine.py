@@ -641,6 +641,7 @@ class Run:
         self.dry = False            # one decision, said and not done (engine_graph.run(dry=True))
         self.first_url = {}         # id(page) -> the address the run found it on (GO_BACK)
         self.navigated = 0          # addresses opened by NAVIGATE
+        self.asked_answer = False   # a question goal's DONE checked against the page, once a page
         # Apps the goal names that are not open yet: {name: how to start it}.
         # Offered as OPEN_APP; whoever drives the run opens one and swaps `page`.
         self.apps = dict(apps or {})
@@ -718,6 +719,7 @@ class Run:
         if state["fingerprint"] != self.stale_fp:
             self.stale.clear()
             self.focus = None
+            self.asked_answer = False
             self.stale_fp = state["fingerprint"]
             for key in self.clicked_on.get(self.stale_fp, ()):
                 self.stale[key] = "it was clicked on this same page before, and the run came back here"
@@ -1153,6 +1155,15 @@ class Run:
                 return "again", None
             if finished >= 0.5:
                 return "stop", (True, "done")
+            if advisor.ASKS.search(self.goal) and not self.asked_answer:
+                # A goal that asks to be told something has no "saved" page to
+                # show: it is done when the answer can be read here (typesafe's
+                # writer answers when its classifier stops). A live Obsidian run
+                # had its notes on screen and was refused DONE three times.
+                self.asked_answer = True
+                if (found := advisor.answer(self.goal, [page_text(state)])):
+                    self.found = found
+                    return "stop", (True, "done")
             self.doubts += 1
             self.record("DONE", result="not accepted: the page does not show every part of "
                                        "the goal finished", step=False)
