@@ -7,6 +7,7 @@ by a selector: the model picks a row from a table, and the row is the node.
 import base64
 import hashlib
 import json
+import re
 import time
 from pathlib import Path
 
@@ -93,6 +94,30 @@ SCRIPTS = {
 }
 
 KEYS = {"Enter": ("Enter", 13, "\r"), "Escape": ("Escape", 27, None)}
+
+# A key as agent/keys.py names it -> (key, code, Windows key code), for CDP.
+NAMED_KEYS = {"enter": ("Enter", "Enter", 13), "esc": ("Escape", "Escape", 27),
+              "tab": ("Tab", "Tab", 9), "space": (" ", "Space", 32),
+              "backspace": ("Backspace", "Backspace", 8), "delete": ("Delete", "Delete", 46),
+              "insert": ("Insert", "Insert", 45), "home": ("Home", "Home", 36),
+              "end": ("End", "End", 35), "pageup": ("PageUp", "PageUp", 33),
+              "pagedown": ("PageDown", "PageDown", 34), "left": ("ArrowLeft", "ArrowLeft", 37),
+              "up": ("ArrowUp", "ArrowUp", 38), "right": ("ArrowRight", "ArrowRight", 39),
+              "down": ("ArrowDown", "ArrowDown", 40)}
+MODIFIER_BITS = {"alt": 1, "ctrl": 2, "shift": 8}
+
+
+def cdp_key(name):
+    """(key, code, Windows key code) for one key: "down", "s", "f5"."""
+    if name in NAMED_KEYS:
+        return NAMED_KEYS[name]
+    if re.fullmatch(r"f\d{1,2}", name):
+        return name.upper(), name.upper(), 111 + int(name[1:])
+    if re.fullmatch(r"[a-z]", name):
+        return name, f"Key{name.upper()}", ord(name.upper())
+    if re.fullmatch(r"[0-9]", name):
+        return name, f"Digit{name}", ord(name)
+    raise ValueError(f"no such key: {name}")
 
 
 class PageChanged(RuntimeError):
@@ -349,6 +374,23 @@ class Page(Dom):
         self.call("Input.dispatchKeyEvent", **down)
         self.call("Input.dispatchKeyEvent", type="keyUp", key=key, code=key,
                   windowsVirtualKeyCode=code)
+
+    def shortcut(self, keys):
+        """A key or shortcut ("ctrl+s", "down") to the page, as Puppeteer's
+        keyboard.press sends it: only the page gets it, never the browser, so
+        Ctrl+W closes no tab here."""
+        *mods, name = keys.split("+")
+        key, code, vk = cdp_key(name)
+        bits = sum(MODIFIER_BITS[m] for m in mods)
+        text = {"enter": "\r", "space": " "}.get(name, key if len(key) == 1 else "")
+        text = "" if {"ctrl", "alt"} & set(mods) else text.upper() if "shift" in mods else text
+        down = dict(type="keyDown" if text else "rawKeyDown", key=key, code=code,
+                    windowsVirtualKeyCode=vk, modifiers=bits)
+        if text:
+            down["text"] = text
+        self.call("Input.dispatchKeyEvent", **down)
+        self.call("Input.dispatchKeyEvent", type="keyUp", key=key, code=code,
+                  windowsVirtualKeyCode=vk, modifiers=bits)
 
     def scroll(self, direction):
         self.run("scroll", direction)

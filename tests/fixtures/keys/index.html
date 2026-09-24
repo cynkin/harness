@@ -1,0 +1,45 @@
+<!doctype html>
+<!-- A destination field like booking.com's: Search works only once a
+     suggestion is picked, by the arrow keys and Enter as a person would. -->
+<html><head><meta charset="utf-8"><title>Stays</title></head>
+<body>
+<h1>Stays</h1>
+<input id="where" aria-label="Destination" autocomplete="off">
+<ul id="list" role="listbox" aria-label="Suggestions" hidden></ul>
+<button id="go">Search</button>
+<p id="note"></p>
+<script>
+const places = ["Los Angeles, California", "Los Angeles International Airport"];
+const where = document.getElementById("where"), list = document.getElementById("list");
+let picked = null, at = -1;
+function draw() {
+  list.innerHTML = "";
+  places.forEach((p, i) => {
+    const li = document.createElement("li");
+    li.setAttribute("role", "option");
+    li.setAttribute("aria-selected", String(i === at));
+    li.textContent = (i === at ? "> " : "") + p;
+    list.appendChild(li);
+  });
+}
+where.addEventListener("input", () => {
+  picked = null; at = -1;
+  list.hidden = !where.value.trim();
+  draw();
+});
+where.addEventListener("keydown", e => {
+  if (list.hidden) return;
+  if (e.key === "ArrowDown") { at = Math.min(at + 1, places.length - 1); draw(); e.preventDefault(); }
+  if (e.key === "ArrowUp") { at = Math.max(at - 1, 0); draw(); e.preventDefault(); }
+  if (e.key === "Enter" && at >= 0) {
+    picked = where.value = places[at];
+    list.hidden = true;
+    e.preventDefault();
+  }
+});
+document.getElementById("go").onclick = () => {
+  if (picked) document.title = "Searched: " + picked;
+  else document.getElementById("note").textContent = "Pick a destination from the list.";
+};
+</script>
+</body></html>

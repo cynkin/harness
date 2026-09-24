@@ -829,6 +829,16 @@ def test_saving_is_offered_as_ctrl_s_in_an_app_and_never_on_a_web_page():
     assert "WRITE_FILE" in ops and "SAVE_FILE" not in ops
 
 
+def test_an_app_is_offered_the_keys_that_move_around_it():
+    state = dict(_app_state(), can_press=True)
+    view = engine.View(state, "press ctrl+h to open Replace", {}, {"key:tab": "did nothing"}, [])
+    assert "PRESS_KEY" in view.operations()
+    assert view.keys["ctrl+h"] == "Named in the goal"
+    assert {"shift+tab", "down", "ctrl+f"} <= set(view.keys) and "tab" not in view.keys
+    # No route that can press keys, no keys.
+    assert "PRESS_KEY" not in engine.View(_app_state(), "press ctrl+h", {}, {}, []).operations()
+
+
 def test_save_file_presses_ctrl_s_and_its_dialog_is_the_runs_own(monkeypatch):
     class Notepad:
         os_input = True

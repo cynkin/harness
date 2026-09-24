@@ -35,7 +35,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from . import advisor, clipboard, config, dates, decide, files, loop, ollama, primitives, profile, vision, websearch
+from . import advisor, clipboard, config, dates, decide, files, keys, loop, ollama, primitives, profile, vision, websearch
 from .web.page import PageChanged
 
 OPERATIONS = {
@@ -45,6 +45,8 @@ OPERATIONS = {
     "COPY": "Copy one block of text the page shows, to paste it somewhere else.",
     "PASTE": "Paste the copied text into one offered field.",
     "PRESS_ENTER": "Press Enter in the field just filled, to submit it.",
+    "PRESS_KEY": "Press one key or shortcut from those offered: one the goal names, a "
+                 "suggestion list's Down arrow, or Tab to the next control.",
     "SCROLL_DOWN": "Scroll down to read more of the page.",
     "SCROLL_UP": "Scroll up to read more of the page.",
     "WAIT": "Wait for the page: it says it is loading or saving, or the control the goal needs is not there yet.",
@@ -456,8 +458,15 @@ class View:
         covers = {c["covered_by"] for c in state["controls"] if c.get("covered_by")}
         for name in sorted(covers):
             self.layers[name] = [c for c in self.offered if c.get("inside") == name]
-        last = history[-1] if history else None
+        # Keys pressed since a fill leave it the last input: Down to a
+        # suggestion, then Enter to pick it (booking.com's destination).
+        last = next((h for h in reversed(history) if h["action"] != "PRESS_KEY"), None)
         self.after_fill = bool(last and last["action"] == "TYPE_TEXT" and last.get("done"))
+        self.keys = {}
+        if state.get("can_press"):
+            self.keys = {k: does for k, does in keys.offered(goal, not state.get("url"),
+                                                             self.after_fill).items()
+                         if f"key:{k}" not in stale and f"key:{k}" not in refused}
         self.model_state = {
             "goal": goal,
             # Dates with how far away they are (typesafe's dates.py): Jev
@@ -524,6 +533,8 @@ class View:
             ops.append("PASTE")
         if self.after_fill:
             ops.append("PRESS_ENTER")
+        if self.keys:
+            ops.append("PRESS_KEY")
         if self.state["more_below"]:
             ops.append("SCROLL_DOWN")
         if self.state["more_above"]:
@@ -565,6 +576,11 @@ class View:
                 {"goal": goal, "question": "If the next operation is COPY, which block of text does "
                  "the goal mean? A whole reply or article is one block; so is each paragraph in it."},
                 {k: {"text": preview(t), "characters": len(t)} for k, t in self.blocks.items()})
+        if self.keys:
+            ask["key_target"] = decide.choice(
+                {"goal": goal, "question": "If the next operation is PRESS_KEY, which key or "
+                 "shortcut does the goal need pressed now?"},
+                {k: {"keys": keys.shown(k), "does": does} for k, does in self.keys.items()})
         if self.apps:
             ask["app_target"] = decide.choice(
                 {"goal": goal, "question": "If the next operation is OPEN_APP, which app does the "
@@ -1090,6 +1106,7 @@ class Run:
         state["uploads"] = [u for u in state.get("uploads") or () if u["id"] not in self.uploaded]
         state["can_go_back"] = self.can_go_back(state)
         state["can_navigate"] = self.can_navigate(state)
+        state["can_press"] = hasattr(self.page, "shortcut")
         view = View(state, self.goal, self.refused, self.stale, self.history, apps=elsewhere,
                     consented=self.consented, consent_all=self.consent_all, lessons=self.lessons,
                     carried=self.carried, focus=self.focus)
@@ -1198,6 +1215,9 @@ class Run:
         if op == "GO_BACK":
             self.go_back(state)
             return "again", None
+        if op == "PRESS_KEY":
+            self.press(answers["key_target"]["choice"], state)
+            return "again", None
         if op == "NAVIGATE":
             self.navigate(state)
             return "again", None
@@ -1219,7 +1239,8 @@ class Run:
             self.page.key("Enter")
             self.after_input()
             self.note_raised(state)
-            self.record(op, self.history[-1]["control"], done=True)
+            filled = next(h for h in reversed(self.history) if h["action"] == "TYPE_TEXT")
+            self.record(op, filled["control"], done=True)
             self.reflection = self.reflect()
             return "again", None
         if op == "SAVE_FILE":
@@ -1297,6 +1318,27 @@ class Run:
         self.screens.append((signature(state), ("NAVIGATE", url), signature(now)))
         self.reflection = self.reflect()
 
+    def press(self, combo, state):
+        """Press a key or shortcut Jev chose from the view's list. Marked as
+        doing nothing on this page when nothing changes, as cua's effect has
+        it: pressing it again will not do more."""
+        self.page.shortcut(combo)
+        self.after_input()
+        changed = self.wait_for_change(state, 1.5)
+        name = keys.shown(combo)
+        if changed:
+            self.note_raised(state)         # a dialog the shortcut opened is its answer
+            self.record("PRESS_KEY", name, result=f"pressed {name}", done=True, effect="confirmed")
+        else:
+            self.stale[f"key:{combo}"] = f"{name} was pressed and nothing changed"
+            self.record("PRESS_KEY", name, result=f"did nothing: pressed {name}, and nothing changed",
+                        effect="suspected_noop")
+        try:
+            self.screens.append((signature(state), ("PRESS_KEY", combo), signature(self.page.observe())))
+        except PageChanged:
+            pass
+        self.reflection = self.reflect()
+
     def go_back(self, state):
         """The browser's Back; marked as doing nothing when the address stays."""
         went = self.page.back()
@@ -1337,6 +1379,8 @@ class Run:
             return "choose an option"
         if op == "OPEN_APP":
             return f"open {answers.get('app_target', {}).get('choice', 'an app')}"
+        if op == "PRESS_KEY":
+            return f"press {keys.shown(answers.get('key_target', {}).get('choice', 'a key'))}"
         if op == "WRITE_FILE" and view.to_write:
             return f"write {view.to_write}"
         return {"DONE": "say the goal is done", "BLOCKED": "say it is stuck"}.get(
@@ -1807,7 +1851,7 @@ class Run:
         # clicked "Find properties" six times, and a Notepad run pressed Ctrl+S
         # seven, each changing the screen a little and nothing the goal needed.
         moves = [(h["action"], h["control"]) for h in self.history
-                 if h["action"] in INPUTS | {"SAVE_FILE", "PRESS_ENTER", "PRESS_ESCAPE"}]
+                 if h["action"] in INPUTS | {"SAVE_FILE", "PRESS_ENTER", "PRESS_ESCAPE", "PRESS_KEY"}]
         last = moves[-3:]
         if len(last) == 3 and len(set(last)) == 1:
             action, control = last[0]

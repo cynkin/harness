@@ -252,6 +252,12 @@ class Tab(Dom):
         if self._front():
             primitives.pyautogui.press(KEYS[name])
 
+    def shortcut(self, keys):
+        """A key or shortcut ("ctrl+s", "down") as real input, to this tab
+        brought to the front: no extension can send keys to a page."""
+        if self._front():
+            primitives.pyautogui.hotkey(*keys.split("+"))
+
     def scroll(self, direction):
         self.run("scroll", direction)
 

@@ -90,7 +90,12 @@ def _answer(questions, op, label=None, value=None, finished=False, layers=False)
     answers["operation"] = _choice(questions["operation"]["criteria"], op)
     head = {"CLICK": "click_target", "TYPE_TEXT": "type_text_target", "PASTE": "type_text_target",
             "SELECT": "select_target"}.get(op)
-    if op == "COPY":
+    if op == "PRESS_KEY":
+        # `label`: the key as Jev is shown it, "Ctrl+S".
+        criteria = questions["key_target"]["criteria"]
+        answers["key_target"] = _choice(criteria, next(k for k, c in criteria.items()
+                                                       if c["keys"] == label))
+    elif op == "COPY":
         # `label`: words the block's text starts with.
         criteria = questions["copy_target"]["criteria"]
         answers["copy_target"] = _choice(criteria, next(k for k, c in criteria.items()
@@ -188,6 +193,38 @@ def test_a_page_that_does_not_help_is_left_with_back(open_page, monkeypatch):
     assert "GO_BACK" not in offered[0] and "GO_BACK" in offered[1]
     assert "GO_BACK" not in offered[2]                  # home again
     assert any(h["action"] == "GO_BACK" and h.get("done") for h in r.history)
+
+
+def test_a_suggestion_is_picked_with_the_arrow_keys_and_enter(open_page, monkeypatch):
+    # booking.com's destination: Search works only once a suggestion is picked.
+    calls = []
+    goal = ("type 'Los' in the destination, pick Los Angeles International Airport "
+            "from the suggestions, then click Search")
+    claimed, why, r, title = run(open_page("keys"), goal, scripted(
+        [("TYPE_TEXT", "Destination", "Los"), ("PRESS_KEY", "Down", None),
+         ("PRESS_KEY", "Down", None), ("PRESS_ENTER", None, None),
+         ("CLICK", "Search", None), ("DONE", None, None)], calls=calls), monkeypatch)
+    assert title == "Searched: Los Angeles International Airport"
+    offered = [set(q["operation"]["criteria"]) for _, q in calls]
+    assert "PRESS_KEY" not in offered[0]                 # no fill yet: no keys on a web page
+    assert {"PRESS_KEY", "PRESS_ENTER"} <= offered[2]    # Down keeps the fill the last input
+    assert [h["effect"] for h in r.history if h["action"] == "PRESS_KEY"] == ["confirmed"] * 2
+    assert next(h for h in r.history if h["action"] == "PRESS_ENTER")["control"] == "Destination"
+
+
+def test_a_shortcut_the_goal_names_is_pressed(open_page, monkeypatch):
+    calls = []
+    goal = "type 'milk' in the note, press Home, then press Ctrl+S to save it"
+    claimed, why, r, title = run(open_page("shortcut"), goal, scripted(
+        [("TYPE_TEXT", "Note", "milk"), ("PRESS_KEY", "Home", None),
+         ("PRESS_KEY", "Ctrl+S", None), ("DONE", None, None)], calls=calls), monkeypatch)
+    assert title == "Saved: milk"
+    keys_shown = [{c["keys"]: c["does"] for c in q["key_target"]["criteria"].values()}
+                  for _, q in calls if "key_target" in q]
+    assert keys_shown[0]["Ctrl+S"] == "Named in the goal"
+    # Home changed nothing in the note: it is not offered again on this page.
+    home = next(h for h in r.history if h["control"] == "Home")
+    assert home["effect"] == "suspected_noop" and "Home" not in keys_shown[2]
 
 
 def test_a_dry_run_says_what_it_would_do_and_does_nothing(open_page, monkeypatch):

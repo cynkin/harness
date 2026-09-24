@@ -1,0 +1,16 @@
+<!doctype html>
+<!-- A note saved by its keyboard shortcut only: there is no Save button. -->
+<html><head><meta charset="utf-8"><title>Note</title></head>
+<body>
+<h1>Note</h1>
+<textarea aria-label="Note"></textarea>
+<p>Ctrl+S saves.</p>
+<script>
+document.addEventListener("keydown", e => {
+  if (e.ctrlKey && e.key === "s") {
+    e.preventDefault();
+    document.title = "Saved: " + document.querySelector("textarea").value;
+  }
+});
+</script>
+</body></html>
