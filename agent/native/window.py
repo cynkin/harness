@@ -19,8 +19,11 @@ What covers what: a window disabled by a modal dialog has its controls marked
 covered by that dialog, and a click is hit-tested with WindowFromPoint first.
 
 Where the tree has a gap — a tree, a list or a custom-drawn area that UI
-Automation shows as empty although it is on screen — the vision model reads
-that region only, and what it lists joins the controls like any other row:
+Automation shows as empty although it is on screen — Windows' OCR reads the
+text in that region (agent/native/ocr.py, as cua's visual regions do), each
+piece a row clicked at its centre. A button with no name is labelled by the
+text OCR finds on it. A region with no text at all goes to the vision model,
+and what it lists joins the controls like any other row:
 Jev chooses from it, the gates judge it, and a click on it is posted at the
 point the vision model finds (desktop-list's folders, open issue 23). The run is
 still judged by what the app reports, never by what the vision model says.
@@ -37,6 +40,7 @@ from PIL import ImageGrab
 
 from .. import clipboard, marks, primitives, timing, vision
 from ..web.page import PageChanged
+from . import ocr
 
 user32 = ctypes.windll.user32
 user32.WindowFromPoint.argtypes = [wintypes.POINT]
@@ -241,6 +245,17 @@ def _centre(element):
     return (r.left + r.right) // 2, (r.top + r.bottom) // 2
 
 
+def _middle(box):
+    left, top, right, bottom = box
+    return (left + right) // 2, (top + bottom) // 2
+
+
+def _screen_origin():
+    """Where a grab of all screens starts: a screen left of the main one is at
+    negative x."""
+    return user32.GetSystemMetrics(76), user32.GetSystemMetrics(77)   # SM_X/YVIRTUALSCREEN
+
+
 class Window:
     """Every top-level window of process `pid`, as one page."""
 
@@ -264,6 +279,8 @@ class Window:
         self._documents = []        # the web pages in the window, for the blocks to copy
         self._seen = {}             # a region's pixels -> what the vision model listed in it
         self._tops = set()          # top-level windows in the current read
+        self._screen_text = None    # OCR of the screen, in the current read, when needed
+        self._ocr_seen = {}         # the screen's pixels -> what OCR read on it
 
     # ---------------------------------------------------------------- reading
 
@@ -344,6 +361,7 @@ class Window:
         self._other_tabs = 0
         self._documents = []
         self._offered = []      # (name, rect) of each control offered in this read
+        self._screen_text = None
         controls, words, popups, kept_local = [], [], [], []
         for w in windows:
             title = _clean(w.Name)
@@ -475,7 +493,12 @@ class Window:
                 again = bool(name) and (name == held_by or self._offered_inside(name, r))
                 if ct in ROLES and c.IsEnabled and not c.IsOffscreen and not again \
                         and not _browser_pane(c, ct):
-                    control = self._control(c, ct, name or last_text.rstrip(":"), covered, inside, window)
+                    label = name or last_text.rstrip(":")
+                    read = not name and not covered and ROLES[ct][0] == "click" \
+                        and self._text_on((r.left, r.top, r.right, r.bottom))
+                    control = self._control(c, ct, read or label, covered, inside, window)
+                    if control and read:
+                        control["seen"] = "labelled by OCR: UI Automation gives it no name"
                     if control:
                         control["id"] = str(len(controls) + 1)
                         self.elements[control["id"]] = c
@@ -547,8 +570,26 @@ class Window:
             control["inside"] = inside
         return control
 
+    def _text_on(self, box):
+        """The text OCR reads inside screen box `box`, "" when none. The screen is
+        read once per observation, and not again while its pixels are the same."""
+        if box[2] <= box[0] or box[3] <= box[1]:
+            return ""
+        if self._screen_text is None:
+            try:
+                image = ImageGrab.grab(all_screens=True)
+            except OSError:
+                self._screen_text = []
+                return ""
+            key = image.resize((96, 54)).tobytes()
+            if key not in self._ocr_seen:
+                self._ocr_seen = {key: ocr.items(image, origin=_screen_origin())}
+            self._screen_text = self._ocr_seen[key]
+        return ocr.inside(self._screen_text, box)
+
     def _fill_gap(self, element, role, covered, inside, start):
-        """Rows for what the vision model sees in a region the tree leaves empty."""
+        """Rows for the text OCR reads in a region the tree leaves empty, or, when
+        it has none, for what the vision model sees there."""
         r = element.BoundingRectangle
         box = (r.left, r.top, r.right, r.bottom)
         try:
@@ -559,18 +600,24 @@ class Window:
         # and one that changed (a folder opened) is.
         key = (box, image.resize((64, 48)).tobytes())
         if key not in self._seen:
-            name = _clean(element.Name)
-            what = f"a {role.replace('item', '')} called '{name}'" if name else "part of a window"
-            self._seen[key] = vision.list_items(image, what)
+            found = ocr.items(image, origin=box[:2])
+            if found:
+                self._seen[key] = [(text, _middle(at)) for text, at in found]
+            else:
+                name = _clean(element.Name)
+                what = f"a {role.replace('item', '')} called '{name}'" if name else "part of a window"
+                self._seen[key] = [(label, None) for label in vision.list_items(image, what)]
         rows = []
-        for n, label in enumerate(self._seen[key]):
+        for n, (label, point) in enumerate(self._seen[key]):
             control = {"id": str(start + n + 1), "kind": "click", "role": role, "label": label,
-                       "where": "in view", "seen": "by the vision model, not UI Automation"}
+                       "where": "in view", "seen": ("by OCR" if point else "by the vision model")
+                       + ", not UI Automation"}
             if covered:
                 control["covered_by"] = covered
             if inside:
                 control["inside"] = inside
-            self.elements[control["id"]] = {"image": image, "box": box, "label": label, "role": role}
+            self.elements[control["id"]] = {"image": image, "box": box, "label": label, "role": role,
+                                            "point": point}
             rows.append(control)
         return rows
 
@@ -702,18 +749,21 @@ class Window:
         return self._post_click(element)
 
     def _click_seen(self, seen):
-        """A click on an item only the vision model saw, at the point it finds.
+        """A click on an item only OCR or the vision model saw: at the centre of
+        the text OCR read, or at the point the vision model finds.
 
         A tree item is also expanded, as a UI Automation one is: selected, then
         the Right arrow, which opens a closed node and does nothing to an open
         one or a leaf.
         """
-        try:
-            x, y = vision.locate(seen["image"], f"the item labelled '{seen['label']}'")
-        except ValueError as e:
-            return False, {"why": f"the vision model could not find it again: {e}"}
         left, top, right, bottom = seen["box"]
-        point = (round(left + x), round(top + y))
+        point = seen.get("point")
+        if point is None:
+            try:
+                x, y = vision.locate(seen["image"], f"the item labelled '{seen['label']}'")
+            except ValueError as e:
+                return False, {"why": f"the vision model could not find it again: {e}"}
+            point = (round(left + x), round(top + y))
         if not (left <= point[0] < right and top <= point[1] < bottom):
             return False, {"why": "the vision model put it outside its region"}
         ok, detail = self._post_click_at(*point)

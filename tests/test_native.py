@@ -137,6 +137,24 @@ def test_a_tree_ui_automation_cannot_name_is_read_by_vision(open_app, monkeypatc
 
 
 @desktop
+def test_a_tree_ui_automation_cannot_name_is_read_by_ocr(open_app, monkeypatch):
+    # The same tree, read by Windows' OCR: no vision model at all.
+    pytest.importorskip("winocr")
+    from agent.native import ocr
+    from test_ocr import REAL_READ
+    monkeypatch.setattr(ocr, "_read", REAL_READ)
+    monkeypatch.setattr("agent.native.window.vision.list_items", lambda *a: pytest.fail("vision asked"))
+    monkeypatch.setattr("agent.native.window.vision.locate", lambda *a: pytest.fail("vision asked"))
+    window = open_app("list")
+    calls = []
+    claimed, why, r, title = run(window, "select order A-1042 in the list and expand the Archive folder",
+                                 scripted([("CLICK", "A-1042", None), ("CLICK", "Archive", None),
+                                           ("DONE", None, None)], calls=calls), monkeypatch)
+    assert title == "[cuse] Selected: A-1042, expanded=Archive"
+    assert any(c["control"] == "Archive" for c in calls[0][0]["controls"])
+
+
+@desktop
 def test_the_save_as_dialog_writes_the_file(open_app, monkeypatch, tmp_path):
     monkeypatch.setattr(engine.ollama, "generate", lambda *a, **k: '{"text": "notes.txt"}')
     window = open_app("save")

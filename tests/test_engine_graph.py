@@ -1034,6 +1034,56 @@ def test_opening_a_path_uses_its_default_app(monkeypatch, tmp_path):
     assert started == [str(doc)]
 
 
+def _windows_opening(monkeypatch, shown, owners):
+    """`shown`: the top-level windows at each look; `owners`: window -> exe."""
+    clock = [0.0]
+    looks = iter(shown)
+    current = []
+
+    def sleep(s):
+        clock[0] += s
+
+    def top_windows():                  # the next look, then the last one again
+        current[:] = next(looks, current)
+        return list(current)
+    monkeypatch.setattr(surface.time, "sleep", sleep)
+    monkeypatch.setattr(surface.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(surface, "_top_windows", top_windows)
+    monkeypatch.setattr(surface, "_title", lambda h: f"window {h}")
+    monkeypatch.setattr(surface, "_pid", lambda h: h)
+    monkeypatch.setattr(surface, "process_name", lambda pid: owners.get(pid))
+    monkeypatch.setattr(surface, "_app_id_of", lambda pid: "")
+    monkeypatch.setattr(surface.user32, "GetForegroundWindow", lambda: 0)
+    monkeypatch.setattr(surface, "Window", lambda pid, anchor: anchor)
+    return clock
+
+
+def test_the_window_an_app_opens_is_found_by_its_program(monkeypatch):
+    # A toast (explorer's) opens above Notepad's window as it starts: z-order
+    # alone took the toast.
+    _windows_opening(monkeypatch, [[], [7, 5]], {7: "explorer.exe", 5: "notepad.exe"})
+    assert surface._new_window(set(), 0, 20, expect={"exe": "notepad.exe"}) == 5
+
+
+def test_another_window_is_taken_only_after_a_grace(monkeypatch):
+    # A Store app's frame is ApplicationFrameHost's: nothing matches its id.
+    clock = _windows_opening(monkeypatch, [[], [7]], {7: "applicationframehost.exe"})
+    assert surface._new_window(set(), 0, 20, expect={"aumid": "calc!app"}) == 7
+    assert clock[0] >= surface.OTHER_WINDOW_GRACE
+    # With nothing expected, the top new window at once, as before.
+    _windows_opening(monkeypatch, [[], [7, 5]], {})
+    assert surface._new_window(set(), 0, 20) == 7
+
+
+def test_what_an_open_should_bring(monkeypatch, tmp_path):
+    monkeypatch.setattr(surface, "_default_app", lambda suffix: r"C:\Apps\Notepad\Notepad.exe")
+    assert surface._expected(f"path:{tmp_path}") == {"exe": "explorer.exe"}
+    assert surface._expected(f"path:{tmp_path / 'plan.txt'}") == {"exe": "notepad.exe"}
+    assert surface._expected("x", program=r"C:\Chrome\chrome.exe") == {"exe": "chrome.exe"}
+    assert surface._expected("Microsoft.WindowsNotepad_8wekyb3d8bbwe!App") == \
+        {"aumid": "microsoft.windowsnotepad_8wekyb3d8bbwe!app"}
+
+
 def test_a_run_comes_to_a_typed_outcome(tmp_path):
     run = engine.Run(None, "goal")
     assert engine_graph.outcome(False, "out of steps", run) == "budget_exhausted"

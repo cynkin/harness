@@ -58,6 +58,10 @@ def no_advisor(monkeypatch):
     # advisor on is about the advisor, and stands in its own look if it wants one.
     from agent import vision
     monkeypatch.setattr(vision, "next_move", lambda *a, **k: "NONE")
+    # Nor OCR of whatever this machine's screen shows: a nameless stand-in
+    # control would be labelled by it. A test about OCR reads its own image.
+    from agent.native import ocr
+    monkeypatch.setattr(ocr, "_read", lambda image: [])
 
 
 @pytest.fixture(autouse=True)

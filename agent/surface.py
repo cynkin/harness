@@ -285,7 +285,60 @@ def open_app(app_id, timeout=20, name="", url=None):
         subprocess.Popen([program, url or BLANK])
     else:
         subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{app_id}"])
-    return _new_window(before, front_before, timeout)
+    return _new_window(before, front_before, timeout, expect=_expected(app_id, program))
+
+
+def _expected(app_id, program=None):
+    """What the window an open should bring looks like: {"exe": its process's
+    file name} and/or {"aumid": the app's id}, as far as it can be known before
+    it opens (cua finds an app's windows by its process, not by which is newest)."""
+    if program:
+        return {"exe": Path(program).name.lower()}
+    if app_id.startswith(PATH):
+        path = Path(app_id[len(PATH):])
+        if path.is_dir():
+            return {"exe": "explorer.exe"}
+        exe = _default_app(path.suffix)
+        return {"exe": Path(exe).name.lower()} if exe else {}
+    if app_id.lower().endswith(".exe"):
+        return {"exe": Path(app_id).name.lower()}
+    return {"aumid": app_id.lower()}        # a Store app's id, and some desktop apps'
+
+
+def _default_app(suffix):
+    """The program Windows opens files ending in `suffix` with, or None."""
+    size = wintypes.DWORD(260)
+    buf = ctypes.create_unicode_buffer(size.value)
+    # ASSOCF_NONE, ASSOCSTR_EXECUTABLE
+    if ctypes.windll.shlwapi.AssocQueryStringW(0, 2, suffix, "open", buf, ctypes.byref(size)) != 0:
+        return None
+    return buf.value or None
+
+
+def _app_id_of(pid):
+    """The app id (AUMID) of a packaged app's process, or ""."""
+    kernel32 = ctypes.windll.kernel32
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.GetApplicationUserModelId.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.UINT),
+                                                   wintypes.LPWSTR]
+    handle = kernel32.OpenProcess(0x1000, False, pid)       # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return ""
+    try:
+        size = wintypes.UINT(256)
+        buf = ctypes.create_unicode_buffer(size.value)
+        if kernel32.GetApplicationUserModelId(handle, ctypes.byref(size), buf) != 0:
+            return ""
+        return buf.value
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _is_expected(hwnd, expect):
+    pid = _pid(hwnd)
+    if expect.get("exe") and (process_name(pid) or "").lower() == expect["exe"]:
+        return True
+    return bool(expect.get("aumid")) and _app_id_of(pid).lower() == expect["aumid"]
 
 
 # A file or folder the goal names by its full path, opened with the app Windows
@@ -315,18 +368,40 @@ def paths_named(goal):
     return found
 
 
-def _new_window(before, front_before, timeout):
-    """The window a start just opened, as a surface, or None."""
-    deadline = time.monotonic() + timeout
+# How long a new window that is not the expected app's is passed over, waiting
+# for the app's own: a Store app's frame is ApplicationFrameHost's, not its own.
+OTHER_WINDOW_GRACE = 2.0
+
+
+def _new_window(before, front_before, timeout, expect=None):
+    """The window a start just opened, as a surface, or None.
+
+    New windows are taken top of the z-order first, the expected app's
+    (`expect`, from _expected) before any other: a notification or another
+    app's window that happens to open meanwhile is not the app.
+    """
+    expect = expect or {}
+    start = time.monotonic()
+    deadline = start + timeout
+    first_other = None
     while time.monotonic() < deadline:
         time.sleep(0.4)
-        new = [h for h in _top_windows() if h not in before and _title(h)]
-        if new:
+        new = [h for h in _top_windows()        # EnumWindows lists the top window first
+               if h not in before and _title(h) and _pid(h) != os.getpid()]
+        found = next((h for h in new if _is_expected(h, expect)), None)
+        if found is None and new:
+            first_other = first_other or time.monotonic()
+            if not expect or time.monotonic() - first_other >= OTHER_WINDOW_GRACE:
+                found = new[0]
+        if found:
             time.sleep(0.8)                 # let its controls fill in
-            return Window(_pid(new[0]), anchor=new[0])
+            return Window(_pid(found), anchor=found)
         # An app that was already open may answer with a new tab in its window.
         now = user32.GetForegroundWindow()
-        if now and now != front_before and time.monotonic() > deadline - timeout + 3:
+        # A Store app's frame is not its own process: taken after the grace.
+        if now and now != front_before and time.monotonic() > start + 3 \
+                and (not expect or _is_expected(now, expect)
+                     or time.monotonic() > start + 3 + OTHER_WINDOW_GRACE):
             return Window(_pid(now), anchor=now)
     return None
 
