@@ -122,6 +122,16 @@ EVERYDAY_WAIT = 20
 # The most seconds one run may take before it stops cleanly (cua's budget
 # callback). 0: no limit beyond the run's steps.
 RUN_SECONDS = 600
+# How many addresses the advisor may write for one run (engine NAVIGATE).
+NAVIGATE_LIMIT = 2
+# Websites a run may use, and ones it never may (browser-use's allowed_domains
+# and prohibited_domains), as site names: "booking.com". Empty ALLOWED_SITES
+# means any site the start page or the goal names; BLOCKED_SITES always wins.
+# Also from .env, comma-separated: CUSE_ALLOWED_SITES, CUSE_BLOCKED_SITES.
+ALLOWED_SITES = tuple(s.strip().lower() for s in os.getenv("CUSE_ALLOWED_SITES", "").split(",")
+                      if s.strip())
+BLOCKED_SITES = tuple(s.strip().lower() for s in os.getenv("CUSE_BLOCKED_SITES", "").split(",")
+                      if s.strip())
 # Below this probability for its operation, Jev is unsure, and the helper is
 # asked for the next move (typesafe-computer-use hands over under 0.4).
 UNSURE_BELOW = 0.4

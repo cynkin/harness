@@ -9,7 +9,7 @@ from urllib.parse import quote
 
 import pytest
 
-from agent import config, engine, engine_graph, profile, surface
+from agent import config, engine, engine_graph, loop, profile, surface
 from agent.web.page import Page
 
 import web_chrome
@@ -1092,6 +1092,75 @@ def test_another_window_is_taken_only_after_a_grace(monkeypatch):
     # With nothing expected, the top new window at once, as before.
     _windows_opening(monkeypatch, [[], [7, 5]], {})
     assert surface._new_window(set(), 0, 20) == 7
+
+
+def test_an_address_written_for_the_goal_is_checked_like_a_link(monkeypatch):
+    here, goal = "https://www.booking.com/", "find a hotel in Los Angeles on booking.com"
+    ok = "https://www.booking.com/searchresults.html?ss=Los+Angeles&checkin=2026-10-01"
+    assert engine.navigate_refusal(ok, here, goal) is None
+    assert "another website" in engine.navigate_refusal("https://evil.example/x", here, goal)
+    assert "clean https" in engine.navigate_refusal("http://www.booking.com/", here, goal)
+    assert "clean https" in engine.navigate_refusal("https://a:b@www.booking.com/", here, goal)
+    assert engine.navigate_refusal(None, here, goal) == "no address was written"
+    monkeypatch.setattr(config, "BLOCKED_SITES", ("booking.com",))
+    assert "another website" in engine.navigate_refusal(ok, here, goal)   # the person's list wins
+
+
+def test_the_persons_site_lists(monkeypatch):
+    monkeypatch.setattr(config, "BLOCKED_SITES", ("tiktok.com",))
+    monkeypatch.setattr(config, "ALLOWED_SITES", ())
+    assert loop.off_limits("https://www.tiktok.com/x") == "tiktok.com"
+    assert loop.off_limits("https://github.com/") is None
+    monkeypatch.setattr(config, "ALLOWED_SITES", ("github.com", "wikipedia.org"))
+    assert loop.off_limits("https://en.wikipedia.org/wiki/Raft") is None
+    assert loop.off_limits("https://duckduckgo.com/") == "duckduckgo.com"
+    # A link the goal names is still refused when the person's list does not allow it.
+    assert loop.leaves_site("https://duckduckgo.com/", "https://github.com/", "search duckduckgo") \
+        == "duckduckgo.com"
+
+
+class _Browsing:
+    """A page over the DOM, as much of one as NAVIGATE uses."""
+
+    def __init__(self, url):
+        self.url, self.opened = url, []
+
+    def navigate(self, url):
+        self.opened.append(url)
+        self.url = url
+
+    def observe(self):
+        return {"url": self.url, "title": "Results", "text": "", "controls": []}
+
+    def settle(self):
+        pass
+
+
+def test_navigate_opens_what_the_advisor_writes_once_it_passes(monkeypatch):
+    goal = "find a hotel in Los Angeles on booking.com"
+    page = _Browsing("https://www.booking.com/")
+    run = engine.Run(page, goal)
+    monkeypatch.setattr(engine.advisor, "name", lambda: "ollama:qwen3:8b")
+    state = {"url": page.url, "title": "Booking.com", "text": "", "controls": []}
+    assert run.can_navigate(state)
+    assert not run.can_navigate({**state, "url": "file:///C:/fixture.html"})
+    monkeypatch.setattr(engine.advisor, "url_for", lambda *a: "https://www.booking.com/searchresults.html?ss=LA")
+    run.navigate(state)
+    assert page.opened == ["https://www.booking.com/searchresults.html?ss=LA"]
+    assert run.history[-1]["action"] == "NAVIGATE" and run.history[-1].get("done")
+    # Somewhere else: refused, and not offered again on this page.
+    monkeypatch.setattr(engine.advisor, "url_for", lambda *a: "https://phish.example/login")
+    run.navigate(state)
+    assert len(page.opened) == 1 and "another website" in run.stale["op:NAVIGATE"]
+    assert not run.can_navigate(state)
+
+
+def test_navigate_is_offered_in_the_view_only_when_the_run_may():
+    state = {"url": "https://www.booking.com/", "title": "Booking", "text": "",
+             "controls": [{"id": "1", "kind": "click", "role": "button", "label": "Search",
+                           "where": "in view"}], "more_below": False, "more_above": False}
+    assert "NAVIGATE" not in engine.View(state, "goal", {}, {}, []).operations()
+    assert "NAVIGATE" in engine.View({**state, "can_navigate": True}, "goal", {}, {}, []).operations()
 
 
 def test_what_a_document_holds_is_read_with_the_page():

@@ -883,6 +883,22 @@ def _site(host):
     return ".".join(host.lower().split(".")[-2:])
 
 
+def off_limits(url):
+    """The site of `url` when the person's lists keep runs off it: in
+    config.BLOCKED_SITES, or missing from a config.ALLOWED_SITES that is set
+    (browser-use's allowed and prohibited domains). None when it may be used."""
+    host = urllib.parse.urlparse(url or "").hostname
+    if not host:
+        return None
+    site = _site(host)
+    if any(site == b or host.endswith("." + b) or host == b for b in config.BLOCKED_SITES):
+        return site
+    if config.ALLOWED_SITES and not any(site == a or host == a or host.endswith("." + a)
+                                        for a in config.ALLOWED_SITES):
+        return site
+    return None
+
+
 def leaves_site(url, page, goal):
     """The host a link would take the agent to, when that is another website the
     goal never names. None to click it unasked.
@@ -899,6 +915,8 @@ def leaves_site(url, page, goal):
     if target.scheme not in ("http", "https") or not target.hostname:
         return None                       # no address to judge, or not a web page
     host = target.hostname
+    if off_limits(url):
+        return host                       # the person's own list says never, or not this one
     here = urllib.parse.urlparse(page or "").hostname
     if here and _site(host) == _site(here):
         return None

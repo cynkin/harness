@@ -32,6 +32,7 @@ import json
 import os
 import re
 import time
+import urllib.parse
 from pathlib import Path
 
 from . import advisor, clipboard, config, dates, decide, loop, ollama, primitives, profile, vision, websearch
@@ -47,6 +48,9 @@ OPERATIONS = {
     "SCROLL_DOWN": "Scroll down to read more of the page.",
     "SCROLL_UP": "Scroll up to read more of the page.",
     "WAIT": "Wait for the page: it says it is loading or saving, or the control the goal needs is not there yet.",
+    "NAVIGATE": "Open an address on this website written for the goal: a search results page "
+                "with the goal's place, dates and filters already in it, or the page of the item "
+                "the goal names, instead of working this page's search form step by step.",
     "GO_BACK": "Go back to the page before this one, as the browser's Back button does: "
                "this page does not help the goal.",
     "OPEN_APP": "Open one offered app: the goal goes on in it.",
@@ -79,6 +83,9 @@ RULES = [
     "it into a field; do not COPY it again.",
     "PASTE only where the goal says the copied text goes. When that is an app in `apps`, "
     "OPEN_APP first: pasting it back into the app it came from does nothing for the goal.",
+    "When the goal names a place, dates, a price or a rating, use the page's own search "
+    "fields, filters and sort options before browsing results. Do not type the goal into an "
+    "assistant or chat box that answers in words.",
     "`focus`, when present, is the next move suggested by someone who read this page. Choose "
     "the operation and control it names, unless `recent_actions` show that it did not work.",
 ]
@@ -185,6 +192,18 @@ def page_text(state):
     held = [t for b in state.get("blocks") or ()
             if (t := loop.strip_addressed(b.get("text") or "", rest=False)[0].strip()) and t not in text]
     return "\n".join([text, *held]).strip() if held else text
+
+
+def navigate_refusal(url, here, goal):
+    """Why an address written for NAVIGATE may not be opened, or None."""
+    if not url:
+        return "no address was written"
+    parts = urllib.parse.urlparse(url)
+    if parts.scheme != "https" or not parts.hostname or parts.username or parts.password:
+        return f"not a clean https address: {url[:80]}"
+    if (host := loop.leaves_site(url, here, goal)):
+        return f"{host} is another website, which the goal never named"
+    return None
 
 
 def signature(state):
@@ -519,6 +538,8 @@ class View:
             ops.append("WRITE_FILE")
         if self.state.get("can_go_back"):
             ops.append("GO_BACK")
+        if self.state.get("can_navigate"):
+            ops.append("NAVIGATE")
         return ops + ["WAIT", "DONE", "BLOCKED"]
 
     def questions(self, goal):
@@ -619,6 +640,7 @@ class Run:
         self.handover = handover
         self.dry = False            # one decision, said and not done (engine_graph.run(dry=True))
         self.first_url = {}         # id(page) -> the address the run found it on (GO_BACK)
+        self.navigated = 0          # addresses opened by NAVIGATE
         # Apps the goal names that are not open yet: {name: how to start it}.
         # Offered as OPEN_APP; whoever drives the run opens one and swaps `page`.
         self.apps = dict(apps or {})
@@ -1014,6 +1036,10 @@ class Run:
         except PageChanged:
             self.page.settle()
             return "again", None
+        if (site := loop.off_limits(state.get("url"))):
+            # A redirect, or a link the gate could not see the address of, went
+            # to a site the person's lists keep runs off: nothing is done there.
+            return "stop", (False, f"{site} is not a website this run may use")
         if loop.is_blocked("look", "", state["text"]):
             # A bot check is the person's to do, never the agent's.
             return "handover", "the page asks to prove a person is here"
@@ -1031,6 +1057,7 @@ class Run:
         elsewhere = self.apps_elsewhere(state)
         state["uploads"] = [u for u in state.get("uploads") or () if u["id"] not in self.uploaded]
         state["can_go_back"] = self.can_go_back(state)
+        state["can_navigate"] = self.can_navigate(state)
         view = View(state, self.goal, self.refused, self.stale, self.history, apps=elsewhere,
                     consented=self.consented, consent_all=self.consent_all, lessons=self.lessons,
                     carried=self.carried, focus=self.focus)
@@ -1130,6 +1157,9 @@ class Run:
         if op == "GO_BACK":
             self.go_back(state)
             return "again", None
+        if op == "NAVIGATE":
+            self.navigate(state)
+            return "again", None
         if op == "WAIT":
             changed = self.wait_for_change(state, 5)
             self.record("WAIT", result="the page changed" if changed else "nothing changed")
@@ -1193,6 +1223,38 @@ class Run:
             self.first_url[id(self.page)] = url
             return False
         return url != first
+
+    def can_navigate(self, state):
+        """May the run open an address the advisor writes? On a web page over the
+        DOM, with an advisor to write it, and at most NAVIGATE_LIMIT times a run."""
+        url = state.get("url") or ""
+        return (url.startswith("https://") and hasattr(self.page, "navigate")
+                and advisor.name() is not None and "op:NAVIGATE" not in self.refused
+                and "op:NAVIGATE" not in self.stale)
+
+    def navigate(self, state):
+        """Open the address the advisor writes for the goal (typesafe's
+        compose_url), once it passes the checks a link would: a clean https
+        address, on this website or one the goal names, not a blocked one."""
+        url = advisor.url_for(self.goal, state["url"], state["title"])
+        why = navigate_refusal(url, state["url"], self.goal)
+        if why:
+            self.stale["op:NAVIGATE"] = why
+            self.record("NAVIGATE", url or "", result=f"not done: {why}")
+            return
+        self.page.navigate(url)
+        self.navigated += 1
+        if self.navigated >= config.NAVIGATE_LIMIT:
+            self.refused["op:NAVIGATE"] = f"already opened {self.navigated} addresses this run"
+        try:
+            now = self.page.observe()
+        except PageChanged:
+            self.page.settle()
+            now = self.page.observe()
+        self.record("NAVIGATE", url, result=f"opened '{now.get('title') or now.get('url')}'",
+                    done=True)
+        self.screens.append((signature(state), ("NAVIGATE", url), signature(now)))
+        self.reflection = self.reflect()
 
     def go_back(self, state):
         """The browser's Back; marked as doing nothing when the address stays."""
