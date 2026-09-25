@@ -127,9 +127,10 @@ SCRIPTS = {
     "back": "(() => { if (history.length < 2) return false; setTimeout(() => history.back(), 0); return true; })",
     "navigate": "(u => { setTimeout(() => location.assign(u), 0); return true; })",
     # SCROLL_IN: one panel scrolled by most of its height. True if it moved.
-    "scroll_in": "(([id, down]) => { const e = window.__cuse && window.__cuse.nodes.get(id); "
+    "scroll_in": "(([id, way]) => { const e = window.__cuse && window.__cuse.nodes.get(id); "
                  "if (!e || !e.isConnected) return false; const before = e.scrollTop; "
-                 "e.scrollBy({top: (down ? 1 : -1) * e.clientHeight * 0.8, behavior: 'instant'}); "
+                 "if (way === 'end') e.scrollTop = e.scrollHeight; "
+                 "else e.scrollBy({top: (way === 'down' ? 1 : -1) * e.clientHeight * 0.8, behavior: 'instant'}); "
                  # A page in the background fires 'scroll' only when it next
                  # draws: the terms fixture's "I accept" waited on it. Now, as
                  # a person's scroll has it.
@@ -599,9 +600,10 @@ class Page(Dom):
             mouse("mouseReleased", x2, y2, button="left", clickCount=1)
         return True, detail
 
-    def scroll_in(self, panel, down=True):
-        """Scroll one panel (state["scrollables"]) and not the page. True if it moved."""
-        return bool(self.run("scroll_in", [int(panel), down]))
+    def scroll_in(self, panel, way="down"):
+        """Scroll one panel (state["scrollables"]) and not the page: "down", "up",
+        or "end", straight to its last line. True if it moved."""
+        return bool(self.run("scroll_in", [int(panel), way]))
 
     def upload(self, upload_id, paths):
         """Give the files at `paths` to the file input observed as `upload_id`,

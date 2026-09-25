@@ -3,10 +3,10 @@ import importlib.util
 import json
 import pathlib
 
-from agent import loop
+from legacy import loop_engine as loop
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
-_spec = importlib.util.spec_from_file_location("replay", ROOT / "scripts" / "replay.py")
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+_spec = importlib.util.spec_from_file_location("replay", ROOT / "legacy" / "scripts" / "replay.py")
 replay = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(replay)
 
@@ -68,7 +68,7 @@ def test_show_prints_the_prompt(tmp_path, capsys):
 
 
 _sizes_spec = importlib.util.spec_from_file_location("prompt_sizes",
-                                                     ROOT / "scripts" / "prompt_sizes.py")
+                                                     ROOT / "legacy" / "scripts" / "prompt_sizes.py")
 prompt_sizes = importlib.util.module_from_spec(_sizes_spec)
 _sizes_spec.loader.exec_module(prompt_sizes)
 

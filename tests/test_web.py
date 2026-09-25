@@ -1016,3 +1016,17 @@ def test_terms_are_scrolled_to_their_end_before_they_can_be_accepted(open_page, 
     assert title == "[cuse] Created: terms=accepted"
     assert [h["action"] for h in r.history].count("SCROLL_IN") >= 2
 
+
+
+def test_one_scroll_to_the_end_reaches_the_last_of_the_terms(open_page, monkeypatch):
+    page = open_page("terms")
+
+    def ask(state, questions):
+        answers = _answer(questions, "SCROLL_IN")
+        criteria = questions["scroll_in_target"]["criteria"]
+        answers["scroll_in_target"] = _choice(criteria, next(k for k, c in criteria.items()
+                                                             if c["way"] == "to its end"))
+        return answers, {"seconds": 0.0}
+    monkeypatch.setattr(decide, "ask", ask)
+    engine.run(page, TERMS, max_steps=1, log=lambda *_: None)
+    assert any(c["label"].startswith("I have read") for c in page.observe()["controls"])

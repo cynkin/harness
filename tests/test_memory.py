@@ -42,10 +42,3 @@ def test_a_broken_memory_file_is_an_empty_memory(tmp_path):
     path.write_text("{not json", encoding="utf-8")
     assert memory.recall("shop.example", path=path) == []
     assert memory.learn("shop.example", ["Click Next."], path=path) == ["Click Next."]
-
-
-def test_the_planner_is_shown_lessons_only_when_there_are_some():
-    with_lessons = loop.plan_prompt("goal", "screen", [], ["Click No thanks on the pop-up."])
-    assert "LEARNED IN EARLIER RUNS ON THIS SITE" in with_lessons
-    assert "- Click No thanks on the pop-up." in with_lessons
-    assert "LEARNED IN EARLIER RUNS" not in loop.plan_prompt("goal", "screen", [])

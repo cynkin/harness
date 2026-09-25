@@ -1023,9 +1023,11 @@ class Window:
                 out.append({"id": sid, "label": label, "below": below, "above": above})
         return out
 
-    def scroll_in(self, panel, down=True):
-        """Scroll one panel: its ScrollPattern, or the mouse wheel over a gap's
-        list, hit-tested as a click is. True if it moved (a wheel: unknown, True)."""
+    def scroll_in(self, panel, way="down"):
+        """Scroll one panel "down", "up" or to its "end": its ScrollPattern, or the
+        mouse wheel over a gap's list, hit-tested as a click is. True if it moved
+        (a wheel: unknown, True)."""
+        down = way != "up"
         target, _ = self._scrolls.get(panel, (None, None))
         if target is None:
             return False
@@ -1033,8 +1035,11 @@ class Window:
             try:
                 scroll = _pattern(target, auto.PatternId.ScrollPattern)
                 before = scroll.VerticalScrollPercent
-                step = auto.ScrollAmount.LargeIncrement if down else auto.ScrollAmount.LargeDecrement
-                scroll.Scroll(auto.ScrollAmount.NoAmount, step)
+                if way == "end":
+                    scroll.SetScrollPercent(-1, 100)        # -1: the other axis as it is
+                else:
+                    step = auto.ScrollAmount.LargeIncrement if down else auto.ScrollAmount.LargeDecrement
+                    scroll.Scroll(auto.ScrollAmount.NoAmount, step)
                 return scroll.VerticalScrollPercent != before
             except Exception:
                 target = self._box(target)
@@ -1045,7 +1050,7 @@ class Window:
         _, covered = self._hit(x, y)
         if covered:
             return False
-        primitives.pyautogui.scroll(-5 if down else 5, x, y)
+        primitives.pyautogui.scroll(-60 if way == "end" else -5 if down else 5, x, y)
         return True
 
     @staticmethod

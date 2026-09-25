@@ -20,9 +20,9 @@ PROFILE_PATH = PROJECT_ROOT / "profile.json"
 HOST = os.getenv("HOST", "localhost")
 OLLAMA_URL = f"http://{HOST}:11434"
 
-# The graph engine's planner (agent/graph.py, loop.py) only. The Jev engine's
-# text jobs go to DeepSeek, else to the vision model (advisor.py): since 25
-# Sept qwen3 is not loaded for a Jev run at all.
+# The retired engine's planner (legacy/graph.py, legacy/loop_engine.py) only,
+# and no longer pulled on the host. The Jev engine's text jobs go to DeepSeek,
+# else to the vision model (advisor.py).
 PLANNER = "qwen3:8b"
 #VLM = "hf.co/mradermacher/MAI-UI-8B-GGUF:Q4_K_M"       # vision model: reads and grounds the screen
 # Q8_0 since 25 Sept (9.5 GB): with qwen3 gone from Jev runs it has the room.

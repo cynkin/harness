@@ -1,4 +1,7 @@
-"""Is the Ollama host reachable and are both models pulled? Skips if it is not."""
+"""Is the Ollama host reachable and is the vision model pulled? Skips if it is not.
+
+MAI-UI is the only model a Jev run loads (config.VLM); qwen3 was the retired
+engine's planner (legacy/README.md)."""
 import pytest, requests
 
 from agent import config, ollama
@@ -12,14 +15,13 @@ def models():
         pytest.skip(f"ollama host {config.HOST!r} unreachable: {e}")
 
 
-@pytest.mark.parametrize("model", [config.PLANNER, config.VLM])
-def test_model_is_pulled(models, model):
+def test_the_vision_model_is_pulled(models):
     # Ollama reads a name with no tag as ":latest", and lists it that way.
-    name = model if ":" in model else f"{model}:latest"
-    assert name in models, f"`ollama pull {model}` on {config.HOST}"
+    name = config.VLM if ":" in config.VLM else f"{config.VLM}:latest"
+    assert name in models, f"`ollama pull {config.VLM}` on {config.HOST}"
 
 
-def test_planner_answers(models):
-    out = ollama.generate(config.PLANNER, "What is 2 + 2? Reply with only the number.",
-                          num_predict=16)
+def test_the_vision_model_answers_text(models):
+    # The advisor's fallback, and the only model a file of the person's reaches.
+    out = ollama.generate(config.VLM, "What is 2 + 2? Reply with only the number.", num_predict=16)
     assert "4" in out

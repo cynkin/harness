@@ -49,12 +49,13 @@ import subprocess
 import sys
 import time
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
+ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 import uiautomation as auto  # noqa: E402
 from PIL import ImageGrab  # noqa: E402
-from agent import graph, primitives, vision  # noqa: E402
+from agent import primitives, vision  # noqa: E402
+from legacy import graph  # noqa: E402
 
 FIXTURE = ROOT / "tests" / "fixtures" / "desktop" / "two.ps1"
 

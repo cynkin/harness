@@ -23,10 +23,11 @@ import json
 import pathlib
 import sys
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
+ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from agent import config, loop  # noqa: E402
+from agent import config  # noqa: E402
+from legacy import loop_engine as loop  # noqa: E402
 
 
 def load(path):

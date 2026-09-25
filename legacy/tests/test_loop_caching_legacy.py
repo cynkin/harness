@@ -1,3 +1,4 @@
+"""Tests of the retired engine, moved out of tests/test_loop_caching.py on 25 Sept 2026 (legacy/README.md). Not run."""
 """The screen description is reused while the screen holds still.
 
 These drive the real `run()` loop with the VLM, the planner and the OS stubbed
@@ -8,44 +9,6 @@ import pytest
 from PIL import Image
 
 from agent import loop
-
-
-def _img(shade):
-    return Image.new("RGB", (320, 200), shade)
-
-
-@pytest.fixture
-def harness(monkeypatch):
-    """Stub the VLM, the planner and the OS. Returns a call-counter dict."""
-    calls = {"describe": 0, "ask": 0, "act": []}
-
-    def fake_describe(img):
-        calls["describe"] += 1
-        return f"screen description #{calls['describe']}"
-
-    def fake_ask(img, question):
-        calls["ask"] += 1
-        return "yes"
-
-    def fake_act(verb, arg, img=None, gate=None):
-        calls["act"].append((verb, arg))
-
-    monkeypatch.setattr(loop.vision, "describe", fake_describe)
-    monkeypatch.setattr(loop.vision, "ask", fake_ask)
-    monkeypatch.setattr(loop.primitives, "act", fake_act)
-    monkeypatch.setattr(loop.config, "STEP_PAUSE", 0)
-    return calls
-
-
-def _plan_script(monkeypatch, actions):
-    """Make the planner emit `actions` in order, in the schema-constrained shape."""
-    seq = iter(actions)
-
-    def fake_generate(model, prompt, **kw):
-        verb, arg = next(seq)
-        return json.dumps({"verb": verb, "arg": arg})
-
-    monkeypatch.setattr(loop.ollama, "generate", fake_generate)
 
 
 def test_static_screen_is_described_once(monkeypatch, harness):

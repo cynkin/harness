@@ -5,8 +5,6 @@
 
 The arms:
 
-  graph    cuse as it was: vision describes, planner plans in words, vision
-           grounds the words onto a numbered control. The control.
   jev      cuse's agent now (agent/engine_graph.py): the engine, JEV's architecture
            rebuilt inside cuse with Jev deciding, as a LangGraph graph. A browser
            task is read over CDP (agent/web), a desktop one through UI Automation
@@ -30,13 +28,14 @@ Every arm is judged the same way: the fixture page says in its own title what
 state it is in, and only that decides pass or fail. The agent's own claim is
 never trusted; it is used only to tell a failure from a false claim.
 
-The `graph` arm drives the real screen with pyautogui, so it takes over the
-machine while it runs. The `jev` arm drives a Chrome tab over CDP, brought to
+The `jev` arm drives a Chrome tab over CDP, brought to
 the front so the run can be watched, or brings a desktop app to the front and
 posts its clicks to the app's windows: the mouse stays where it is.
 
 JEV UltraFast itself (its `jev` and `jev+` arms, as shipped) and the `indexed`
-engine were measured and removed: docs/jev/03-results.md has their numbers.
+engine were measured and removed: docs/jev/03-results.md has their numbers. The
+`graph` arm, cuse's first engine (vision describes, a planner plans in words),
+was retired on 25 Sept 2026: legacy/bench_old.py and legacy/README.md.
 """
 import argparse
 import contextlib
@@ -55,11 +54,11 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from agent import config, graph, primitives, profile, timing  # noqa: E402
+from agent import config, primitives, profile, timing  # noqa: E402
 
 import bench  # noqa: E402  the task list, the fixtures and the verdict rule
 
-ARMS = ("graph", "jev", "uia", "ext")
+ARMS = ("jev", "uia", "ext")
 RESULTS = config.RUNS_DIR / "engine-bench"
 # Not 9222: that is cuse's own Chrome (config.CDP_PORT), which may be open.
 DEBUG_PORT = 9229
@@ -95,10 +94,6 @@ class Row(NamedTuple):
 
 # ---------------------------------------------------------------- local arms
 
-class ScreenGone(RuntimeError):
-    """The session has no grabbable desktop, so the graph arm cannot run."""
-
-
 def screen_ready():
     """Can the screen be grabbed at all?
 
@@ -114,63 +109,6 @@ def screen_ready():
     except OSError:
         return False
 
-
-def graph_trial(chrome, task, n):
-    """A `graph` run, on the real screen, judged by the window title."""
-    arm = "graph"
-    if not screen_ready():
-        raise ScreenGone("the screen cannot be grabbed — is the machine locked?")
-    browser_dir = config.RUNS_DIR / f"chrome-bench-{task.name}-{arm}-{n}"
-    workspace = (bench.fresh_workspace(task, config.RUNS_DIR / f"ws-{task.name}-{arm}-{n}")
-                 if task.workspace else None)
-    before = bench.snapshot(workspace) if workspace else None
-    app = bench.open_app(task, workspace) if bench.is_app(task) else None
-    if app is None:
-        bench.open_page(chrome, task, browser_dir)
-    try:
-        if not bench.wait_ready(task):
-            return Row(task.name, arm, "setup failed", 0.0, None, 0, 0)
-        transcript = io.StringIO()
-        failed = False
-        graph._choose = bench._scripted(task.answers)
-        timing.reset()
-        t0 = time.time()
-        try:
-            with contextlib.redirect_stdout(bench._Tee(sys.stdout, transcript)), \
-                    profile.use(task.facts or {}), bench.standing_in(task):
-                claimed = graph.run(task.goal, max_steps=task.steps)
-        except primitives.FailSafeException:
-            raise
-        except Exception:
-            traceback.print_exc(file=bench._Tee(sys.stdout, transcript))
-            claimed, failed = None, True
-        seconds = time.time() - t0 - timing.waited()
-
-        w = bench.fixture_window()
-        title = w.Name if w is not None else None
-        verdict = "error" if failed else bench.judge(title, task.expect, claimed, ready=task.ready)
-        if verdict == "pass" and workspace and not bench.files_ok(task, workspace, before):
-            verdict = "false claim" if claimed else "fail"
-        totals = timing.totals()
-        calls = sum(count for kind, (_, count) in totals.items()
-                    if "vision" in kind or "planner" in kind)
-        steps = transcript.getvalue().count("\nstep ")
-        row = Row(task.name, arm, verdict, seconds, bench.page_title(title), steps, calls)
-        if verdict != "pass":
-            shot = None
-            with contextlib.suppress(Exception):
-                shot = primitives.screenshot()
-            print(f"      saved {bench.record(bench.Result(task.name, arm, verdict, seconds, title), task, transcript.getvalue(), shot, RESULTS)}")
-        return row
-    finally:
-        graph._choose = bench._REAL_CHOOSE
-        if app is not None:
-            bench.close_app(app)
-        else:
-            bench.close_chrome(browser_dir)
-
-
-# ------------------------------------------------------------------ web arm
 
 def start_debug_chrome(chrome):
     """A throwaway Chrome with remote debugging, for the web engine to attach to.
@@ -221,7 +159,7 @@ def _stand_in(task):
 
 
 def answers_for(task):
-    """The task's known answers to a question, as bench._scripted gives graph.py;
+    """The task's known answers to a question, as the old bench gave graph.py;
     to anything else, the question's default, which is what nobody being there gives."""
     def choose(request):
         for label in task.answers:
@@ -575,13 +513,13 @@ def main():
 
     config.UNATTENDED = True
 
-    local = [a for a in arms if a in ("graph", "ext")]
+    local = [a for a in arms if a == "ext"]
     cloud = [a for a in arms if a == "jev"] if any(not bench.is_app(t) for t in tasks) else []
     runs = len(tasks) * len(arms) * args.reps
     print(f"{runs} runs: {len(tasks)} tasks x {args.reps} reps across {', '.join(arms)}")
     if local and not screen_ready():
         raise SystemExit(
-            "The screen cannot be grabbed, so the graph arm cannot run.\n"
+            "The screen cannot be grabbed, so the ext arm cannot run.\n"
             "Unlock the machine (and keep it awake) and try again, or use\n"
             "  --arm jev   which reads the pages and apps rather than the screen.")
     if local:
@@ -602,23 +540,15 @@ def main():
             for task in tasks:
                 for arm in arms:
                     print(f"\n===== {task.name}  [{arm}]  run {n + 1}/{args.reps}")
-                    try:
-                        if task.name in CROSS and arm != "jev":
-                            rows.append(Row(task.name, arm, "n/a", 0.0, None, 0, 0))
-                            print("----- only the jev arm goes from app to app")
-                            continue
-                        row = (cross_trial(task, n) if task.name in CROSS
-                               else graph_trial(chrome, task, n) if arm == "graph"
-                               else native_trial(task, n) if bench.is_app(task)
-                               else uia_trial(chrome, task, n) if arm == "uia"
-                               else ext_trial(task, n) if arm == "ext"
-                               else web_trial(task, n))
-                    except ScreenGone as e:
-                        print(f"\n!! {e}")
-                        print("   The graph arm drives the real screen and "
-                              "cannot run while it is locked.")
-                        print("   Unlock the machine and run again; results so far are kept.")
-                        raise KeyboardInterrupt from None
+                    if task.name in CROSS and arm != "jev":
+                        rows.append(Row(task.name, arm, "n/a", 0.0, None, 0, 0))
+                        print("----- only the jev arm goes from app to app")
+                        continue
+                    row = (cross_trial(task, n) if task.name in CROSS
+                           else native_trial(task, n) if bench.is_app(task)
+                           else uia_trial(chrome, task, n) if arm == "uia"
+                           else ext_trial(task, n) if arm == "ext"
+                           else web_trial(task, n))
                     rows.append(row)
                     print(f"----- {row.verdict.upper()}  ({row.seconds:.0f}s, "
                           f"{row.steps} steps)  title: {row.title!r}"

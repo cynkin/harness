@@ -9,7 +9,9 @@ from PIL import Image
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.types import Command
 
-from agent import graph, loop, marks
+from agent import marks
+from legacy import graph
+from legacy import loop_engine as loop
 
 REAL_VALUE_SOURCE = loop.value_source
 

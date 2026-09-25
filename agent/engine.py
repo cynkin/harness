@@ -581,13 +581,15 @@ class View:
                              ("CTRL_CLICK", ASKS_CTRL), ("SHIFT_CLICK", ASKS_SHIFT)):
                 if asks.search(goal) and clicks:
                     self.gestures.add(op)
-        # Panels that scroll on their own: "s1:down" -> (panel, down).
+        # Panels that scroll on their own: "s1:down" -> (panel, way). "end"
+        # goes straight to the last line: a live bench run scrolled terms a
+        # screen at a time nine times and never reached the "I accept" they held.
         self.panels = {}
         for p in state.get("scrollables") or ():
-            for down, more in ((True, p.get("below")), (False, p.get("above"))):
-                key = f"{p['id']}:{'down' if down else 'up'}"
+            for way, more in (("down", p.get("below")), ("end", p.get("below")), ("up", p.get("above"))):
+                key = f"{p['id']}:{way}"
                 if more and f"scroll:{key}" not in stale:
-                    self.panels[key] = (p, down)
+                    self.panels[key] = (p, way)
         # Words the goal names that are nowhere yet: a WAIT may be for one.
         self.awaits = {f"w{n}": p for n, p in enumerate(
             [p for p in state.get("awaitable") or () if f"wait:{p}" not in refused], 1)}
@@ -773,8 +775,8 @@ class View:
             ask["scroll_in_target"] = decide.choice(
                 {"goal": goal, "question": "If the next operation is SCROLL_IN, which panel, "
                  "and which way?"},
-                {k: {"panel": p["label"], "way": "down" if down else "up"}
-                 for k, (p, down) in self.panels.items()})
+                {k: {"panel": p["label"], "way": "to its end" if way == "end" else way}
+                 for k, (p, way) in self.panels.items()})
         if self.phrases:
             ask["find_target"] = decide.choice(
                 {"goal": goal, "question": "If the next operation is FIND_TEXT, which words "
@@ -1131,7 +1133,7 @@ class Run:
         own = profile_value(label)
         if own:
             key, value = own
-            if loop.might_differ(key, value, label, self.goal, model=config.VLM):
+            if loop.might_differ(key, value, label, self.goal):
                 shown = value if len(value) <= 80 else value[:77] + "..."
                 return None, f"the person's {key}", {
                     "kind": "choice", "question": f"The form asks for: {label}",
@@ -1736,13 +1738,13 @@ class Run:
     def scroll_in(self, key, view, state):
         """Scroll one panel of the page (Claude computer use's scroll at a point):
         a list that scrolls on its own, which the page's scroll does not move."""
-        panel, down = view.panels[key]
-        moved = self.page.scroll_in(panel["id"], down)
+        panel, way = view.panels[key]
+        moved = self.page.scroll_in(panel["id"], way)
         # A page answers a scroll on its next frame: the terms fixture enables
         # "I accept" then, and was read a moment before it.
         self.page.settle()
         now = self.page.observe()
-        way = "down" if down else "up"
+        way = "to its end" if way == "end" else way
         if moved and signature(now) != signature(state):
             self.record("SCROLL_IN", panel["label"], result=f"scrolled {way}: it shows more now",
                         done=True)
@@ -1828,7 +1830,7 @@ class Run:
             return "close this window"
         if op == "SCROLL_IN":
             p = view.panels.get(answers.get("scroll_in_target", {}).get("choice"))
-            return f"scroll {'down' if p[1] else 'up'} in '{p[0]['label']}'" if p else "scroll a panel"
+            return f"scroll {p[1]} in '{p[0]['label']}'" if p else "scroll a panel"
         if op == "FIND_TEXT":
             phrase = view.phrases.get(answers.get("find_target", {}).get("choice"))
             return f"scroll to '{phrase}'" if phrase else "scroll to some words"

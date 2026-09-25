@@ -300,9 +300,10 @@ class Tab(Dom):
     def scroll(self, direction):
         self.run("scroll", direction)
 
-    def scroll_in(self, panel, down=True):
-        """Scroll one panel (state["scrollables"]) and not the page. True if it moved."""
-        return bool(self.run("scroll_in", [int(panel), down]))
+    def scroll_in(self, panel, way="down"):
+        """Scroll one panel (state["scrollables"]) and not the page: "down", "up",
+        or "end". True if it moved."""
+        return bool(self.run("scroll_in", [int(panel), way]))
 
     # ------------------------------------------------------------ tabs
 

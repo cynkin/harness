@@ -37,9 +37,11 @@ from unittest import mock
 
 from PIL import Image, ImageDraw
 
-from agent import config, graph, loop, primitives, profile, vision
+from agent import config, primitives, profile, vision
+from legacy import graph
+from legacy import loop_engine as loop
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
+ROOT = pathlib.Path(__file__).resolve().parents[2]
 SCREENS = ROOT / "tests" / "fixtures" / "screens"
 
 _spec = importlib.util.spec_from_file_location("bench", ROOT / "scripts" / "bench.py")

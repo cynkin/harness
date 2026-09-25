@@ -184,5 +184,5 @@ def test_a_list_only_ocr_reads_is_scrolled_with_the_wheel(monkeypatch):
     monkeypatch.setattr(window, "_hit", lambda x, y: (1, None))
     monkeypatch.setattr(win.primitives.pyautogui, "scroll", lambda n, x, y: wheel.append((n, x, y)))
     assert window._scrollables() == [{"id": "s1", "label": "Services (Local)", "below": True, "above": True}]
-    assert window.scroll_in("s1", down=True)
+    assert window.scroll_in("s1", "down")
     assert wheel == [(-5, 250, 350)]

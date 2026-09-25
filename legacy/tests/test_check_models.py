@@ -4,11 +4,12 @@ import pathlib
 
 import pytest
 
-from agent import loop, primitives
+from agent import primitives
+from legacy import loop_engine as loop
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
+ROOT = pathlib.Path(__file__).resolve().parents[2]
 _spec = importlib.util.spec_from_file_location("check_models",
-                                               ROOT / "scripts" / "check_models.py")
+                                               ROOT / "legacy" / "scripts" / "check_models.py")
 check = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(check)
 

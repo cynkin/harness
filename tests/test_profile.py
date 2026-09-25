@@ -12,21 +12,6 @@ def test_no_profile_file_means_no_facts(tmp_path, monkeypatch):
     assert profile.as_prompt() == ""
 
 
-def test_facts_are_read_and_offered_to_the_planner(tmp_path, monkeypatch):
-    path = tmp_path / "profile.json"
-    path.write_text(json.dumps({"name": "Ana", "phone": 5550100}), encoding="utf-8")
-    monkeypatch.setattr(config, "PROFILE_PATH", path)
-    assert profile.load() == {"name": "Ana", "phone": "5550100"}
-
-    seen = {}
-    monkeypatch.setattr(loop.ollama, "generate",
-                        lambda *a, **k: seen.update(prompt=k["prompt"])
-                        or '{"verb": "done", "arg": "ok"}')
-    loop.plan("fill in this form with my details", "a form", [])
-    assert "- name: Ana" in seen["prompt"]
-    assert "- phone: 5550100" in seen["prompt"]
-
-
 @pytest.mark.parametrize("key", ["password", "Card number", "CVV", "api_key", "PIN",
                                  "social security number", "one-time token"])
 def test_a_secret_in_the_profile_is_refused(key):
