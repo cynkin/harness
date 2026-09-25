@@ -713,3 +713,61 @@ def test_words_that_never_appear_are_not_waited_for_again(open_page, monkeypatch
         [("WAIT", "Report failed", None), ("CLICK", "Help", None), ("DONE", None, None)], calls=calls), monkeypatch)
     later = calls[1][1]["wait_target"]["criteria"]
     assert "Report failed" not in [c["text"] for k, c in later.items() if k != "ANY"]
+
+
+def _value(page, label):
+    return next(c for c in page.observe()["controls"] if c["label"] == label)["value"]
+
+
+def with_values(decider, values, sure=1.0):
+    """`decider`, with each field's value question answered from `values`
+    ({field label: value}) at confidence `sure`, as Jev answers them for every
+    field in the one request."""
+    def ask(state, questions):
+        answers, info = decider(state, questions)
+        for qid, q in questions.items():
+            field = q["instructions"].get("field") if qid.startswith("value_") else None
+            if field in values:
+                pick = next((k for k, c in q["criteria"].items()
+                             if k != "NONE" and c["value"] == values[field]), "NONE")
+                answers[qid] = {"type": "choice", "choice": pick, "confidence": sure,
+                                "probabilities": {k: sure if k == pick else (1 - sure) / max(1, len(q["criteria"]) - 1)
+                                                  for k in q["criteria"]}}
+        return answers, info
+    return ask
+
+
+def test_one_decision_fills_every_field_the_goal_gives(open_page, monkeypatch):
+    # browser-use's several actions a step: Jev's one request already answers
+    # a value for every field, so Email is filled without asking again.
+    calls = []
+    decider = with_values(scripted([("TYPE_TEXT", "Name", "Ana"), ("CLICK", "Save changes", None),
+                                    ("DONE", None, None)], calls=calls), NAME_EMAIL)
+    page = open_page("form")
+    claimed, why, r, title = run(page, FORM, decider, monkeypatch)
+    assert title.startswith("[cuse] Saved: name=Ana")
+    assert _value(page, "Email") == "Ana@gmail.com"
+    assert len(calls) == 3                               # not 4: no call for the Email
+    typed = [(h["control"], h["text"], h["done"]) for h in r.history if h["action"] == "TYPE_TEXT"]
+    assert typed == [("Name", "Ana", True), ("Email", "Ana@gmail.com", True)]
+
+
+def test_a_value_jev_is_unsure_of_waits_for_its_own_decision(open_page, monkeypatch):
+    calls = []
+    decider = with_values(scripted([("TYPE_TEXT", "Name", "Ana"), ("TYPE_TEXT", "Email", "Ana@gmail.com"),
+                                    ("CLICK", "Save changes", None), ("DONE", None, None)],
+                                   calls=calls), NAME_EMAIL, sure=0.6)
+    page = open_page("form")
+    claimed, why, r, title = run(page, FORM, decider, monkeypatch)
+    assert title.startswith("[cuse] Saved: name=Ana") and _value(page, "Email") == "Ana@gmail.com"
+    assert len(calls) == 4
+
+
+def test_a_field_that_appears_stops_the_rest_of_the_decision(open_page, monkeypatch):
+    calls = []
+    decider = with_values(scripted([("TYPE_TEXT", "Name", "Ana"), ("BLOCKED", None, None)] * 3,
+                                   calls=calls), NAME_EMAIL)
+    page = open_page("reveal")
+    claimed, why, r, title = run(page, FORM, decider, monkeypatch, max_steps=1)
+    assert _value(page, "Email") == ""
+    assert any("the page changed after the last field" in h["result"] for h in r.history)

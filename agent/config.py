@@ -126,6 +126,10 @@ RUN_SECONDS = 600
 NAVIGATE_LIMIT = 2
 # A WAIT for words the goal names ends when they appear, or after this long.
 WAIT_FOR_SECONDS = 20
+# browser-use's max_actions_per_step: fields filled from one decision, and how
+# sure Jev must be of each value the goal gives to fill it without asking again.
+INPUTS_PER_STEP = 5
+SURE_OF_VALUE = 0.8
 # Websites a run may use, and ones it never may (browser-use's allowed_domains
 # and prohibited_domains), as site names: "booking.com". Empty ALLOWED_SITES
 # means any site the start page or the goal names; BLOCKED_SITES always wins.

@@ -1824,8 +1824,27 @@ class Run:
                                  lambda reply: self._chose(reply, open_choice, view, op, answers,
                                                            state, target))
         needs_yes = view.needs_yes.get(control["id"]) if op == "CLICK" else None
+        more = self.more_fills(view, answers, index, text) if op == "TYPE_TEXT" else []
         return "act", {"op": op, "control": control, "label": label, "key": key, "text": text,
-                       "option": option, "state": state, "needs_yes": needs_yes}
+                       "option": option, "state": state, "needs_yes": needs_yes, "more": more}
+
+    def more_fills(self, view, answers, index, text):
+        """Other fields this same decision fills: browser-use's several actions
+        a step. Only a value the goal gives that Jev is sure of (its answers
+        name one for every field already), each value once, in page order.
+        [(control, text)]; each is still typed and checked like any input."""
+        used, more = {text}, []
+        for i, c in view.index.items():
+            answer = answers.get(f"value_{i}") or {}
+            pick = answer.get("choice")
+            if i == index or c["kind"] != "fill" or not pick or pick == "NONE":
+                continue
+            value = view.values[i][pick]
+            if (answer.get("probabilities") or {}).get(pick, 0) < config.SURE_OF_VALUE                     or value in used or value == c.get("value")                     or _key(c) in self.refused or _key(c) in self.stale:
+                continue
+            used.add(value)
+            more.append((c, value))
+        return more[:config.INPUTS_PER_STEP - 1]
 
     def _chose(self, reply, name, view, op, answers, state, target):
         """The person's pick for a choice: made first, and the click waits a turn."""
@@ -2010,6 +2029,31 @@ class Run:
         if after is not None:               # None: the page was changing, nothing to compare
             self.screens.append((signature(state), (op, label), signature(after)))
         self.reflection = self.reflect()
+        if changed and decision.get("more"):
+            self.fill_more(decision["more"], state)
+
+    def fill_more(self, more, before):
+        """The rest of one decision's fields, while the page stays the form it
+        was: a control that appears or goes (a dialog, the next page) stops it."""
+        controls = {_key(c) for c in before["controls"]}
+        for control, text in more:
+            try:
+                now = self.page.observe()
+            except PageChanged:
+                return
+            if {_key(c) for c in now["controls"]} != controls:
+                self.record("TYPE_TEXT", control["label"], text, step=False,
+                            result="not typed: the page changed after the last field, so it "
+                                   "is decided again")
+                return
+            fresh = next(c for c in now["controls"] if _key(c) == _key(control))
+            if fresh.get("value") == text:
+                continue
+            self.perform({"op": "TYPE_TEXT", "control": fresh, "label": fresh["label"],
+                          "key": _key(fresh), "text": text, "option": None, "state": now,
+                          "needs_yes": None})
+            if not self.history[-1]["done"]:
+                return
 
     def reflect(self):
         """Whether the last moves are getting anywhere; why not, when they are not.

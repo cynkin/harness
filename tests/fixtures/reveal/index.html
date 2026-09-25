@@ -1,0 +1,16 @@
+<!doctype html>
+<!-- Typing a name shows a field that was not there: whatever one decision
+     planned for the rest of the form is decided again. -->
+<html><head><meta charset="utf-8"><title>Profile</title></head>
+<body>
+<h1>Profile</h1>
+<input id="name" aria-label="Name">
+<p id="more" hidden><input aria-label="Middle name"></p>
+<input aria-label="Email">
+<button onclick="document.title = 'Saved'">Save changes</button>
+<script>
+document.getElementById("name").addEventListener("input", () => {
+  document.getElementById("more").hidden = false;
+});
+</script>
+</body></html>
