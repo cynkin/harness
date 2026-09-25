@@ -826,3 +826,20 @@ def test_a_double_click_never_starts_a_program_the_goal_does_not_name():
     view = engine.View(state, "open the notes", {}, {}, [])
     rows = view.questions("open the notes")["double_click_target"]["criteria"]
     assert [r["control"] for r in rows.values()] == ["notes.txt"]
+
+
+def test_a_control_that_appeared_after_the_last_action_is_marked_new(open_page, monkeypatch):
+    # browser-use's mark on new elements: the field the typing revealed stands out.
+    calls = []
+    run(open_page("reveal"), "fill the name as 'Ana'", scripted(
+        [("TYPE_TEXT", "Name", "Ana"), ("DONE", None, None)], calls=calls), monkeypatch)
+    first, second = ({r["control"]: r.get("new") for r in state["controls"]} for state, _ in calls)
+    assert not any(first.values())                       # the first look: nothing to compare
+    assert second == {"Name": None, "Middle name": True, "Email": None, "Save changes": None}
+
+
+def test_a_new_page_is_not_all_marked_new(open_page, monkeypatch):
+    calls = []
+    run(open_page("back"), "open the delivery details", scripted(
+        [("CLICK", "Delivery details", None), ("DONE", None, None)], calls=calls), monkeypatch)
+    assert not any(r.get("new") for r in calls[1][0]["controls"])

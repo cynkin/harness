@@ -103,6 +103,8 @@ RULES = [
     "When the goal names a place, dates, a price or a rating, use the page's own search "
     "fields, filters and sort options before browsing results. Do not type the goal into an "
     "assistant or chat box that answers in words.",
+    "A control marked new=true appeared after the last action: usually the list, menu, "
+    "field or dialog that action opened.",
     "`focus`, when present, is the next move suggested by someone who read this page. Choose "
     "the operation and control it names, unless `recent_actions` show that it did not work.",
 ]
@@ -430,8 +432,9 @@ class View:
     """One observation, filtered: what Jev is shown and what it may choose."""
 
     def __init__(self, state, goal, refused, stale, history, apps=None, consented=(),
-                 consent_all=None, lessons=(), carried=None, focus=None):
+                 consent_all=None, lessons=(), carried=None, focus=None, new=()):
         self.state = state
+        self.new = set(new)         # controls (role, label) that appeared since the last step
         self.to_write = None if "op:WRITE_FILE" in refused else goal_file_name(goal)
         # A text file is written directly; an app's Save is for anything else.
         self.saving = bool(SAVING.search(goal)) and "op:SAVE_FILE" not in stale \
@@ -564,9 +567,10 @@ class View:
         return {"tab": loop.strip_addressed(tab["title"])[0],
                 "site": urllib.parse.urlsplit(tab["url"]).netloc}
 
-    @staticmethod
-    def _row(index, c):
+    def _row(self, index, c):
         row = {"index": index, "control": c["label"], "kind": c["role"], "where": c["where"]}
+        if _key(c) in self.new:
+            row["new"] = True
         for k in ("value", "checked", "selected", "expanded", "pressed", "required", "invalid",
                   "format"):
             if k in c:
@@ -826,6 +830,7 @@ class Run:
         self.carried = None
         self.busy_waited = 0.0  # seconds spent waiting on busy pages, bounded per run
         self.apps_opened = set()  # apps this run opened: a yes to one holds for the run
+        self.seen_before = None   # (where, controls) at the last decision, for View.new
         # Windows the run has worked in, in order: {"name", "surface", "ours"}.
         # Only one it opened itself ("ours") may be closed.
         self.windows = []
@@ -1240,7 +1245,7 @@ class Run:
         state["awaitable"] = self.awaitable(state)
         view = View(state, self.goal, self.refused, self.stale, self.history, apps=elsewhere,
                     consented=self.consented, consent_all=self.consent_all, lessons=self.lessons,
-                    carried=self.carried, focus=self.focus)
+                    carried=self.carried, focus=self.focus, new=self.appeared(state))
         self.last_view = view
         if not view.offered and not elsewhere and not state["can_go_back"]:
             if self.wait_for_change(state, 10 if not state["controls"] else 3):
@@ -1484,6 +1489,20 @@ class Run:
         except PageChanged:
             pass
         self.reflection = self.reflect()
+
+    def appeared(self, state):
+        """The controls that were not there at the last decision: browser-use's
+        mark on new elements. A list, a dialog or a field the last action
+        opened stands out. Only on the same page, and only when most of it
+        stayed: after a navigation everything is new, and a mark on everything
+        says nothing."""
+        where = (id(self.page), state.get("url"), state.get("title") if not state.get("url") else "")
+        now = {_key(c) for c in state["controls"]}
+        before, self.seen_before = self.seen_before, (where, now)
+        if before is None or before[0] != where:
+            return set()
+        new = now - before[1]
+        return new if len(new) <= len(now) // 2 else set()
 
     def enter_window(self, name, surface, ours=True):
         """Go on in `surface`, a window just opened: `ours` when this run opened it."""
