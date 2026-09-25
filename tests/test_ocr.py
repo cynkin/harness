@@ -174,3 +174,15 @@ def test_ocr_lines_ui_automation_missed_are_added_and_counted_by_source(monkeypa
 def test_ocr_lines_do_not_change_the_fingerprint():
     state = {"title": "Notes", "text": "Notes", "controls": []}
     assert win.fingerprint(state) == win.fingerprint({**state, "text": "Notes\n[ocr] Drawn text"})
+
+
+def test_a_list_only_ocr_reads_is_scrolled_with_the_wheel(monkeypatch):
+    # Services' list (open issue 38): no ScrollPattern, only the screen.
+    window = Window(0, bring_to_front=False)
+    window._scrolls = {"s1": ((100, 200, 400, 500), "Services (Local)")}
+    wheel = []
+    monkeypatch.setattr(window, "_hit", lambda x, y: (1, None))
+    monkeypatch.setattr(win.primitives.pyautogui, "scroll", lambda n, x, y: wheel.append((n, x, y)))
+    assert window._scrollables() == [{"id": "s1", "label": "Services (Local)", "below": True, "above": True}]
+    assert window.scroll_in("s1", down=True)
+    assert wheel == [(-5, 250, 350)]

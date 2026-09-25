@@ -264,6 +264,13 @@ class Tab(Dom):
             return False, why
         if how == "double":
             primitives.pyautogui.doubleClick(*point)
+        elif how == "triple":
+            primitives.pyautogui.tripleClick(*point)
+        elif how == "right":
+            primitives.pyautogui.rightClick(*point)
+        elif how in ("ctrl", "shift"):
+            with primitives.pyautogui.hold(how):
+                primitives.pyautogui.click(*point)
         elif how == "hover":
             primitives.pyautogui.moveTo(*point)
         else:
@@ -292,6 +299,10 @@ class Tab(Dom):
 
     def scroll(self, direction):
         self.run("scroll", direction)
+
+    def scroll_in(self, panel, down=True):
+        """Scroll one panel (state["scrollables"]) and not the page. True if it moved."""
+        return bool(self.run("scroll_in", [int(panel), down]))
 
     # ------------------------------------------------------------ tabs
 

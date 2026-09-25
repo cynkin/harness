@@ -78,7 +78,7 @@ GESTURE = """(a => {
   const r = c.rectOf(e), [ok, hit, at] = c.reachable(e, r);
   if (!ok) return {ok: false, why: 'covered', by: hit ? c.coverName(hit) : 'something in front of it'};
   const x = r.x + r.width * at[0], y = r.y + r.height * at[1];
-  if (a.how !== 'drag') return {ok: true, x, y};
+  if (a.how !== 'drag') return {ok: true, x, y};  // and right, triple, ctrl and shift
   const t = c.nodes.get(a.to.id);
   if (!t || !t.isConnected) return {ok: false, why: 'the place to drop it on is gone'};
   if (c.guard(t) !== a.to.guard) return {ok: false, why: 'the place to drop it on changed'};
@@ -126,6 +126,11 @@ SCRIPTS = {
     # so the call returns before the document it runs in goes away.
     "back": "(() => { if (history.length < 2) return false; setTimeout(() => history.back(), 0); return true; })",
     "navigate": "(u => { setTimeout(() => location.assign(u), 0); return true; })",
+    # SCROLL_IN: one panel scrolled by most of its height. True if it moved.
+    "scroll_in": "(([id, down]) => { const e = window.__cuse && window.__cuse.nodes.get(id); "
+                 "if (!e || !e.isConnected) return false; const before = e.scrollTop; "
+                 "e.scrollBy({top: (down ? 1 : -1) * e.clientHeight * 0.8, behavior: 'instant'}); "
+                 "return e.scrollTop !== before; })",
     # Is something of the page's own over this point, in front of a frame there?
     "covers_frame": "(([x, y]) => { const h = document.elementFromPoint(x, y); return !h || h.tagName !== 'IFRAME'; })",
     # browser-use's find_text: which phrases the page holds anywhere, and the
@@ -570,10 +575,18 @@ class Page(Dom):
         x, y = detail["x"], detail["y"]
         mouse = lambda kind, px, py, **k: self.call("Input.dispatchMouseEvent", type=kind, x=px, y=py, **k)
         mouse("mouseMoved", x, y)
-        if how == "double":
-            for n in (1, 2):
+        if how in ("double", "triple"):
+            for n in range(1, 3 if how == "double" else 4):
                 mouse("mousePressed", x, y, button="left", clickCount=n)
                 mouse("mouseReleased", x, y, button="left", clickCount=n)
+        elif how == "right":
+            mouse("mousePressed", x, y, button="right", clickCount=1)
+            mouse("mouseReleased", x, y, button="right", clickCount=1)
+        elif how in ("ctrl", "shift"):
+            # A click with a key held: CDP's modifiers, 2 Ctrl and 8 Shift.
+            held = {"ctrl": 2, "shift": 8}[how]
+            mouse("mousePressed", x, y, button="left", clickCount=1, modifiers=held)
+            mouse("mouseReleased", x, y, button="left", clickCount=1, modifiers=held)
         elif how == "drag":
             mouse("mousePressed", x, y, button="left", clickCount=1)
             x2, y2 = detail["x2"], detail["y2"]
@@ -581,6 +594,10 @@ class Page(Dom):
                 mouse("mouseMoved", x + (x2 - x) * n / 5, y + (y2 - y) * n / 5, button="left", buttons=1)
             mouse("mouseReleased", x2, y2, button="left", clickCount=1)
         return True, detail
+
+    def scroll_in(self, panel, down=True):
+        """Scroll one panel (state["scrollables"]) and not the page. True if it moved."""
+        return bool(self.run("scroll_in", [int(panel), down]))
 
     def upload(self, upload_id, paths):
         """Give the files at `paths` to the file input observed as `upload_id`,

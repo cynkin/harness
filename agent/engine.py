@@ -60,6 +60,14 @@ OPERATIONS = {
     "HOVER": "Rest the mouse on one offered control, for a menu or a tip that opens when "
              "the mouse is over it.",
     "DRAG": "Drag one offered control and drop it on another, as the goal asks.",
+    "RIGHT_CLICK": "Right-click one offered control, for its context menu.",
+    "TRIPLE_CLICK": "Triple-click one offered control: select a whole line or paragraph of text.",
+    "CTRL_CLICK": "Click one offered control with Ctrl held: add it to what is selected, or "
+                  "open a link in a new tab.",
+    "SHIFT_CLICK": "Click one offered control with Shift held: select everything from what is "
+                   "selected up to it.",
+    "SCROLL_IN": "Scroll inside one panel of the page (a list, a chat, a side bar) and not the "
+                 "page itself, to show more of what the panel holds.",
     "SWITCH_WINDOW": "Go back to a window this run has worked in, such as the app it "
                      "opened before this one.",
     "CLOSE_WINDOW": "Close this window, which this run opened, and go back to the one before: "
@@ -146,14 +154,28 @@ YES_ALL = "Yes, and the same for the rest of these boxes on this form"
 NO_ALL = "No, and the same for the rest of these boxes on this form"
 NONE_OF_THESE = "None of these"
 # The moves that are input to the page: what reflect() reads to judge progress.
-INPUTS = {"CLICK", "TYPE_TEXT", "PASTE", "SELECT", "DOUBLE_CLICK", "HOVER", "DRAG"}
+INPUTS = {"CLICK", "TYPE_TEXT", "PASTE", "SELECT", "DOUBLE_CLICK", "HOVER", "DRAG",
+          "RIGHT_CLICK", "TRIPLE_CLICK", "CTRL_CLICK", "SHIFT_CLICK"}
 # How each gesture is made (Page/Tab/Window.gesture), and what in a goal asks
 # for it. A double-click is also offered in an app's lists and trees, where it
 # is how an item opens; a hover and a drag only when the goal says so.
-GESTURES = {"DOUBLE_CLICK": "double", "HOVER": "hover", "DRAG": "drag"}
+GESTURES = {"DOUBLE_CLICK": "double", "HOVER": "hover", "DRAG": "drag", "RIGHT_CLICK": "right",
+            "TRIPLE_CLICK": "triple", "CTRL_CLICK": "ctrl", "SHIFT_CLICK": "shift"}
+# What each gesture's target question is called, and the clicks among them
+# (a risky control needs a yes for these as for CLICK).
+GESTURE_TARGETS = {"DOUBLE_CLICK": "double_click_target", "HOVER": "hover_target",
+                   "DRAG": "drag_source", "RIGHT_CLICK": "right_click_target",
+                   "TRIPLE_CLICK": "triple_click_target", "CTRL_CLICK": "ctrl_click_target",
+                   "SHIFT_CLICK": "shift_click_target"}
+CLICKING = {"CLICK", "DOUBLE_CLICK", "DRAG", "TRIPLE_CLICK", "CTRL_CLICK", "SHIFT_CLICK"}
 ASKS_DOUBLE = re.compile(r"\bdouble[- ]?click", re.I)
 ASKS_HOVER = re.compile(r"\bhover|\bmouse ?over\b", re.I)
 ASKS_DRAG = re.compile(r"\bdrag|\bdrop\b", re.I)
+# Claude computer use's other clicks, offered when the goal asks for them.
+ASKS_RIGHT = re.compile(r"\bright[- ]?click|\bcontext menu", re.I)
+ASKS_TRIPLE = re.compile(r"\btriple[- ]?click|\bselect (the )?(whole|entire) (line|paragraph)", re.I)
+ASKS_CTRL = re.compile(r"\b(ctrl|control)[- +]?click|\bin a new tab\b|\b(several|multiple|each of)\b", re.I)
+ASKS_SHIFT = re.compile(r"\bshift[- +]?click|\bselect (everything |all )?from\b", re.I)
 # A double-click on one of these starts a program: only when the goal names it.
 RUNS_SOMETHING = re.compile(r"\.(exe|bat|cmd|ps1|msi|lnk|vbs|scr|com|js)$", re.I)
 SIGN_IN_WHY = ("a sign-in is on screen; the agent never types a password or a code. "
@@ -553,6 +575,17 @@ class View:
                 self.gestures.add("HOVER")
             if ASKS_DRAG.search(goal) and len(self.index) > 1:
                 self.gestures.add("DRAG")
+            for op, asks in (("RIGHT_CLICK", ASKS_RIGHT), ("TRIPLE_CLICK", ASKS_TRIPLE),
+                             ("CTRL_CLICK", ASKS_CTRL), ("SHIFT_CLICK", ASKS_SHIFT)):
+                if asks.search(goal) and clicks:
+                    self.gestures.add(op)
+        # Panels that scroll on their own: "s1:down" -> (panel, down).
+        self.panels = {}
+        for p in state.get("scrollables") or ():
+            for down, more in ((True, p.get("below")), (False, p.get("above"))):
+                key = f"{p['id']}:{'down' if down else 'up'}"
+                if more and f"scroll:{key}" not in stale:
+                    self.panels[key] = (p, down)
         # Words the goal names that are nowhere yet: a WAIT may be for one.
         self.awaits = {f"w{n}": p for n, p in enumerate(
             [p for p in state.get("awaitable") or () if f"wait:{p}" not in refused], 1)}
@@ -648,6 +681,8 @@ class View:
             ops.append("SWITCH_TAB")
         if self.can_close_tab:
             ops.append("CLOSE_TAB")
+        if self.panels:
+            ops.append("SCROLL_IN")
         if self.state["more_below"]:
             ops.append("SCROLL_DOWN")
         if self.state["more_above"]:
@@ -701,7 +736,17 @@ class View:
                 ("DRAG", "drag_source", {i: self._row(i, c) for i, c in self.index.items()},
                  "If the next operation is DRAG, which control is dragged?"),
                 ("DRAG", "drop_target", {i: self._row(i, c) for i, c in self.index.items()},
-                 "If the next operation is DRAG, which control is it dropped on?")):
+                 "If the next operation is DRAG, which control is it dropped on?"),
+                ("RIGHT_CLICK", "right_click_target", {i: self._row(i, c) for i, c in self.index.items()
+                                                       if c["kind"] in ("click", "point", "fill")},
+                 "If the next operation is RIGHT_CLICK, which control is it for?"),
+                ("TRIPLE_CLICK", "triple_click_target", {i: self._row(i, c) for i, c in self.index.items()
+                                                         if c["kind"] in ("click", "fill")},
+                 "If the next operation is TRIPLE_CLICK, which control is it for?"),
+                ("CTRL_CLICK", "ctrl_click_target", clicks,
+                 "If the next operation is CTRL_CLICK, which control is it for?"),
+                ("SHIFT_CLICK", "shift_click_target", clicks,
+                 "If the next operation is SHIFT_CLICK, which control is it for?")):
             if op in self.gestures and rows:
                 ask[qid] = decide.choice({"goal": goal, "question": question, "rules": RULES}, rows)
         if self.windows:
@@ -715,6 +760,12 @@ class View:
                  "to appear?"},
                 {**{k: {"text": p} for k, p in self.awaits.items()},
                  "ANY": "Any change on the page: it says it is loading or saving"})
+        if self.panels:
+            ask["scroll_in_target"] = decide.choice(
+                {"goal": goal, "question": "If the next operation is SCROLL_IN, which panel, "
+                 "and which way?"},
+                {k: {"panel": p["label"], "way": "down" if down else "up"}
+                 for k, (p, down) in self.panels.items()})
         if self.phrases:
             ask["find_target"] = decide.choice(
                 {"goal": goal, "question": "If the next operation is FIND_TEXT, which words "
@@ -1392,6 +1443,9 @@ class Run:
         if op == "FIND_TEXT":
             self.find_text(view.phrases[answers["find_target"]["choice"]], state)
             return "again", None
+        if op == "SCROLL_IN":
+            self.scroll_in(answers["scroll_in_target"]["choice"], view, state)
+            return "again", None
         if op in ("SWITCH_TAB", "CLOSE_TAB"):
             self.change_tab(op, view.tabs.get(answers.get("tab_target", {}).get("choice")), state)
             return "again", None
@@ -1668,6 +1722,22 @@ class Run:
         self.screens.append((signature(state), ("FIND_TEXT", phrase), signature(now)))
         self.reflection = self.reflect()
 
+    def scroll_in(self, key, view, state):
+        """Scroll one panel of the page (Claude computer use's scroll at a point):
+        a list that scrolls on its own, which the page's scroll does not move."""
+        panel, down = view.panels[key]
+        moved = self.page.scroll_in(panel["id"], down)
+        now = self.page.observe()
+        way = "down" if down else "up"
+        if moved and signature(now) != signature(state):
+            self.record("SCROLL_IN", panel["label"], result=f"scrolled {way}: it shows more now",
+                        done=True)
+        else:
+            self.stale[f"scroll:{key}"] = f"it would not scroll {way}"
+            self.record("SCROLL_IN", panel["label"], result=f"did nothing: it would not scroll {way}")
+        self.screens.append((signature(state), ("SCROLL_IN", key), signature(now)))
+        self.reflection = self.reflect()
+
     def change_tab(self, op, tab, state):
         """SWITCH_TAB to `tab`, or CLOSE_TAB: this tab closed, the one before it
         worked in. Either way the run reads another page from here on."""
@@ -1731,8 +1801,10 @@ class Run:
         if op == "WAIT" and view.awaits.get(answers.get("wait_target", {}).get("choice")):
             return f"wait for '{view.awaits[answers['wait_target']['choice']]}' to appear"
         if op in GESTURES:
-            verb = {"DOUBLE_CLICK": "double-click", "HOVER": "hover over", "DRAG": "drag"}[op]
-            head = {"DOUBLE_CLICK": "double_click_target", "HOVER": "hover_target", "DRAG": "drag_source"}[op]
+            verb = {"DOUBLE_CLICK": "double-click", "HOVER": "hover over", "DRAG": "drag",
+                    "RIGHT_CLICK": "right-click", "TRIPLE_CLICK": "triple-click",
+                    "CTRL_CLICK": "Ctrl+click", "SHIFT_CLICK": "Shift+click"}[op]
+            head = GESTURE_TARGETS[op]
             onto = f" onto {label('drop_target')}" if op == "DRAG" else ""
             return f"{verb} {label(head)}{onto}"
         if op == "SWITCH_WINDOW":
@@ -1740,6 +1812,9 @@ class Run:
             return f"go back to {w['name']}" if w else "switch windows"
         if op == "CLOSE_WINDOW":
             return "close this window"
+        if op == "SCROLL_IN":
+            p = view.panels.get(answers.get("scroll_in_target", {}).get("choice"))
+            return f"scroll {'down' if p[1] else 'up'} in '{p[0]['label']}'" if p else "scroll a panel"
         if op == "FIND_TEXT":
             phrase = view.phrases.get(answers.get("find_target", {}).get("choice"))
             return f"scroll to '{phrase}'" if phrase else "scroll to some words"
@@ -1945,8 +2020,7 @@ class Run:
     def prepare(self, op, view, answers, state, target=None, consent_asked=False):
         """What exactly to do for `op`: a move, ("act", decision) when it is ready."""
         head = {"CLICK": "click_target", "TYPE_TEXT": "type_text_target", "PASTE": "type_text_target",
-                "SELECT": "select_target", "DOUBLE_CLICK": "double_click_target",
-                "HOVER": "hover_target", "DRAG": "drag_source"}[op]
+                "SELECT": "select_target", **GESTURE_TARGETS}[op]
         if target is None:
             target = answers[head]["choice"]
             probs = answers[head].get("probabilities") or {}
@@ -2026,7 +2100,7 @@ class Run:
                                   "options": [keep] + others},
                                  lambda reply: self._chose(reply, open_choice, view, op, answers,
                                                            state, target))
-        needs_yes = view.needs_yes.get(control["id"]) if op in ("CLICK", "DOUBLE_CLICK", "DRAG") else None
+        needs_yes = view.needs_yes.get(control["id"]) if op in CLICKING else None
         if op == "DRAG":
             to = view.index.get(answers.get("drop_target", {}).get("choice"))
             if to is None or to is control:

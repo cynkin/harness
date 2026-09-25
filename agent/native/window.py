@@ -102,6 +102,9 @@ VK_RIGHT = 0x27
 # Controls that hold items. Shown on screen with nothing usable or readable in
 # the tree, they are a gap only the vision model can fill. An empty list that
 # says so ("No items match your search") has text, so it is not one.
+# Containers that may scroll on their own, for SCROLL_IN.
+SCROLL_TYPES = {"ListControl", "TreeControl", "DataGridControl", "TableControl", "DocumentControl",
+                "PaneControl"}
 GAP_TYPES = {"TreeControl": "treeitem", "ListControl": "listitem", "DataGridControl": "listitem",
              "TableControl": "listitem", "CustomControl": "button"}
 GAP_MIN = (80, 60)          # smaller than this, it is a separator or an icon
@@ -323,6 +326,7 @@ class Window:
         self._seen = {}             # a region's pixels -> what the vision model listed in it
         self._tops = set()          # top-level windows in the current read
         self._guests = set()        # processes drawing inside this app's frame (_walk)
+        self._scrolls = {}          # "s1" -> a panel that scrolls (SCROLL_IN), in the current read
         self._screen_text = None    # OCR of the screen, in the current read, when needed
         self._ocr_seen = {}         # the screen's pixels -> what OCR read on it
         self._bands = {}            # window -> its OCR bands, reused while unchanged
@@ -393,6 +397,7 @@ class Window:
             raise PageChanged("the app has no window open")
         self._tops = {w.NativeWindowHandle for w in windows}
         self._guests = set()        # processes drawing inside this app's frame (_walk)
+        self._scrolls = {}          # "s1" -> a panel that scrolls: its element, or a gap's box
         self._known |= self._tops
         enabled = [w for w in windows if self._enabled(w)]
         blocked = [w for w in windows if w not in enabled]
@@ -438,6 +443,11 @@ class Window:
                 self._gaps.append((w, "button", covered, inside))
         for gap in self._gaps:
             controls += self._fill_gap(*gap, start=len(controls))
+            # A list only OCR reads (Services') scrolls under the mouse wheel.
+            r = gap[0].BoundingRectangle
+            if r.bottom - r.top >= 100 and len(self._scrolls) < 8:
+                self._scrolls[f"s{len(self._scrolls) + 1}"] = (
+                    (r.left, r.top, r.right, r.bottom), _clean(gap[0].Name) or "the list read from the screen")
         controls = outline(controls, self.opened)
         if config.WINDOW_OCR:
             with timing.timed("reading text (OCR)"):
@@ -463,6 +473,7 @@ class Window:
             "passwords": self._passwords, "passwords_in_layers": 0,
             "blocks": blocks,
             "more_below": False, "more_above": False,
+            "scrollables": self._scrollables(),
             "busy": any(STILL_WRITING.match(c["label"]) for c in controls if c["kind"] == "click"),
         }
 
@@ -568,6 +579,14 @@ class Window:
                         controls.append(control)
                         self._offered.append((name, (r.left, r.top, r.right, r.bottom)))
                 had = len(controls), len(words)
+                if ct in SCROLL_TYPES and not c.IsOffscreen and len(self._scrolls) < 8:
+                    try:            # never costs the element itself
+                        scroll = _pattern(c, auto.PatternId.ScrollPattern)
+                        if scroll is not None and scroll.VerticallyScrollable is True:
+                            self._scrolls[f"s{len(self._scrolls) + 1}"] = (
+                                c, name or f"{REGIONS.get(ct, 'panel')} in {window}")
+                    except Exception:
+                        pass
                 if ct not in LEAVES and depth < MAX_DEPTH:
                     deeper = MAX_DEPTH - PAGE_DEPTH if ct == "DocumentControl" else depth + 1
                     within = f"{name} {REGIONS[ct]}" if ct in REGIONS and name else region
@@ -893,6 +912,13 @@ class Window:
         gui = primitives.pyautogui
         if how == "double":
             gui.doubleClick(*points[0])
+        elif how == "triple":
+            gui.tripleClick(*points[0])
+        elif how == "right":
+            gui.rightClick(*points[0])
+        elif how in ("ctrl", "shift"):
+            with gui.hold(how):
+                gui.click(*points[0])
         elif how == "hover":
             gui.moveTo(*points[0])
         else:
@@ -979,6 +1005,56 @@ class Window:
             return None, {"why": "covered", "by": "the screen's edge"}
         name = auto.ControlFromHandle(hwnd).Name or "another window"
         return hwnd, {"why": "covered", "by": f"{name} ({process_name(_pid(hwnd)) or 'another app'})"}
+
+    def _scrollables(self):
+        """Each panel that scrolls, with whether it has more below and above.
+        A gap's list gives no position: both ways are offered."""
+        out = []
+        for sid, (target, label) in self._scrolls.items():
+            below = above = True
+            if not isinstance(target, tuple):
+                try:
+                    scroll = _pattern(target, auto.PatternId.ScrollPattern)
+                    at = scroll.VerticalScrollPercent
+                    below, above = at < 99.5, at > 0.5
+                except Exception:
+                    continue
+            if below or above:
+                out.append({"id": sid, "label": label, "below": below, "above": above})
+        return out
+
+    def scroll_in(self, panel, down=True):
+        """Scroll one panel: its ScrollPattern, or the mouse wheel over a gap's
+        list, hit-tested as a click is. True if it moved (a wheel: unknown, True)."""
+        target, _ = self._scrolls.get(panel, (None, None))
+        if target is None:
+            return False
+        if not isinstance(target, tuple):
+            try:
+                scroll = _pattern(target, auto.PatternId.ScrollPattern)
+                before = scroll.VerticalScrollPercent
+                step = auto.ScrollAmount.LargeIncrement if down else auto.ScrollAmount.LargeDecrement
+                scroll.Scroll(auto.ScrollAmount.NoAmount, step)
+                return scroll.VerticalScrollPercent != before
+            except Exception:
+                target = self._box(target)
+                if target is None:
+                    return False
+        x, y = _middle(target)
+        self._front()
+        _, covered = self._hit(x, y)
+        if covered:
+            return False
+        primitives.pyautogui.scroll(-5 if down else 5, x, y)
+        return True
+
+    @staticmethod
+    def _box(element):
+        try:
+            r = element.BoundingRectangle
+            return (r.left, r.top, r.right, r.bottom)
+        except Exception:
+            return None
 
     def _shows(self, box):
         """Is every part of `box` sampled (its middle and four points round it)

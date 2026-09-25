@@ -360,8 +360,24 @@
     .filter(e => !e.disabled)
     .map(e => ({id: idOf(e), label: name(e) || squash(e.getAttribute('name') || '') || 'file',
                 multiple: e.multiple, accept: e.accept || ''}));
+  // Panels that scroll on their own (a list, a chat, a side bar), scrolled by
+  // SCROLL_IN and never by the page's own scroll: Claude computer use scrolls
+  // at a point. Only ones in view with more to show, eight at most.
+  const scrollables = [];
+  for (const e of document.querySelectorAll('body *')) {
+    if (scrollables.length >= 8) break;
+    if (e.scrollHeight <= e.clientHeight + 20 || e.clientHeight < 60 || e.clientWidth < 80) continue;
+    if (!['auto', 'scroll', 'overlay'].includes(getComputedStyle(e).overflowY) || !shown(e)) continue;
+    const r = c.rectOf(e);
+    if (r.y >= innerHeight || r.y + r.height <= 0) continue;
+    const heading = e.querySelector('h1,h2,h3,h4,[role="heading"]');
+    scrollables.push({id: idOf(e), label: squash(e.getAttribute('aria-label') || '') ||
+                        (heading && squash(heading.innerText).slice(0, 60)) ||
+                        squash((e.innerText || '').split('\n')[0]).slice(0, 60) || 'a scrolling panel',
+                      below: e.scrollTop + e.clientHeight < e.scrollHeight - 2, above: e.scrollTop > 0});
+  }
   return {
-    uploads,
+    uploads, scrollables,
     url: location.href, title: document.title, text: words.join('\n').slice(0, 4000),
     controls: capped(controls), omitted: Math.max(0, controls.length - 200),
     dialogs: dialogs.map(d => name(d) || 'a dialog'),

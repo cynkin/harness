@@ -364,8 +364,24 @@ globalThis.__cuseRun = {
     .filter(e => !e.disabled)
     .map(e => ({id: idOf(e), label: name(e) || squash(e.getAttribute('name') || '') || 'file',
                 multiple: e.multiple, accept: e.accept || ''}));
+  // Panels that scroll on their own (a list, a chat, a side bar), scrolled by
+  // SCROLL_IN and never by the page's own scroll: Claude computer use scrolls
+  // at a point. Only ones in view with more to show, eight at most.
+  const scrollables = [];
+  for (const e of document.querySelectorAll('body *')) {
+    if (scrollables.length >= 8) break;
+    if (e.scrollHeight <= e.clientHeight + 20 || e.clientHeight < 60 || e.clientWidth < 80) continue;
+    if (!['auto', 'scroll', 'overlay'].includes(getComputedStyle(e).overflowY) || !shown(e)) continue;
+    const r = c.rectOf(e);
+    if (r.y >= innerHeight || r.y + r.height <= 0) continue;
+    const heading = e.querySelector('h1,h2,h3,h4,[role="heading"]');
+    scrollables.push({id: idOf(e), label: squash(e.getAttribute('aria-label') || '') ||
+                        (heading && squash(heading.innerText).slice(0, 60)) ||
+                        squash((e.innerText || '').split('\n')[0]).slice(0, 60) || 'a scrolling panel',
+                      below: e.scrollTop + e.clientHeight < e.scrollHeight - 2, above: e.scrollTop > 0});
+  }
   return {
-    uploads,
+    uploads, scrollables,
     url: location.href, title: document.title, text: words.join('\n').slice(0, 4000),
     controls: capped(controls), omitted: Math.max(0, controls.length - 200),
     dialogs: dialogs.map(d => name(d) || 'a dialog'),
@@ -438,7 +454,7 @@ globalThis.__cuseRun = {
   const r = c.rectOf(e), [ok, hit, at] = c.reachable(e, r);
   if (!ok) return {ok: false, why: 'covered', by: hit ? c.coverName(hit) : 'something in front of it'};
   const x = r.x + r.width * at[0], y = r.y + r.height * at[1];
-  if (a.how !== 'drag') return {ok: true, x, y};
+  if (a.how !== 'drag') return {ok: true, x, y};  // and right, triple, ctrl and shift
   const t = c.nodes.get(a.to.id);
   if (!t || !t.isConnected) return {ok: false, why: 'the place to drop it on is gone'};
   if (c.guard(t) !== a.to.guard) return {ok: false, why: 'the place to drop it on changed'};
@@ -469,6 +485,7 @@ globalThis.__cuseRun = {
   "viewport": (() => [innerWidth, innerHeight, devicePixelRatio]),
   "back": (() => { if (history.length < 2) return false; setTimeout(() => history.back(), 0); return true; }),
   "navigate": (u => { setTimeout(() => location.assign(u), 0); return true; }),
+  "scroll_in": (([id, down]) => { const e = window.__cuse && window.__cuse.nodes.get(id); if (!e || !e.isConnected) return false; const before = e.scrollTop; e.scrollBy({top: (down ? 1 : -1) * e.clientHeight * 0.8, behavior: 'instant'}); return e.scrollTop !== before; }),
   "covers_frame": (([x, y]) => { const h = document.elementFromPoint(x, y); return !h || h.tagName !== 'IFRAME'; }),
   "holds": (ps => { const t = (document.body.innerText || '').toLowerCase();
       return ps.filter(p => t.includes(p.toLowerCase())); }),

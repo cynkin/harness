@@ -82,8 +82,9 @@ def chrome():
 
 # Pages two reads cannot agree on: one longer than a screen (what is in view
 # depends on the window's size, which a Tab and a headless Page do not share),
-# and one with a clock that ticks between the reads.
-NOT_COMPARABLE = {"findtext", "waitfor"}
+# and one with a clock that ticks between the reads. moreclicks' panel shows
+# as many of its lines as the window is tall.
+NOT_COMPARABLE = {"findtext", "waitfor", "moreclicks"}
 
 
 def _fixtures():
@@ -96,9 +97,10 @@ def _comparable(state):
     node ids and guards are per reader, and `busy` catches a page mid-load."""
     controls = [{k: v for k, v in c.items() if k not in ("id", "guard")} for c in state["controls"]]
     blocks = [b["text"] for b in state["blocks"]]
+    panels = [{k: v for k, v in p.items() if k != "id"} for p in state.get("scrollables") or ()]
     rest = {k: v for k, v in state.items()
-            if k not in ("controls", "blocks", "fingerprint", "busy")}
-    return {**rest, "controls": controls, "blocks": blocks}
+            if k not in ("controls", "blocks", "fingerprint", "busy", "scrollables")}
+    return {**rest, "controls": controls, "blocks": blocks, "scrollables": panels}
 
 
 @live

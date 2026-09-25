@@ -91,8 +91,7 @@ def _answer(questions, op, label=None, value=None, finished=False, layers=False)
             answers[qid] = _choice(q["criteria"], next(iter(q["criteria"])))
     answers["operation"] = _choice(questions["operation"]["criteria"], op)
     head = {"CLICK": "click_target", "TYPE_TEXT": "type_text_target", "PASTE": "type_text_target",
-            "SELECT": "select_target", "DOUBLE_CLICK": "double_click_target", "HOVER": "hover_target",
-            "DRAG": "drag_source"}.get(op)
+            "SELECT": "select_target", **engine.GESTURE_TARGETS}.get(op)
     if op == "SWITCH_WINDOW":
         criteria = questions["window_target"]["criteria"]
         answers["window_target"] = _choice(criteria, next(k for k, c in criteria.items()
@@ -938,3 +937,51 @@ def test_a_page_with_nothing_left_can_be_the_goal_done(open_page, monkeypatch):
     claimed, why, r, title = run(open_page("nothingleft"), "click Start and wait for Hello World!",
                                  ask, monkeypatch, max_steps=5)
     assert (claimed, why) == (True, "done")
+
+
+# ------------------------------------------- Claude computer use's other clicks
+
+def test_a_right_click_opens_the_context_menu(open_page, monkeypatch):
+    calls = []
+    claimed, why, r, title = run(open_page("moreclicks"), "right-click report.pdf", scripted(
+        [("RIGHT_CLICK", "report.pdf", None), ("DONE", None, None)], calls=calls), monkeypatch)
+    assert title == "Menu: report.pdf"
+    assert "CTRL_CLICK" not in calls[0][1]["operation"]["criteria"]     # not asked for
+
+
+def test_a_triple_click_selects_the_paragraph(open_page, monkeypatch):
+    claimed, why, r, title = run(open_page("moreclicks"), "triple-click the paragraph about the numbers",
+                                 scripted([("TRIPLE_CLICK", "The quarterly numbers are in.", None),
+                                           ("DONE", None, None)]), monkeypatch)
+    assert title == "Selected: The quarterly numbers are in."
+
+
+def test_ctrl_and_shift_add_to_what_is_picked(open_page, monkeypatch):
+    claimed, why, r, title = run(open_page("moreclicks"), "pick Beach, then ctrl-click Snow",
+                                 scripted([("CLICK", "Beach", None), ("CTRL_CLICK", "Snow", None),
+                                           ("DONE", None, None)]), monkeypatch)
+    assert title == "Picked: Beach, Snow"
+    claimed, why, r, title = run(open_page("moreclicks"), "pick Beach, then shift-click Desert",
+                                 scripted([("CLICK", "Beach", None), ("SHIFT_CLICK", "Desert", None),
+                                           ("DONE", None, None)]), monkeypatch)
+    assert title == "Picked: Beach, Desert, Forest"
+
+
+def test_a_panel_is_scrolled_on_its_own(open_page, monkeypatch):
+    page = open_page("moreclicks")
+    state = page.observe()
+    assert [(p["label"], p["below"], p["above"]) for p in state["scrollables"]] == \
+        [("Messages", True, False)]
+    calls = []
+
+    def ask(state, questions):
+        calls.append(questions)
+        if "scroll_in_target" in questions and len(calls) == 1:
+            answers = _answer(questions, "SCROLL_IN", None, None)
+            answers["scroll_in_target"] = _choice(questions["scroll_in_target"]["criteria"],
+                                                  next(iter(questions["scroll_in_target"]["criteria"])))
+            return answers, {"seconds": 0.0}
+        return _answer(questions, "DONE", None, None, finished=True), {"seconds": 0.0}
+    claimed, why, r, title = run(page, "scroll the Messages panel down", ask, monkeypatch)
+    assert r.history[0]["action"] == "SCROLL_IN" and r.history[0]["done"]
+    assert page.observe()["scrollables"][0]["above"]
