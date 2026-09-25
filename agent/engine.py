@@ -498,6 +498,9 @@ class View:
         # Words the goal names that the page holds but does not show now.
         self.phrases = {f"f{n}": p for n, p in enumerate(
             [p for p in state.get("findable") or () if f"find:{p}" not in stale], 1)}
+        # Words the goal names that are nowhere yet: a WAIT may be for one.
+        self.awaits = {f"w{n}": p for n, p in enumerate(
+            [p for p in state.get("awaitable") or () if f"wait:{p}" not in refused], 1)}
         self.keys = {}
         if state.get("can_press"):
             self.keys = {k: does for k, does in keys.offered(goal, not state.get("url"),
@@ -625,6 +628,12 @@ class View:
                 {"goal": goal, "question": "If the next operation is COPY, which block of text does "
                  "the goal mean? A whole reply or article is one block; so is each paragraph in it."},
                 {k: {"text": preview(t), "characters": len(t)} for k, t in self.blocks.items()})
+        if self.awaits:
+            ask["wait_target"] = decide.choice(
+                {"goal": goal, "question": "If the next operation is WAIT, what is it waiting "
+                 "to appear?"},
+                {**{k: {"text": p} for k, p in self.awaits.items()},
+                 "ANY": "Any change on the page: it says it is loading or saving"})
         if self.phrases:
             ask["find_target"] = decide.choice(
                 {"goal": goal, "question": "If the next operation is FIND_TEXT, which words "
@@ -1168,6 +1177,7 @@ class Run:
         state["can_press"] = hasattr(self.page, "shortcut")
         state["tabs"] = self.page.open_tabs() if hasattr(self.page, "open_tabs") else []
         state["findable"] = self.findable(state)
+        state["awaitable"] = self.awaitable(state)
         view = View(state, self.goal, self.refused, self.stale, self.history, apps=elsewhere,
                     consented=self.consented, consent_all=self.consent_all, lessons=self.lessons,
                     carried=self.carried, focus=self.focus)
@@ -1287,6 +1297,9 @@ class Run:
             return "again", None
         if op == "NAVIGATE":
             self.navigate(state)
+            return "again", None
+        if op == "WAIT" and view.awaits.get(answers.get("wait_target", {}).get("choice")):
+            self.wait_for_words(view.awaits[answers["wait_target"]["choice"]], state)
             return "again", None
         if op == "WAIT":
             changed = self.wait_for_change(state, 5)
@@ -1419,6 +1432,46 @@ class Run:
         except PageChanged:
             return []
 
+    def on_page(self, phrases, state):
+        """Which of `phrases` this page shows anywhere: its title, text, controls,
+        and on a web page the text out of view too."""
+        words = " ".join([state.get("title") or "", state.get("text") or ""]
+                         + [c["label"] for c in state["controls"]]).lower()
+        here = [p for p in phrases if p.lower() in words]
+        rest = [p for p in phrases if p not in here]
+        if rest and hasattr(self.page, "holds"):
+            try:
+                here += self.page.holds(rest)
+            except PageChanged:
+                pass
+        return here
+
+    def awaitable(self, state):
+        """The goal's phrases that are nowhere on this page yet."""
+        phrases = goal_phrases(self.goal)
+        return [p for p in phrases if p not in self.on_page(phrases, state)]
+
+    def wait_for_words(self, phrase, state):
+        """agent-desktop's `wait --text`: wait until `phrase` appears, however
+        the page changes on the way (a spinner, a clock), up to WAIT_FOR_SECONDS."""
+        start = time.monotonic()
+        while time.monotonic() - start < config.WAIT_FOR_SECONDS:
+            time.sleep(0.5)
+            try:
+                now = self.page.observe()
+            except PageChanged:
+                continue
+            if self.on_page([phrase], now):
+                self.page.settle()
+                self.record("WAIT", phrase, result=f"it appeared after "
+                            f"{time.monotonic() - start:.1f} s", done=True)
+                return True
+        # For the whole run: a page with a spinner changes all the time, and
+        # a mark for this page alone would be gone at the next read.
+        self.refused[f"wait:{phrase}"] = f"it did not appear in {config.WAIT_FOR_SECONDS} s"
+        self.record("WAIT", phrase, result=f"it did not appear in {config.WAIT_FOR_SECONDS} s")
+        return False
+
     def find_text(self, phrase, state):
         """Scroll to where the page shows `phrase` (browser-use's find_text)."""
         found = self.page.find_text(phrase)
@@ -1491,6 +1544,8 @@ class Run:
             return "choose an option"
         if op == "OPEN_APP":
             return f"open {answers.get('app_target', {}).get('choice', 'an app')}"
+        if op == "WAIT" and view.awaits.get(answers.get("wait_target", {}).get("choice")):
+            return f"wait for '{view.awaits[answers['wait_target']['choice']]}' to appear"
         if op == "FIND_TEXT":
             phrase = view.phrases.get(answers.get("find_target", {}).get("choice"))
             return f"scroll to '{phrase}'" if phrase else "scroll to some words"

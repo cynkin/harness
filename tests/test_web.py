@@ -90,7 +90,11 @@ def _answer(questions, op, label=None, value=None, finished=False, layers=False)
     answers["operation"] = _choice(questions["operation"]["criteria"], op)
     head = {"CLICK": "click_target", "TYPE_TEXT": "type_text_target", "PASTE": "type_text_target",
             "SELECT": "select_target"}.get(op)
-    if op == "FIND_TEXT":
+    if op == "WAIT" and label:
+        criteria = questions["wait_target"]["criteria"]
+        answers["wait_target"] = _choice(criteria, next(k for k, c in criteria.items()
+                                                        if k != "ANY" and c["text"] == label))
+    elif op == "FIND_TEXT":
         criteria = questions["find_target"]["criteria"]
         answers["find_target"] = _choice(criteria, next(k for k, c in criteria.items()
                                                         if c["text"] == label))
@@ -685,3 +689,27 @@ def test_words_the_goal_names_are_scrolled_to_straight_away(open_page, monkeypat
     assert phrases[0] == ["Returns"]              # the Warranty is nowhere on the page
     assert "Returns" not in sum(phrases[1:], [])  # in view now
     assert r.history[0]["done"] and "in view" in r.history[0]["result"]
+
+
+def test_a_wait_for_words_ends_when_they_appear_not_at_the_first_change(open_page, monkeypatch):
+    # agent-desktop's wait --text: a clock ticks every 300 ms; the report takes 3 s.
+    calls = []
+    goal = "wait until it says 'Report ready', then click Download"
+    claimed, why, r, title = run(open_page("waitfor"), goal, scripted(
+        [("WAIT", "Report ready", None), ("CLICK", "Download", None), ("DONE", None, None)],
+        calls=calls), monkeypatch)
+    assert title == "Saved: report"
+    assert "Report ready" in [c["text"] for k, c in calls[0][1]["wait_target"]["criteria"].items() if k != "ANY"]
+    wait = r.history[0]
+    assert wait["action"] == "WAIT" and wait["done"] and wait["result"].startswith("it appeared after")
+    assert "wait_target" not in calls[1][1]                  # it is there now
+
+
+def test_words_that_never_appear_are_not_waited_for_again(open_page, monkeypatch):
+    monkeypatch.setattr(config, "WAIT_FOR_SECONDS", 1)
+    calls = []
+    goal = "wait until it says 'Report failed', then click Download"
+    run(open_page("waitfor"), goal, scripted(
+        [("WAIT", "Report failed", None), ("CLICK", "Help", None), ("DONE", None, None)], calls=calls), monkeypatch)
+    later = calls[1][1]["wait_target"]["criteria"]
+    assert "Report failed" not in [c["text"] for k, c in later.items() if k != "ANY"]

@@ -124,6 +124,8 @@ EVERYDAY_WAIT = 20
 RUN_SECONDS = 600
 # How many addresses the advisor may write for one run (engine NAVIGATE).
 NAVIGATE_LIMIT = 2
+# A WAIT for words the goal names ends when they appear, or after this long.
+WAIT_FOR_SECONDS = 20
 # Websites a run may use, and ones it never may (browser-use's allowed_domains
 # and prohibited_domains), as site names: "booking.com". Empty ALLOWED_SITES
 # means any site the start page or the goal names; BLOCKED_SITES always wins.

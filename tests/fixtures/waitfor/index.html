@@ -1,0 +1,19 @@
+<!doctype html>
+<!-- A report that takes three seconds, under a clock that ticks every 300 ms:
+     a wait that ends at any change ends at the first tick. -->
+<html><head><meta charset="utf-8"><title>Reports</title></head>
+<body>
+<h1>Reports</h1>
+<p id="clock"></p>
+<button onclick="">Help</button>
+<p id="state">The report is not here yet.</p>
+<button id="dl" hidden onclick="document.title = 'Saved: report'">Download</button>
+<script>
+let n = 0;
+setInterval(() => { document.getElementById("clock").textContent = "Tick " + (++n); }, 300);
+setTimeout(() => {
+  document.getElementById("state").textContent = "Report ready";
+  document.getElementById("dl").hidden = false;
+}, 3000);
+</script>
+</body></html>

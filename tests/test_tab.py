@@ -80,14 +80,15 @@ def chrome():
         yield cdp, link
 
 
-# Pages longer than a screen: what is in view depends on the window's size,
-# which a Tab and a headless Page do not share.
-TALLER_THAN_A_SCREEN = {"findtext"}
+# Pages two reads cannot agree on: one longer than a screen (what is in view
+# depends on the window's size, which a Tab and a headless Page do not share),
+# and one with a clock that ticks between the reads.
+NOT_COMPARABLE = {"findtext", "waitfor"}
 
 
 def _fixtures():
     return sorted(p.parent.name for p in FIXTURES.glob("*/index.html")
-                  if p.parent.name not in TALLER_THAN_A_SCREEN)
+                  if p.parent.name not in NOT_COMPARABLE)
 
 
 def _comparable(state):
