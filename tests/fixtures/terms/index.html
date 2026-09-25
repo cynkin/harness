@@ -1,0 +1,34 @@
+<!doctype html>
+<!-- Terms in a box of their own: "I accept" stays disabled until the box has
+     been scrolled to its end, as sign-ups do. The page itself does not
+     scroll, so only a scroll inside the box (SCROLL_IN) gets there. -->
+<html lang="en">
+<head><meta charset="utf-8"><title>[cuse] Create account</title>
+<style>
+  #terms { height: 160px; overflow-y: auto; border: 1px solid #999; width: 420px; padding: 8px; }
+</style></head>
+<body>
+<h1>Create account</h1>
+<h2>Terms and conditions</h2>
+<div id="terms" aria-label="Terms and conditions"></div>
+<p><label><input type="checkbox" id="accept" disabled> I have read and accept the terms and conditions</label></p>
+<p id="hint">Scroll to the end of the terms to accept them.</p>
+<button id="go">Create account</button>
+<script>
+const terms = document.getElementById("terms");
+for (let n = 1; n <= 24; n++)
+  terms.insertAdjacentHTML("beforeend",
+    `<p>${n}. The service is provided as it is. Section ${n} explains what that means for you.</p>`);
+terms.insertAdjacentHTML("beforeend", "<p><b>End of the terms and conditions.</b></p>");
+const accept = document.getElementById("accept");
+terms.addEventListener("scroll", () => {
+  if (terms.scrollTop + terms.clientHeight >= terms.scrollHeight - 4) {
+    accept.disabled = false;
+    document.getElementById("hint").textContent = "You can accept the terms now.";
+  }
+});
+document.getElementById("go").addEventListener("click", () => {
+  document.title = accept.checked ? "[cuse] Created: terms=accepted" : "[cuse] Not created: terms not accepted";
+});
+</script>
+</body></html>

@@ -1082,7 +1082,13 @@ def test_a_list_that_keeps_coming_back_is_left_open():
     assert Page.pressed == ["Escape", "Escape"] and "Your recent searches" in run.raised
 
 
-def test_the_vision_model_looks_at_the_screen_first_when_stuck(monkeypatch):
+@pytest.mark.parametrize("text_says, expect", [
+    ({"focus": "Click 'Next'", "question": None, "look": False}, "Click 'Next'"),
+    ({"focus": "Click the first hotel", "question": None, "look": True}, "Click 'The Ritz-Carlton'"),
+    ({"focus": None, "question": None, "look": False}, "Click 'The Ritz-Carlton'"),
+    (None, "Click 'The Ritz-Carlton'"),
+])
+def test_deepseek_reads_first_and_mai_ui_looks_when_the_text_cannot_tell(monkeypatch, text_says, expect):
     from PIL import Image
     monkeypatch.setenv("CUSE_ADVISOR", "on")
 
@@ -1090,16 +1096,13 @@ def test_the_vision_model_looks_at_the_screen_first_when_stuck(monkeypatch):
         def screenshot(self):
             return Image.new("RGB", (40, 30))
 
-    seen = {}
-    monkeypatch.setattr(engine.vision, "next_move",
-                        lambda img, goal, why: seen.update(size=img.size) or "Click 'The Ritz-Carlton'")
-    monkeypatch.setattr(engine.advisor, "advise", lambda *a, **k: {"focus": "text advice", "question": None})
+    monkeypatch.setattr(engine.vision, "next_move", lambda img, goal, why: "Click 'The Ritz-Carlton'")
+    monkeypatch.setattr(engine.advisor, "advise", lambda *a, **k: text_says)
     run = engine.Run(Page(), "open the Ritz-Carlton")
     run.log = lambda *a: None
-    view = type("V", (), {"model_state": {}})()
+    view = type("V", (), {"model_state": {}, "state": {"url": "https://x"}})()
     assert run.advise(view, "going round") == ("again", None)
-    assert run.focus == "Click 'The Ritz-Carlton'" and seen["size"] == (40, 30)
-    assert "MAI-UI" in run.history[-1]["result"]
+    assert run.focus == expect
 
 
 def test_the_text_advisor_when_the_vision_model_sees_no_move(monkeypatch):

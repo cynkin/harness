@@ -82,9 +82,9 @@ def chrome():
 
 # Pages two reads cannot agree on: one longer than a screen (what is in view
 # depends on the window's size, which a Tab and a headless Page do not share),
-# and one with a clock that ticks between the reads. moreclicks' panel shows
+# and one with a clock that ticks between the reads. moreclicks' and terms' panels show
 # as many of its lines as the window is tall.
-NOT_COMPARABLE = {"findtext", "waitfor", "moreclicks"}
+NOT_COMPARABLE = {"findtext", "waitfor", "moreclicks", "terms"}
 
 
 def _fixtures():

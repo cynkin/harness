@@ -67,7 +67,7 @@ def unattended(monkeypatch):
     # Nobody at the keyboard, whatever the machine running the tests is doing,
     # and no model asked whether a profile value might differ.
     monkeypatch.setattr(engine.primitives, "person_input_at", lambda: None)
-    monkeypatch.setattr(engine.loop, "might_differ", lambda *a: False)
+    monkeypatch.setattr(engine.loop, "might_differ", lambda *a, **k: False)
     return fake
 
 
@@ -985,3 +985,34 @@ def test_a_panel_is_scrolled_on_its_own(open_page, monkeypatch):
     claimed, why, r, title = run(page, "scroll the Messages panel down", ask, monkeypatch)
     assert r.history[0]["action"] == "SCROLL_IN" and r.history[0]["done"]
     assert page.observe()["scrollables"][0]["above"]
+
+
+
+TERMS = "scroll to the end of the terms and conditions, accept them, then click Create account"
+
+
+def test_terms_are_scrolled_to_their_end_before_they_can_be_accepted(open_page, monkeypatch):
+    page = open_page("terms")
+    state = page.observe()
+    assert not any(c["label"].startswith("I have read") for c in state["controls"])   # disabled
+    assert [p["label"] for p in state["scrollables"]] == ["Terms and conditions"]
+    done = []
+
+    def ask(state, questions):
+        labels = [c["control"] for c in state["controls"]]
+        tick = next((l for l in labels if l.startswith("I have read")), None)
+        if "created" in done:
+            step = ("DONE", None)
+        elif "ticked" in done:
+            done.append("created")
+            step = ("CLICK", "Create account")
+        elif tick:
+            done.append("ticked")
+            step = ("CLICK", tick)
+        else:
+            step = ("SCROLL_IN", None)            # the first panel, down
+        return _answer(questions, *step, finished=step[0] == "DONE"), {"seconds": 0.0}
+    claimed, why, r, title = run(page, TERMS, ask, monkeypatch)
+    assert title == "[cuse] Created: terms=accepted"
+    assert [h["action"] for h in r.history].count("SCROLL_IN") >= 2
+

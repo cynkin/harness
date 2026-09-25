@@ -14,14 +14,19 @@ control or types a value: every input is still Jev's choice from the table,
 through every gate. A move that cannot be made is simply not chosen.
 
 The advisor reads what Jev reads — the filtered state, with the page's notices
-to AI agents already cut and the person's details never in it — and nothing
-else. Which model, asked afresh each time:
+to AI agents already cut and the person's details masked — and nothing else.
+Which model, asked afresh each time:
 
-    the local planner (config.PLANNER, qwen3:8b) first: free, and nothing
-        leaves the machine
-    DeepSeek's API (DEEPSEEK_API_KEY; CUSE_ADVISOR_MODEL, default deepseek-flash)
-        when the planner fails: the host is down, or it gave no usable answer
+    DeepSeek V4 Flash (DEEPSEEK_API_KEY; CUSE_ADVISOR_MODEL, default deepseek-flash)
+        first: it reasons over text better than anything that fits on the host
+    MAI-UI on the host (config.VLM) when DeepSeek fails or there is no key, and
+        always for a prompt that holds a file of the person's (`local`): what a
+        file holds never leaves the machine. The same model looks at the screen
+        when DeepSeek says the text cannot tell (engine.Run.advise, `look`).
     CUSE_ADVISOR=off         none: the engine stops or asks the person, as before
+
+qwen3:8b answered first until 25 Sept; with it gone MAI-UI has the host's
+memory to itself (config.VLM_CTX).
 """
 import json
 import os
@@ -33,8 +38,9 @@ from . import config, ollama, timing
 
 SCHEMA = {"type": "object",
           "properties": {"focus": {"type": ["string", "null"]},
-                         "question": {"type": ["string", "null"]}},
-          "required": ["focus", "question"]}
+                         "question": {"type": ["string", "null"]},
+                         "look": {"type": "boolean"}},
+          "required": ["focus", "question", "look"]}
 
 PROMPT = """You advise an agent that works a web page or app for a person. It can only
 choose one of the offered controls and operations. It has stopped: {why}
@@ -54,42 +60,53 @@ over an assistant or chat box that answers in words.
 from it ("13 or 15 inch?"). Never ask whether to do what the goal already says.
 If nothing on the page can move the goal forward, set both to null.
 
+"look" is true when the text cannot tell which move is right and someone must
+look at the screen: items that read alike (ten listings, rows of numbers),
+pictures, a map or a canvas, or controls with no names. Else false.
+
 STATE:
 {state}
 {notes}
-Answer as JSON: {{"focus": "..." or null, "question": "..." or null}}"""
+Answer as JSON: {{"focus": "..." or null, "question": "..." or null, "look": true or false}}"""
 
 
 def name():
     """Which advisor answers first, or None when there is none."""
     if os.getenv("CUSE_ADVISOR", "").lower() == "off":
         return None
-    return f"ollama:{config.PLANNER}"
+    if os.getenv("DEEPSEEK_API_KEY"):
+        return f"deepseek:{os.getenv('CUSE_ADVISOR_MODEL', 'deepseek-flash')}"
+    return f"ollama:{config.VLM}"
 
 
 def fallback():
-    """The advisor asked when the local planner fails, or None."""
-    if os.getenv("DEEPSEEK_API_KEY"):
-        return f"deepseek:{os.getenv('CUSE_ADVISOR_MODEL', 'deepseek-flash')}"
-    return None
+    """The advisor asked when the first one fails: MAI-UI on the host, or None."""
+    who = name()
+    return f"ollama:{config.VLM}" if who and who.startswith("deepseek:") else None
 
 
 def _ask(who, prompt, schema, label, num_predict=300, local=False):
-    """The reply text from `who`; a local planner that fails, or answers with
-    nothing usable, falls back to DeepSeek, unless `local`: a prompt holding a
-    file of the person's never leaves the machine."""
-    if who.startswith("ollama:"):
+    """The reply text from `who`. DeepSeek that fails, or answers with nothing
+    usable, falls back to MAI-UI on the host. `local`: a prompt holding a file
+    of the person's goes only to MAI-UI, never leaving the machine."""
+    if who.startswith("deepseek:") and not local:
         try:
-            text = ollama.generate(config.PLANNER, prompt, num_predict=num_predict, schema=schema,
-                                   label=label)
+            with timing.timed(label):
+                text = _deepseek(prompt)
             json.loads(text)
             return text
         except Exception as e:
-            if fallback() is None or local:
+            if fallback() is None:
                 raise
-            print(f"  .. the local planner gave no answer ({str(e)[:80]}); asking {fallback()}")
-    with timing.timed(label):
-        return _deepseek(prompt)
+            print(f"  .. {who} gave no answer ({str(e)[:80]}); asking {fallback()}")
+    return _local(prompt, schema, label, num_predict)
+
+
+def _local(prompt, schema, label, num_predict=300):
+    """MAI-UI on the host, asked for text alone, as JSON."""
+    text = ollama.generate(config.VLM, prompt, num_predict=num_predict, schema=schema, label=label)
+    json.loads(text)
+    return text
 
 
 def advise(state, why, how_to=""):
@@ -109,7 +126,9 @@ def advise(state, why, how_to=""):
     except Exception as e:
         print(f"  !! the advisor ({who}) gave no answer: {str(e)[:120]}")
         return None
+    look = bool(reply.get("look"))
     reply = {k: (reply.get(k) or None) and str(reply[k]).strip()[:300] for k in ("focus", "question")}
+    reply["look"], reply["who"] = look, who
     if reply["focus"]:
         reply["question"] = None            # a move beats a question: the person is asked last
     return reply

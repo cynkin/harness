@@ -111,6 +111,8 @@ RULES = [
     "When the goal names a place, dates, a price or a rating, use the page's own search "
     "fields, filters and sort options before browsing results. Do not type the goal into an "
     "assistant or chat box that answers in words.",
+    "A panel in panels_that_scroll that continues below holds more than it shows, such as "
+    "terms to read to their end: SCROLL_IN shows it, SCROLL_DOWN does not.",
     "A control of kind region stands for a part of the app whose controls are not listed, "
     "such as a long list: click it to list them.",
     "A control marked new=true appeared after the last action: usually the list, menu, "
@@ -614,6 +616,13 @@ class View:
             self.model_state["focus"] = focus
         if self.tabs:
             self.model_state["other_tabs"] = [self._tab_row(t) for t in self.tabs.values()]
+        if self.panels:
+            # Jev chose SCROLL_IN at 0.01 on the terms fixture while nothing it
+            # read said a panel held more: now the panel is in its state.
+            self.model_state["panels_that_scroll"] = [
+                {"panel": p["label"], "continues_below": bool(p.get("below")),
+                 "continues_above": bool(p.get("above"))}
+                for p in {id(p): p for p, _ in self.panels.values()}.values()]
 
     @staticmethod
     def _tab_row(tab):
@@ -1091,14 +1100,14 @@ class Run:
 
     def write_locally(self, prompt, num_predict):
         """A value or a file's text, as JSON, from the writer: the advisor's
-        model, as typesafe-computer-use's writer is (the local planner when it
-        is free, else DeepSeek). With a file of the person's in the prompt, the
-        local planner only: what a file holds stays on this machine."""
+        model, as typesafe-computer-use's writer is (DeepSeek, else MAI-UI on
+        the host). With a file of the person's in the prompt, MAI-UI only: what
+        a file holds stays on this machine."""
         if not self.from_files:
             reply = advisor.write(prompt)
             if reply:
                 return reply
-        return ollama.generate(config.PLANNER, prompt, schema=VALUE_SCHEMA,
+        return ollama.generate(config.VLM, prompt, schema=VALUE_SCHEMA,
                                num_predict=num_predict, label="value calls")
 
     def value_for(self, index, control, answers, state):
@@ -1122,7 +1131,7 @@ class Run:
         own = profile_value(label)
         if own:
             key, value = own
-            if loop.might_differ(key, value, label, self.goal):
+            if loop.might_differ(key, value, label, self.goal, model=config.VLM):
                 shown = value if len(value) <= 80 else value[:77] + "..."
                 return None, f"the person's {key}", {
                     "kind": "choice", "question": f"The form asks for: {label}",
@@ -1321,7 +1330,9 @@ class Run:
                     consented=self.consented, consent_all=self.consent_all, lessons=self.lessons,
                     carried=self.carried, focus=self.focus, new=self.appeared(state))
         self.last_view = view
-        if not view.offered and not elsewhere and not state["can_go_back"]:
+        # A panel still to scroll is something to use: the terms bench task
+        # stopped here with the rest of the terms unread.
+        if not view.offered and not view.panels and not elsewhere and not state["can_go_back"]:
             if self.wait_for_change(state, 10 if not state["controls"] else 3):
                 self.record("WAIT", result="the page changed", step=False)
                 return "again", None
@@ -1727,6 +1738,9 @@ class Run:
         a list that scrolls on its own, which the page's scroll does not move."""
         panel, down = view.panels[key]
         moved = self.page.scroll_in(panel["id"], down)
+        # A page answers a scroll on its next frame: the terms fixture enables
+        # "I accept" then, and was read a moment before it.
+        self.page.settle()
         now = self.page.observe()
         way = "down" if down else "up"
         if moved and signature(now) != signature(state):
@@ -1985,8 +1999,11 @@ class Run:
         if self.focus or self.advised >= config.ADVISOR_LIMIT:
             return None
         self.advised += 1
-        reply = self.look_for_move(why) or advisor.advise(view.model_state, why,
-                                                          how_to=self.how_to(view))
+        # DeepSeek reads the state first; MAI-UI looks at the screen when
+        # DeepSeek says the text cannot tell, or has no move, or is not there.
+        reply = advisor.advise(view.model_state, why, how_to=self.how_to(view))
+        if not reply or reply.get("look") or not (reply["focus"] or reply["question"]):
+            reply = self.look_for_move(why) or reply
         if not reply:
             return None
         if reply["question"] and self.someone_there():

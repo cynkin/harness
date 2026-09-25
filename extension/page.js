@@ -485,7 +485,7 @@ globalThis.__cuseRun = {
   "viewport": (() => [innerWidth, innerHeight, devicePixelRatio]),
   "back": (() => { if (history.length < 2) return false; setTimeout(() => history.back(), 0); return true; }),
   "navigate": (u => { setTimeout(() => location.assign(u), 0); return true; }),
-  "scroll_in": (([id, down]) => { const e = window.__cuse && window.__cuse.nodes.get(id); if (!e || !e.isConnected) return false; const before = e.scrollTop; e.scrollBy({top: (down ? 1 : -1) * e.clientHeight * 0.8, behavior: 'instant'}); return e.scrollTop !== before; }),
+  "scroll_in": (([id, down]) => { const e = window.__cuse && window.__cuse.nodes.get(id); if (!e || !e.isConnected) return false; const before = e.scrollTop; e.scrollBy({top: (down ? 1 : -1) * e.clientHeight * 0.8, behavior: 'instant'}); if (e.scrollTop !== before) e.dispatchEvent(new Event('scroll')); return e.scrollTop !== before; }),
   "covers_frame": (([x, y]) => { const h = document.elementFromPoint(x, y); return !h || h.tagName !== 'IFRAME'; }),
   "holds": (ps => { const t = (document.body.innerText || '').toLowerCase();
       return ps.filter(p => t.includes(p.toLowerCase())); }),

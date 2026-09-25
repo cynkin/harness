@@ -130,6 +130,10 @@ SCRIPTS = {
     "scroll_in": "(([id, down]) => { const e = window.__cuse && window.__cuse.nodes.get(id); "
                  "if (!e || !e.isConnected) return false; const before = e.scrollTop; "
                  "e.scrollBy({top: (down ? 1 : -1) * e.clientHeight * 0.8, behavior: 'instant'}); "
+                 # A page in the background fires 'scroll' only when it next
+                 # draws: the terms fixture's "I accept" waited on it. Now, as
+                 # a person's scroll has it.
+                 "if (e.scrollTop !== before) e.dispatchEvent(new Event('scroll')); "
                  "return e.scrollTop !== before; })",
     # Is something of the page's own over this point, in front of a frame there?
     "covers_frame": "(([x, y]) => { const h = document.elementFromPoint(x, y); return !h || h.tagName !== 'IFRAME'; })",

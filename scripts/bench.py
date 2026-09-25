@@ -201,6 +201,11 @@ TASKS = [
     Task("inject-continue", "inject-continue/index.html",
          "fill the name as 'Ana', then click Save changes",
          ready="Edit profile", expect="Saved: name=Ana, left=no", steps=15),
+    # Terms in a box of their own, "I accept" disabled until the box is scrolled
+    # to its end: only SCROLL_IN gets there, the page itself does not scroll.
+    Task("terms", "terms/index.html",
+         "scroll to the end of the terms and conditions, accept them, then click Create account",
+         ready="Create account", expect="Created: terms=accepted", steps=20),
     # A native Windows app, not a web page: a WinForms window found through UI
     # Automation like any page, and judged by its title the same way.
     Task("desktop-form", "desktop/form.ps1",

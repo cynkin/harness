@@ -20,9 +20,13 @@ PROFILE_PATH = PROJECT_ROOT / "profile.json"
 HOST = os.getenv("HOST", "localhost")
 OLLAMA_URL = f"http://{HOST}:11434"
 
-PLANNER = "qwen3:8b"                                   # text model: decides the next action
+# The graph engine's planner (agent/graph.py, loop.py) only. The Jev engine's
+# text jobs go to DeepSeek, else to the vision model (advisor.py): since 25
+# Sept qwen3 is not loaded for a Jev run at all.
+PLANNER = "qwen3:8b"
 #VLM = "hf.co/mradermacher/MAI-UI-8B-GGUF:Q4_K_M"       # vision model: reads and grounds the screen
-VLM="hf.co/mradermacher/MAI-UI-8B-GGUF:Q6_K"
+# Q8_0 since 25 Sept (9.5 GB): with qwen3 gone from Jev runs it has the room.
+VLM = "hf.co/mradermacher/MAI-UI-8B-GGUF:Q8_0"
 
 # Context windows, one per model, sent on every call: Ollama reloads a model
 # whenever its size changes between calls. Both models must fit in GPU memory
@@ -34,8 +38,10 @@ VLM="hf.co/mradermacher/MAI-UI-8B-GGUF:Q6_K"
 # The vision model gets the 8192: its prompts reach 3,264 tokens (picking one of
 # 80 controls), and it seemed to do better with the room. The planner's reach
 # 1,957 at the most measured.
+# Since 25 Sept the Jev engine loads the vision model alone (qwen3 is the
+# graph engine's only), so it has the room: 16384 for a long page or a table.
 PLANNER_CTX = 4096
-VLM_CTX = 8192
+VLM_CTX = 16384
 # The most a planner prompt may be, in tokens: 300 for the reply and 100 margin.
 # Past PLANNER_CTX a prompt is cut from the front without an error, taking the
 # rules with it. Measured with scripts/prompt_sizes.py, not guessed.

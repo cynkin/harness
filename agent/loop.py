@@ -612,7 +612,7 @@ DIFFER_SCHEMA = {
 
 
 @functools.lru_cache(maxsize=256)
-def might_differ(key, value, field, goal):
+def might_differ(key, value, field, goal, model=None):
     """Would the person likely give another answer here than their profile's?
 
     A judgement, so the planner model makes it: a bio is written for a site and
@@ -626,7 +626,10 @@ def might_differ(key, value, field, goal):
         # The same num_ctx as every other planner call. Ollama reloads the model
         # when it changes: alternating 2048 and 4096 cost 1.7-6.5s a call
         # against 0.09s, and a live bench task spent 13.7s in 8 planner calls.
-        config.PLANNER, num_predict=40, temperature=0, num_ctx=config.PLANNER_CTX,
+        # The Jev engine passes the vision model (config.VLM): qwen3 is the graph
+        # engine's alone. Local either way: the prompt holds a profile value.
+        model or config.PLANNER, num_predict=40, temperature=0,
+        num_ctx=config.VLM_CTX if model == config.VLM else config.PLANNER_CTX,
         schema=DIFFER_SCHEMA, label="planner: judging a profile value",
         prompt=f"A form field is about to be filled in from a person's saved profile.\n"
                f"Profile entry: {key}: {value}\n"

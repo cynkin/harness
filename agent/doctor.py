@@ -25,11 +25,9 @@ def _ollama():
     except (requests.RequestException, ValueError) as e:
         return FAIL, f"{config.OLLAMA_URL} does not answer ({type(e).__name__})", \
             f"start Ollama on {config.HOST}, or set HOST in .env"
-    missing = [m for m in (config.PLANNER, config.VLM) if m not in have]
-    if missing:
-        return FAIL, f"not pulled: {', '.join(missing)}", \
-            f"on {config.HOST}: " + "; ".join(f"ollama pull {m}" for m in missing)
-    return OK, f"{config.HOST}: {config.PLANNER} and the vision model are there", ""
+    if config.VLM not in have:
+        return FAIL, f"not pulled: {config.VLM}", f"on {config.HOST}: ollama pull {config.VLM}"
+    return OK, f"{config.HOST}: the vision model (MAI-UI) is there", ""
 
 
 def _decider():
@@ -55,8 +53,8 @@ def _advisor():
         return WARN, "turned off (CUSE_ADVISOR=off)", "unset CUSE_ADVISOR to let a stuck run ask for a move"
     key = os.getenv("DEEPSEEK_API_KEY")
     if not key:
-        return WARN, f"no DeepSeek key: the local {config.PLANNER} only, no fallback", \
-            "set DEEPSEEK_API_KEY in .env for a fallback"
+        return WARN, "no DeepSeek key: MAI-UI on the host answers alone", \
+            "set DEEPSEEK_API_KEY in .env for DeepSeek V4 Flash first"
     base = os.getenv("CUSE_ADVISOR_URL", "https://api.deepseek.com/v1")
     try:
         r = requests.get(f"{base}/models", headers={"Authorization": f"Bearer {key}"}, timeout=5)
@@ -64,7 +62,7 @@ def _advisor():
         return WARN, f"DeepSeek does not answer ({type(e).__name__})", "check the network"
     if r.status_code in (401, 403):
         return FAIL, "DeepSeek refuses the key", "renew DEEPSEEK_API_KEY"
-    return OK, f"local {config.PLANNER} first, DeepSeek as fallback (key accepted)", ""
+    return OK, "DeepSeek V4 Flash first, MAI-UI on the host as fallback (key accepted)", ""
 
 
 def _browser(browser):
