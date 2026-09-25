@@ -5,6 +5,7 @@ is offered, what the engine does on its own, what reaches the page — and never
 the model, whichever of the two is chosen.
 Nothing here touches the screen, the mouse or the network.
 """
+import time
 from pathlib import Path
 
 import pytest
@@ -861,3 +862,38 @@ def test_a_dialog_over_a_crowded_page_is_not_cut_off_by_the_cap(open_page):
     assert len(labels) <= 200 and {"No thanks", "Sign up"} <= set(labels)
     covered = [c for c in state["controls"] if c.get("covered_by")]
     assert [c["covered_by"] for c in covered] == ["Sign up for offers"]     # one, for its name
+
+
+@pytest.fixture(scope="module")
+def served():
+    """The fixtures over HTTP, so a page and its frame can come from two sites."""
+    import functools
+    import http.server
+    import threading
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(FIXTURES))
+    handler.log_message = lambda *a: None
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}"
+    server.shutdown()
+
+
+def test_a_form_in_a_frame_from_another_site_is_read_and_filled(browser, served, monkeypatch):
+    # browser-use's cross_origin_iframes: a payment provider's frame.
+    page = Page(browser, f"{served}/xframe/index.html", visible=False)
+    try:
+        deadline = time.time() + 5
+        while time.time() < deadline and not any(c.get("frame") for c in page.observe()["controls"]):
+            time.sleep(0.2)
+        calls = []
+        claimed, why, r, title = run(page, "fill the card holder as 'Ana', then click Save card holder",
+                                     scripted([("TYPE_TEXT", "Card holder", "Ana"),
+                                               ("CLICK", "Save card holder", None), ("DONE", None, None)],
+                                              calls=calls), monkeypatch)
+        assert title == "Saved: holder=Ana"
+        shown = [row["control"] for row in calls[0][0]["controls"]]
+        assert "Card holder" in shown and "Card number" not in shown
+        assert {"control": "Card number", "why": "it asks for card details: the person types those"} \
+            in calls[0][0]["not_offered"]
+    finally:
+        page.close()

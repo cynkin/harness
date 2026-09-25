@@ -468,6 +468,8 @@ class View:
                 # live booking.com run expanded the Brands filter and collapsed
                 # it again, round and round, instead of ticking the brand.
                 why = "it only hides choices the list has just shown"
+            elif c.get("secret"):
+                why = refused[_key(c)] = f"it asks for {c['secret']}: the person types those"
             elif c["kind"] == "fill" and loop.private_field(label, goal):
                 why = refused[_key(c)] = ("it asks for a password, a code or proof of identity "
                                           "the goal never mentions")

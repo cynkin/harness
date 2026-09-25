@@ -1,0 +1,7 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Card</title></head>
+<body>
+<input aria-label="Card holder" id="holder">
+<input aria-label="Card number" autocomplete="cc-number">
+<button onclick="parent.postMessage('Saved: holder=' + document.getElementById('holder').value, '*')">Save card holder</button>
+</body></html>

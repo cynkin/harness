@@ -126,6 +126,8 @@ SCRIPTS = {
     # so the call returns before the document it runs in goes away.
     "back": "(() => { if (history.length < 2) return false; setTimeout(() => history.back(), 0); return true; })",
     "navigate": "(u => { setTimeout(() => location.assign(u), 0); return true; })",
+    # Is something of the page's own over this point, in front of a frame there?
+    "covers_frame": "(([x, y]) => { const h = document.elementFromPoint(x, y); return !h || h.tagName !== 'IFRAME'; })",
     # browser-use's find_text: which phrases the page holds anywhere, and the
     # first place one is shown, scrolled to the middle of the view.
     "holds": """(ps => { const t = (document.body.innerText || '').toLowerCase();
@@ -311,6 +313,7 @@ class Page(Dom):
         self.tabs = self._page_targets()
         self.opened = []            # every tab this Page owns, closed with it
         self.worked = []            # every tab the run has worked in, in order
+        self.frames = {}            # a cross-origin frame's id -> its CDP session
         self._attach(cdp.call("Target.createTarget", url="about:blank",
                               background=not visible)["targetId"])
         self.call("Page.navigate", url=url)
@@ -323,7 +326,7 @@ class Page(Dom):
         page = cls.__new__(cls)
         page.cdp, page.visible, page.size = cdp, visible, (1120, 780)
         page.tabs = page._page_targets()
-        page.opened, page.worked = [], []
+        page.opened, page.worked, page.frames = [], [], {}
         page._attach(target, own=False)
         page.settle()
         return page
@@ -370,6 +373,107 @@ class Page(Dom):
         self._wait_loaded(15)
         self.settle()
         return True
+
+    # ------------------------------------------------ cross-origin frames
+    # browser-use's cross_origin_iframes. A frame from another site (a payment
+    # form, a sign-in) is a document observe.js cannot reach from the page. Over
+    # CDP it is a target of its own: attached, read with the same script, and
+    # its controls placed where its frame is on the page. A click goes to the
+    # page at that point, and Chrome gives it to the frame.
+
+    def observe(self, attempts=10):
+        state = super().observe(attempts)
+        if self._cross_origin_frames(state):
+            state["fingerprint"] = fingerprint(state)
+        return state
+
+    def _cross_origin_frames(self, state):
+        """Add each cross-origin frame's controls and text to `state`. True if any."""
+        try:
+            iframes = [t for t in self.cdp.call("Target.getTargets")["targetInfos"]
+                       if t["type"] == "iframe"]
+        except CDPError:
+            return False
+        # Each names the frame it is in: this page's, and frames within those.
+        children, ours = [], {self.target}
+        for _ in range(4):
+            more = [t["targetId"] for t in iframes
+                    if t.get("parentId") in ours and t["targetId"] not in ours]
+            if not more:
+                break
+            children += more
+            ours |= set(more)
+        self.frames = {f: s for f, s in self.frames.items() if f in children}
+        added = False
+        for frame in children:
+            try:
+                inner, (ox, oy) = self._frame_run(frame, "observe"), self._frame_origin(frame)
+            except (CDPError, PageChanged, KeyError, TypeError):
+                continue
+            if not inner:
+                continue
+            for c in inner["controls"]:
+                c["frame"] = frame
+                c.pop("covered_by", None)
+            state["controls"] += inner["controls"]
+            if inner.get("text"):
+                state["text"] = (state["text"] + "\n" + inner["text"]).strip()[:4000]
+            added = True
+        return added
+
+    def _frame_session(self, frame):
+        if frame not in self.frames:
+            self.frames[frame] = self.cdp.call("Target.attachToTarget", targetId=frame,
+                                               flatten=True)["sessionId"]
+        return self.frames[frame]
+
+    def _frame_run(self, frame, fn, arg=None):
+        """SCRIPTS[fn](arg) in a cross-origin frame's own document."""
+        r = self.cdp.call("Runtime.evaluate", session=self._frame_session(frame),
+                          expression=f"({SCRIPTS[fn]})({json.dumps(arg)})", returnByValue=True)
+        if r.get("exceptionDetails"):
+            raise PageChanged("the frame threw")
+        return r.get("result", {}).get("value")
+
+    def _frame_origin(self, frame):
+        """Where the frame's own (0, 0) is on the page, in CSS pixels."""
+        owner = self.call("DOM.getFrameOwner", frameId=frame)
+        quad = self.call("DOM.getBoxModel", backendNodeId=owner["backendNodeId"])["model"]["content"]
+        return quad[0], quad[1]
+
+    def _act_in_frame(self, control, text, option):
+        """Page.act for a control in a cross-origin frame: checked and scrolled
+        in the frame, the frame scrolled into the page's view, then a click at
+        the page's point for it."""
+        frame = control["frame"]
+        a = {"id": control["id"], "kind": control["kind"], "guard": control["guard"]}
+        if control["kind"] == "select":
+            a["value"] = option["value"]
+        if control["kind"] == "fill" and control.get("format") and text is not None:
+            a.update(set=True, text=text)
+        try:
+            owner = self.call("DOM.getFrameOwner", frameId=frame)
+            self.call("DOM.scrollIntoViewIfNeeded", backendNodeId=owner["backendNodeId"])
+            detail = self._frame_run(frame, "act", a)
+            ox, oy = self._frame_origin(frame)
+        except (CDPError, KeyError):
+            return False, {"why": "gone"}
+        if not detail or not detail.get("ok"):
+            return False, detail or {"why": "gone"}
+        if control["kind"] == "select" or a.get("set"):
+            return True, detail
+        x, y = detail["x"] + ox, detail["y"] + oy
+        if self.run("covers_frame", [x, y]):
+            return False, {"why": "covered", "by": "something in front of its frame"}
+        for kind in ("mousePressed", "mouseReleased"):
+            self.call("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
+        if control["kind"] == "fill" and text is not None:
+            self.call("Input.dispatchKeyEvent", type="keyDown", key="a", code="KeyA",
+                      modifiers=2, commands=["selectAll"])
+            self.call("Input.dispatchKeyEvent", type="keyUp", key="a", code="KeyA", modifiers=2)
+            self.call("Input.insertText", text=text)
+            detail["value"] = self._frame_run(frame, "value", control["id"])
+        return True, detail
 
     def open_tabs(self):
         """The tabs this run has worked in and that are still open, in order:
@@ -429,6 +533,8 @@ class Page(Dom):
         Nothing is sent to the page when the check fails: `detail["why"]` says
         why — "covered" (with `by`), "changed", "gone", "disabled or hidden".
         """
+        if control.get("frame"):
+            return self._act_in_frame(control, text, option)
         a = {"id": control["id"], "kind": control["kind"], "guard": control["guard"]}
         if control["kind"] == "select":
             a["value"] = option["value"]

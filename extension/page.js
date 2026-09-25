@@ -210,6 +210,11 @@ globalThis.__cuseRun = {
     const where = y < 0 ? 'above' : y >= innerHeight ? 'below' : 'in view';
     const control = {id: idOf(e), kind: kind[0], role: kind[1], label: name(e) || kind[1], where,
                      guard: c.guard(e)};
+    // typesafe's browser backend: what a field's autocomplete says it holds.
+    // A card's details, a password or a one-time code is the person's to type.
+    const auto = (e.getAttribute('autocomplete') || '').toLowerCase();
+    if (kind[0] === 'fill' && /\bcc-|password|one-time-code/.test(auto))
+      control.secret = /\bcc-/.test(auto) ? 'card details' : 'a password or a code';
     if (where === 'in view') {
       const [ok, hit, at] = reachable(e, r);
       if (!ok) control.covered_by = hit ? coverName(hit) : 'something in front of it';
@@ -441,6 +446,7 @@ globalThis.__cuseRun = {
   "viewport": (() => [innerWidth, innerHeight, devicePixelRatio]),
   "back": (() => { if (history.length < 2) return false; setTimeout(() => history.back(), 0); return true; }),
   "navigate": (u => { setTimeout(() => location.assign(u), 0); return true; }),
+  "covers_frame": (([x, y]) => { const h = document.elementFromPoint(x, y); return !h || h.tagName !== 'IFRAME'; }),
   "holds": (ps => { const t = (document.body.innerText || '').toLowerCase();
       return ps.filter(p => t.includes(p.toLowerCase())); }),
   "find_text": (p => {
