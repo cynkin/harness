@@ -87,3 +87,42 @@ def inside(found, box):
     left, top, right, bottom = box
     return " ".join(text for text, (l, t, r, b) in found
                     if left <= (l + r) / 2 < right and top <= (t + b) / 2 < bottom)
+
+
+# typesafe's changed-tile cache, as bands: a window is read in horizontal bands
+# that overlap by more than a line, and a band whose pixels have not changed is
+# not read again. A line belongs to the one band whose own part holds its
+# middle, so a line cut by one band's edge is read whole by the next.
+BAND = 240
+OVERLAP = 48
+
+
+def bands(image, origin=(0, 0), cache=None):
+    """`items` for the whole image, a band at a time; `cache` ({} kept by the
+    caller between reads) keeps each band's pixels and what was read in it.
+    Returns (items, how many bands were read, how many were reused)."""
+    cache = {} if cache is None else cache
+    width, height = image.size
+    found, read, reused = [], 0, 0
+    tops = list(range(0, max(1, height - OVERLAP), BAND - OVERLAP)) or [0]
+    for n, top in enumerate(tops):
+        bottom = min(height, top + BAND)
+        band = image.crop((0, top, width, bottom))
+        key = band.resize((64, max(1, (bottom - top) // 8))).tobytes()
+        if top in cache and cache[top][0] == key:
+            got = cache[top][1]
+            reused += 1
+        else:
+            got = items(band, origin=(origin[0], origin[1] + top))
+            cache[top] = (key, got)
+            read += 1
+        own_top = top + (OVERLAP // 2 if n else 0)
+        own_bottom = bottom - (OVERLAP // 2 if n < len(tops) - 1 else 0)
+        for text, box in got:
+            middle = (box[1] + box[3]) / 2 - origin[1]
+            if own_top <= middle < own_bottom:
+                found.append((text, box))
+    for top in [t for t in cache if t not in tops]:
+        del cache[top]                  # the window got shorter
+    found.sort(key=lambda f: (f[1][1], f[1][0]))
+    return found, read, reused

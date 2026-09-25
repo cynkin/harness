@@ -129,6 +129,9 @@ WAIT_FOR_SECONDS = 20
 # browser-use's max_actions_per_step: fields filled from one decision, and how
 # sure Jev must be of each value the goal gives to fill it without asking again.
 INPUTS_PER_STEP = 5
+# Read an app's whole window with OCR too, for text UI Automation does not name
+# (agent/native/window.py); off: only where the tree is blank.
+WINDOW_OCR = os.environ.get("CUSE_WINDOW_OCR", "1") != "0"
 SURE_OF_VALUE = 0.8
 # Websites a run may use, and ones it never may (browser-use's allowed_domains
 # and prohibited_domains), as site names: "booking.com". Empty ALLOWED_SITES

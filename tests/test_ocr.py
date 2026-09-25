@@ -110,3 +110,54 @@ def test_a_nameless_button_is_labelled_by_the_text_on_it(monkeypatch):
     window._screen_text = None                             # the next observation
     assert window._text_on((490, 290, 570, 330)) == "Export"
     assert len(reads) == 1                                 # the same pixels are not read again
+
+
+def _page(lines):
+    """A stand-in for OCR over a page of `lines` [(text, (l, t, r, b))]: a band
+    reads the lines wholly inside it, as OCR reads what it is shown."""
+    reads = []
+
+    def items(image, origin):
+        reads.append(origin)
+        top, bottom = origin[1], origin[1] + image.size[1]
+        return [(t, b) for t, b in lines if b[1] >= top and b[3] <= bottom]
+    return items, reads
+
+
+def test_a_window_is_read_in_bands_and_unchanged_bands_are_not_read_again(monkeypatch):
+    # typesafe's changed-tile cache. 600 px: bands at 0, 192 and 384.
+    lines = [("Inbox", (0, 10, 80, 30)), ("Cut by the first band's edge", (0, 225, 200, 245)),
+             ("Last line", (0, 560, 80, 580))]
+    items, reads = _page(lines)
+    monkeypatch.setattr(ocr, "items", items)
+    image, cache = Image.new("RGB", (400, 600), "white"), {}
+    found, read, reused = ocr.bands(image, cache=cache)
+    assert [t for t, _ in found] == [t for t, _ in lines]          # each once, whole
+    assert (read, reused) == (3, 0)
+    assert ocr.bands(image, cache=cache)[1:] == (0, 3)              # nothing changed: nothing read
+    image.paste("black", (0, 500, 400, 520))                        # only the last band changed
+    assert ocr.bands(image, cache=cache)[1:] == (1, 2)
+
+
+def test_ocr_lines_ui_automation_missed_are_added_and_counted_by_source(monkeypatch):
+    monkeypatch.setattr(win.ImageGrab, "grab", lambda **k: Image.new("RGB", (1000, 800)))
+    monkeypatch.setattr(win, "_screen_origin", lambda: (0, 0))
+    monkeypatch.setattr(ocr, "bands", lambda image, origin, cache: ([
+        ("Save changes", (110, 210, 200, 230)), ("Drawn on a canvas", (110, 260, 260, 280)),
+        ("Over it, another app", (110, 300, 260, 320))], 1, 0))
+    # Below y=300 lies another window: another app's, or a dialog of this one.
+    monkeypatch.setattr(win.user32, "WindowFromPoint", lambda point: 7 if point.y < 300 else 8)
+    monkeypatch.setattr(win.user32, "GetAncestor", lambda hwnd, how: 1 if hwnd == 7 else 2)
+    window = Window(42)
+    window._tops = {1}
+    region = type("W", (), {"NativeWindowHandle": 1, "BoundingRectangle": _Region.BoundingRectangle})()
+    controls = [{"label": "Save changes", "kind": "click"}]
+    lines = window._ocr_lines([region], set(), ["[window] Notes"], controls)
+    assert lines == ["[ocr] Drawn on a canvas"]                     # not what lies over it
+    assert window.text_sources == {"ax": 1, "ax+ocr": 1, "ocr": 1}
+    assert window._ocr_lines([region], {1}, [], controls) == []     # a file dialog: never read
+
+
+def test_ocr_lines_do_not_change_the_fingerprint():
+    state = {"title": "Notes", "text": "Notes", "controls": []}
+    assert win.fingerprint(state) == win.fingerprint({**state, "text": "Notes\n[ocr] Drawn text"})

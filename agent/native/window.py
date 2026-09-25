@@ -38,7 +38,7 @@ from ctypes import wintypes
 import uiautomation as auto
 from PIL import ImageGrab
 
-from .. import clipboard, marks, primitives, timing, vision
+from .. import clipboard, config, marks, primitives, timing, vision
 from ..web.page import PageChanged
 from . import ocr
 
@@ -51,6 +51,7 @@ user32.GetWindow.restype = wintypes.HWND
 EnumWindowsProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 GW_OWNER = 4
 GA_ROOTOWNER = 3            # the window a dialog or a menu belongs to
+GA_ROOT = 2                 # the top-level window a child window is part of
 
 WM_KEYDOWN, WM_KEYUP = 0x100, 0x101
 WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP = 0x200, 0x201, 0x202
@@ -251,6 +252,12 @@ def _middle(box):
     return (left + right) // 2, (top + bottom) // 2
 
 
+def _squash(text):
+    """Text as OCR and UI Automation can agree on it: lower case, letters and
+    digits, single spaces."""
+    return " ".join(re.findall(r"[a-z0-9]+", (text or "").lower()))
+
+
 def _screen_origin():
     """Where a grab of all screens starts: a screen left of the main one is at
     negative x."""
@@ -282,6 +289,8 @@ class Window:
         self._tops = set()          # top-level windows in the current read
         self._screen_text = None    # OCR of the screen, in the current read, when needed
         self._ocr_seen = {}         # the screen's pixels -> what OCR read on it
+        self._bands = {}            # window -> its OCR bands, reused while unchanged
+        self.text_sources = {}      # how many lines UIA, OCR or both read, last read
         self._rung = None           # how the last click was made: pattern, posted or real
 
     # ---------------------------------------------------------------- reading
@@ -365,6 +374,7 @@ class Window:
         self._offered = []      # (name, rect) of each control offered in this read
         self._screen_text = None
         controls, words, popups, kept_local = [], [], [], []
+        private = set()             # windows whose text stays unread: file dialogs
         for w in windows:
             title = _clean(w.Name)
             if self._popup(w):
@@ -383,12 +393,16 @@ class Window:
                     else c["label"].lower().startswith(FILE_DIALOG_FIELDS))]
                 del words[said:]
                 del self._gaps[gaps:]
+                private.add(w.NativeWindowHandle)
                 kept_local.append(f"the folders, files and path shown in '{title}'")
             if len(controls) == before and w.ControlTypeName == "WindowControl" and not self._popup(w):
                 # Nothing in it UI Automation can name: all of it is a gap.
                 self._gaps.append((w, "button", covered, inside))
         for gap in self._gaps:
             controls += self._fill_gap(*gap, start=len(controls))
+        if config.WINDOW_OCR:
+            with timing.timed("reading text (OCR)"):
+                words += self._ocr_lines(windows, private, words, controls)
         if self._other_tabs:
             kept_local.append(f"the names of {self._other_tabs} other tabs")
         front = windows[0]
@@ -571,6 +585,53 @@ class Window:
         if inside:
             control["inside"] = inside
         return control
+
+    def _ocr_lines(self, windows, private, words, controls):
+        """typesafe's merge of OCR with the tree: the text OCR reads in this
+        app's windows that UI Automation did not name, as "[ocr] ..." lines.
+        Only what shows of the window being read: a window lying over it is
+        read as itself or not at all, even one of this app's own (a live
+        desktop-save read the folders of the Save As dialog lying over the
+        main window, which a file dialog's rule keeps local). Never a file
+        dialog's, never a browser's (its tab names are the person's). Counts by source are kept
+        in text_sources: "ax", "ocr", "ax+ocr"."""
+        if self.anchor and _is_browser(self.anchor):
+            return []
+        try:
+            screen = ImageGrab.grab(all_screens=True)
+        except OSError:
+            return []
+        ox, oy = _screen_origin()
+        named = [_squash(t) for t in [w.removeprefix("[window] ") for w in words]
+                 + [c["label"] for c in controls] + [c.get("value") or "" for c in controls]]
+        named = [t for t in named if len(t) >= 3]
+        seen, lines, matched = set(), [], set()
+        for w in windows:
+            hwnd = w.NativeWindowHandle
+            if hwnd in private:
+                continue
+            r = w.BoundingRectangle
+            box = (max(r.left, ox), max(r.top, oy), r.right, r.bottom)
+            if box[2] - box[0] < 8 or box[3] - box[1] < 8:
+                continue
+            image = screen.crop((box[0] - ox, box[1] - oy, box[2] - ox, box[3] - oy))
+            found, _, _ = ocr.bands(image, origin=box[:2], cache=self._bands.setdefault(hwnd, {}))
+            for text, (left, top, right, bottom) in found:
+                x, y = (left + right) // 2, (top + bottom) // 2
+                under = user32.WindowFromPoint(wintypes.POINT(x, y))
+                if not under or user32.GetAncestor(under, GA_ROOT) != hwnd or text in seen:
+                    continue
+                seen.add(text)
+                said = _squash(text)
+                hits = {n for n, t in enumerate(named) if said in t or t in said}
+                if hits:
+                    matched |= hits
+                else:
+                    lines.append(f"[ocr] {text}")
+        self._bands = {h: b for h, b in self._bands.items() if h in self._tops}
+        self.text_sources = {"ax": len(named) - len(matched), "ax+ocr": len(seen) - len(lines),
+                             "ocr": len(lines)}
+        return lines
 
     def _text_on(self, box):
         """The text OCR reads inside screen box `box`, "" when none. The screen is
@@ -1011,5 +1072,8 @@ def fingerprint(state):
     """What the engine compares to tell whether an action changed anything."""
     keep = [{k: c.get(k) for k in ("role", "label", "value", "checked", "selected",
                                    "expanded", "covered_by")} for c in state["controls"]]
-    blob = json.dumps([state["title"], state["text"], keep], sort_keys=True)
+    # OCR's lines stay out: two reads of one screen can differ by a letter.
+    text = "\n".join(l for l in state["text"].split("\n") if not l.startswith("[ocr] "))
+    blob = json.dumps([state["title"], text, keep], sort_keys=True)
+
     return hashlib.sha256(blob.encode()).hexdigest()[:16]
