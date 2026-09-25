@@ -11,34 +11,49 @@ Only a goal that asks to be told something, names one page, and asks nothing
 done: no verb that changes anything, no file, and nothing of the person's
 ("my orders" needs their signed-in browser, which this reader never is).
 
-The page's own site is fetched first. A page that is built by its scripts
-comes back nearly empty; then Jina Reader (r.jina.ai) renders it, and so
-sees the address the goal names, never anything else.
+Agent-Reach's channels come first, where a site has something better than its
+page: a YouTube video's captions (what the video says, which its page does
+not show), a GitHub repo, issue or pull request from GitHub's API (exact
+counts, not "116k"), and a feed's items. Then the page's own site; a page that
+is built by its scripts comes back nearly empty, and Jina Reader (r.jina.ai)
+renders it, seeing the address the goal names and never anything else.
+
+A long text (a talk's captions, a long page) is more than the advisor reads at
+once. The parts that share the most words with the goal are kept, in their
+order (relevant()): retrieval, the smallest kind.
 
     CUSE_READER=off       never read this way
-    CUSE_READER=direct    the site itself only, never Jina
+    CUSE_READER=direct    never Jina Reader
+    GITHUB_TOKEN          GitHub's API with this token: more than 60 reads an hour
 """
+import html
 import os
 import re
+import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
+from urllib.parse import parse_qs, urlparse
 
 import requests
 
 from . import advisor
-from .loop import SITE_IN_GOAL
 
 JINA = "https://r.jina.ai/"
 URL = re.compile(r"\bhttps?://[^\s\"'<>]+|\b(?:[a-z0-9-]+\.)+(?:com|org|net|io|ai|co|dev|edu|gov"
-                 r"|uk|in|de|app|me)(?:/[^\s\"'<>]*)?", re.I)
+                 r"|uk|in|de|app|me|be|tv)(?:/[^\s\"'<>]*)?", re.I)
 # A goal that changes something, or goes past reading a page.
 DOES = re.compile(r"\b(send|book|buy|order|pay|fill|type|enter|click|press|save|write|download|"
                   r"upload|post|reply|submit|sign|log ?in|add|delete|remove|cop(y|ies)|paste|"
-                  r"subscribe|star|follow|like|share|drag|open .* (in|on|with) \w+ app)\b", re.I)
+                  r"subscribe|star|follow|like|share|drag|comment)\b", re.I)
 # The person's own: only their signed-in browser shows it.
-THEIRS = re.compile(r"\b(my|mine|our|me my)\b", re.I)
+THEIRS = re.compile(r"\b(my|mine|our)\b", re.I)
 FILE = re.compile(r"\.(txt|csv|json|md|docx?|xlsx?|pdf)\b", re.I)
 ENOUGH = 400            # characters of text below which a page was built by its scripts
+BUDGET = 6000           # characters the advisor reads at once (advisor.answer)
+PART = 600              # characters in one part of a long text, for relevant()
 AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140 Safari/537.36"
+COMMON = set("""a an the of on in at to for from by with and or is are was were be it its this that
+what which who when where how many much does do did about tell me find look up check number list
+give show say says said video page site repo latest top""".split())
 
 
 def reads_only(goal):
@@ -49,11 +64,13 @@ def reads_only(goal):
     if not advisor.ASKS.search(goal) or DOES.search(goal) or THEIRS.search(goal) \
             or FILE.search(goal):
         return None
-    pages = {u.rstrip(".,;:!?)").lower() for u in URL.findall(goal)}
-    if len({s.lower() for s in SITE_IN_GOAL.findall(goal)}) != 1 or len(pages) != 1:
+    # A video's id is case-sensitive: only the site's name is compared as lower case.
+    pages = {u.rstrip(".,;:!?)") for u in URL.findall(goal)}
+    full = {p if p.lower().startswith(("http://", "https://")) else "https://" + p for p in pages}
+    if len({urlparse(u).netloc.lower().removeprefix("www.") for u in full}) != 1 or \
+            len({u.lower() for u in full}) != 1:
         return None
-    page = pages.pop()
-    return page if page.startswith(("http://", "https://")) else "https://" + page
+    return full.pop()
 
 
 def read(goal, timeout=10):
@@ -62,16 +79,197 @@ def read(goal, timeout=10):
     url = reads_only(goal)
     if url is None or advisor.name() is None:
         return None
-    for source, fetch in (("the site", _direct), ("Jina Reader", _jina)):
-        if source == "Jina Reader" and os.getenv("CUSE_READER", "").lower() == "direct":
-            break
+    for source, fetch, least in sources(url):
         text = fetch(url, timeout)
-        if len(text) < ENOUGH:
+        if len(text) < least:
             continue
-        found = advisor.answer(goal, [text])
+        found = advisor.answer(goal, [relevant(text, goal)])
         if found:
             return found, text, source
     return None
+
+
+def sources(url):
+    """(source, fetch, least text) to try for `url`, best first."""
+    out = []
+    host = urlparse(url).netloc.lower().removeprefix("www.").removeprefix("m.")
+    if host in ("youtube.com", "youtu.be") and video_id(url):
+        out.append(("YouTube's captions", youtube, 1))
+    if host == "github.com" and github_api_path(url):
+        out.append(("GitHub's API", github, 1))
+    out.append(("the site", _direct, ENOUGH))
+    if os.getenv("CUSE_READER", "").lower() != "direct":
+        out.append(("Jina Reader", _jina, ENOUGH))
+    return out
+
+
+def relevant(text, goal, budget=BUDGET):
+    """`text` cut to `budget` characters: its first part (a title, what it is),
+    then the parts that share the most of the goal's words, all in their order.
+    A goal with no words of its own ("summarise this video") gets parts spread
+    evenly through the text."""
+    if len(text) <= budget:
+        return text
+    parts, part = [], ""
+    for line in text.split("\n"):
+        if part and len(part) + len(line) > PART:
+            parts.append(part)
+            part = ""
+        part += line + "\n"
+    parts.append(part)
+    words = {w for w in re.findall(r"[a-z0-9]{3,}", goal.lower()) if w not in COMMON} - \
+        set(re.findall(r"[a-z0-9]+", " ".join(URL.findall(goal)).lower()))
+    fits = max(1, budget // PART - 1)
+    scores = [len(words & set(re.findall(r"[a-z0-9]{3,}", p.lower()))) for p in parts[1:]]
+    if any(scores):
+        picked = sorted(sorted(range(len(scores)), key=lambda i: -scores[i])[:fits])
+    else:
+        picked = sorted({round(i * (len(scores) - 1) / max(1, fits - 1)) for i in range(fits)})
+    return (parts[0] + "".join("…\n" + parts[i + 1] for i in picked))[:budget]
+
+
+# ------------------------------------------------------------------ channels
+
+def video_id(url):
+    u = urlparse(url)
+    if u.netloc.lower().endswith("youtu.be"):
+        return u.path.strip("/").split("/")[0] or None
+    if u.path.startswith(("/shorts/", "/live/", "/embed/")):
+        return u.path.split("/")[2] or None
+    return (parse_qs(u.query).get("v") or [None])[0]
+
+
+def youtube(url, timeout):
+    """A video's title, channel, length, views and captions, one line a caption,
+    with the time it is said. YouTube's Android player gives caption files that
+    need no sign-in; the web page's ones come back empty."""
+    vid = video_id(url)
+    try:
+        r = requests.post("https://www.youtube.com/youtubei/v1/player", timeout=timeout, json={
+            "context": {"client": {"clientName": "ANDROID", "clientVersion": "20.10.38", "hl": "en"}},
+            "videoId": vid})
+        r.raise_for_status()
+        player = r.json()
+        about = player.get("videoDetails") or {}
+        tracks = player.get("captions", {}).get("playerCaptionsTracklistRenderer", {}) \
+            .get("captionTracks") or []
+        # Written captions over automatic ones, English over the rest.
+        tracks.sort(key=lambda t: (not t.get("languageCode", "").startswith("en"),
+                                   t.get("kind") == "asr"))
+        captions = requests.get(tracks[0]["baseUrl"], timeout=timeout).text if tracks else ""
+    except (requests.RequestException, ValueError, KeyError):
+        return ""
+    if not about:
+        return ""
+    lines = [f"Video: {about.get('title', '')}", f"Channel: {about.get('author', '')}",
+             f"Length: {_clock(int(about.get('lengthSeconds') or 0))}",
+             f"Views: {int(about.get('viewCount') or 0):,}"]
+    if about.get("shortDescription"):
+        lines.append("Description: " + about["shortDescription"][:1500])
+    said = re.findall(r'<p t="(\d+)"[^>]*>(.*?)</p>', captions, re.S)
+    if said:
+        lines.append("Captions:")
+        lines += [f"[{_clock(int(t) // 1000)}] {_words(s)}" for t, s in said if _words(s)]
+    else:
+        lines.append("Captions: none")
+    return "\n".join(lines)
+
+
+def _clock(seconds):
+    h, m, s = seconds // 3600, seconds // 60 % 60, seconds % 60
+    return f"{h}:{m:02}:{s:02}" if h else f"{m}:{s:02}"
+
+
+def _words(fragment):
+    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", fragment))).strip()
+
+
+def github_api_path(url):
+    """The API's path for a repo, an issue, a pull request or the releases, or None."""
+    parts = [p for p in urlparse(url).path.split("/") if p]
+    if len(parts) == 2:
+        return f"repos/{parts[0]}/{parts[1].removesuffix('.git')}"
+    if len(parts) == 4 and parts[2] in ("issues", "pull") and parts[3].isdigit():
+        return f"repos/{parts[0]}/{parts[1]}/issues/{parts[3]}"
+    if len(parts) == 3 and parts[2] == "releases":
+        return f"repos/{parts[0]}/{parts[1]}/releases"
+    return None
+
+
+def github(url, timeout):
+    """What GitHub's API says of a repo, an issue or pull request, or the
+    releases, as "name: value" lines."""
+    path = github_api_path(url)
+    headers = {"Accept": "application/vnd.github+json"}
+    if os.getenv("GITHUB_TOKEN"):
+        headers["Authorization"] = f"Bearer {os.environ['GITHUB_TOKEN']}"
+
+    def get(p):
+        r = requests.get("https://api.github.com/" + p, timeout=timeout, headers=headers)
+        return r.json() if r.ok else None
+    try:
+        data = get(path)
+        if data is None:
+            return ""
+        if path.endswith("/releases"):
+            return "\n".join(f"Release {x.get('name') or x['tag_name']} (tag {x['tag_name']}), "
+                             f"published {x.get('published_at', '')[:10]}"
+                             f"{', a pre-release' if x.get('prerelease') else ''}" for x in data[:20])
+        if "/issues/" in path:
+            kind = "Pull request" if data.get("pull_request") else "Issue"
+            return "\n".join([f"{kind} #{data['number']}: {data['title']}",
+                              f"State: {data['state']}", f"Opened by: {data['user']['login']}",
+                              f"Opened: {data['created_at'][:10]}", f"Comments: {data['comments']}",
+                              "Labels: " + ", ".join(l["name"] for l in data.get("labels") or []),
+                              (data.get("body") or "")[:4000]])
+        release = get(path + "/releases/latest") or {}
+    except (requests.RequestException, ValueError, KeyError, TypeError):
+        return ""
+    lines = [f"Repository: {data['full_name']}", f"Description: {data.get('description') or ''}",
+             f"Stars: {data['stargazers_count']:,}", f"Forks: {data['forks_count']:,}",
+             f"Watchers: {data.get('subscribers_count', 0):,}",
+             f"Open issues and pull requests: {data['open_issues_count']:,}",
+             f"Language: {data.get('language') or ''}",
+             f"License: {(data.get('license') or {}).get('name', 'none')}",
+             f"Created: {data['created_at'][:10]}", f"Last push: {data['pushed_at'][:10]}",
+             f"Topics: {', '.join(data.get('topics') or [])}"]
+    if data.get("homepage"):
+        lines.append(f"Homepage: {data['homepage']}")
+    if release:
+        lines.append(f"Latest release: {release.get('name') or release.get('tag_name')} "
+                     f"(tag {release.get('tag_name')}), published {release.get('published_at', '')[:10]}")
+    return "\n".join(lines)
+
+
+def feed(xml):
+    """An RSS or Atom feed's items as lines, newest first as the feed has them;
+    "" when `xml` is not a feed."""
+    try:
+        root = ET.fromstring(xml)
+    except ET.ParseError:
+        return ""
+    tag = root.tag.split("}")[-1]
+    if tag not in ("rss", "feed", "RDF"):
+        return ""
+
+    def child(e, name):
+        return next((c for c in e if c.tag.split("}")[-1] == name), None)
+
+    def value(e, *names):
+        for n in names:
+            c = child(e, n)
+            if c is not None:
+                return (c.text or c.get("href") or "").strip()
+        return ""
+    channel = child(root, "channel") if tag == "rss" else root
+    items = [e for e in root.iter() if e.tag.split("}")[-1] in ("item", "entry")]
+    lines = [f"Feed: {value(channel, 'title')}"] if channel is not None else []
+    for n, e in enumerate(items[:50], 1):
+        when = value(e, "pubDate", "published", "updated", "date")
+        about = _words(value(e, "description", "summary"))[:300]
+        lines.append(f"{n}. {value(e, 'title')}" + (f" ({when})" if when else "") +
+                     f" {value(e, 'link')}" + (f"\n   {about}" if about else ""))
+    return "\n".join(lines)
 
 
 def _direct(url, timeout):
@@ -80,8 +278,12 @@ def _direct(url, timeout):
         r.raise_for_status()
     except requests.RequestException:
         return ""
-    if "html" not in r.headers.get("content-type", "html"):
-        return r.text[:20000] if r.headers.get("content-type", "").startswith("text/") else ""
+    kind = r.headers.get("content-type", "html")
+    if "xml" in kind or r.text.lstrip().startswith("<?xml"):
+        if items := feed(r.content):
+            return items
+    if "html" not in kind:
+        return r.text[:20000] if kind.startswith("text/") else ""
     return text_of(r.text)
 
 

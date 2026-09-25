@@ -47,16 +47,19 @@ PAGE = "browser-use\nMake websites accessible for AI agents.\nStars 72,400\n" + 
 
 def test_the_site_first_then_jina_when_the_site_is_built_by_scripts(monkeypatch):
     fetched = []
+    monkeypatch.setattr(reader, "github", lambda url, t: fetched.append("api") or "")
     monkeypatch.setattr(reader, "_direct", lambda url, t: fetched.append("site") or "<div id=app>")
     monkeypatch.setattr(reader, "_jina", lambda url, t: fetched.append("jina") or PAGE)
     monkeypatch.setattr(advisor, "name", lambda: "ollama:test")
     monkeypatch.setattr(advisor, "answer", lambda goal, pages: "It has 72,400 stars.")
     found, text, source = reader.read("how many stars does github.com/browser-use/browser-use have?")
-    assert (found, text, source, fetched) == ("It has 72,400 stars.", PAGE, "Jina Reader", ["site", "jina"])
+    assert (found, text, source, fetched) == ("It has 72,400 stars.", PAGE, "Jina Reader",
+                                              ["api", "site", "jina"])
 
 
 def test_direct_never_asks_jina(monkeypatch):
     monkeypatch.setenv("CUSE_READER", "direct")
+    monkeypatch.setattr(reader, "github", lambda url, t: "")
     monkeypatch.setattr(reader, "_direct", lambda url, t: "")
     monkeypatch.setattr(reader, "_jina", lambda url, t: pytest.fail("Jina was asked"))
     monkeypatch.setattr(advisor, "name", lambda: "ollama:test")
@@ -64,6 +67,7 @@ def test_direct_never_asks_jina(monkeypatch):
 
 
 def test_no_checked_answer_means_the_run_goes_on(monkeypatch):
+    monkeypatch.setattr(reader, "github", lambda url, t: PAGE)
     monkeypatch.setattr(reader, "_direct", lambda url, t: PAGE)
     monkeypatch.setattr(reader, "_jina", lambda url, t: PAGE)
     monkeypatch.setattr(advisor, "name", lambda: "ollama:test")
@@ -80,3 +84,90 @@ def test_a_read_run_opens_nothing(monkeypatch):
     assert claimed and run.found == "It has 72,400 stars." and run.outcome == "verified"
     assert why == "read off the page by the site, without opening it"
     assert run.steps == 0 and run.page is None
+
+
+@pytest.mark.parametrize("url, first", [
+    ("https://www.youtube.com/watch?v=aircAruvnKk", "YouTube's captions"),
+    ("https://youtu.be/aircAruvnKk", "YouTube's captions"),
+    ("https://github.com/browser-use/browser-use", "GitHub's API"),
+    ("https://github.com/browser-use/browser-use/issues/12", "GitHub's API"),
+    ("https://github.com/browser-use/browser-use/blob/main/README.md", "the site"),
+    ("https://example.com/feed.xml", "the site"),
+])
+def test_a_site_with_a_channel_is_read_through_it_first(url, first):
+    assert reader.sources(url)[0][0] == first
+    assert reader.sources(url)[-1][0] == "Jina Reader"
+
+
+def test_a_videos_id_keeps_its_case():
+    assert reader.reads_only("summarise youtube.com/watch?v=aircAruvnKk") == \
+        "https://youtube.com/watch?v=aircAruvnKk"
+    assert reader.video_id("https://youtu.be/aircAruvnKk?t=30") == "aircAruvnKk"
+    assert reader.video_id("https://www.youtube.com/shorts/AbC123") == "AbC123"
+
+
+@pytest.mark.parametrize("url, path", [
+    ("https://github.com/a/b", "repos/a/b"),
+    ("https://github.com/a/b.git", "repos/a/b"),
+    ("https://github.com/a/b/pull/7", "repos/a/b/issues/7"),
+    ("https://github.com/a/b/releases", "repos/a/b/releases"),
+    ("https://github.com/a", None),
+    ("https://github.com/a/b/tree/main", None),
+])
+def test_github_pages_map_to_the_api(url, path):
+    assert reader.github_api_path(url) == path
+
+
+def test_captions_come_back_with_when_they_are_said(monkeypatch):
+    class Reply:
+        def __init__(self, data=None, text=""):
+            self.data, self.text = data, text
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return self.data
+    player = {"videoDetails": {"title": "Neural networks", "author": "3Blue1Brown",
+                               "lengthSeconds": "1120", "viewCount": "24473664"},
+              "captions": {"playerCaptionsTracklistRenderer": {"captionTracks": [
+                  {"languageCode": "de", "baseUrl": "de"},
+                  {"languageCode": "en", "kind": "asr", "baseUrl": "asr"},
+                  {"languageCode": "en", "baseUrl": "en"}]}}}
+    got = []
+    monkeypatch.setattr(reader.requests, "post", lambda *a, **k: Reply(player))
+    monkeypatch.setattr(reader.requests, "get", lambda url, **k: got.append(url) or Reply(
+        text='<p t="4220" d="1">This is a 3.</p><p t="65000" d="1">It&#39;s 28x28 pixels</p>'))
+    text = reader.youtube("https://youtu.be/aircAruvnKk", 5)
+    assert got == ["en"]                       # written English, not the automatic one
+    assert text == ("Video: Neural networks\nChannel: 3Blue1Brown\nLength: 18:40\n"
+                    "Views: 24,473,664\nCaptions:\n[0:04] This is a 3.\n[1:05] It's 28x28 pixels")
+
+
+def test_a_feed_is_its_items():
+    rss = b"""<?xml version="1.0"?><rss version="2.0"><channel><title>HN</title>
+      <item><title>F-Droid 2.0</title><link>https://f-droid.org</link>
+        <pubDate>Thu, 25 Sep 2026</pubDate><description>&lt;p&gt;Out now&lt;/p&gt;</description></item>
+      <item><title>Second</title><link>https://b.example</link></item></channel></rss>"""
+    assert reader.feed(rss) == ("Feed: HN\n1. F-Droid 2.0 (Thu, 25 Sep 2026) https://f-droid.org\n"
+                                "   Out now\n2. Second https://b.example")
+    atom = b"""<feed xmlns="http://www.w3.org/2005/Atom"><title>Blog</title>
+      <entry><title>Post</title><link href="https://x.example/p"/><updated>2026-09-01</updated></entry></feed>"""
+    assert reader.feed(atom) == "Feed: Blog\n1. Post (2026-09-01) https://x.example/p"
+    assert reader.feed(b"<html><body>hi</body></html>") == ""
+
+
+def test_a_long_text_keeps_its_start_and_the_parts_the_goal_is_about():
+    parts = [f"part {i} " + "filler words here. " * 30 for i in range(40)]
+    parts[25] = "part 25 the backpropagation algorithm is explained " + "x " * 250
+    text = "\n".join(["Video: Neural networks"] + parts)
+    cut = reader.relevant(text, "what does youtube.com/watch?v=x say about backpropagation?")
+    assert len(cut) <= reader.BUDGET and cut.startswith("Video: Neural networks")
+    assert "backpropagation algorithm" in cut
+
+
+def test_a_summary_of_a_long_text_reads_it_all_through():
+    text = "\n".join(f"line {i} " + "y" * 590 for i in range(100))
+    cut = reader.relevant(text, "summarise youtube.com/watch?v=x")
+    assert "line 0 " in cut and "line 99 " in cut and "line 50 " in cut
+    assert reader.relevant("short", "anything") == "short"

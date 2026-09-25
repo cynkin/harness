@@ -136,7 +136,7 @@ def _deepseek(prompt):
 # A goal that asks to be told something: "find the number of stars", "what is
 # the weather", "look up ...". Only these get an answer at the end.
 ASKS = re.compile(r"\b(find|what|which|who|when|where|how (many|much|long|far)|look up|check|"
-                  r"tell me|number of|price of|list)\b", re.I)
+                  r"tell me|number of|price of|list|summari[sz]e|sum up)\b", re.I)
 
 ANSWER_PROMPT = """An agent worked a web page or app for a person, with this goal:
 {goal}
