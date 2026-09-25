@@ -103,6 +103,8 @@ RULES = [
     "When the goal names a place, dates, a price or a rating, use the page's own search "
     "fields, filters and sort options before browsing results. Do not type the goal into an "
     "assistant or chat box that answers in words.",
+    "A control of kind region stands for a part of the app whose controls are not listed, "
+    "such as a long list: click it to list them.",
     "A control marked new=true appeared after the last action: usually the list, menu, "
     "field or dialog that action opened.",
     "`focus`, when present, is the next move suggested by someone who read this page. Choose "

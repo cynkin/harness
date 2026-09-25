@@ -87,6 +87,15 @@ MAX_DEPTH = 14
 # Inside a document the walk goes this far below the document instead.
 PAGE_DEPTH = 30
 MAX_CONTROLS = 200
+# agent-desktop's skeleton traversal: over MAX_CONTROLS, an app is read as an
+# outline. A region is the nearest named container of these types; one of at
+# most SMALL_REGION controls (a toolbar, a menu, a dialog) is listed whole, a
+# larger one as one row until it is opened (Window.act on that row).
+REGIONS = {"PaneControl": "pane", "GroupControl": "group", "ToolBarControl": "toolbar",
+           "ListControl": "list", "TreeControl": "tree", "TabControl": "tabs",
+           "DataGridControl": "table", "TableControl": "table", "MenuBarControl": "menu bar",
+           "DocumentControl": "document"}
+SMALL_REGION = 20
 WM_LBUTTONDBLCLK = 0x203
 VK_RIGHT = 0x27
 
@@ -252,6 +261,32 @@ def _middle(box):
     return (left + right) // 2, (top + bottom) // 2
 
 
+def outline(controls, opened=(), cap=MAX_CONTROLS, small=SMALL_REGION):
+    """`controls` under `cap`, as an outline: each region (control["region"])
+    whole when it is small or `opened`, else one row standing for it, which
+    opens it when clicked. Room left under the cap goes to the closed regions
+    that fit, in the page's order. Unchanged when all of them fit."""
+    if len(controls) <= cap:
+        return controls
+    regions = {}
+    for c in controls:
+        regions.setdefault(c.get("region") or "", []).append(c)
+    whole = {r for r, cs in regions.items() if r in opened or len(cs) <= small}
+    room = cap - sum(len(regions[r]) for r in whole) - (len(regions) - len(whole))
+    for r, cs in regions.items():
+        if r not in whole and len(cs) - 1 <= room:
+            whole.add(r)
+            room -= len(cs) - 1
+    out = []
+    for r, cs in regions.items():
+        if r in whole:
+            out += cs
+        else:
+            out.append({"id": f"region:{r}", "kind": "click", "role": "region", "where": "in view",
+                        "label": f"{r} ({len(cs)} controls)", "region": r, "opens": r})
+    return out[:cap]
+
+
 def _squash(text):
     """Text as OCR and UI Automation can agree on it: lower case, letters and
     digits, single spaces."""
@@ -291,6 +326,7 @@ class Window:
         self._ocr_seen = {}         # the screen's pixels -> what OCR read on it
         self._bands = {}            # window -> its OCR bands, reused while unchanged
         self.text_sources = {}      # how many lines UIA, OCR or both read, last read
+        self.opened = ()            # the region the run opened in an outline (outline())
         self._rung = None           # how the last click was made: pattern, posted or real
 
     # ---------------------------------------------------------------- reading
@@ -384,7 +420,7 @@ class Window:
             covered = blocker_name if w in blocked else None
             inside = blocker_name if (blocker_name and w is blocker) else None
             before, said, gaps = len(controls), len(words), len(self._gaps)
-            self._walk(w, 0, set(), controls, words, covered, inside, title)
+            self._walk(w, 0, set(), controls, words, covered, inside, title, title)
             if self._file_dialog(w, controls[before:]):
                 # Its fields and its Save or Open go; the folders, files and path
                 # it shows stay here (docs/jev/05-engine-graph.md, privacy).
@@ -400,6 +436,7 @@ class Window:
                 self._gaps.append((w, "button", covered, inside))
         for gap in self._gaps:
             controls += self._fill_gap(*gap, start=len(controls))
+        controls = outline(controls, self.opened)
         if config.WINDOW_OCR:
             with timing.timed("reading text (OCR)"):
                 words += self._ocr_lines(windows, private, words, controls)
@@ -462,7 +499,7 @@ class Window:
         except Exception:
             return True
 
-    def _walk(self, element, depth, seen, controls, words, covered, inside, window):
+    def _walk(self, element, depth, seen, controls, words, covered, inside, window, region=""):
         try:
             children = element.GetChildren()
         except Exception as e:
@@ -516,6 +553,7 @@ class Window:
                     if control and read:
                         control["seen"] = "labelled by OCR: UI Automation gives it no name"
                     if control:
+                        control["region"] = region
                         control["id"] = str(len(controls) + 1)
                         self.elements[control["id"]] = c
                         controls.append(control)
@@ -523,7 +561,8 @@ class Window:
                 had = len(controls), len(words)
                 if ct not in LEAVES and depth < MAX_DEPTH:
                     deeper = MAX_DEPTH - PAGE_DEPTH if ct == "DocumentControl" else depth + 1
-                    self._walk(c, deeper, seen, controls, words, covered, inside, window)
+                    within = f"{name} {REGIONS[ct]}" if ct in REGIONS and name else region
+                    self._walk(c, deeper, seen, controls, words, covered, inside, window, within)
                 # A container that yielded nothing to use or read. desktop-list's
                 # folders come back as two more trees called "Folders", nameless
                 # and actionless (open issue 23).
@@ -715,6 +754,10 @@ class Window:
         """Carry out one decision on `control`. Returns (ok, detail)."""
         if control.get("covered_by"):
             return False, {"why": "covered", "by": control["covered_by"]}
+        if control.get("opens"):
+            # An outline's row: its region is listed whole from the next read.
+            self.opened = (control["opens"],)
+            return True, {"rung": "real"}
         element = self.elements.get(control["id"])
         if element is None:
             return False, {"why": "it is no longer there"}

@@ -403,3 +403,52 @@ def test_closing_asks_only_the_window_the_run_opened(monkeypatch):
     assert fake.posted == [(42, native.WM_CLOSE)]            # that window, and no other
     fake.alive.clear()
     assert not w.is_open() and not w.close_window() and len(fake.posted) == 1
+
+
+def _controls(region, n, start=0):
+    return [{"id": str(start + i), "kind": "click", "role": "listitem", "label": f"{region} {i}",
+             "region": region, "where": "in view"} for i in range(n)]
+
+
+def test_a_crowded_app_is_read_as_an_outline_until_a_region_is_opened():
+    # agent-desktop's skeleton traversal: a toolbar of 10 and a list of 300.
+    from agent.native import window as native
+    toolbar, inbox = _controls("Toolbar toolbar", 10), _controls("Inbox list", 300, start=10)
+    shown = native.outline(toolbar + inbox)
+    assert shown[:10] == toolbar                                     # small: whole
+    assert shown[10:] == [{"id": "region:Inbox list", "kind": "click", "role": "region",
+                           "where": "in view", "label": "Inbox list (300 controls)",
+                           "region": "Inbox list", "opens": "Inbox list"}]
+    opened = native.outline(toolbar + inbox, opened=("Inbox list",))
+    assert len(opened) == 200 and opened[:10] == toolbar and opened[10:] == inbox[:190]
+    assert native.outline(toolbar + inbox[:100]) == toolbar + inbox[:100]   # it fits: as it is
+
+
+def test_room_under_the_cap_goes_to_regions_that_fit():
+    from agent.native import window as native
+    big, medium = _controls("Messages list", 250), _controls("Folders tree", 40, start=250)
+    shown = native.outline(big + medium)
+    assert [c["label"] for c in shown if c["role"] == "region"] == ["Messages list (250 controls)"]
+    assert medium == [c for c in shown if c.get("region") == "Folders tree"]
+
+
+def test_clicking_an_outline_row_opens_its_region():
+    from agent.native import window as native
+    w = native.Window.__new__(native.Window)
+    w.opened = ()
+    ok, _ = w.act({"id": "region:Inbox list", "kind": "click", "opens": "Inbox list"})
+    assert ok and w.opened == ("Inbox list",)
+
+
+@desktop
+def test_a_crowded_app_is_opened_region_by_region(open_app, monkeypatch):
+    window = open_app("crowded")
+    before = window.observe()
+    rows = [c for c in before["controls"] if c["role"] == "region"]
+    assert len(before["controls"]) <= 200 and "Section 6 group (40 controls)" in [r["label"] for r in rows]
+    calls = []
+    claimed, why, r, title = run(window, "press S6 Button 17", scripted(
+        [("CLICK", "Section 6 group (40 controls)", None), ("CLICK", "S6 Button 17", None),
+         ("DONE", None, None)], calls=calls), monkeypatch)
+    assert title == "[cuse] Pressed: S6 Button 17"
+    assert any(row.get("new") for row in calls[1][0]["controls"])     # the region's buttons, just listed
