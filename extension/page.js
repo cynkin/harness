@@ -370,6 +370,36 @@ globalThis.__cuseRun = {
   }
   return {ok: true, x, y};
 }),
+  "gesture": (a => {
+  const c = window.__cuse, e = c && c.nodes.get(a.id);
+  if (!e || !e.isConnected) return {ok: false, why: 'gone'};
+  if (c.guard(e) !== a.guard) return {ok: false, why: 'changed'};
+  if (!c.shown(e)) return {ok: false, why: 'disabled or hidden'};
+  const point = n => { const r = c.rectOf(n); return [r.x + r.width / 2, r.y + r.height / 2]; };
+  e.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
+  const [x, y] = point(e);
+  const [ok, hit] = c.reaches(e, x, y);
+  if (!ok) return {ok: false, why: 'covered', by: hit ? c.coverName(hit) : 'something in front of it'};
+  if (a.how !== 'drag') return {ok: true, x, y};
+  const t = c.nodes.get(a.to.id);
+  if (!t || !t.isConnected) return {ok: false, why: 'the place to drop it on is gone'};
+  if (c.guard(t) !== a.to.guard) return {ok: false, why: 'the place to drop it on changed'};
+  const [x2, y2] = point(t);
+  if (y2 < 0 || y2 > innerHeight || x2 < 0 || x2 > innerWidth)
+    return {ok: false, why: 'it and the place to drop it on are not on the screen together'};
+  if (!e.draggable) return {ok: true, x, y, x2, y2};
+  // The browser's own drag and drop: a mouse sent over CDP does not start it,
+  // so its events are fired here, with one DataTransfer as a person's drag has.
+  const data = new DataTransfer();
+  const fire = (n, type, px, py) => n.dispatchEvent(new DragEvent(type,
+    {bubbles: true, cancelable: true, dataTransfer: data, clientX: px, clientY: py}));
+  fire(e, 'dragstart', x, y);
+  fire(t, 'dragenter', x2, y2);
+  fire(t, 'dragover', x2, y2);
+  fire(t, 'drop', x2, y2);
+  fire(e, 'dragend', x2, y2);
+  return {ok: true, dropped: true};
+}),
   "value": (id => { const e = window.__cuse && window.__cuse.nodes.get(id);
   return e ? (e.isContentEditable ? e.innerText : e.value) : null; }),
   "uploaded": (id => { const e = window.__cuse && window.__cuse.nodes.get(id);

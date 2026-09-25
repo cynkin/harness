@@ -1,0 +1,35 @@
+<!doctype html>
+<!-- Three things a click cannot do: open a file by double-clicking it, open a
+     menu by resting the mouse on it, and move a card by dragging it. -->
+<html><head><meta charset="utf-8"><title>Workspace</title>
+<style>
+  #menu { display: none; } #products:hover + #menu, #menu:hover { display: block; }
+  .zone { border: 1px solid #999; padding: 20px; margin: 8px; }
+</style></head>
+<body>
+<h1>Workspace</h1>
+<ul role="listbox" aria-label="Files">
+  <li role="option" tabindex="0" ondblclick="document.title = 'Opened: Report.pdf'">Report.pdf</li>
+  <li role="option" tabindex="0" ondblclick="document.title = 'Opened: Notes.txt'">Notes.txt</li>
+</ul>
+<button id="products">Products</button>
+<div id="menu"><a href="#" onclick="document.title = 'Chose: Laptops'; return false">Laptops</a></div>
+<div draggable="true" role="button" tabindex="0" id="card">Card: Fix login</div>
+<div role="button" tabindex="0" id="handle">Card: Update docs</div>
+<div class="zone" role="button" tabindex="0" id="done">Done column</div>
+<script>
+const done = document.getElementById("done");
+done.addEventListener("dragover", e => e.preventDefault());
+done.addEventListener("drop", e => {
+  e.preventDefault();
+  document.title = "Moved: " + e.dataTransfer.getData("text/plain") + " to Done";
+});
+document.getElementById("card").addEventListener("dragstart",
+  e => e.dataTransfer.setData("text/plain", "Fix login"));
+// A card moved with the mouse, not the browser's drag and drop.
+let held = false;
+document.getElementById("handle").addEventListener("mousedown", () => { held = true; });
+done.addEventListener("mouseup", () => { if (held) document.title = "Moved: Update docs to Done"; });
+document.addEventListener("mouseup", () => setTimeout(() => { held = false; }, 0));
+</script>
+</body></html>

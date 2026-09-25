@@ -354,3 +354,33 @@ def test_a_value_the_field_does_not_keep_is_typed_instead(monkeypatch):
     monkeypatch.setattr(window.primitives, "type_text", type_text)
     ok, detail = Window(1, bring_to_front=False)._fill(Box(), "sock.txt")
     assert ok and typed == ["{Ctrl}a{Del}", "sock.txt"] and detail["value"] == "sock.txt"
+
+
+def test_a_gesture_goes_to_the_controls_centres_and_never_through_another_window(monkeypatch):
+    from agent.native import window as native
+
+    class Rect:
+        left, top, right, bottom = 10, 20, 30, 40
+
+    class Element:
+        BoundingRectangle = Rect
+
+    moves = []
+
+    class Gui:
+        def doubleClick(self, x, y): moves.append(("double", x, y))
+        def moveTo(self, x, y): moves.append(("move", x, y))
+        def dragTo(self, x, y, **_): moves.append(("drop", x, y))
+
+    w = native.Window.__new__(native.Window)
+    w.elements = {"1": Element(), "2": {"box": (100, 100, 120, 140), "label": "Done"}}
+    monkeypatch.setattr(w, "_front", lambda: None, raising=False)
+    monkeypatch.setattr(w, "_hit", lambda x, y: (1, None), raising=False)
+    monkeypatch.setattr(native.primitives, "pyautogui", Gui())
+    assert w.gesture({"id": "1"}, "double")[0] and moves == [("double", 20, 30)]
+    moves.clear()
+    assert w.gesture({"id": "1"}, "drag", to={"id": "2"})[0]
+    assert moves == [("move", 20, 30), ("drop", 110, 120)]
+    monkeypatch.setattr(w, "_hit", lambda x, y: (2, {"why": "covered", "by": "Teams"}), raising=False)
+    moves.clear()
+    assert w.gesture({"id": "1"}, "hover") == (False, {"why": "covered", "by": "Teams"}) and moves == []

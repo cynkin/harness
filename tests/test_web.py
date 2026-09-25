@@ -89,7 +89,8 @@ def _answer(questions, op, label=None, value=None, finished=False, layers=False)
             answers[qid] = _choice(q["criteria"], next(iter(q["criteria"])))
     answers["operation"] = _choice(questions["operation"]["criteria"], op)
     head = {"CLICK": "click_target", "TYPE_TEXT": "type_text_target", "PASTE": "type_text_target",
-            "SELECT": "select_target"}.get(op)
+            "SELECT": "select_target", "DOUBLE_CLICK": "double_click_target", "HOVER": "hover_target",
+            "DRAG": "drag_source"}.get(op)
     if op == "WAIT" and label:
         criteria = questions["wait_target"]["criteria"]
         answers["wait_target"] = _choice(criteria, next(k for k, c in criteria.items()
@@ -771,3 +772,53 @@ def test_a_field_that_appears_stops_the_rest_of_the_decision(open_page, monkeypa
     claimed, why, r, title = run(page, FORM, decider, monkeypatch, max_steps=1)
     assert _value(page, "Email") == ""
     assert any("the page changed after the last field" in h["result"] for h in r.history)
+
+
+def test_a_file_is_opened_by_double_clicking_it(open_page, monkeypatch):
+    calls = []
+    claimed, why, r, title = run(open_page("gestures"), "double-click Report.pdf to open it", scripted(
+        [("DOUBLE_CLICK", "Report.pdf", None), ("DONE", None, None)], calls=calls), monkeypatch)
+    assert title == "Opened: Report.pdf"
+    assert "HOVER" not in calls[0][1]["operation"]["criteria"]      # the goal asks for no hover
+
+
+def test_a_menu_that_opens_on_hover(open_page, monkeypatch):
+    claimed, why, r, title = run(open_page("gestures"), "hover over Products, then click Laptops",
+                                 scripted([("HOVER", "Products", None), ("CLICK", "Laptops", None),
+                                           ("DONE", None, None)]), monkeypatch)
+    assert title == "Chose: Laptops"
+    assert r.history[0]["done"]                  # the menu showing is the hover's change
+
+
+@pytest.mark.parametrize("card, moved", [("Card: Fix login", "Moved: Fix login to Done"),
+                                         ("Card: Update docs", "Moved: Update docs to Done")])
+def test_a_card_is_dragged_onto_a_column(open_page, monkeypatch, card, moved):
+    # The first is the browser's own drag and drop; the second the mouse's.
+    monkeypatch.setattr(decide, "ask", with_drop(scripted(
+        [("DRAG", card, None), ("DONE", None, None)]), "Done column"))
+    claimed, why, r = engine.run(page := open_page("gestures"), f"drag {card} to the Done column",
+                                 max_steps=5, log=lambda *_: None)
+    assert page.observe()["title"] == moved
+    assert r.history[0]["control"] == f"{card} onto Done column"
+
+
+def with_drop(decider, onto):
+    """`decider`, answering where a drag goes: the control labelled `onto`."""
+    def ask(state, questions):
+        answers, info = decider(state, questions)
+        if "drop_target" in questions:
+            criteria = questions["drop_target"]["criteria"]
+            answers["drop_target"] = _choice(criteria, next(k for k, c in criteria.items()
+                                                            if c["control"] == onto))
+        return answers, info
+    return ask
+
+
+def test_a_double_click_never_starts_a_program_the_goal_does_not_name():
+    state = {"url": "", "title": "Downloads", "text": "", "more_below": False, "more_above": False,
+             "can_gesture": True, "fingerprint": "f", "controls": [
+                 {"id": "1", "kind": "click", "role": "listitem", "label": "setup.exe", "where": "in view", "guard": "g"},
+                 {"id": "2", "kind": "click", "role": "listitem", "label": "notes.txt", "where": "in view", "guard": "g"}]}
+    view = engine.View(state, "open the notes", {}, {}, [])
+    rows = view.questions("open the notes")["double_click_target"]["criteria"]
+    assert [r["control"] for r in rows.values()] == ["notes.txt"]

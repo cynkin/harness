@@ -219,18 +219,9 @@ class Tab(Dom):
             return False, detail or {"why": "gone"}
         if control["kind"] == "select" or a.get("set"):
             return True, detail
-        point = self._on_screen(detail["x"], detail["y"])
+        point, why = self._screen_point(detail["x"], detail["y"], hwnd)
         if point is None:
-            return False, {"why": "the browser window could not be found on screen"}
-        # The page's own check said nothing in the page covers it; this one is
-        # for another window — a notification, the terminal — lying over it.
-        under = user32.WindowFromPoint(wintypes.POINT(*point))
-        if not under or user32.GetAncestor(under, GA_ROOT) != hwnd:
-            # Named by its top-level window: the one under the point is often a
-            # render widget ("Chrome Legacy Window"), which says nothing.
-            top = user32.GetAncestor(under, GA_ROOT) if under else None
-            name = primitives.window_title(top) if top else "the screen's edge"
-            return False, {"why": "covered", "by": name or "another window"}
+            return False, why
         primitives.pyautogui.click(*point)
         if control["kind"] == "fill" and text is not None:
             time.sleep(0.05)
@@ -242,6 +233,45 @@ class Tab(Dom):
             elif text:
                 primitives.type_text(text)
             detail["value"] = self.run("value", control["id"])
+        return True, detail
+
+    def _screen_point(self, x, y, hwnd):
+        """(the screen point of page point (x, y), None), or (None, why not)."""
+        point = self._on_screen(x, y)
+        if point is None:
+            return None, {"why": "the browser window could not be found on screen"}
+        # The page's own check said nothing in the page covers it; this one is
+        # for another window — a notification, the terminal — lying over it.
+        under = user32.WindowFromPoint(wintypes.POINT(*point))
+        if not under or user32.GetAncestor(under, GA_ROOT) != hwnd:
+            # Named by its top-level window: the one under the point is often a
+            # render widget ("Chrome Legacy Window"), which says nothing.
+            top = user32.GetAncestor(under, GA_ROOT) if under else None
+            name = primitives.window_title(top) if top else "the screen's edge"
+            return None, {"why": "covered", "by": name or "another window"}
+        return point, None
+
+    def gesture(self, control, how, to=None):
+        """A double-click, a hover or a drag, as Page.gesture checks them, made
+        with the real mouse."""
+        hwnd = self._front()
+        detail = self.run("gesture", {"id": control["id"], "guard": control["guard"], "how": how,
+                                      "to": to and {"id": to["id"], "guard": to["guard"]}})
+        if not detail or not detail.get("ok") or detail.get("dropped"):
+            return bool(detail and detail.get("ok")), detail or {"why": "gone"}
+        point, why = self._screen_point(detail["x"], detail["y"], hwnd)
+        if point is None:
+            return False, why
+        if how == "double":
+            primitives.pyautogui.doubleClick(*point)
+        elif how == "hover":
+            primitives.pyautogui.moveTo(*point)
+        else:
+            end, why = self._screen_point(detail["x2"], detail["y2"], hwnd)
+            if end is None:
+                return False, why
+            primitives.pyautogui.moveTo(*point)
+            primitives.pyautogui.dragTo(*end, duration=0.4, button="left")
         return True, detail
 
     def upload(self, upload_id, paths):

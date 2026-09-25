@@ -55,6 +55,11 @@ OPERATIONS = {
                 "the goal names, instead of working this page's search form step by step.",
     "GO_BACK": "Go back to the page before this one, as the browser's Back button does: "
                "this page does not help the goal.",
+    "DOUBLE_CLICK": "Double-click one offered control: open an item in a list or a tree, "
+                    "as a person does in a file list.",
+    "HOVER": "Rest the mouse on one offered control, for a menu or a tip that opens when "
+             "the mouse is over it.",
+    "DRAG": "Drag one offered control and drop it on another, as the goal asks.",
     "FIND_TEXT": "Scroll the page straight to words the goal names that are further down "
                  "or up the page, instead of scrolling a screen at a time.",
     "SWITCH_TAB": "Go on in another browser tab this run has worked in, such as the one "
@@ -133,7 +138,16 @@ YES_ALL = "Yes, and the same for the rest of these boxes on this form"
 NO_ALL = "No, and the same for the rest of these boxes on this form"
 NONE_OF_THESE = "None of these"
 # The moves that are input to the page: what reflect() reads to judge progress.
-INPUTS = {"CLICK", "TYPE_TEXT", "PASTE", "SELECT"}
+INPUTS = {"CLICK", "TYPE_TEXT", "PASTE", "SELECT", "DOUBLE_CLICK", "HOVER", "DRAG"}
+# How each gesture is made (Page/Tab/Window.gesture), and what in a goal asks
+# for it. A double-click is also offered in an app's lists and trees, where it
+# is how an item opens; a hover and a drag only when the goal says so.
+GESTURES = {"DOUBLE_CLICK": "double", "HOVER": "hover", "DRAG": "drag"}
+ASKS_DOUBLE = re.compile(r"\bdouble[- ]?click", re.I)
+ASKS_HOVER = re.compile(r"\bhover|\bmouse ?over\b", re.I)
+ASKS_DRAG = re.compile(r"\bdrag|\bdrop\b", re.I)
+# A double-click on one of these starts a program: only when the goal names it.
+RUNS_SOMETHING = re.compile(r"\.(exe|bat|cmd|ps1|msi|lnk|vbs|scr|com|js)$", re.I)
 SIGN_IN_WHY = ("a sign-in is on screen; the agent never types a password or a code. "
                "Sign in yourself, then press Enter when the page you were on is back")
 LOCKED_WHY = ("the screen is locked, so no click or key can reach the app. "
@@ -498,6 +512,17 @@ class View:
         # Words the goal names that the page holds but does not show now.
         self.phrases = {f"f{n}": p for n, p in enumerate(
             [p for p in state.get("findable") or () if f"find:{p}" not in stale], 1)}
+        # Double-click, hover and drag: which the goal or the place asks for.
+        self.gestures = set()
+        if state.get("can_gesture"):
+            clicks = [c for c in self.index.values() if c["kind"] == "click"]
+            listed = any(c["role"] in ("listitem", "treeitem") for c in clicks)
+            if ASKS_DOUBLE.search(goal) or (listed and not state.get("url")):
+                self.gestures.add("DOUBLE_CLICK")
+            if ASKS_HOVER.search(goal) and clicks:
+                self.gestures.add("HOVER")
+            if ASKS_DRAG.search(goal) and len(self.index) > 1:
+                self.gestures.add("DRAG")
         # Words the goal names that are nowhere yet: a WAIT may be for one.
         self.awaits = {f"w{n}": p for n, p in enumerate(
             [p for p in state.get("awaitable") or () if f"wait:{p}" not in refused], 1)}
@@ -581,6 +606,7 @@ class View:
             ops.append("PRESS_ENTER")
         if self.keys:
             ops.append("PRESS_KEY")
+        ops += [op for op in GESTURES if op in self.gestures]
         if self.phrases:
             ops.append("FIND_TEXT")
         if self.tabs:
@@ -628,6 +654,19 @@ class View:
                 {"goal": goal, "question": "If the next operation is COPY, which block of text does "
                  "the goal mean? A whole reply or article is one block; so is each paragraph in it."},
                 {k: {"text": preview(t), "characters": len(t)} for k, t in self.blocks.items()})
+        clicks = {i: self._row(i, c) for i, c in self.index.items() if c["kind"] == "click"}
+        runs = {i for i, c in self.index.items()
+                if RUNS_SOMETHING.search(c["label"]) and c["label"].lower() not in goal.lower()}
+        for op, qid, rows, question in (
+                ("DOUBLE_CLICK", "double_click_target", {i: r for i, r in clicks.items() if i not in runs},
+                 "If the next operation is DOUBLE_CLICK, which control is it for?"),
+                ("HOVER", "hover_target", clicks, "If the next operation is HOVER, which control is it for?"),
+                ("DRAG", "drag_source", {i: self._row(i, c) for i, c in self.index.items()},
+                 "If the next operation is DRAG, which control is dragged?"),
+                ("DRAG", "drop_target", {i: self._row(i, c) for i, c in self.index.items()},
+                 "If the next operation is DRAG, which control is it dropped on?")):
+            if op in self.gestures and rows:
+                ask[qid] = decide.choice({"goal": goal, "question": question, "rules": RULES}, rows)
         if self.awaits:
             ask["wait_target"] = decide.choice(
                 {"goal": goal, "question": "If the next operation is WAIT, what is it waiting "
@@ -1175,6 +1214,7 @@ class Run:
         state["can_go_back"] = self.can_go_back(state)
         state["can_navigate"] = self.can_navigate(state)
         state["can_press"] = hasattr(self.page, "shortcut")
+        state["can_gesture"] = hasattr(self.page, "gesture")
         state["tabs"] = self.page.open_tabs() if hasattr(self.page, "open_tabs") else []
         state["findable"] = self.findable(state)
         state["awaitable"] = self.awaitable(state)
@@ -1546,6 +1586,11 @@ class Run:
             return f"open {answers.get('app_target', {}).get('choice', 'an app')}"
         if op == "WAIT" and view.awaits.get(answers.get("wait_target", {}).get("choice")):
             return f"wait for '{view.awaits[answers['wait_target']['choice']]}' to appear"
+        if op in GESTURES:
+            verb = {"DOUBLE_CLICK": "double-click", "HOVER": "hover over", "DRAG": "drag"}[op]
+            head = {"DOUBLE_CLICK": "double_click_target", "HOVER": "hover_target", "DRAG": "drag_source"}[op]
+            onto = f" onto {label('drop_target')}" if op == "DRAG" else ""
+            return f"{verb} {label(head)}{onto}"
         if op == "FIND_TEXT":
             phrase = view.phrases.get(answers.get("find_target", {}).get("choice"))
             return f"scroll to '{phrase}'" if phrase else "scroll to some words"
@@ -1743,7 +1788,8 @@ class Run:
     def prepare(self, op, view, answers, state, target=None, consent_asked=False):
         """What exactly to do for `op`: a move, ("act", decision) when it is ready."""
         head = {"CLICK": "click_target", "TYPE_TEXT": "type_text_target", "PASTE": "type_text_target",
-                "SELECT": "select_target"}[op]
+                "SELECT": "select_target", "DOUBLE_CLICK": "double_click_target",
+                "HOVER": "hover_target", "DRAG": "drag_source"}[op]
         if target is None:
             target = answers[head]["choice"]
             probs = answers[head].get("probabilities") or {}
@@ -1823,10 +1869,18 @@ class Run:
                                   "options": [keep] + others},
                                  lambda reply: self._chose(reply, open_choice, view, op, answers,
                                                            state, target))
-        needs_yes = view.needs_yes.get(control["id"]) if op == "CLICK" else None
+        needs_yes = view.needs_yes.get(control["id"]) if op in ("CLICK", "DOUBLE_CLICK", "DRAG") else None
+        if op == "DRAG":
+            to = view.index.get(answers.get("drop_target", {}).get("choice"))
+            if to is None or to is control:
+                self.record(op, label, result="not done: no other control to drop it on", step=False)
+                self.stale[key] = "there was nothing else to drop it on"
+                return "again", None
+            label = f"{label} onto {to['label']}"
         more = self.more_fills(view, answers, index, text) if op == "TYPE_TEXT" else []
         return "act", {"op": op, "control": control, "label": label, "key": key, "text": text,
-                       "option": option, "state": state, "needs_yes": needs_yes, "more": more}
+                       "option": option, "state": state, "needs_yes": needs_yes, "more": more,
+                       "to": to if op == "DRAG" else None}
 
     def more_fills(self, view, answers, index, text):
         """Other fields this same decision fills: browser-use's several actions
@@ -1943,7 +1997,10 @@ class Run:
         text, option, state = decision["text"], decision["option"], decision["state"]
         copies = clipboard.sequence()
         files_before = downloads() if op == "CLICK" else None
-        ok, detail = self.page.act(control, text=text, option=option)
+        if op in GESTURES:
+            ok, detail = self.page.gesture(control, GESTURES[op], to=decision.get("to"))
+        else:
+            ok, detail = self.page.act(control, text=text, option=option)
         self.acted_at = time.time()          # a failed act may still have typed or clicked
         if not ok:
             why = detail.get("why")

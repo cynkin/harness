@@ -749,6 +749,34 @@ class Window:
         self._rung = "real"
         return ok, {"rung": "real", **detail}
 
+    def gesture(self, control, how, to=None):
+        """A double-click, a hover, or a drag onto `to`, with the real mouse at
+        the controls' centres, each point hit-tested as a click's is."""
+        points = []
+        for c in (control, to) if how == "drag" else (control,):
+            element = self.elements.get(c["id"])
+            if element is None:
+                return False, {"why": "it is no longer there"}
+            try:
+                points.append(element.get("point") or _middle(element["box"])
+                              if isinstance(element, dict) else _centre(element))
+            except Exception as e:
+                return False, {"why": f"UI Automation refused it: {e}"}
+        self._front()
+        for point in points:
+            _, covered = self._hit(*point)
+            if covered:
+                return False, covered
+        gui = primitives.pyautogui
+        if how == "double":
+            gui.doubleClick(*points[0])
+        elif how == "hover":
+            gui.moveTo(*points[0])
+        else:
+            gui.moveTo(*points[0])
+            gui.dragTo(*points[1], duration=0.4, button="left")
+        return True, {"rung": "real"}
+
     def _press(self, element, role):
         self._rung = "pattern"
         if role == "checkbox":

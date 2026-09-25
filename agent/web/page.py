@@ -66,6 +66,37 @@ ACT = """(a => {
   return {ok: true, x, y};
 })"""
 
+GESTURE = """(a => {
+  const c = window.__cuse, e = c && c.nodes.get(a.id);
+  if (!e || !e.isConnected) return {ok: false, why: 'gone'};
+  if (c.guard(e) !== a.guard) return {ok: false, why: 'changed'};
+  if (!c.shown(e)) return {ok: false, why: 'disabled or hidden'};
+  const point = n => { const r = c.rectOf(n); return [r.x + r.width / 2, r.y + r.height / 2]; };
+  e.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
+  const [x, y] = point(e);
+  const [ok, hit] = c.reaches(e, x, y);
+  if (!ok) return {ok: false, why: 'covered', by: hit ? c.coverName(hit) : 'something in front of it'};
+  if (a.how !== 'drag') return {ok: true, x, y};
+  const t = c.nodes.get(a.to.id);
+  if (!t || !t.isConnected) return {ok: false, why: 'the place to drop it on is gone'};
+  if (c.guard(t) !== a.to.guard) return {ok: false, why: 'the place to drop it on changed'};
+  const [x2, y2] = point(t);
+  if (y2 < 0 || y2 > innerHeight || x2 < 0 || x2 > innerWidth)
+    return {ok: false, why: 'it and the place to drop it on are not on the screen together'};
+  if (!e.draggable) return {ok: true, x, y, x2, y2};
+  // The browser's own drag and drop: a mouse sent over CDP does not start it,
+  // so its events are fired here, with one DataTransfer as a person's drag has.
+  const data = new DataTransfer();
+  const fire = (n, type, px, py) => n.dispatchEvent(new DragEvent(type,
+    {bubbles: true, cancelable: true, dataTransfer: data, clientX: px, clientY: py}));
+  fire(e, 'dragstart', x, y);
+  fire(t, 'dragenter', x2, y2);
+  fire(t, 'dragover', x2, y2);
+  fire(t, 'drop', x2, y2);
+  fire(e, 'dragend', x2, y2);
+  return {ok: true, dropped: true};
+})"""
+
 VALUE = """(id => { const e = window.__cuse && window.__cuse.nodes.get(id);
   return e ? (e.isContentEditable ? e.innerText : e.value) : null; })"""
 
@@ -77,6 +108,8 @@ SCRIPTS = {
     "pulse": f"(() => {PULSE})",
     "watch": f"(() => {WATCH})",
     "act": ACT,
+    # A double-click, a hover or a drag: checked like ACT, the drop target too.
+    "gesture": GESTURE,
     "value": VALUE,
     "uploaded": """(id => { const e = window.__cuse && window.__cuse.nodes.get(id);
       return e ? [...e.files].map(f => f.name) : null; })""",
@@ -416,6 +449,29 @@ class Page(Dom):
             self.call("Input.dispatchKeyEvent", type="keyUp", key="a", code="KeyA", modifiers=2)
             self.call("Input.insertText", text=text)
             detail["value"] = self.run("value", control["id"])
+        return True, detail
+
+    def gesture(self, control, how, to=None):
+        """A double-click, a hover, or a drag onto `to`, as mouse events at the
+        controls' centres, checked first as act() checks a click."""
+        a = {"id": control["id"], "guard": control["guard"], "how": how,
+             "to": to and {"id": to["id"], "guard": to["guard"]}}
+        detail = self.run("gesture", a)
+        if not detail or not detail.get("ok") or detail.get("dropped"):
+            return bool(detail and detail.get("ok")), detail or {"why": "gone"}
+        x, y = detail["x"], detail["y"]
+        mouse = lambda kind, px, py, **k: self.call("Input.dispatchMouseEvent", type=kind, x=px, y=py, **k)
+        mouse("mouseMoved", x, y)
+        if how == "double":
+            for n in (1, 2):
+                mouse("mousePressed", x, y, button="left", clickCount=n)
+                mouse("mouseReleased", x, y, button="left", clickCount=n)
+        elif how == "drag":
+            mouse("mousePressed", x, y, button="left", clickCount=1)
+            x2, y2 = detail["x2"], detail["y2"]
+            for n in range(1, 6):           # a hand's path, not a jump
+                mouse("mouseMoved", x + (x2 - x) * n / 5, y + (y2 - y) * n / 5, button="left", buttons=1)
+            mouse("mouseReleased", x2, y2, button="left", clickCount=1)
         return True, detail
 
     def upload(self, upload_id, paths):
