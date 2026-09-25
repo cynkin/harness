@@ -35,7 +35,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from . import advisor, clipboard, config, dates, decide, files, keys, loop, ollama, primitives, profile, vision, websearch
+from . import advisor, clipboard, config, dates, decide, effects, files, keys, loop, ollama, primitives, profile, vision, websearch
 from .web.page import PageChanged
 
 OPERATIONS = {
@@ -98,7 +98,8 @@ RULES = [
     "automatically.",
     "Controls in `not_offered` cannot be used; `why` says why.",
     "Read `recent_actions`: an action whose result says it was refused or did nothing will "
-    "not work if repeated.",
+    "not work if repeated. `changes` says what an action changed on the page; `next` says "
+    "what the page asks for, or what to try instead, and comes before anything else.",
     "WAIT only when the page says it is loading or saving, or the control the goal needs is "
     "not there yet.",
     "DONE only when the page shows every part of the goal finished, such as a saved or "
@@ -260,6 +261,23 @@ def page_text(state):
     held = [t for b in state.get("blocks") or ()
             if (t := loop.strip_addressed(b.get("text") or "", rest=False)[0].strip()) and t not in text]
     return "\n".join([text, *held]).strip() if held else text
+
+
+def recent(history, n):
+    """The last `n` actions for a decision; the last three with what they
+    changed on the page and, when they did not work, what to try next
+    (effects.py). Older ones keep only their result: that is enough to tell
+    what was done, and the page they changed is gone."""
+    rows = history[-n:]
+    return [{k: h[k] for k in ("action", "control", "text", "result")
+             + (("changes", "next") if i >= len(rows) - 3 else ()) if h.get(k)}
+            for i, h in enumerate(rows)]
+
+
+def read_for_effects(state):
+    """A page as effects.changes compares it: its text as Jev reads it, with a
+    notice to the agent cut out."""
+    return state and {**state, "text": page_text(state)}
 
 
 def navigate_refusal(url, here, goal):
@@ -607,8 +625,7 @@ class View:
             "controls": [self._row(i, c) for i, c in self.index.items()],
             "not_offered": self.not_offered,
             "page_continues": {"below": state["more_below"], "above": state["more_above"]},
-            "recent_actions": [{k: h[k] for k in ("action", "control", "text", "result") if h.get(k)}
-                               for h in history[-8:]],
+            "recent_actions": recent(history, 8),
         }
         if lessons:
             self.model_state["lessons_from_earlier_runs_here"] = list(lessons)
@@ -935,10 +952,19 @@ class Run:
     def ms(self):
         return round((time.perf_counter() - self.started) * 1000)
 
-    def record(self, action, control=None, text=None, result="", done=False, step=True, effect=None):
+    def record(self, action, control=None, text=None, result="", done=False, step=True, effect=None,
+               before=None, after=None):
+        """One action in the run's history. Given the page `before` and
+        `after` it, also what it changed and, when it did not work, what to
+        try next (effects.py): the next decision reads both."""
         entry = {"action": action, "control": control, "text": text, "result": result, "done": done}
         if effect:
             entry["effect"] = effect
+        if before is not None and after is not None:
+            found = effects.changes(read_for_effects(before), read_for_effects(after))
+            hint = effects.next_to_try(action, effect or ("confirmed" if done else "suspected_noop"),
+                                       found, after)
+            entry.update({k: v for k, v in (("changes", found), ("next", hint)) if v})
         self.history.append(entry)
         self.trace.append({"type": "action", "ms": self.ms(), **entry})
         if step:
@@ -1475,12 +1501,15 @@ class Run:
         if op in ("SCROLL_DOWN", "SCROLL_UP"):
             self.page.scroll("down" if op == "SCROLL_DOWN" else "up")
             self.page.settle()
-            self.record(op)
-            try:                            # every action counts toward a stall, as in typesafe
-                self.screens.append((signature(state), (op, None), signature(self.page.observe())))
-                self.reflection = self.reflect()
+            try:
+                now = self.page.observe()
             except PageChanged:
-                pass
+                now = None
+            moved = now is None or signature(now) != signature(state)
+            self.record(op, effect="confirmed" if moved else "suspected_noop", before=state, after=now)
+            if now is not None:             # every action counts toward a stall, as in typesafe
+                self.screens.append((signature(state), (op, None), signature(now)))
+                self.reflection = self.reflect()
             return "again", None
         if op == "PRESS_ENTER":
             self.page.key("Enter")
@@ -1561,7 +1590,7 @@ class Run:
             self.page.settle()
             now = self.page.observe()
         self.record("NAVIGATE", url, result=f"opened '{now.get('title') or now.get('url')}'",
-                    done=True)
+                    done=True, before=state, after=now)
         self.screens.append((signature(state), ("NAVIGATE", url), signature(now)))
         self.reflection = self.reflect()
 
@@ -1573,17 +1602,20 @@ class Run:
         self.after_input()
         changed = self.wait_for_change(state, 1.5)
         name = keys.shown(combo)
+        try:
+            now = self.page.observe()
+        except PageChanged:
+            now = None
         if changed:
             self.note_raised(state)         # a dialog the shortcut opened is its answer
-            self.record("PRESS_KEY", name, result=f"pressed {name}", done=True, effect="confirmed")
+            self.record("PRESS_KEY", name, result=f"pressed {name}", done=True, effect="confirmed",
+                        before=state, after=now)
         else:
             self.stale[f"key:{combo}"] = f"{name} was pressed and nothing changed"
             self.record("PRESS_KEY", name, result=f"did nothing: pressed {name}, and nothing changed",
-                        effect="suspected_noop")
-        try:
-            self.screens.append((signature(state), ("PRESS_KEY", combo), signature(self.page.observe())))
-        except PageChanged:
-            pass
+                        effect="suspected_noop", before=state, after=now)
+        if now is not None:
+            self.screens.append((signature(state), ("PRESS_KEY", combo), signature(now)))
         self.reflection = self.reflect()
 
     def appeared(self, state):
@@ -1728,10 +1760,12 @@ class Run:
         found = self.page.find_text(phrase)
         now = self.page.observe()
         if found and phrase.lower() in (now.get("text") or "").lower():
-            self.record("FIND_TEXT", phrase, result="scrolled to it: it is in view now", done=True)
+            self.record("FIND_TEXT", phrase, result="scrolled to it: it is in view now", done=True,
+                        before=state, after=now)
         else:
             self.stale[f"find:{phrase}"] = "it could not be brought into view"
-            self.record("FIND_TEXT", phrase, result="did nothing: it could not be brought into view")
+            self.record("FIND_TEXT", phrase, result="did nothing: it could not be brought into view",
+                        before=state, after=now)
         self.screens.append((signature(state), ("FIND_TEXT", phrase), signature(now)))
         self.reflection = self.reflect()
 
@@ -1747,10 +1781,11 @@ class Run:
         way = "to its end" if way == "end" else way
         if moved and signature(now) != signature(state):
             self.record("SCROLL_IN", panel["label"], result=f"scrolled {way}: it shows more now",
-                        done=True)
+                        done=True, before=state, after=now)
         else:
             self.stale[f"scroll:{key}"] = f"it would not scroll {way}"
-            self.record("SCROLL_IN", panel["label"], result=f"did nothing: it would not scroll {way}")
+            self.record("SCROLL_IN", panel["label"], result=f"did nothing: it would not scroll {way}",
+                        before=state, after=now)
         self.screens.append((signature(state), ("SCROLL_IN", key), signature(now)))
         self.reflection = self.reflect()
 
@@ -1767,7 +1802,8 @@ class Run:
                 self.stale["op:CLOSE_TAB"] = "this tab could not be closed"
         now = self.page.observe()
         if went:
-            self.record(op, result=f"now in the tab '{now.get('title') or now.get('url')}'", done=True)
+            self.record(op, result=f"now in the tab '{now.get('title') or now.get('url')}'", done=True,
+                        before=state, after=now)
         else:
             self.record(op, result="did nothing: " + (self.stale.get("op:CLOSE_TAB") or
                                                       "that tab could not be switched to"))
@@ -1784,10 +1820,10 @@ class Run:
             now = self.page.observe()
         if not went or now.get("url") == state["url"]:
             self.stale["op:GO_BACK"] = "Back was pressed and the page stayed"
-            self.record("GO_BACK", result="did nothing: the page stayed")
+            self.record("GO_BACK", result="did nothing: the page stayed", before=state, after=now)
         else:
             self.record("GO_BACK", result=f"went back to '{now.get('title') or now.get('url')}'",
-                        done=True)
+                        done=True, before=state, after=now)
         self.screens.append((signature(state), ("GO_BACK", None), signature(now)))
         self.reflection = self.reflect()
 
@@ -2207,8 +2243,7 @@ class Run:
         if len(parts) < 2 or self.last_view is None:
             return []
         state = dict(self.last_view.model_state)
-        state["recent_actions"] = [{k: h[k] for k in ("action", "control", "text", "result") if h.get(k)}
-                                   for h in self.history[-30:]]
+        state["recent_actions"] = recent(self.history, 30)
         questions = {f"part_{n}": decide.noul(
             {"goal": self.goal, "part": part,
              "question": "Do the page or `recent_actions` show this part of the goal done?"},
@@ -2330,9 +2365,9 @@ class Run:
             changed = False
         shown = option["label"] if op == "SELECT" else preview(text, 60) if op == "PASTE" else text
         # cua's effect: what can be said of the input, for whoever reads the run.
-        effect = "suspected_noop" if not changed else \
-            "unverifiable" if detail.get("unverified") else "confirmed"
-        self.record(op, label, shown, result=result, done=changed, effect=effect)
+        effect = effects.effect(changed, bool(detail.get("unverified")))
+        self.record(op, label, shown, result=result, done=changed, effect=effect,
+                    before=state, after=after)
         if after is not None:               # None: the page was changing, nothing to compare
             self.screens.append((signature(state), (op, label), signature(after)))
         self.reflection = self.reflect()
