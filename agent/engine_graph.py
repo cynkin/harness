@@ -160,6 +160,11 @@ def open_app(state, config):
     # A browser opens at the address the goal names next, never at its own home page.
     site = next_site(state["goal"], run.sites_opened) if surface.browser_exe(name) else None
     url = f"https://{site}" if site else None
+    # An app this run opened and that is still open is gone back to, not
+    # started again: a second Notepad for the second half of the goal.
+    if not url and (window := run.window_named(name)):
+        run.switch_window(window)
+        return {"move": "again"}
     # An app built on Chromium, not open yet, can be read as a web page if it
     # starts with a debugging port: only with the person's own yes, every time
     # (surface.CDP_REASON). Otherwise it opens as always, read through UIA.
@@ -173,7 +178,7 @@ def open_app(state, config):
     if surface.local_only(window):
         run.pending = (False, f"{name} is on the local-only list: its windows are never sent to TypeSafe")
         return {"move": "stop"}
-    run.page = window
+    run.enter_window(name, window)
     run.apps_opened.add(name)
     if site:
         run.sites_opened.append(site)

@@ -133,6 +133,30 @@ def test_the_goal_goes_on_in_an_app_it_names(open_page, monkeypatch):
     assert first.observe()["title"] == "[cuse] Trail Shoe - Reviews tab"
 
 
+def test_the_run_goes_back_to_a_window_it_opened_and_closes_only_that_one(open_page, monkeypatch):
+    # agent-desktop's focus-window and close-app, for windows the run opened.
+    first, second = open_page("tabs"), open_page("form")
+    first.tabs, second.tabs = first._page_targets(), second._page_targets()
+    first.opened.clear()                # the window the run starts in is the person's
+    monkeypatch.setattr(surface, "apps_named", lambda goal, installed=None: {"Notepad": "notepad-id"})
+    opened, calls = [], []
+    monkeypatch.setattr(surface, "open_app", lambda app_id, **kw: opened.append(app_id) or second)
+    goal = ("launch notepad and fill the name as 'Ana', then back in the first window open the "
+            "Reviews tab, then in notepad again close it")
+    claimed, why, run, title = go(first, goal, scripted([
+        ("OPEN_APP", None, None), ("TYPE_TEXT", "Name", "Ana"), ("SWITCH_WINDOW", "chrome", None),
+        ("CLICK", "Reviews", None), ("OPEN_APP", None, None), ("CLOSE_WINDOW", None, None),
+        ("DONE", None, None)], calls=calls), monkeypatch)
+    assert opened == ["notepad-id"]                          # the second time, gone back to
+    offered = [set(q["operation"]["criteria"]) for _, q in calls]
+    assert "SWITCH_WINDOW" not in offered[0]                 # one window so far
+    assert {"SWITCH_WINDOW", "CLOSE_WINDOW"} <= offered[1]   # in Notepad, which the run opened
+    assert "CLOSE_WINDOW" not in offered[3]                  # the person's window
+    assert {"SWITCH_WINDOW", "CLOSE_WINDOW"} <= offered[5]
+    assert not second.is_open() and first.is_open() and run.page is first
+    assert first.observe()["title"] == "[cuse] Trail Shoe - Reviews tab"
+
+
 @pytest.mark.parametrize("yes", [True, False])
 def test_a_chromium_app_is_read_as_a_page_only_with_a_yes(open_page, monkeypatch, yes):
     # agent-desktop's launch --cdp: Obsidian started with its debugging port is

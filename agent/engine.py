@@ -60,6 +60,10 @@ OPERATIONS = {
     "HOVER": "Rest the mouse on one offered control, for a menu or a tip that opens when "
              "the mouse is over it.",
     "DRAG": "Drag one offered control and drop it on another, as the goal asks.",
+    "SWITCH_WINDOW": "Go back to a window this run has worked in, such as the app it "
+                     "opened before this one.",
+    "CLOSE_WINDOW": "Close this window, which this run opened, and go back to the one before: "
+                    "what the goal needed from it is done.",
     "FIND_TEXT": "Scroll the page straight to words the goal names that are further down "
                  "or up the page, instead of scrolling a screen at a time.",
     "SWITCH_TAB": "Go on in another browser tab this run has worked in, such as the one "
@@ -512,6 +516,9 @@ class View:
         # Words the goal names that the page holds but does not show now.
         self.phrases = {f"f{n}": p for n, p in enumerate(
             [p for p in state.get("findable") or () if f"find:{p}" not in stale], 1)}
+        # Other windows this run has worked in, still open.
+        self.windows = {f"w{w['n']}": w for w in state.get("windows") or ()}
+        self.can_close_window = bool(state.get("can_close_window"))
         # Double-click, hover and drag: which the goal or the place asks for.
         self.gestures = set()
         if state.get("can_gesture"):
@@ -607,6 +614,10 @@ class View:
         if self.keys:
             ops.append("PRESS_KEY")
         ops += [op for op in GESTURES if op in self.gestures]
+        if self.windows:
+            ops.append("SWITCH_WINDOW")
+        if self.can_close_window:
+            ops.append("CLOSE_WINDOW")
         if self.phrases:
             ops.append("FIND_TEXT")
         if self.tabs:
@@ -667,6 +678,11 @@ class View:
                  "If the next operation is DRAG, which control is it dropped on?")):
             if op in self.gestures and rows:
                 ask[qid] = decide.choice({"goal": goal, "question": question, "rules": RULES}, rows)
+        if self.windows:
+            ask["window_target"] = decide.choice(
+                {"goal": goal, "question": "If the next operation is SWITCH_WINDOW, which window "
+                 "does the goal go on in?"},
+                {k: {"window": w["name"]} for k, w in self.windows.items()})
         if self.awaits:
             ask["wait_target"] = decide.choice(
                 {"goal": goal, "question": "If the next operation is WAIT, what is it waiting "
@@ -810,6 +826,9 @@ class Run:
         self.carried = None
         self.busy_waited = 0.0  # seconds spent waiting on busy pages, bounded per run
         self.apps_opened = set()  # apps this run opened: a yes to one holds for the run
+        # Windows the run has worked in, in order: {"name", "surface", "ours"}.
+        # Only one it opened itself ("ours") may be closed.
+        self.windows = []
         self.sites_opened = []  # websites the goal names that a browser was opened at
         self.focus = None       # the advisor's next move, until the page changes (advise)
         self.advised = 0
@@ -1215,6 +1234,7 @@ class Run:
         state["can_navigate"] = self.can_navigate(state)
         state["can_press"] = hasattr(self.page, "shortcut")
         state["can_gesture"] = hasattr(self.page, "gesture")
+        state["windows"], state["can_close_window"] = self.other_windows()
         state["tabs"] = self.page.open_tabs() if hasattr(self.page, "open_tabs") else []
         state["findable"] = self.findable(state)
         state["awaitable"] = self.awaitable(state)
@@ -1328,6 +1348,12 @@ class Run:
             return "again", None
         if op == "PRESS_KEY":
             self.press(answers["key_target"]["choice"], state)
+            return "again", None
+        if op == "SWITCH_WINDOW":
+            self.switch_window(self.windows[view.windows[answers["window_target"]["choice"]]["n"]])
+            return "again", None
+        if op == "CLOSE_WINDOW":
+            self.close_window()
             return "again", None
         if op == "FIND_TEXT":
             self.find_text(view.phrases[answers["find_target"]["choice"]], state)
@@ -1458,6 +1484,76 @@ class Run:
         except PageChanged:
             pass
         self.reflection = self.reflect()
+
+    def enter_window(self, name, surface, ours=True):
+        """Go on in `surface`, a window just opened: `ours` when this run opened it."""
+        self._this_window()
+        self.windows.append({"name": name, "surface": surface, "ours": ours})
+        self.page = surface
+
+    def _this_window(self):
+        """The entry for the window worked in now, the first one added when needed."""
+        here = next((w for w in self.windows if w["surface"] is self.page), None)
+        if here is None:
+            name = self.page.app() if hasattr(self.page, "app") else ""
+            here = {"name": name or "the first window", "surface": self.page, "ours": False}
+            self.windows.append(here)
+        return here
+
+    def other_windows(self):
+        """([{"n", "name"}] of the other windows still open, whether this one may be closed)."""
+        here = self._this_window()
+        others = [{"n": n, "name": w["name"]} for n, w in enumerate(self.windows)
+                  if w is not here and self._is_open(w)]
+        return others, bool(others) and here["ours"] and "op:CLOSE_WINDOW" not in self.stale
+
+    @staticmethod
+    def _is_open(window):
+        try:
+            return bool(window["surface"].is_open())
+        except Exception:
+            return False
+
+    def window_named(self, name):
+        """A window of app `name` this run opened and that is still open, else None."""
+        return next((w for w in reversed(self.windows)
+                     if w["name"] == name and w["ours"] and self._is_open(w)), None)
+
+    def switch_window(self, window):
+        """SWITCH_WINDOW: that window in front, and the run goes on in it."""
+        try:
+            window["surface"].show()
+        except Exception as e:
+            self.record("SWITCH_WINDOW", window["name"], result=f"did nothing: {e}")
+            return
+        self.page = window["surface"]
+        self.page.settle()
+        self.record("SWITCH_WINDOW", window["name"], result=f"back in {window['name']}", done=True)
+
+    def close_window(self):
+        """CLOSE_WINDOW: the window this run opened asked to close, then the one
+        before it. If the app asks something first (save?), the run stays with
+        that question: it is the close's own."""
+        here = self._this_window()
+        before = self.page.observe()
+        if not (here["ours"] and self.page.close_window()):
+            self.stale["op:CLOSE_WINDOW"] = "this window could not be closed"
+            self.record("CLOSE_WINDOW", here["name"], result="did nothing: it could not be closed")
+            return
+        deadline = time.monotonic() + 2
+        while self._is_open(here) and time.monotonic() < deadline:
+            time.sleep(0.2)
+        if self._is_open(here):
+            self.note_raised(before)
+            self.stale["op:CLOSE_WINDOW"] = "it asked something before closing"
+            self.record("CLOSE_WINDOW", here["name"], result="it asked something before closing: "
+                        "answer it to go on", done=True)
+            return
+        self.windows.remove(here)
+        back = next((w for w in reversed(self.windows) if self._is_open(w)), None)
+        self.record("CLOSE_WINDOW", here["name"], result=f"closed {here['name']}", done=True)
+        if back is not None:
+            self.switch_window(back)
 
     def findable(self, state):
         """The goal's phrases the page holds but does not show in view: what
@@ -1591,6 +1687,11 @@ class Run:
             head = {"DOUBLE_CLICK": "double_click_target", "HOVER": "hover_target", "DRAG": "drag_source"}[op]
             onto = f" onto {label('drop_target')}" if op == "DRAG" else ""
             return f"{verb} {label(head)}{onto}"
+        if op == "SWITCH_WINDOW":
+            w = view.windows.get(answers.get("window_target", {}).get("choice"))
+            return f"go back to {w['name']}" if w else "switch windows"
+        if op == "CLOSE_WINDOW":
+            return "close this window"
         if op == "FIND_TEXT":
             phrase = view.phrases.get(answers.get("find_target", {}).get("choice"))
             return f"scroll to '{phrase}'" if phrase else "scroll to some words"

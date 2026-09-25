@@ -384,3 +384,22 @@ def test_a_gesture_goes_to_the_controls_centres_and_never_through_another_window
     monkeypatch.setattr(w, "_hit", lambda x, y: (2, {"why": "covered", "by": "Teams"}), raising=False)
     moves.clear()
     assert w.gesture({"id": "1"}, "hover") == (False, {"why": "covered", "by": "Teams"}) and moves == []
+
+
+def test_closing_asks_only_the_window_the_run_opened(monkeypatch):
+    from agent.native import window as native
+
+    class User32:
+        def __init__(self):
+            self.posted, self.alive = [], {42}
+        def IsWindow(self, h): return h in self.alive
+        def PostMessageW(self, h, msg, w, l): self.posted.append((h, msg))
+
+    fake = User32()
+    monkeypatch.setattr(native, "user32", fake)
+    w = native.Window.__new__(native.Window)
+    w.anchor = 42
+    assert w.is_open() and w.close_window()
+    assert fake.posted == [(42, native.WM_CLOSE)]            # that window, and no other
+    fake.alive.clear()
+    assert not w.is_open() and not w.close_window() and len(fake.posted) == 1

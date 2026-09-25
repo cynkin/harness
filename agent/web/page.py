@@ -526,6 +526,24 @@ class Page(Dom):
 
     browser = "chrome"              # "msedge" for a tab of the person's Edge
 
+    # A window this run opened, as the engine's SWITCH_WINDOW and CLOSE_WINDOW see it.
+    def is_open(self):
+        try:
+            return self.target in self._page_targets()
+        except CDPError:
+            return False
+
+    def show(self):
+        self.cdp.call("Target.activateTarget", targetId=self.target)
+        self.call("Page.bringToFront")
+
+    def close_window(self):
+        """Close the tabs this Page opened; the person's own tab stays."""
+        if not self.opened:
+            return False
+        self.close()
+        return True
+
     def app(self):
         return self.browser
 

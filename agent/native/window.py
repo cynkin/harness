@@ -55,6 +55,7 @@ GA_ROOTOWNER = 3            # the window a dialog or a menu belongs to
 WM_KEYDOWN, WM_KEYUP = 0x100, 0x101
 WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP = 0x200, 0x201, 0x202
 MK_LBUTTON = 1
+WM_CLOSE, SW_RESTORE = 0x10, 9
 KEYS = {"Enter": 0x0D, "Escape": 0x1B, "Tab": 0x09}
 
 # UI Automation control types, as the web engine's kinds and roles.
@@ -985,6 +986,25 @@ class Window:
 
     def close(self):
         """The app is the caller's to close: this never ends a process."""
+
+    # A window this run opened: the engine's SWITCH_WINDOW and CLOSE_WINDOW.
+    def is_open(self):
+        return bool(user32.IsWindow(self.anchor)) if self.anchor else bool(self.handles())
+
+    def show(self):
+        """Its window in front again, as a person clicks it on the taskbar."""
+        if self.anchor and user32.IsIconic(self.anchor):
+            user32.ShowWindow(self.anchor, SW_RESTORE)
+        self._front()
+
+    def close_window(self):
+        """Ask the window the run opened to close, as its X button does: the
+        app may ask to save first, and that question is then the run's to
+        answer. Never the process, never another of the app's windows."""
+        if not self.anchor or not user32.IsWindow(self.anchor):
+            return False
+        user32.PostMessageW(self.anchor, WM_CLOSE, 0, 0)
+        return True
 
 
 def fingerprint(state):

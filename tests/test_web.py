@@ -91,7 +91,11 @@ def _answer(questions, op, label=None, value=None, finished=False, layers=False)
     head = {"CLICK": "click_target", "TYPE_TEXT": "type_text_target", "PASTE": "type_text_target",
             "SELECT": "select_target", "DOUBLE_CLICK": "double_click_target", "HOVER": "hover_target",
             "DRAG": "drag_source"}.get(op)
-    if op == "WAIT" and label:
+    if op == "SWITCH_WINDOW":
+        criteria = questions["window_target"]["criteria"]
+        answers["window_target"] = _choice(criteria, next(k for k, c in criteria.items()
+                                                          if c["window"] == label))
+    elif op == "WAIT" and label:
         criteria = questions["wait_target"]["criteria"]
         answers["wait_target"] = _choice(criteria, next(k for k, c in criteria.items()
                                                         if k != "ANY" and c["text"] == label))

@@ -341,6 +341,23 @@ class Tab(Dom):
         self.worked.remove(self.tab)
         return self.switch_tab(rest[-1]["id"])
 
+    # A window this run opened, as the engine's SWITCH_WINDOW and CLOSE_WINDOW see it.
+    def is_open(self):
+        try:
+            return self._row() is not None
+        except (BridgeError, TimeoutError):
+            return False
+
+    def show(self):
+        self._front()
+
+    def close_window(self):
+        """Close the tabs this Tab opened; the person's own tab stays."""
+        if not self.opened:
+            return False
+        self.close()
+        return True
+
     def screenshot(self):
         data = self.link.call("capture", windowId=self.window_id)
         return base64.b64decode(data.split(",", 1)[1])
