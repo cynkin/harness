@@ -175,7 +175,9 @@ def answer(goal, pages):
         print(f"  !! the advisor ({who}) gave no answer: {str(e)[:120]}")
         return None
     squashed = re.sub(r"[\s,]", "", text)
-    if not found or any(n.replace(",", "") not in squashed for n in re.findall(r"\d[\d,.]*", found)):
+    # "... is Python 3.14.7." : the sentence's full stop is not the number's.
+    if not found or any(n.replace(",", "") not in squashed
+                        for n in re.findall(r"\d(?:[\d,.]*\d)?", found)):
         return None
     return found[:500]
 

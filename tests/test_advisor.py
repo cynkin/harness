@@ -82,3 +82,12 @@ def test_a_number_the_pages_do_not_show_is_no_answer(monkeypatch):
     monkeypatch.setattr(advisor.ollama, "generate",
                         lambda *a, **k: '{"answer": "The repo has 118k stars."}')
     assert advisor.answer("Find the number of stars", ["Star 116k  Fork 13k"]) is None
+
+
+def test_the_full_stop_after_a_number_is_not_part_of_it(monkeypatch):
+    monkeypatch.setenv("CUSE_ADVISOR", "on")
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.setattr(advisor.ollama, "generate",
+                        lambda *a, **k: '{"answer": "The latest release is Python 3.14.7."}')
+    assert advisor.answer("what is the latest release", ["Latest: Python 3.14.7"]) == \
+        "The latest release is Python 3.14.7."

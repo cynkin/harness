@@ -35,7 +35,7 @@ from langgraph.types import Command, interrupt
 import json
 
 from . import config as settings  # nodes take LangGraph's `config`
-from . import advisor, engine, memory, surface, timing
+from . import advisor, engine, memory, reader, surface, timing
 
 
 class State(TypedDict, total=False):
@@ -286,6 +286,21 @@ def build(checkpointer=None):
 
 # ------------------------------------------------------- the terminal front end
 
+def read_off(work, found, text, source, shape=None, started=None):
+    """run()'s result for a goal reader.read answered: claimed, with the
+    answer checked against the page it was read from, and nothing opened."""
+    work.read, work.found, work.outcome = [text], found, "verified"
+    work.data = advisor.extract(work.goal, [text], shape=shape)
+    why = f"read off the page by {source}, without opening it"
+    print(f"DONE: {why}")
+    print(f"ANSWER: {found}")
+    for row in work.data or ():
+        print(f"  ROW: {json.dumps(row, ensure_ascii=False)}")
+    if started is not None:
+        print(timing.report(total=time.time() - started))
+    return True, why, work
+
+
 def _notify():
     """Play a sound and put the terminal in front: the person is watching the app
     it is working in, where a question in this window goes unseen."""
@@ -371,9 +386,12 @@ def run(goal, max_steps=20, page=None, app=None, thread_id=None, log=print, lear
     """
     timing.reset()
     started = time.time()
-    app = app or build()
     work = engine.Run(page, goal, max_steps=max_steps, log=log)
     work.dry = dry                  # one decision, said and not done
+    # A question about one named page is read, not worked: nothing opens.
+    if page is None and not dry and (read := reader.read(goal)):
+        return read_off(work, *read, shape=shape, started=started)
+    app = app or build()
     thread = thread_id or f"run-{int(time.time())}"
     cfg = {"configurable": {"thread_id": thread, "run": work, "learn": learn and settings.MEMORY,
                             "shape": shape,
