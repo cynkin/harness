@@ -89,3 +89,26 @@ def test_an_unanswered_prompt_is_not_taken_for_a_refusal(monkeypatch):
     assert everyday.connect("chrome", timeout=0.1) is None
     assert everyday._connections["chrome"] is None          # a real no is remembered
     everyday.forget()
+
+
+def test_the_person_hears_when_chrome_asks_to_allow_debugging(monkeypatch):
+    import time
+    from agent import notify
+    alerts = []
+    shown = iter([False, False, True])
+    monkeypatch.setattr(everyday, "prompt_open", lambda browser: next(shown, True))
+    monkeypatch.setattr(notify, "alert", lambda title, text: alerts.append(title))
+    everyday._watch_prompt("chrome", 5)
+    for _ in range(50):
+        if alerts:
+            break
+        time.sleep(0.1)
+    assert alerts == ["cuse needs you in Chrome"]
+
+
+def test_no_prompt_no_sound(monkeypatch):
+    from agent import notify
+    monkeypatch.setattr(everyday, "prompt_open", lambda browser: False)
+    monkeypatch.setattr(notify, "alert", lambda *a: pytest.fail("an alert with no prompt"))
+    stop = everyday._watch_prompt("chrome", 5)
+    stop.set()

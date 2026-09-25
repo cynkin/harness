@@ -35,7 +35,7 @@ from langgraph.types import Command, interrupt
 import json
 
 from . import config as settings  # nodes take LangGraph's `config`
-from . import advisor, engine, memory, reader, surface, timing
+from . import advisor, engine, memory, notify, reader, surface, timing
 
 
 class State(TypedDict, total=False):
@@ -306,15 +306,7 @@ def _notify():
     it is working in, where a question in this window goes unseen."""
     if settings.UNATTENDED:
         return
-    if settings.NOTIFY_SOUND:
-        try:
-            import winsound
-            # Beep, not MessageBeep: a machine whose sound scheme is "No sounds"
-            # played nothing at all for a live run's question.
-            winsound.Beep(880, 150)
-            winsound.Beep(1175, 200)
-        except Exception:
-            print("\a", end="", flush=True)     # not Windows: the bell will have to do
+    notify.sound()
     window = engine.primitives.terminal_window()
     if window:
         engine.primitives.bring_back(window)

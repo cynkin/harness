@@ -81,11 +81,13 @@ def connect(browser, user_data=None, timeout=None):
         return None                     # not remembered: the box may be ticked later
     print(f"  .. connecting to your {browser}: if it asks 'Allow remote debugging?', "
           f"answer it there (waiting up to {timeout or config.EVERYDAY_WAIT} s)")
+    watching = _watch_prompt(browser, timeout or config.EVERYDAY_WAIT)
     try:
         cdp = CDP(ws, open_timeout=timeout or config.EVERYDAY_WAIT)
         cdp.call("Browser.getVersion", timeout=timeout or config.EVERYDAY_WAIT)
     except Exception:
         cdp = None
+    watching.set()
     if cdp is None and prompt_open(browser):
         # Unanswered, not refused: the question is still on screen, and while
         # it is, it covers the browser for every other route too (a live run's
@@ -98,6 +100,27 @@ def connect(browser, user_data=None, timeout=None):
 
 
 PROMPT_TITLE = "Allow remote debugging?"
+
+
+def _watch_prompt(browser, seconds):
+    """While a connection waits, a sound and a notification the moment the
+    browser's "Allow remote debugging?" appears: the person is looking at
+    something else, and only they answer it. Set the event it returns to stop."""
+    import threading
+    import time
+    from .. import notify
+    done = threading.Event()
+
+    def watch():
+        end = time.time() + seconds
+        while not done.is_set() and time.time() < end:
+            if prompt_open(browser):
+                notify.alert(f"cuse needs you in {browser.title()}",
+                             "Answer 'Allow remote debugging?' there to let the run go on.")
+                return
+            done.wait(0.3)
+    threading.Thread(target=watch, daemon=True).start()
+    return done
 
 
 def prompt_open(browser):
