@@ -155,3 +155,24 @@ def test_a_new_tab_the_page_opens_is_followed_and_closed_with_it(chrome):
     finally:
         tab.close()
     assert {t["id"] for t in link.call("tabs")} <= before
+
+
+@live
+def test_a_run_switches_between_its_tabs_and_closes_only_its_own(chrome):
+    _, link = chrome
+    tab = Tab.open(link, (FIXTURES / "tabswitch" / "index.html").as_uri())
+    try:
+        link.call("open", url=(FIXTURES / "tabswitch" / "guide.html").as_uri())
+        assert tab.follow_new_tab()
+        assert [(t["title"], t["here"]) for t in tab.open_tabs()] == \
+            [("Order A-1042", False), ("Size guide", True)]
+        first = tab.open_tabs()[0]["id"]
+        assert tab.switch_tab(first) and tab.observe()["title"] == "Order A-1042"
+        assert tab.switch_tab(tab.open_tabs()[1]["id"])
+        assert tab.close_tab() and tab.tab == first
+        assert [t["title"] for t in tab.open_tabs()] == ["Order A-1042"]
+        tab.opened.remove(first)            # as the person's own: never closed
+        assert not tab.close_tab()
+        tab.opened.append(first)
+    finally:
+        tab.close()

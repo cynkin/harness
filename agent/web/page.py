@@ -247,6 +247,7 @@ class Page(Dom):
         self.visible, self.size = visible, size
         self.tabs = self._page_targets()
         self.opened = []            # every tab this Page owns, closed with it
+        self.worked = []            # every tab the run has worked in, in order
         self._attach(cdp.call("Target.createTarget", url="about:blank",
                               background=not visible)["targetId"])
         self.call("Page.navigate", url=url)
@@ -259,9 +260,8 @@ class Page(Dom):
         page = cls.__new__(cls)
         page.cdp, page.visible, page.size = cdp, visible, (1120, 780)
         page.tabs = page._page_targets()
-        page.opened = []
-        page._attach(target)
-        page.opened.remove(target)
+        page.opened, page.worked = [], []
+        page._attach(target, own=False)
         page.settle()
         return page
 
@@ -269,9 +269,17 @@ class Page(Dom):
         return {t["targetId"] for t in self.cdp.call("Target.getTargets")["targetInfos"]
                 if t["type"] == "page"}
 
-    def _attach(self, target):
+    def _attach(self, target, own=True):
+        if getattr(self, "session", None):
+            try:
+                self.cdp.call("Target.detachFromTarget", sessionId=self.session)
+            except CDPError:
+                pass                        # its tab is gone
         self.target = target
-        self.opened.append(target)
+        if own and target not in self.opened:
+            self.opened.append(target)
+        if target not in self.worked:
+            self.worked.append(target)
         self.tabs.add(target)
         self.session = self.cdp.call("Target.attachToTarget", targetId=target,
                                      flatten=True)["sessionId"]
@@ -297,6 +305,40 @@ class Page(Dom):
             return False
         self._attach(sorted(new)[0])
         self._wait_loaded(15)
+        self.settle()
+        return True
+
+    def open_tabs(self):
+        """The tabs this run has worked in and that are still open, in order:
+        [{"id", "title", "url", "here", "ours"}]. The person's other tabs are
+        never listed: a run has no business in their mail."""
+        rows = {t["targetId"]: t for t in self.cdp.call("Target.getTargets")["targetInfos"]
+                if t["type"] == "page"}
+        return [{"id": t, "title": rows[t]["title"], "url": rows[t]["url"],
+                 "here": t == self.target, "ours": t in self.opened}
+                for t in self.worked if t in rows]
+
+    def switch_tab(self, target):
+        """Work in another tab of this run's."""
+        if target not in {t["id"] for t in self.open_tabs()}:
+            return False
+        self._attach(target, own=False)
+        self.settle()
+        return True
+
+    def close_tab(self):
+        """Close the tab worked in now, if this run opened it, and go on in the
+        tab before it. False for the person's own tab, or the only one."""
+        tabs = self.open_tabs()
+        rest = [t for t in tabs if not t["here"]]
+        if not rest or self.target not in self.opened:
+            return False
+        closing = self.target
+        self.cdp.call("Target.closeTarget", targetId=closing)
+        self.opened.remove(closing)
+        self.worked.remove(closing)
+        self.session = None                 # its session went with it
+        self._attach(rest[-1]["id"], own=False)
         self.settle()
         return True
 

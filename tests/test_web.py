@@ -90,7 +90,11 @@ def _answer(questions, op, label=None, value=None, finished=False, layers=False)
     answers["operation"] = _choice(questions["operation"]["criteria"], op)
     head = {"CLICK": "click_target", "TYPE_TEXT": "type_text_target", "PASTE": "type_text_target",
             "SELECT": "select_target"}.get(op)
-    if op == "PRESS_KEY":
+    if op == "SWITCH_TAB":
+        criteria = questions["tab_target"]["criteria"]
+        answers["tab_target"] = _choice(criteria, next(k for k, c in criteria.items()
+                                                       if c["tab"] == label))
+    elif op == "PRESS_KEY":
         # `label`: the key as Jev is shown it, "Ctrl+S".
         criteria = questions["key_target"]["criteria"]
         answers["key_target"] = _choice(criteria, next(k for k, c in criteria.items()
@@ -225,6 +229,39 @@ def test_a_shortcut_the_goal_names_is_pressed(open_page, monkeypatch):
     # Home changed nothing in the note: it is not offered again on this page.
     home = next(h for h in r.history if h["control"] == "Home")
     assert home["effect"] == "suspected_noop" and "Home" not in keys_shown[2]
+
+
+def test_the_run_goes_back_to_a_tab_it_worked_in(open_page, monkeypatch):
+    # browser-use's switch: the size is read in the guide's tab, typed in the order's.
+    calls = []
+    page = open_page("tabswitch")
+    person = page.opened.pop()          # the order's tab stands for the person's own
+    goal = ("open the size guide, then in the order tab enter the size for a 27 cm foot, "
+            "as '42', and click Save changes")
+    claimed, why, r, title = run(page, goal, scripted(
+        [("CLICK", "Open the size guide", None), ("SWITCH_TAB", "Order A-1042", None),
+         ("TYPE_TEXT", "Size", "42"), ("CLICK", "Save changes", None), ("DONE", None, None)],
+        calls=calls), monkeypatch)
+    assert title == "Saved: size=42"
+    offered = [set(q["operation"]["criteria"]) for _, q in calls]
+    assert not {"SWITCH_TAB", "CLOSE_TAB"} & offered[0]      # one tab: nothing to switch to
+    assert {"SWITCH_TAB", "CLOSE_TAB"} <= offered[1]         # in the guide, which the run opened
+    assert "CLOSE_TAB" not in offered[2]                     # the order's tab is the person's
+    assert calls[1][0]["other_tabs"] == [{"tab": "Order A-1042", "site": ""}]
+    assert [t["title"] for t in page.open_tabs()] == ["Saved: size=42", "Size guide"]
+    page.opened.append(person)          # for the fixture to close
+
+
+def test_a_tab_the_run_opened_is_closed_and_the_one_before_goes_on(open_page, monkeypatch):
+    page = open_page("tabswitch")
+    claimed, why, r, title = run(page, "open the size guide, close it, then click Save changes",
+                                 scripted([("CLICK", "Open the size guide", None),
+                                           ("CLOSE_TAB", None, None),
+                                           ("CLICK", "Save changes", None), ("DONE", None, None)]),
+                                 monkeypatch)
+    assert title == "Saved: size="
+    assert [t["title"] for t in page.open_tabs()] == ["Saved: size="]
+    assert next(h for h in r.history if h["action"] == "CLOSE_TAB")["done"]
 
 
 def test_a_dry_run_says_what_it_would_do_and_does_nothing(open_page, monkeypatch):

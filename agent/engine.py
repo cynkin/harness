@@ -55,6 +55,10 @@ OPERATIONS = {
                 "the goal names, instead of working this page's search form step by step.",
     "GO_BACK": "Go back to the page before this one, as the browser's Back button does: "
                "this page does not help the goal.",
+    "SWITCH_TAB": "Go on in another browser tab this run has worked in, such as the one "
+                  "it came from.",
+    "CLOSE_TAB": "Close this tab, which this run opened, and go on in the tab before it: "
+                 "what the goal needed from it is done or it does not help.",
     "OPEN_APP": "Open one offered app: the goal goes on in it.",
     "SAVE_FILE": "Save the file with the app's own Save command, Ctrl+S, as a person would. "
                  "A file never saved before then asks for its name.",
@@ -462,6 +466,12 @@ class View:
         # suggestion, then Enter to pick it (booking.com's destination).
         last = next((h for h in reversed(history) if h["action"] != "PRESS_KEY"), None)
         self.after_fill = bool(last and last["action"] == "TYPE_TEXT" and last.get("done"))
+        # Other tabs this run has worked in (never the person's other tabs).
+        # Their titles are the pages' own words, cut like any page text.
+        tabs = state.get("tabs") or []
+        self.tabs = {f"t{n}": t for n, t in enumerate(
+            [t for t in tabs if not t["here"] and f"tab:{t['id']}" not in stale], 1)}
+        self.can_close_tab = "op:CLOSE_TAB" not in stale and len(tabs) > 1 and             any(t["here"] and t["ours"] for t in tabs)
         self.keys = {}
         if state.get("can_press"):
             self.keys = {k: does for k, does in keys.offered(goal, not state.get("url"),
@@ -485,6 +495,13 @@ class View:
             self.model_state["copied_text"] = preview(carried, 300)
         if focus:
             self.model_state["focus"] = focus
+        if self.tabs:
+            self.model_state["other_tabs"] = [self._tab_row(t) for t in self.tabs.values()]
+
+    @staticmethod
+    def _tab_row(tab):
+        return {"tab": loop.strip_addressed(tab["title"])[0],
+                "site": urllib.parse.urlsplit(tab["url"]).netloc}
 
     @staticmethod
     def _row(index, c):
@@ -535,6 +552,10 @@ class View:
             ops.append("PRESS_ENTER")
         if self.keys:
             ops.append("PRESS_KEY")
+        if self.tabs:
+            ops.append("SWITCH_TAB")
+        if self.can_close_tab:
+            ops.append("CLOSE_TAB")
         if self.state["more_below"]:
             ops.append("SCROLL_DOWN")
         if self.state["more_above"]:
@@ -576,6 +597,11 @@ class View:
                 {"goal": goal, "question": "If the next operation is COPY, which block of text does "
                  "the goal mean? A whole reply or article is one block; so is each paragraph in it."},
                 {k: {"text": preview(t), "characters": len(t)} for k, t in self.blocks.items()})
+        if self.tabs:
+            ask["tab_target"] = decide.choice(
+                {"goal": goal, "question": "If the next operation is SWITCH_TAB, which tab does "
+                 "the goal go on in?"},
+                {k: self._tab_row(t) for k, t in self.tabs.items()})
         if self.keys:
             ask["key_target"] = decide.choice(
                 {"goal": goal, "question": "If the next operation is PRESS_KEY, which key or "
@@ -1107,6 +1133,7 @@ class Run:
         state["can_go_back"] = self.can_go_back(state)
         state["can_navigate"] = self.can_navigate(state)
         state["can_press"] = hasattr(self.page, "shortcut")
+        state["tabs"] = self.page.open_tabs() if hasattr(self.page, "open_tabs") else []
         view = View(state, self.goal, self.refused, self.stale, self.history, apps=elsewhere,
                     consented=self.consented, consent_all=self.consent_all, lessons=self.lessons,
                     carried=self.carried, focus=self.focus)
@@ -1217,6 +1244,9 @@ class Run:
             return "again", None
         if op == "PRESS_KEY":
             self.press(answers["key_target"]["choice"], state)
+            return "again", None
+        if op in ("SWITCH_TAB", "CLOSE_TAB"):
+            self.change_tab(op, view.tabs.get(answers.get("tab_target", {}).get("choice")), state)
             return "again", None
         if op == "NAVIGATE":
             self.navigate(state)
@@ -1339,6 +1369,26 @@ class Run:
             pass
         self.reflection = self.reflect()
 
+    def change_tab(self, op, tab, state):
+        """SWITCH_TAB to `tab`, or CLOSE_TAB: this tab closed, the one before it
+        worked in. Either way the run reads another page from here on."""
+        if op == "SWITCH_TAB":
+            went = self.page.switch_tab(tab["id"])
+            if not went:
+                self.stale[f"tab:{tab['id']}"] = "that tab could not be switched to"
+        else:
+            went = self.page.close_tab()
+            if not went:
+                self.stale["op:CLOSE_TAB"] = "this tab could not be closed"
+        now = self.page.observe()
+        if went:
+            self.record(op, result=f"now in the tab '{now.get('title') or now.get('url')}'", done=True)
+        else:
+            self.record(op, result="did nothing: " + (self.stale.get("op:CLOSE_TAB") or
+                                                      "that tab could not be switched to"))
+        self.screens.append((signature(state), (op, tab and tab["id"]), signature(now)))
+        self.reflection = self.reflect()
+
     def go_back(self, state):
         """The browser's Back; marked as doing nothing when the address stays."""
         went = self.page.back()
@@ -1379,6 +1429,11 @@ class Run:
             return "choose an option"
         if op == "OPEN_APP":
             return f"open {answers.get('app_target', {}).get('choice', 'an app')}"
+        if op == "SWITCH_TAB":
+            tab = view.tabs.get(answers.get("tab_target", {}).get("choice"))
+            return f"switch to the tab '{tab['title']}'" if tab else "switch tabs"
+        if op == "CLOSE_TAB":
+            return "close this tab"
         if op == "PRESS_KEY":
             return f"press {keys.shown(answers.get('key_target', {}).get('choice', 'a key'))}"
         if op == "WRITE_FILE" and view.to_write:

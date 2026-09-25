@@ -104,6 +104,7 @@ class Tab(Dom):
         self.hwnd = hwnd
         self.known = {t["id"] for t in link.call("tabs")}
         self.opened = []            # tabs this Tab opened or followed, closed with it
+        self.worked = [self.tab]    # tabs the run has worked in, in order
         self.run("href")
         self.settle()
 
@@ -115,6 +116,7 @@ class Tab(Dom):
         tab.link, tab.tab, tab.window_id, tab.hwnd = link, row["id"], row["windowId"], hwnd
         tab.known = {t["id"] for t in link.call("tabs")}
         tab.opened = [row["id"]]
+        tab.worked = [row["id"]]
         tab._wait_loaded(load_timeout)
         tab.settle()
         return tab
@@ -274,9 +276,40 @@ class Tab(Dom):
             return False
         self.tab, self.window_id = new[0]["id"], new[0]["windowId"]
         self.opened.append(self.tab)
+        self.worked.append(self.tab)
         self._wait_loaded(15)
         self.settle()
         return True
+
+    def open_tabs(self):
+        """The tabs this run has worked in and that are still open, as
+        Page.open_tabs lists them. The person's other tabs are never listed."""
+        rows = {t["id"]: t for t in self.link.call("tabs")}
+        return [{"id": t, "title": rows[t]["title"], "url": rows[t]["url"],
+                 "here": t == self.tab, "ours": t in self.opened}
+                for t in self.worked if t in rows]
+
+    def switch_tab(self, tab):
+        """Work in another tab of this run's, brought to the front."""
+        row = next((t for t in self.link.call("tabs") if t["id"] == tab), None)
+        if row is None or tab not in self.worked:
+            return False
+        self.tab, self.window_id = tab, row["windowId"]
+        self.hwnd = None                    # found again from its title
+        self._front()
+        self.settle()
+        return True
+
+    def close_tab(self):
+        """Close the tab worked in now, if this run opened it, and go on in the
+        tab before it, as Page.close_tab does."""
+        rest = [t for t in self.open_tabs() if not t["here"]]
+        if not rest or self.tab not in self.opened:
+            return False
+        self.link.call("close", tab=self.tab)
+        self.opened.remove(self.tab)
+        self.worked.remove(self.tab)
+        return self.switch_tab(rest[-1]["id"])
 
     def screenshot(self):
         data = self.link.call("capture", windowId=self.window_id)
