@@ -1,0 +1,30 @@
+<!doctype html>
+<!-- Hover and drag as real sites have them (the-internet.herokuapp.com's
+     /hovers and /drag_and_drop): pictures and boxes, none of them a control. -->
+<html><head><meta charset="utf-8"><title>People</title>
+<style>
+  .caption { display: none; } .figure:hover .caption { display: block; }
+  .column { width: 120px; height: 80px; border: 2px solid #666; display: inline-block; margin: 8px; }
+</style></head>
+<body>
+<h1>People</h1>
+<div class="figure"><img alt="User Avatar" width="60" height="60" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="
+  onmouseenter="document.title = 'Showing: user1'"><div class="caption">name: user1</div></div>
+<div class="figure"><img alt="User Avatar" width="60" height="60" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="
+  onmouseenter="document.title = 'Showing: user2'"><div class="caption">name: user2</div></div>
+<div id="columns">
+  <div class="column" draggable="true" id="a"><header>A</header></div>
+  <div class="column" draggable="true" id="b"><header>B</header></div>
+</div>
+<script>
+let from = null;
+for (const col of document.querySelectorAll(".column")) {
+  col.addEventListener("dragstart", e => { from = col; e.dataTransfer.setData("text/plain", col.id); });
+  col.addEventListener("dragover", e => e.preventDefault());
+  col.addEventListener("drop", e => {
+    e.preventDefault();
+    if (from && from !== col) document.title = "Swapped: " + from.innerText.trim() + " onto " + col.innerText.trim();
+  });
+}
+</script>
+</body></html>

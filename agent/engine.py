@@ -482,6 +482,8 @@ class View:
                 # live booking.com run expanded the Brands filter and collapsed
                 # it again, round and round, instead of ticking the brand.
                 why = "it only hides choices the list has just shown"
+            elif c["kind"] == "point" and not (ASKS_HOVER.search(goal) or ASKS_DRAG.search(goal)):
+                continue            # something only to hover over or drag: not asked for
             elif c.get("secret"):
                 why = refused[_key(c)] = f"it asks for {c['secret']}: the person types those"
             elif c["kind"] == "fill" and loop.private_field(label, goal):
@@ -543,7 +545,7 @@ class View:
         # Double-click, hover and drag: which the goal or the place asks for.
         self.gestures = set()
         if state.get("can_gesture"):
-            clicks = [c for c in self.index.values() if c["kind"] == "click"]
+            clicks = [c for c in self.index.values() if c["kind"] in ("click", "point")]
             listed = any(c["role"] in ("listitem", "treeitem") for c in clicks)
             if ASKS_DOUBLE.search(goal) or (listed and not state.get("url")):
                 self.gestures.add("DOUBLE_CLICK")
@@ -693,7 +695,9 @@ class View:
         for op, qid, rows, question in (
                 ("DOUBLE_CLICK", "double_click_target", {i: r for i, r in clicks.items() if i not in runs},
                  "If the next operation is DOUBLE_CLICK, which control is it for?"),
-                ("HOVER", "hover_target", clicks, "If the next operation is HOVER, which control is it for?"),
+                ("HOVER", "hover_target", {i: self._row(i, c) for i, c in self.index.items()
+                                           if c["kind"] in ("click", "point")},
+                 "If the next operation is HOVER, which control is it for?"),
                 ("DRAG", "drag_source", {i: self._row(i, c) for i, c in self.index.items()},
                  "If the next operation is DRAG, which control is dragged?"),
                 ("DRAG", "drop_target", {i: self._row(i, c) for i, c in self.index.items()},
@@ -1270,6 +1274,12 @@ class Run:
             if self.wait_for_change(state, 10 if not state["controls"] else 3):
                 self.record("WAIT", result="the page changed", step=False)
                 return "again", None
+            # A page with nothing left to use can be the goal finished: live
+            # runs clicked Start, saw "Hello World!", and ended NOT DONE.
+            answers, _ = decide.ask(view.model_state, view.questions(self.goal))
+            self.decisions += 1
+            if answers["finished"]["noul"] >= 0.5:
+                return "stop", (True, "done")
             if self.recover(view):
                 return "again", None
             return "stop", (False, "nothing on the page can be used")

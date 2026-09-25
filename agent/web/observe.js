@@ -248,6 +248,29 @@
     if (kind[1] === 'link') control.href = e.href;
     controls.push(control);
   }
+  // What a person hovers over or drags that is no control: a box made to be
+  // dragged, a picture with a name, something with a pop-up or a tip. Kind
+  // 'point': offered only when the goal hovers or drags (engine.View). Live
+  // runs found nothing to hover on the-internet's /hovers, nothing to drag on
+  // its /drag_and_drop.
+  const taken = new Set(controls.map(x => c.nodes.get(x.id)));
+  let points = 0;
+  for (const e of roots.flatMap(root => [...root.querySelectorAll(
+      '[draggable="true"],img[alt]:not([alt=""]),[aria-haspopup]:not([aria-haspopup="false"]),[title]')])) {
+    if (points >= 40) break;
+    if (taken.has(e) || e.closest(selector) || !shown(e)) continue;
+    const r = c.rectOf(e);
+    if (r.width < 8 || r.height < 8) continue;
+    const x = r.x + r.width / 2, y = r.y + r.height / 2;
+    if (x < 0 || x >= innerWidth) continue;
+    const label = name(e) || squash(e.innerText || '').slice(0, 60);
+    if (!label) continue;
+    const drags = e.getAttribute('draggable') === 'true';
+    controls.push({id: idOf(e), kind: 'point', role: drags ? 'draggable' : e.tagName === 'IMG' ? 'image' : 'item',
+                   label, where: y < 0 ? 'above' : y >= innerHeight ? 'below' : 'in view', guard: c.guard(e)});
+    taken.add(e);
+    points++;
+  }
   // A label that appears more than once carries its row, as typesafe-computer-use
   // writes it: "'Book' (in the row of 'The Ritz-Carlton, Los Angeles', '2.1 km
   // from LAX')". Ten "See availability" buttons are otherwise one choice to Jev.

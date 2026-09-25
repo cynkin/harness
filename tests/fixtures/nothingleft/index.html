@@ -1,0 +1,10 @@
+<!doctype html>
+<!-- the-internet's /dynamic_loading/1: Start goes away, and what the goal
+     waits for is all the page has left. -->
+<html><head><meta charset="utf-8"><title>Loading</title></head>
+<body>
+<h1>Dynamically loaded</h1>
+<div id="start"><button onclick="document.getElementById('start').remove();
+  setTimeout(() => { document.getElementById('finish').hidden = false; }, 800)">Start</button></div>
+<div id="finish" hidden><h4>Hello World!</h4></div>
+</body></html>

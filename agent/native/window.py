@@ -322,6 +322,7 @@ class Window:
         self._documents = []        # the web pages in the window, for the blocks to copy
         self._seen = {}             # a region's pixels -> what the vision model listed in it
         self._tops = set()          # top-level windows in the current read
+        self._guests = set()        # processes drawing inside this app's frame (_walk)
         self._screen_text = None    # OCR of the screen, in the current read, when needed
         self._ocr_seen = {}         # the screen's pixels -> what OCR read on it
         self._bands = {}            # window -> its OCR bands, reused while unchanged
@@ -391,6 +392,7 @@ class Window:
         if not windows:
             raise PageChanged("the app has no window open")
         self._tops = {w.NativeWindowHandle for w in windows}
+        self._guests = set()        # processes drawing inside this app's frame (_walk)
         self._known |= self._tops
         enabled = [w for w in windows if self._enabled(w)]
         blocked = [w for w in windows if w not in enabled]
@@ -511,8 +513,15 @@ class Window:
         held_by = _clean(element.Name) if element.ControlTypeName in ROLES else ""
         for c in children:
             try:
-                if c.ProcessId != self.pid:
-                    continue            # a dropdown's list walks out to the taskbar
+                if c.ProcessId != self.pid and c.ProcessId not in self._guests:
+                    # A Store app (Calculator) draws in a window of its own
+                    # process inside ApplicationFrameHost's frame: that one is
+                    # the app. Anything else is not: a dropdown's list walks
+                    # out to the taskbar.
+                    if not (c.ControlTypeName == "WindowControl" and c.NativeWindowHandle
+                            and user32.GetAncestor(c.NativeWindowHandle, GA_ROOT) in self._tops):
+                        continue
+                    self._guests.add(c.ProcessId)
                 ct = c.ControlTypeName
                 if ct == "WindowControl" and c.NativeWindowHandle in self._tops:
                     continue            # a window of its own, read on its own
@@ -950,7 +959,9 @@ class Window:
         """
         for attempt in range(2):
             hwnd = user32.WindowFromPoint(wintypes.POINT(x, y))
-            if hwnd and _pid(hwnd) == self.pid:
+            # A Store app (Calculator) is drawn by its own process inside a frame
+            # of ApplicationFrameHost's: in one of this app's windows, it is this app.
+            if hwnd and (_pid(hwnd) == self.pid or user32.GetAncestor(hwnd, GA_ROOT) in self._known):
                 return hwnd, None
             if attempt == 0:
                 self._front()

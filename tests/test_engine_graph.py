@@ -826,7 +826,8 @@ def test_a_click_that_leads_back_to_the_same_page_is_not_offered_there_again(mon
     claimed, why, r = engine.run(page, "find the Ritz-Carlton", max_steps=6, log=lambda *_: None)
     # Back on the first page, the click that left it is no longer offered: the
     # run ends there instead of going round until it is out of steps.
-    assert seen == [["List view"], ["Map view"]]
+    # Then, with nothing left to use, only whether the goal is finished.
+    assert seen == [["List view"], ["Map view"], []]
     assert not claimed and r.steps == 2
     assert any("came back here" in why for why in r.stale.values())
 

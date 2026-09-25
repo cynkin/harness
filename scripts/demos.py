@@ -61,6 +61,33 @@ DEMOS = [
      "cuse-checklist.txt"),
 ]
 
+# One live run for each operation the bench does not reach, on sites made for
+# testing automation, so the page shows whether it worked.
+FEATURES = [
+    ("keys", "PRESS_KEY", "https://the-internet.herokuapp.com/key_presses",
+     "press the Tab key"),
+    ("hover", "HOVER", "https://the-internet.herokuapp.com/hovers",
+     "hover over the first user's picture and tell me the name it shows"),
+    ("drag", "DRAG", "https://the-internet.herokuapp.com/drag_and_drop",
+     "drag box A onto box B"),
+    ("double", "DOUBLE_CLICK", "https://demoqa.com/buttons",
+     "double click the 'Double Click Me' button"),
+    ("wait", "WAIT for words", "https://the-internet.herokuapp.com/dynamic_loading/1",
+     "click Start and wait until 'Hello World!' appears"),
+    ("tabs", "SWITCH_TAB / CLOSE_TAB", "https://the-internet.herokuapp.com/windows",
+     "click 'Click Here' to open the new window, then close the tab it opened"),
+    ("find", "FIND_TEXT", "https://en.wikipedia.org/wiki/Alan_Turing",
+     "scroll to where the article first mentions Bletchley Park"),
+    ("fields", "several fields per decision", "https://demoqa.com/text-box",
+     "fill the full name as 'Ana Test', the email as 'ana@example.com', the current address "
+     "as '1 Main St' and the permanent address as '2 Side St', then click Submit"),
+    ("frame", "cross-origin frames", "https://checkout.stripe.dev/preview",
+     "what does the payment form ask for? Do not type anything or pay."),
+    ("windows", "SWITCH_WINDOW", "Notepad",
+     "type 'first' here, then open Calculator and compute 2+3, then switch back to "
+     "Notepad and type ' done'"),
+]
+
 
 def _browser_start(url, browser="chrome"):
     from agent.web import bridge, everyday
@@ -158,14 +185,16 @@ class _Tee(io.TextIOBase):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--only", action="append", choices=[d[0] for d in DEMOS])
+    p.add_argument("--only", action="append", choices=[d[0] for d in DEMOS + FEATURES])
+    p.add_argument("--features", action="store_true",
+                   help="the runs for single operations (FEATURES), not the READMEs' demos")
     p.add_argument("--list", action="store_true")
     p.add_argument("--steps", type=int, default=25)
     p.add_argument("--browser", choices=["chrome", "edge"], default="chrome",
                    help="the person's own browser the web demos run in")
     args = p.parse_args()
     if args.list:
-        for name, source, start, goal in DEMOS:
+        for name, source, start, goal in DEMOS + FEATURES:
             print(f"{name:10} {source}\n           {goal}")
         return
     config.UNATTENDED = True
@@ -177,7 +206,8 @@ def main():
     ctypes.windll.kernel32.SetThreadExecutionState(0x80000000 | 0x00000001 | 0x00000002)
     from agent import primitives
     rows = []
-    for demo in (d for d in DEMOS if not args.only or d[0] in args.only):
+    pool = FEATURES if args.features else DEMOS + FEATURES if args.only else DEMOS
+    for demo in (d for d in pool if not args.only or d[0] in args.only):
         if primitives.screen_locked():
             print(f"\n!! the screen is locked: {demo[0]} and the demos after it were not run")
             break

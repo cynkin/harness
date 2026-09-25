@@ -5,6 +5,7 @@ is offered, what the engine does on its own, what reaches the page — and never
 the model, whichever of the two is chosen.
 Nothing here touches the screen, the mouse or the network.
 """
+import json
 import time
 from pathlib import Path
 
@@ -897,3 +898,43 @@ def test_a_form_in_a_frame_from_another_site_is_read_and_filled(browser, served,
             in calls[0][0]["not_offered"]
     finally:
         page.close()
+
+
+def test_a_picture_is_hovered_though_it_is_no_control(open_page, monkeypatch):
+    calls = []
+    claimed, why, r, title = run(open_page("plaingestures"), "hover over the first user's picture",
+                                 scripted([("HOVER", "User Avatar", None), ("DONE", None, None)],
+                                          calls=calls), monkeypatch)
+    assert title == "Showing: user1"
+    rows = calls[0][1]["hover_target"]["criteria"].values()
+    assert sum(r["control"].startswith("User Avatar") for r in rows) == 2
+
+
+def test_a_box_is_dragged_onto_a_box_though_neither_is_a_control(open_page, monkeypatch):
+    monkeypatch.setattr(decide, "ask", with_drop(scripted(
+        [("DRAG", "A", None), ("DONE", None, None)]), "B"))
+    claimed, why, r = engine.run(page := open_page("plaingestures"), "drag box A onto box B",
+                                 max_steps=5, log=lambda *_: None)
+    assert page.observe()["title"] == "Swapped: A onto B"
+
+
+def test_pictures_and_boxes_are_offered_only_to_hover_or_drag(open_page):
+    state = open_page("plaingestures").observe()
+    assert {c["role"] for c in state["controls"] if c["kind"] == "point"} == {"image", "draggable"}
+    assert engine.View(state, "hover over the first picture", {}, {}, []).offered
+    assert not engine.View(state, "what does the page say?", {}, {}, []).offered
+
+
+def test_a_page_with_nothing_left_can_be_the_goal_done(open_page, monkeypatch):
+    # A live run clicked Start, saw "Hello World!" and ended NOT DONE.
+    steps = iter([("CLICK", "Start", None)])
+
+    def ask(state, questions):
+        step = next(steps, None)
+        if step:
+            return _answer(questions, *step, finished=False), {"seconds": 0.0}
+        done = "Hello World!" in json.dumps(state)
+        return _answer(questions, "WAIT", None, None, finished=done), {"seconds": 0.0}
+    claimed, why, r, title = run(open_page("nothingleft"), "click Start and wait for Hello World!",
+                                 ask, monkeypatch, max_steps=5)
+    assert (claimed, why) == (True, "done")
