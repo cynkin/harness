@@ -71,6 +71,7 @@ class _Region:
 
 
 def test_a_gap_with_text_is_read_by_ocr_and_clicked_at_its_centre(monkeypatch):
+    monkeypatch.setattr(Window, "_shows", lambda self, box: True)
     monkeypatch.setattr(win.ImageGrab, "grab", lambda **k: Image.new("RGB", (300, 300)))
     monkeypatch.setattr(ocr, "items", lambda image, origin: [("Current", (110, 210, 170, 230)),
                                                              ("Archive", (110, 240, 170, 260))])
@@ -88,11 +89,23 @@ def test_a_gap_with_text_is_read_by_ocr_and_clicked_at_its_centre(monkeypatch):
 
 
 def test_a_gap_with_no_text_goes_to_the_vision_model(monkeypatch):
+    monkeypatch.setattr(Window, "_shows", lambda self, box: True)
     monkeypatch.setattr(win.ImageGrab, "grab", lambda **k: Image.new("RGB", (300, 300)))
     monkeypatch.setattr(ocr, "items", lambda image, origin: [])
     monkeypatch.setattr(win.vision, "list_items", lambda img, what: ["Folder icon"])
     rows = Window(0)._fill_gap(_Region(), "treeitem", None, None, start=0)
     assert [(r["label"], r["seen"]) for r in rows] == [("Folder icon", "by the vision model, not UI Automation")]
+
+
+def test_a_gap_another_window_covers_is_never_read(monkeypatch):
+    # A probe of Calculator behind the terminal read the terminal's words as
+    # Calculator's buttons. The app is brought forward; still covered, nothing.
+    fronted = []
+    monkeypatch.setattr(Window, "_shows", lambda self, box: False)
+    monkeypatch.setattr(Window, "_front", lambda self: fronted.append(True))
+    monkeypatch.setattr(win.ImageGrab, "grab", lambda **k: pytest.fail("the screen was read"))
+    assert Window(0)._fill_gap(_Region(), "treeitem", None, None, start=0) == []
+    assert fronted == [True]
 
 
 def test_a_nameless_button_is_labelled_by_the_text_on_it(monkeypatch):

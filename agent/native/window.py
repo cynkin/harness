@@ -703,6 +703,15 @@ class Window:
         it has none, for what the vision model sees there."""
         r = element.BoundingRectangle
         box = (r.left, r.top, r.right, r.bottom)
+        # The screen's pixels there are the app's only when nothing is in front
+        # of it: a probe of Calculator behind this terminal read the terminal's
+        # words as Calculator's buttons. The app is brought forward first, and
+        # a region still covered is not read at all.
+        if not self._shows(box):
+            self._front()
+            time.sleep(0.3)
+            if not self._shows(box):
+                return []
         try:
             image = ImageGrab.grab(bbox=box, all_screens=True)
         except OSError:
@@ -970,6 +979,18 @@ class Window:
             return None, {"why": "covered", "by": "the screen's edge"}
         name = auto.ControlFromHandle(hwnd).Name or "another window"
         return hwnd, {"why": "covered", "by": f"{name} ({process_name(_pid(hwnd)) or 'another app'})"}
+
+    def _shows(self, box):
+        """Is every part of `box` sampled (its middle and four points round it)
+        this app's on screen, with no other window in front?"""
+        left, top, right, bottom = box
+        for fx, fy in ((0.5, 0.5), (0.2, 0.2), (0.8, 0.2), (0.2, 0.8), (0.8, 0.8)):
+            hwnd = user32.WindowFromPoint(wintypes.POINT(round(left + (right - left) * fx),
+                                                         round(top + (bottom - top) * fy)))
+            if not hwnd or (_pid(hwnd) != self.pid and
+                            user32.GetAncestor(hwnd, GA_ROOT) not in self._known):
+                return False
+        return True
 
     def _post_click_at(self, x, y):
         """A left click posted to the window under screen point (x, y).

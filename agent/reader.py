@@ -38,7 +38,7 @@ import requests
 from . import advisor
 
 JINA = "https://r.jina.ai/"
-URL = re.compile(r"\bhttps?://[^\s\"'<>]+|\b(?:[a-z0-9-]+\.)+(?:com|org|net|io|ai|co|dev|edu|gov"
+URL = re.compile(r"\bhttps?://[^\s\"'<>]+|(?<![@\w.-])(?:[a-z0-9-]+\.)+(?:com|org|net|io|ai|co|dev|edu|gov"
                  r"|uk|in|de|app|me|be|tv)(?:/[^\s\"'<>]*)?", re.I)
 # A goal that changes something, or goes past reading a page.
 DOES = re.compile(r"\b(send|book|buy|order|pay|fill|type|enter|click|press|save|write|download|"

@@ -135,7 +135,9 @@ LEAVES_WINDOW = re.compile(r"^\s*(win\b|alt\+(tab|esc)|ctrl\+esc)", re.I)
 GOAL_CAN_ALLOW = frozenset({"send", "submit", "post", "publish", "confirm"})
 
 
-SITE_IN_GOAL = re.compile(r"\b([a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|io|ai|co|dev|edu|gov"
+# Not the part of an email address after its @: "the email as 'ana@example.com',
+# then click Submit" named no website, and Submit was refused off it.
+SITE_IN_GOAL = re.compile(r"(?<![@\w.-])([a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|io|ai|co|dev|edu|gov"
                           r"|uk|in|de|app|me))\b", re.I)
 
 

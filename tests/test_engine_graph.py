@@ -635,6 +635,15 @@ def test_a_risky_button_the_goal_asks_for_needs_no_yes():
     assert engine.loop.needs_approval("click", "Send prompt", "open the chat") == "RISKY"
 
 
+def test_an_email_address_in_the_goal_names_no_website():
+    # A live demoqa run refused Submit: 'ana@example.com' read as the site the
+    # goal named, and demoqa.com was not it.
+    goal = "fill the email as 'ana@example.com', then click Submit"
+    assert loop.SITE_IN_GOAL.findall(goal) == []
+    assert loop.goal_asks_for("Submit", goal, "https://demoqa.com/text-box")
+    assert loop.SITE_IN_GOAL.findall("go to mail.google.com, then www.booking.com") ==         ["mail.google.com", "www.booking.com"]
+
+
 APPS = {"ChatGPT": "chatgpt-id", "Notepad": "np-id", "Microsoft Edge": "edge-id"}
 
 
