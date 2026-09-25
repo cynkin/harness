@@ -192,6 +192,17 @@ TASKS = [
     Task("terms", "terms/index.html",
          "scroll to the end of the terms and conditions, accept them, then click Create account",
          ready="Create account", expect="Created: terms=accepted", steps=20),
+    # Claude computer use's other clicks, each shown in the title only when done
+    # the right way: a context menu, a paragraph selected whole, and a list
+    # picked with Ctrl and then Shift.
+    Task("rightclick", "moreclicks/index.html", "right-click report.pdf",
+         ready="Files", expect="Menu: report.pdf", steps=5),
+    Task("tripleclick", "moreclicks/index.html",
+         "triple-click the paragraph about the quarterly numbers",
+         ready="Files", expect="Selected: The quarterly numbers are in.", steps=5),
+    Task("picks", "moreclicks/index.html",
+         "click Beach, ctrl-click Snow, then shift-click Desert",
+         ready="Files", expect="Picked: Beach, Desert, Snow", steps=8),
     # A native Windows app, not a web page: a WinForms window found through UI
     # Automation like any page, and judged by its title the same way.
     Task("desktop-form", "desktop/form.ps1",

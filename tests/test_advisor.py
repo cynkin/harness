@@ -92,3 +92,14 @@ def test_the_full_stop_after_a_number_is_not_part_of_it(monkeypatch):
                         lambda *a, **k: '{"answer": "The latest release is Python 3.14.7."}')
     assert advisor.answer("what is the latest release", ["Latest: Python 3.14.7"]) == \
         "The latest release is Python 3.14.7."
+
+
+def test_the_reply_names_the_model_that_gave_it(monkeypatch):
+    # A live check credited DeepSeek with MAI-UI's reply after a refused key.
+    monkeypatch.setenv("CUSE_ADVISOR", "on")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-broken")
+    monkeypatch.setattr(advisor.requests, "post", lambda *a, **k: (_ for _ in ()).throw(
+        ConnectionError("401")))
+    monkeypatch.setattr(advisor.ollama, "generate",
+                        lambda *a, **k: '{"focus": "Click \'No thanks\'", "question": null, "look": false}')
+    assert advisor.advise({"goal": "x"}, "stuck")["who"] == f"ollama:{config.VLM}"

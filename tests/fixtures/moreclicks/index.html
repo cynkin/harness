@@ -1,20 +1,22 @@
 <!doctype html>
 <!-- Claude computer use's other clicks: a context menu, a paragraph selected
      whole, a list picked with Ctrl and Shift, and a panel that scrolls on its own. -->
-<html><head><meta charset="utf-8"><title>Files</title>
+<html><head><meta charset="utf-8"><title>[cuse] Files</title>
 <style> #panel { height: 120px; overflow-y: auto; border: 1px solid #999; width: 240px; } </style></head>
 <body>
 <h1>Files</h1>
-<button id="file" oncontextmenu="document.title = 'Menu: report.pdf'; return false">report.pdf</button>
+<button id="file" oncontextmenu="show('Menu: report.pdf'); return false">report.pdf</button>
 <p id="para" role="button" tabindex="0">The quarterly numbers are in.</p>
 <ul role="listbox" aria-label="Photos" aria-multiselectable="true">
   <li role="option" tabindex="0">Beach</li><li role="option" tabindex="0">Forest</li>
   <li role="option" tabindex="0">Desert</li><li role="option" tabindex="0">Snow</li>
 </ul>
 <div id="panel" aria-label="Messages"></div>
+<p id="result"></p>
 <script>
+function show(what) { document.title = "[cuse] " + what; document.getElementById("result").textContent = what; }
 document.getElementById("para").addEventListener("click", e => {
-  if (e.detail === 3) document.title = "Selected: " + e.target.innerText;
+  if (e.detail === 3) show("Selected: " + e.target.innerText);
 });
 const picked = new Set();
 let last = null;
@@ -26,11 +28,11 @@ for (const li of items) li.addEventListener("click", e => {
   } else if (e.ctrlKey) picked.add(li.innerText);
   else { picked.clear(); picked.add(li.innerText); }
   last = li;
-  document.title = "Picked: " + [...picked].sort().join(", ");
+  show("Picked: " + [...picked].sort().join(", "));
 });
 const panel = document.getElementById("panel");
 for (let n = 1; n <= 30; n++)
   panel.insertAdjacentHTML("beforeend", `<p>Message ${n}</p>` +
-    (n === 28 ? `<button onclick="document.title = 'Opened: message 28'">Open message 28</button>` : ""));
+    (n === 28 ? `<button onclick="show('Opened: message 28')">Open message 28</button>` : ""));
 </script>
 </body></html>

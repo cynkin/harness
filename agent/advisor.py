@@ -85,6 +85,9 @@ def fallback():
     return f"ollama:{config.VLM}" if who and who.startswith("deepseek:") else None
 
 
+answered_by = None      # which model gave the last reply: DeepSeek, or MAI-UI after it failed
+
+
 def _ask(who, prompt, schema, label, num_predict=300, local=False):
     """The reply text from `who`. DeepSeek that fails, or answers with nothing
     usable, falls back to MAI-UI on the host. `local`: a prompt holding a file
@@ -94,6 +97,7 @@ def _ask(who, prompt, schema, label, num_predict=300, local=False):
             with timing.timed(label):
                 text = _deepseek(prompt)
             json.loads(text)
+            _answered(who)
             return text
         except Exception as e:
             if fallback() is None:
@@ -106,7 +110,13 @@ def _local(prompt, schema, label, num_predict=300):
     """MAI-UI on the host, asked for text alone, as JSON."""
     text = ollama.generate(config.VLM, prompt, num_predict=num_predict, schema=schema, label=label)
     json.loads(text)
+    _answered(f"ollama:{config.VLM}")
     return text
+
+
+def _answered(who):
+    global answered_by
+    answered_by = who
 
 
 def advise(state, why, how_to=""):
@@ -128,7 +138,8 @@ def advise(state, why, how_to=""):
         return None
     look = bool(reply.get("look"))
     reply = {k: (reply.get(k) or None) and str(reply[k]).strip()[:300] for k in ("focus", "question")}
-    reply["look"], reply["who"] = look, who
+    # A live check credited DeepSeek with MAI-UI's reply after a refused key.
+    reply["look"], reply["who"] = look, answered_by or who
     if reply["focus"]:
         reply["question"] = None            # a move beats a question: the person is asked last
     return reply

@@ -945,7 +945,7 @@ def test_a_right_click_opens_the_context_menu(open_page, monkeypatch):
     calls = []
     claimed, why, r, title = run(open_page("moreclicks"), "right-click report.pdf", scripted(
         [("RIGHT_CLICK", "report.pdf", None), ("DONE", None, None)], calls=calls), monkeypatch)
-    assert title == "Menu: report.pdf"
+    assert title == "[cuse] Menu: report.pdf"
     assert "CTRL_CLICK" not in calls[0][1]["operation"]["criteria"]     # not asked for
 
 
@@ -953,18 +953,18 @@ def test_a_triple_click_selects_the_paragraph(open_page, monkeypatch):
     claimed, why, r, title = run(open_page("moreclicks"), "triple-click the paragraph about the numbers",
                                  scripted([("TRIPLE_CLICK", "The quarterly numbers are in.", None),
                                            ("DONE", None, None)]), monkeypatch)
-    assert title == "Selected: The quarterly numbers are in."
+    assert title == "[cuse] Selected: The quarterly numbers are in."
 
 
 def test_ctrl_and_shift_add_to_what_is_picked(open_page, monkeypatch):
     claimed, why, r, title = run(open_page("moreclicks"), "pick Beach, then ctrl-click Snow",
                                  scripted([("CLICK", "Beach", None), ("CTRL_CLICK", "Snow", None),
                                            ("DONE", None, None)]), monkeypatch)
-    assert title == "Picked: Beach, Snow"
+    assert title == "[cuse] Picked: Beach, Snow"
     claimed, why, r, title = run(open_page("moreclicks"), "pick Beach, then shift-click Desert",
                                  scripted([("CLICK", "Beach", None), ("SHIFT_CLICK", "Desert", None),
                                            ("DONE", None, None)]), monkeypatch)
-    assert title == "Picked: Beach, Desert, Forest"
+    assert title == "[cuse] Picked: Beach, Desert, Forest"
 
 
 def test_a_panel_is_scrolled_on_its_own(open_page, monkeypatch):
