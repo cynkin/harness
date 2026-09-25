@@ -1,0 +1,14 @@
+<!doctype html>
+<!-- A wide button with a small badge laid over its middle: only its centre is
+     covered, and a click on the rest of it saves. -->
+<html><head><meta charset="utf-8"><title>Settings</title></head>
+<body>
+<h1>Settings</h1>
+<button id="save" style="width:300px;height:40px" onclick="document.title = 'Saved'">Save changes</button>
+<div style="position:absolute;width:30px;height:40px;background:#c00;color:#fff;
+            left:calc(8px + 135px);top:0" id="badge">3</div>
+<script>
+const b = document.getElementById("save").getBoundingClientRect();
+document.getElementById("badge").style.top = (b.top + scrollY) + "px";
+</script>
+</body></html>

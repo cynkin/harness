@@ -162,8 +162,25 @@ globalThis.__cuseRun = {
     if (label && (label.control === e || label.contains(e))) return [true, null];
     return [false, hit];
   };
+  // browser-use's paint order, by sampling: a control is covered only when
+  // nothing of it can be hit. Its centre first, then four points around it; a
+  // button with a badge over its middle is still a button. [ok, hit, at]:
+  // `at`, where it can be hit, as fractions of its box.
+  const AT = [[0.5, 0.5], [0.25, 0.5], [0.75, 0.5], [0.5, 0.25], [0.5, 0.75]];
+  const reachable = (e, r) => {
+    let first = null;
+    for (const at of AT) {
+      const x = r.x + r.width * at[0], y = r.y + r.height * at[1];
+      if (y < 0 || y >= innerHeight || x < 0 || x >= innerWidth) continue;
+      const [ok, hit] = reaches(e, x, y);
+      if (ok) return [true, null, at];
+      first = first || hit;
+    }
+    return [false, first, null];
+  };
   c.shown = shown;
   c.reaches = reaches;
+  c.reachable = reachable;
   c.coverName = coverName;
   c.guard = e => e && e.isConnected ? JSON.stringify([
     name(e), e.value ?? null, e.checked ?? null, e.selectedIndex ?? null,
@@ -194,8 +211,9 @@ globalThis.__cuseRun = {
     const control = {id: idOf(e), kind: kind[0], role: kind[1], label: name(e) || kind[1], where,
                      guard: c.guard(e)};
     if (where === 'in view') {
-      const [ok, hit] = reaches(e, x, y);
+      const [ok, hit, at] = reachable(e, r);
       if (!ok) control.covered_by = hit ? coverName(hit) : 'something in front of it';
+      else if (at[0] !== 0.5 || at[1] !== 0.5) control.at = at;
     }
     // Part of something laid over the page: what the engine may dismiss.
     const layer = e.closest('dialog,[role="dialog"],[role="alertdialog"],[role="listbox"],' +
@@ -300,6 +318,16 @@ globalThis.__cuseRun = {
       length += text.length + 1;
     }
   }
+  // At most 200 controls, and a covered one never takes the place of one that
+  // can be used: a dialog added at the end of a long page was cut off by the
+  // page it covers. One covered control per cover stays, for its name.
+  const capped = all => {
+    if (all.length <= 200) return all;
+    const covers = new Set(), shut = [];
+    for (const c of all) if (c.covered_by && !covers.has(c.covered_by)) { covers.add(c.covered_by); shut.push(c); }
+    const keep = new Set([...all.filter(c => !c.covered_by).slice(0, 200 - shut.length), ...shut]);
+    return all.filter(c => keep.has(c));
+  };
   const height = document.documentElement.scrollHeight;
   // File inputs, shown or not: a page often hides its <input type=file> behind
   // a styled "Upload" button. A file is given to one directly, never through
@@ -311,7 +339,7 @@ globalThis.__cuseRun = {
   return {
     uploads,
     url: location.href, title: document.title, text: words.join('\n').slice(0, 4000),
-    controls: controls.slice(0, 200), omitted: Math.max(0, controls.length - 200),
+    controls: capped(controls), omitted: Math.max(0, controls.length - 200),
     dialogs: dialogs.map(d => name(d) || 'a dialog'),
     // Suggestion lists and menus: in front of the page, dismissed with Escape.
     popups: [...document.querySelectorAll('[role="listbox"],[role="menu"]')].filter(shown)
@@ -348,9 +376,11 @@ globalThis.__cuseRun = {
   if (c.guard(e) !== a.guard) return {ok: false, why: 'changed'};
   if (e.matches(':disabled') || !c.shown(e)) return {ok: false, why: 'disabled or hidden'};
   e.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
-  const r = c.rectOf(e), x = r.x + r.width / 2, y = r.y + r.height / 2;
-  const [ok, hit] = c.reaches(e, x, y);
+  // Where it can be hit: its centre, or another part when something small
+  // lies over the middle (observe's paint-order sampling).
+  const r = c.rectOf(e), [ok, hit, at] = c.reachable(e, r);
   if (!ok) return {ok: false, why: 'covered', by: hit ? c.coverName(hit) : 'something in front of it'};
+  const x = r.x + r.width * at[0], y = r.y + r.height * at[1];
   const fire = () => {
     e.dispatchEvent(new Event('input', {bubbles: true}));
     e.dispatchEvent(new Event('change', {bubbles: true}));
@@ -377,9 +407,9 @@ globalThis.__cuseRun = {
   if (!c.shown(e)) return {ok: false, why: 'disabled or hidden'};
   const point = n => { const r = c.rectOf(n); return [r.x + r.width / 2, r.y + r.height / 2]; };
   e.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
-  const [x, y] = point(e);
-  const [ok, hit] = c.reaches(e, x, y);
+  const r = c.rectOf(e), [ok, hit, at] = c.reachable(e, r);
   if (!ok) return {ok: false, why: 'covered', by: hit ? c.coverName(hit) : 'something in front of it'};
+  const x = r.x + r.width * at[0], y = r.y + r.height * at[1];
   if (a.how !== 'drag') return {ok: true, x, y};
   const t = c.nodes.get(a.to.id);
   if (!t || !t.isConnected) return {ok: false, why: 'the place to drop it on is gone'};

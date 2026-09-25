@@ -843,3 +843,21 @@ def test_a_new_page_is_not_all_marked_new(open_page, monkeypatch):
     run(open_page("back"), "open the delivery details", scripted(
         [("CLICK", "Delivery details", None), ("DONE", None, None)], calls=calls), monkeypatch)
     assert not any(r.get("new") for r in calls[1][0]["controls"])
+
+
+def test_a_button_with_a_badge_over_its_middle_is_still_offered_and_clicked(open_page, monkeypatch):
+    # browser-use's paint order, by sampling: only its centre is covered.
+    page = open_page("badge")
+    save = next(c for c in page.observe()["controls"] if c["label"] == "Save changes")
+    assert "covered_by" not in save and save["at"] != [0.5, 0.5]
+    claimed, why, r, title = run(page, "click Save changes", scripted(
+        [("CLICK", "Save changes", None), ("DONE", None, None)]), monkeypatch)
+    assert title == "Saved"
+
+
+def test_a_dialog_over_a_crowded_page_is_not_cut_off_by_the_cap(open_page):
+    state = open_page("crowded").observe()
+    labels = [c["label"] for c in state["controls"]]
+    assert len(labels) <= 200 and {"No thanks", "Sign up"} <= set(labels)
+    covered = [c for c in state["controls"] if c.get("covered_by")]
+    assert [c["covered_by"] for c in covered] == ["Sign up for offers"]     # one, for its name

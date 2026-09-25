@@ -43,9 +43,11 @@ ACT = """(a => {
   if (c.guard(e) !== a.guard) return {ok: false, why: 'changed'};
   if (e.matches(':disabled') || !c.shown(e)) return {ok: false, why: 'disabled or hidden'};
   e.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
-  const r = c.rectOf(e), x = r.x + r.width / 2, y = r.y + r.height / 2;
-  const [ok, hit] = c.reaches(e, x, y);
+  // Where it can be hit: its centre, or another part when something small
+  // lies over the middle (observe's paint-order sampling).
+  const r = c.rectOf(e), [ok, hit, at] = c.reachable(e, r);
   if (!ok) return {ok: false, why: 'covered', by: hit ? c.coverName(hit) : 'something in front of it'};
+  const x = r.x + r.width * at[0], y = r.y + r.height * at[1];
   const fire = () => {
     e.dispatchEvent(new Event('input', {bubbles: true}));
     e.dispatchEvent(new Event('change', {bubbles: true}));
@@ -73,9 +75,9 @@ GESTURE = """(a => {
   if (!c.shown(e)) return {ok: false, why: 'disabled or hidden'};
   const point = n => { const r = c.rectOf(n); return [r.x + r.width / 2, r.y + r.height / 2]; };
   e.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
-  const [x, y] = point(e);
-  const [ok, hit] = c.reaches(e, x, y);
+  const r = c.rectOf(e), [ok, hit, at] = c.reachable(e, r);
   if (!ok) return {ok: false, why: 'covered', by: hit ? c.coverName(hit) : 'something in front of it'};
+  const x = r.x + r.width * at[0], y = r.y + r.height * at[1];
   if (a.how !== 'drag') return {ok: true, x, y};
   const t = c.nodes.get(a.to.id);
   if (!t || !t.isConnected) return {ok: false, why: 'the place to drop it on is gone'};
