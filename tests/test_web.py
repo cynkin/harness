@@ -90,7 +90,11 @@ def _answer(questions, op, label=None, value=None, finished=False, layers=False)
     answers["operation"] = _choice(questions["operation"]["criteria"], op)
     head = {"CLICK": "click_target", "TYPE_TEXT": "type_text_target", "PASTE": "type_text_target",
             "SELECT": "select_target"}.get(op)
-    if op == "SWITCH_TAB":
+    if op == "FIND_TEXT":
+        criteria = questions["find_target"]["criteria"]
+        answers["find_target"] = _choice(criteria, next(k for k, c in criteria.items()
+                                                        if c["text"] == label))
+    elif op == "SWITCH_TAB":
         criteria = questions["tab_target"]["criteria"]
         answers["tab_target"] = _choice(criteria, next(k for k, c in criteria.items()
                                                        if c["tab"] == label))
@@ -666,3 +670,18 @@ def test_a_styled_checkbox_is_offered_by_its_label_and_ticked(open_page):
     assert ok and page.title() == "[cuse] ritz"
     boxes = {c["label"]: c for c in page.observe()["controls"] if c["role"] == "checkbox"}
     assert boxes["The Ritz-Carlton"]["checked"] is True
+
+
+def test_words_the_goal_names_are_scrolled_to_straight_away(open_page, monkeypatch):
+    # browser-use's find_text: the Returns policy is ~120 lines down.
+    calls = []
+    goal = "find the Returns policy and the Warranty, then click Save changes"
+    claimed, why, r, title = run(open_page("findtext"), goal, scripted(
+        [("FIND_TEXT", "Returns", None), ("CLICK", "Save changes", None),
+         ("DONE", None, None)], calls=calls), monkeypatch)
+    assert title == "Saved: returns"
+    phrases = [[c["text"] for c in q["find_target"]["criteria"].values()]
+               for _, q in calls if "find_target" in q]
+    assert phrases[0] == ["Returns"]              # the Warranty is nowhere on the page
+    assert "Returns" not in sum(phrases[1:], [])  # in view now
+    assert r.history[0]["done"] and "in view" in r.history[0]["result"]

@@ -80,8 +80,14 @@ def chrome():
         yield cdp, link
 
 
+# Pages longer than a screen: what is in view depends on the window's size,
+# which a Tab and a headless Page do not share.
+TALLER_THAN_A_SCREEN = {"findtext"}
+
+
 def _fixtures():
-    return sorted(p.parent.name for p in FIXTURES.glob("*/index.html"))
+    return sorted(p.parent.name for p in FIXTURES.glob("*/index.html")
+                  if p.parent.name not in TALLER_THAN_A_SCREEN)
 
 
 def _comparable(state):

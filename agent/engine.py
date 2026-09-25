@@ -55,6 +55,8 @@ OPERATIONS = {
                 "the goal names, instead of working this page's search form step by step.",
     "GO_BACK": "Go back to the page before this one, as the browser's Back button does: "
                "this page does not help the goal.",
+    "FIND_TEXT": "Scroll the page straight to words the goal names that are further down "
+                 "or up the page, instead of scrolling a screen at a time.",
     "SWITCH_TAB": "Go on in another browser tab this run has worked in, such as the one "
                   "it came from.",
     "CLOSE_TAB": "Close this tab, which this run opened, and go on in the tab before it: "
@@ -346,6 +348,27 @@ def goal_values(goal):
     return [next(g for g in m.groups() if g) for m in QUOTED.finditer(goal)]
 
 
+# A name a goal gives: capitalised words, joined by spaces or hyphens ("Los
+# Angeles", "Ritz-Carlton"). A sentence's first word is capitalised only for
+# starting it, and a month is a date, not a name.
+NAME = re.compile(r"\b[A-Z][\w'&]*(?:[ -][A-Z][\w'&]*)*")
+MONTH = re.compile(r"(?i)(jan|febr)uary|march|april|may|june|july|august|(sept|nov|dec)ember|october")
+SENTENCE_START = re.compile(r"(?:^|[.!?:;]\s+)$")
+
+
+def goal_phrases(goal):
+    """What the goal names that a page might show: quoted strings, and names."""
+    found = [v.strip() for v in goal_values(goal)]
+    plain = QUOTED.sub(" ", goal)
+    for m in NAME.finditer(plain):
+        name = m.group()
+        if SENTENCE_START.search(plain[:m.start()]):
+            name = name.partition(" ")[2]
+        found.append(name)
+    return [p for p in dict.fromkeys(found)
+            if len(p) >= 3 and not dates.when(p) and not MONTH.fullmatch(p)]
+
+
 def iso_dates(text):
     return sorted(f"{y:04d}-{m:02d}-{d:02d}" for y, m, d in loop._dates_in(text))
 
@@ -472,6 +495,9 @@ class View:
         self.tabs = {f"t{n}": t for n, t in enumerate(
             [t for t in tabs if not t["here"] and f"tab:{t['id']}" not in stale], 1)}
         self.can_close_tab = "op:CLOSE_TAB" not in stale and len(tabs) > 1 and             any(t["here"] and t["ours"] for t in tabs)
+        # Words the goal names that the page holds but does not show now.
+        self.phrases = {f"f{n}": p for n, p in enumerate(
+            [p for p in state.get("findable") or () if f"find:{p}" not in stale], 1)}
         self.keys = {}
         if state.get("can_press"):
             self.keys = {k: does for k, does in keys.offered(goal, not state.get("url"),
@@ -552,6 +578,8 @@ class View:
             ops.append("PRESS_ENTER")
         if self.keys:
             ops.append("PRESS_KEY")
+        if self.phrases:
+            ops.append("FIND_TEXT")
         if self.tabs:
             ops.append("SWITCH_TAB")
         if self.can_close_tab:
@@ -597,6 +625,11 @@ class View:
                 {"goal": goal, "question": "If the next operation is COPY, which block of text does "
                  "the goal mean? A whole reply or article is one block; so is each paragraph in it."},
                 {k: {"text": preview(t), "characters": len(t)} for k, t in self.blocks.items()})
+        if self.phrases:
+            ask["find_target"] = decide.choice(
+                {"goal": goal, "question": "If the next operation is FIND_TEXT, which words "
+                 "does the goal need found on the page?"},
+                {k: {"text": p} for k, p in self.phrases.items()})
         if self.tabs:
             ask["tab_target"] = decide.choice(
                 {"goal": goal, "question": "If the next operation is SWITCH_TAB, which tab does "
@@ -1134,6 +1167,7 @@ class Run:
         state["can_navigate"] = self.can_navigate(state)
         state["can_press"] = hasattr(self.page, "shortcut")
         state["tabs"] = self.page.open_tabs() if hasattr(self.page, "open_tabs") else []
+        state["findable"] = self.findable(state)
         view = View(state, self.goal, self.refused, self.stale, self.history, apps=elsewhere,
                     consented=self.consented, consent_all=self.consent_all, lessons=self.lessons,
                     carried=self.carried, focus=self.focus)
@@ -1244,6 +1278,9 @@ class Run:
             return "again", None
         if op == "PRESS_KEY":
             self.press(answers["key_target"]["choice"], state)
+            return "again", None
+        if op == "FIND_TEXT":
+            self.find_text(view.phrases[answers["find_target"]["choice"]], state)
             return "again", None
         if op in ("SWITCH_TAB", "CLOSE_TAB"):
             self.change_tab(op, view.tabs.get(answers.get("tab_target", {}).get("choice")), state)
@@ -1369,6 +1406,31 @@ class Run:
             pass
         self.reflection = self.reflect()
 
+    def findable(self, state):
+        """The goal's phrases the page holds but does not show in view: what
+        FIND_TEXT may scroll to. Only on a page that continues out of view."""
+        if not (hasattr(self.page, "find_text") and (state["more_below"] or state["more_above"])):
+            return []
+        # A control's words need no finding: it is chosen directly, and scrolled to.
+        shown = " ".join([state.get("text") or ""] + [c["label"] for c in state["controls"]]).lower()
+        away = [p for p in goal_phrases(self.goal) if p.lower() not in shown]
+        try:
+            return self.page.holds(away) if away else []
+        except PageChanged:
+            return []
+
+    def find_text(self, phrase, state):
+        """Scroll to where the page shows `phrase` (browser-use's find_text)."""
+        found = self.page.find_text(phrase)
+        now = self.page.observe()
+        if found and phrase.lower() in (now.get("text") or "").lower():
+            self.record("FIND_TEXT", phrase, result="scrolled to it: it is in view now", done=True)
+        else:
+            self.stale[f"find:{phrase}"] = "it could not be brought into view"
+            self.record("FIND_TEXT", phrase, result="did nothing: it could not be brought into view")
+        self.screens.append((signature(state), ("FIND_TEXT", phrase), signature(now)))
+        self.reflection = self.reflect()
+
     def change_tab(self, op, tab, state):
         """SWITCH_TAB to `tab`, or CLOSE_TAB: this tab closed, the one before it
         worked in. Either way the run reads another page from here on."""
@@ -1429,6 +1491,9 @@ class Run:
             return "choose an option"
         if op == "OPEN_APP":
             return f"open {answers.get('app_target', {}).get('choice', 'an app')}"
+        if op == "FIND_TEXT":
+            phrase = view.phrases.get(answers.get("find_target", {}).get("choice"))
+            return f"scroll to '{phrase}'" if phrase else "scroll to some words"
         if op == "SWITCH_TAB":
             tab = view.tabs.get(answers.get("tab_target", {}).get("choice"))
             return f"switch to the tab '{tab['title']}'" if tab else "switch tabs"

@@ -380,5 +380,20 @@ globalThis.__cuseRun = {
   "title": (() => document.title),
   "viewport": (() => [innerWidth, innerHeight, devicePixelRatio]),
   "back": (() => { if (history.length < 2) return false; setTimeout(() => history.back(), 0); return true; }),
-  "navigate": (u => { setTimeout(() => location.assign(u), 0); return true; })
+  "navigate": (u => { setTimeout(() => location.assign(u), 0); return true; }),
+  "holds": (ps => { const t = (document.body.innerText || '').toLowerCase();
+      return ps.filter(p => t.includes(p.toLowerCase())); }),
+  "find_text": (p => {
+      const want = p.toLowerCase(), w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      const seen = [];
+      for (let n = w.nextNode(); n; n = w.nextNode()) {
+        const e = n.parentElement;
+        if (!e || !n.data.toLowerCase().includes(want) || e.closest('script,style,noscript,template')) continue;
+        const r = e.getBoundingClientRect();
+        if (r.width && r.height) seen.push([e, r.bottom <= 0 || r.top >= innerHeight]);
+      }
+      const hit = seen.find(([, away]) => away) || seen[0];
+      if (!hit) return false;
+      hit[0].scrollIntoView({block: 'center', behavior: 'instant'});
+      return true; })
 };
