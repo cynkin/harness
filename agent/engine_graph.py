@@ -46,6 +46,7 @@ class State(TypedDict, total=False):
     working_in: list[str]       # every surface the run has worked in, in order
     unmet: list[str]            # parts of the goal nothing showed done, when not claimed
     answer: Optional[str]       # what the goal asked to know, read off the pages (advisor.answer)
+    data: Optional[list]        # the rows it asked for, or the caller's shape (advisor.extract)
 
 
 def _run(cfg):
@@ -207,6 +208,10 @@ def finish(state, config):
     unmet = [] if claimed else run.unmet()
     # "Find the number of stars": reaching the page is not the end; saying it is.
     run.found = advisor.answer(state["goal"], list(reversed(run.read)))
+    # A list the goal asks for, or the shape the caller gave, as rows.
+    if run.data is None:
+        run.data = advisor.extract(state["goal"], list(reversed(run.read)),
+                                   shape=config["configurable"].get("shape"))
     run.outcome = outcome(claimed, why, run)
     if claimed and config["configurable"].get("learn") and run.page is not None \
             and (site := run.page.site()):
@@ -219,11 +224,11 @@ def finish(state, config):
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("w", encoding="utf-8") as f:
             f.write(json.dumps({"type": "run", "goal": state["goal"], "claimed": claimed,
-                                "why": why, "unmet": unmet, "answer": run.found,
+                                "why": why, "unmet": unmet, "answer": run.found, "data": run.data,
                                 "outcome": run.outcome}) + "\n")
             for entry in run.trace:
                 f.write(json.dumps(entry, default=str) + "\n")
-    return {"claimed": claimed, "why": why, "unmet": unmet, "answer": run.found}
+    return {"claimed": claimed, "why": why, "unmet": unmet, "answer": run.found, "data": run.data}
 
 
 def outcome(claimed, why, run):
@@ -353,10 +358,13 @@ def _handover(request):
     return True
 
 
-def run(goal, max_steps=20, page=None, app=None, thread_id=None, log=print, learn=True, dry=False):
+def run(goal, max_steps=20, page=None, app=None, thread_id=None, log=print, learn=True, dry=False,
+        shape=None):
     """Work `goal` in what is in front (or `page`). Returns (claimed, why, engine.Run).
 
     `dry`: decide once and say what it would do, sending no input at all.
+    `shape`: a JSON schema for one row of what the run should return (browser-use's
+    output_model_schema); the rows are in `engine.Run.data`.
 
     Answering interrupts is the only part that assumes a terminal: a web UI
     would replace this function and nothing else.
@@ -368,6 +376,7 @@ def run(goal, max_steps=20, page=None, app=None, thread_id=None, log=print, lear
     work.dry = dry                  # one decision, said and not done
     thread = thread_id or f"run-{int(time.time())}"
     cfg = {"configurable": {"thread_id": thread, "run": work, "learn": learn and settings.MEMORY,
+                            "shape": shape,
                             "trace": settings.RUNS_DIR / "trajectories" / f"{thread}.jsonl"},
            "recursion_limit": max_steps * 8 + 40}
     payload = {"goal": goal}
@@ -388,6 +397,8 @@ def run(goal, max_steps=20, page=None, app=None, thread_id=None, log=print, lear
           f"in {', '.join(state.get('working_in') or ['nothing'])})")
     if state.get("answer"):
         print(f"ANSWER: {state['answer']}")
+    for row in state.get("data") or ():
+        print(f"  ROW: {json.dumps(row, ensure_ascii=False)}")
     if state.get("unmet"):
         print("  not done:")
         for part in state["unmet"]:

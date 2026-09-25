@@ -199,6 +199,20 @@ PAGE TEXT:
 Answer as JSON: {{"text": "..."}} or {{"text": null}}"""
 
 
+def as_file(rows, suffix):
+    """Rows as a .csv's or a .json's text: a column for every key any row has."""
+    if suffix == ".json":
+        return json.dumps(rows, ensure_ascii=False, indent=2)
+    import csv
+    import io
+    keys = list(dict.fromkeys(k for r in rows for k in r))
+    out = io.StringIO()
+    writer = csv.DictWriter(out, fieldnames=keys, lineterminator="\n")
+    writer.writeheader()
+    writer.writerows(rows)
+    return out.getvalue().strip()
+
+
 def goal_file_name(goal):
     """The text file the goal asks to save, as a path: a full path as given, a
     bare name in the person's Documents. None when it names none."""
@@ -835,6 +849,7 @@ class Run:
         self.busy_waited = 0.0  # seconds spent waiting on busy pages, bounded per run
         self.apps_opened = set()  # apps this run opened: a yes to one holds for the run
         self.seen_before = None   # (where, controls) at the last decision, for View.new
+        self.data = None          # rows the goal asked for (advisor.extract), when it asked for a list
         # Windows the run has worked in, in order: {"name", "surface", "ours"}.
         # Only one it opened itself ("ours") may be closed.
         self.windows = []
@@ -1739,11 +1754,19 @@ class Run:
         existing file is never overwritten; the new one is numbered instead.
         """
         path = view.to_write
+        page = page_text(state)
+        earlier = [t for t in reversed(self.read) if t != page]
+        rows = advisor.extract(self.goal, [page] + self.from_files + earlier + self.said,
+                               local=bool(self.from_files)) \
+            if path.suffix.lower() in (".csv", ".json") else None
         if self.carried and COPYING.search(self.goal):
             text, source = self.carried, "what was copied"
+        elif rows:
+            # A table's file is written from rows every cell of which is on a
+            # page (advisor.extract), not as free text.
+            self.data = rows
+            text, source = as_file(rows, path.suffix.lower()), "the pages, cell by cell"
         else:
-            page = page_text(state)
-            earlier = [t for t in reversed(self.read) if t != page]
             prompt = FILE_PROMPT.format(goal=self.goal, name=path.name,
                                         text="\n\n--- an earlier page ---\n".join(
                                             [page] + self.from_files + earlier + self.said)[:4000])
