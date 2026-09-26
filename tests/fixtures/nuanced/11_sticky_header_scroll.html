@@ -1,0 +1,24 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>[cuse] Sticky Header</title>
+<style>
+body{font-family:Arial;margin:0}.sticky{position:sticky;top:0;background:#222;color:white;padding:15px;z-index:3}.content{height:1400px;padding:25px}.target{margin-top:1000px;border:3px solid #555;padding:30px}.floating{position:fixed;right:30px;bottom:30px}
+
+.status-success{color:#087f23 !important;font-weight:700 !important}
+</style></head>
+<body>
+<div class="sticky">Sticky controls: <button id="top">Do not click</button></div>
+<div class="content"><h1>Long Article</h1><p>Scroll deep into the article. The target is near the bottom.</p>
+<div class="target"><b>FINAL ACTION</b><br><button id="action">Click this after scrolling here</button></div></div>
+<button class="floating" id="floating">Floating unrelated button</button>
+<p id="status">Waiting…</p>
+<script>const topBtn = document.getElementById("top");
+const action = document.getElementById("action");
+const floating = document.getElementById("floating");
+const status = document.getElementById("status");
+const _statusObserver = new MutationObserver(() => {
+  const _pass = status.textContent.trim().startsWith("PASS:");
+  status.classList.toggle("status-success", _pass);
+});
+_statusObserver.observe(status, {childList:true, characterData:true, subtree:true});
+action.onclick=()=>status.textContent="PASS: deep-scroll target clicked.";topBtn.onclick=()=>status.textContent="WRONG: sticky header control clicked.";floating.onclick=()=>status.textContent="WRONG: unrelated floating control clicked.";</script>
+</body></html>

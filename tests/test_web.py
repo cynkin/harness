@@ -335,6 +335,49 @@ def test_a_field_is_offered_only_the_goals_own_values(open_page):
     assert questions[f"value_{by_label['Delivery date']}"]["criteria"]["v1"] == {"value": "2026-10-05"}
 
 
+def _nuanced(browser, name):
+    return Page(browser, (FIXTURES / "nuanced" / name).as_uri(), visible=False)
+
+
+def test_script_clickables_and_a_slider_are_offered(browser):
+    # Bench autocomplete, sort-table-action and slider-exact-value: a div with
+    # an onclick, a <th> with a pointer and a range input reached Jev as nothing.
+    page = _nuanced(browser, "08_table_sort_find_action.html")
+    try:
+        roles = {c["label"]: c["role"] for c in page.observe()["controls"]}
+        assert roles["Amount ↕"] == "sort button"
+    finally:
+        page.close()
+    page = _nuanced(browser, "07_slider_exact_value.html")
+    try:
+        goal = "Set the volume slider to exactly 73, then click Apply"
+        view = engine.View(page.observe(), goal, {}, {}, [])
+        slider = next(c for c in view.offered if c["role"] == "slider")
+        assert slider["format"] == "a number from 0 to 100"
+        assert engine.value_candidates(slider, goal) == {"v1": "73"}
+        ok, detail = page.act(slider, text="73")
+        assert ok and detail["value"] == "73"
+    finally:
+        page.close()
+    page = _nuanced(browser, "03_search_autocomplete.html")
+    try:
+        field = next(c for c in page.observe()["controls"] if c["kind"] == "fill")
+        page.act(field, text="wireless")
+        items = [c["label"] for c in page.observe()["controls"] if c["role"] == "item"]
+        assert "Wireless Mouse" in items and "Wireless Keyboard" in items
+    finally:
+        page.close()
+
+
+def test_a_value_the_goal_leaves_open_gets_a_harmless_example():
+    goal = ("Submit the form once to trigger validation, then enter a username and a valid "
+            "email address and submit again")
+    assert engine.example_value("Email", goal) == "cuse.test@example.com"
+    assert engine.example_value("Username", goal) == "cusetest"
+    assert engine.example_value("Company name", "enter a name") is None
+    assert engine.example_value("Email", "enter the email 'a@b.co'") is None
+
+
 # ------------------------------------------------------------- whole runs
 
 def test_cookie_banner_is_answered_by_the_engine(open_page, monkeypatch):

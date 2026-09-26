@@ -1,0 +1,30 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>[cuse] Tabs and State</title>
+<style>body{font-family:Arial;max-width:800px;margin:30px auto}.tab{padding:10px 18px}.panel{padding:20px;border:1px solid #aaa}.hidden{display:none}
+.status-success{color:#087f23 !important;font-weight:700 !important}
+</style></head>
+<body>
+<h1>Account Portal</h1>
+<p>Open the <b>Security</b> tab, enable <b>Login alerts</b>, then return to <b>Profile</b> and click Verify.</p>
+<button class="tab" id="profileTab">Profile</button><button class="tab" id="securityTab">Security</button>
+<div id="profile" class="panel">Profile panel<br><button id="verify">Verify</button></div>
+<div id="security" class="panel hidden">Security panel<br><label><input id="alerts" type="checkbox"> Login alerts</label></div>
+<p id="status">Waiting…</p>
+<script>const profileTab = document.getElementById("profileTab");
+const securityTab = document.getElementById("securityTab");
+const profile = document.getElementById("profile");
+const verify = document.getElementById("verify");
+const security = document.getElementById("security");
+const alerts = document.getElementById("alerts");
+const status = document.getElementById("status");
+const _statusObserver = new MutationObserver(() => {
+  const _pass = status.textContent.trim().startsWith("PASS:");
+  status.classList.toggle("status-success", _pass);
+});
+_statusObserver.observe(status, {childList:true, characterData:true, subtree:true});
+
+profileTab.onclick=()=>{profile.classList.remove("hidden");security.classList.add("hidden")};
+securityTab.onclick=()=>{profile.classList.add("hidden");security.classList.remove("hidden")};
+verify.onclick=()=>status.textContent=alerts.checked?"PASS: state persisted across tab panels.":"FAIL: Login alerts not enabled.";
+</script>
+</body></html>

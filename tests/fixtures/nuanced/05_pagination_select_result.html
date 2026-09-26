@@ -1,0 +1,28 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>[cuse] Pagination</title>
+<style>body{font-family:Arial;max-width:850px;margin:30px auto}.item{padding:12px;border-bottom:1px solid #ddd}.nav button{margin:5px;padding:8px 14px}
+.status-success{color:#087f23 !important;font-weight:700 !important}
+</style></head>
+<body>
+<h1>Incident Search</h1>
+<p>Find <b>INC-742</b>. It is on page 3.</p>
+<div id="list"></div><div class="nav"><button id="prev">Previous</button><button id="next">Next</button></div><p id="status">Page 1</p>
+<script>const list = document.getElementById("list");
+const prev = document.getElementById("prev");
+const next = document.getElementById("next");
+const status = document.getElementById("status");
+const _statusObserver = new MutationObserver(() => {
+  const _pass = status.textContent.trim().startsWith("PASS:");
+  status.classList.toggle("status-success", _pass);
+});
+_statusObserver.observe(status, {childList:true, characterData:true, subtree:true});
+
+const pages=[
+["INC-101","INC-205","INC-311"],
+["INC-402","INC-518","INC-629"],
+["INC-700","INC-742","INC-801"]
+]; let page=0;
+function render(){list.innerHTML=pages[page].map(x=>`<div class="item"><button onclick="choose('${x}')">${x}</button> incident details</div>`).join("");status.textContent="Page "+(page+1);}
+function choose(x){status.textContent=x==="INC-742"?"PASS: correct result found on page 3.":"Selected "+x;}
+next.onclick=()=>{if(page<2)page++;render()};prev.onclick=()=>{if(page>0)page--;render()};render();
+</script></body></html>

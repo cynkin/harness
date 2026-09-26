@@ -1,0 +1,27 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>[cuse] Autocomplete</title>
+<style>
+body{font-family:Arial;max-width:700px;margin:30px auto}.wrap{position:relative}.suggestions{border:1px solid #aaa}.suggestions div{padding:10px}.suggestions div:hover{background:#eee}
+.hidden{display:none}input{padding:12px;width:95%;font-size:18px}
+
+.status-success{color:#087f23 !important;font-weight:700 !important}
+</style></head><body>
+<h1>Search Product</h1>
+<p>Type <b>wireless</b>, choose <b>Wireless Mouse</b> from the suggestions, then click Search.</p>
+<div class="wrap"><input id="q" autocomplete="off"><div id="s" class="suggestions hidden"></div></div><br>
+<button id="go">Search</button><p id="status">Waiting…</p>
+<script>const q = document.getElementById("q");
+const s = document.getElementById("s");
+const go = document.getElementById("go");
+const status = document.getElementById("status");
+const _statusObserver = new MutationObserver(() => {
+  const _pass = status.textContent.trim().startsWith("PASS:");
+  status.classList.toggle("status-success", _pass);
+});
+_statusObserver.observe(status, {childList:true, characterData:true, subtree:true});
+
+const options=["Wireless Mouse","Wireless Keyboard","Wired Mouse","USB-C Hub"];
+q.oninput=()=>{let v=q.value.toLowerCase();let hits=options.filter(x=>x.toLowerCase().includes(v));s.innerHTML=hits.map(x=>`<div data-value="${x}">${x}</div>`).join("");s.classList.toggle("hidden",!hits.length);s.querySelectorAll("div").forEach(d=>d.onclick=()=>{q.value=d.dataset.value;s.classList.add("hidden");status.textContent="Suggestion selected."})};
+go.onclick=()=>status.textContent=q.value==="Wireless Mouse"?"PASS: typed, selected autocomplete suggestion, and searched.":"FAIL: wrong search value.";
+</script>
+</body></html>

@@ -1,0 +1,26 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>[cuse] Orders</title>
+<style>body{font-family:Arial;max-width:900px;margin:30px auto}table{border-collapse:collapse;width:100%}td,th{border:1px solid #aaa;padding:10px}th{cursor:pointer;background:#eee}button{padding:6px 12px}
+.status-success{color:#087f23 !important;font-weight:700 !important}
+</style></head>
+<body>
+<h1>Orders</h1>
+<p>Sort by <b>Amount</b> descending, locate order <b>ORD-19</b>, and click its View button.</p>
+<table><thead><tr><th>ID</th><th>Customer</th><th id="amountHead">Amount ↕</th><th>Action</th></tr></thead><tbody id="body"></tbody></table>
+<p id="status">Waiting…</p>
+<script>const amountHead = document.getElementById("amountHead");
+const body = document.getElementById("body");
+const status = document.getElementById("status");
+const _statusObserver = new MutationObserver(() => {
+  const _pass = status.textContent.trim().startsWith("PASS:");
+  status.classList.toggle("status-success", _pass);
+});
+_statusObserver.observe(status, {childList:true, characterData:true, subtree:true});
+
+let data=[["ORD-12","Aster",420],["ORD-19","Nova",980],["ORD-03","Zen",150],["ORD-27","Luma",640]];
+let sorted=false;
+function render(){body.innerHTML=data.map(r=>`<tr><td>${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td><td><button onclick="view('${r[0]}')">View</button></td></tr>`).join("")}
+amountHead.onclick=()=>{data.sort((a,b)=>b[2]-a[2]);sorted=true;render();status.textContent="Sorted by amount descending."};
+function view(id){status.textContent=(sorted&&id==="ORD-19")?"PASS: sorted, located correct order, and clicked View.":"FAIL: wrong order or sort state."}
+render();
+</script></body></html>

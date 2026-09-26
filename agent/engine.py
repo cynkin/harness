@@ -179,7 +179,10 @@ ASKS_RIGHT = re.compile(r"\bright[- ]?click|\bcontext menu", re.I)
 ASKS_TRIPLE = re.compile(r"\btriple[- ]?click|\bselect (the )?(whole|entire) (line|paragraph)", re.I)
 ASKS_CTRL = re.compile(r"\b(ctrl|control)[- +]?click|\bin a new tab\b|\b(several|multiple|each of)\b", re.I)
 NAV_KEYS = {"tab", "shift+tab", "up", "down", "left", "right"}
-KEYBOARD_ONLY = re.compile(r"\bwithout (clicking|the mouse|using the mouse)|\b(with|using|by) the keyboard( only)?\b"
+# "without clicking it" is keys only; "without clicking the unrelated sticky
+# controls" names what not to click, and a bench run was offered no CLICK at all.
+KEYBOARD_ONLY = re.compile(r"\bwithout (clicking(?!\s+(on\s+)?(the|a|an|those|these|other|unrelated)\b)"
+                           r"|the mouse|using the mouse)|\b(with|using|by) the keyboard( only)?\b"
                            r"|\bkeyboard only\b", re.I)
 ASKS_SHIFT = re.compile(r"\bshift[- +]?click|\bselect (everything |all )?from\b", re.I)
 # A double-click on one of these starts a program: only when the goal names it.
@@ -471,9 +474,44 @@ def value_candidates(control, goal):
         values = commands.next_of(goal)         # "ssh into wdesktop": ssh wdesktop, first
     elif control.get("format") == "YYYY-MM-DD":
         values = iso_dates(goal)
+    elif control.get("role") == "slider":
+        values = slider_values(control, goal)
     else:
         values = [v for v in goal_values(goal) if v.strip()]
     return {f"v{i}": v for i, v in enumerate(dict.fromkeys(values), 1)}
+
+
+def slider_values(control, goal):
+    """The goal's numbers a slider can be set to ("exactly 73"), as text."""
+    low, high = (float(n) for n in re.findall(r"-?\d+(?:\.\d+)?", control.get("format") or "")[:2]
+                 or (0, 100))
+    numbers = re.findall(r"(?<![\w.-])-?\d+(?:\.\d+)?(?![\w.])", QUOTED.sub(" ", goal)) + goal_values(goal)
+    return [n for n in numbers if re.fullmatch(r"-?\d+(?:\.\d+)?", n) and low <= float(n) <= high]
+
+
+# "enter a username and a valid email address": a value the goal leaves to the
+# agent. Only kinds with a harmless example — example.com is reserved for just
+# this — and only when the person's profile has none (View.value_for).
+ANY_VALUE = re.compile(r"(?i)\b(?:a|an|any|some)\s+(?:(?:valid|new|sample|test|dummy|random|made-up|"
+                       r"fake|example)\s+)*([a-z-]+(?:\s+[a-z-]+)?)")
+EXAMPLES = (({"email", "e-mail", "mail"}, "cuse.test@example.com"),
+            ({"username", "user", "login", "handle"}, "cusetest"),
+            ({"phone", "telephone", "mobile"}, "555-0100"),
+            ({"name"}, "Test User"))
+
+
+def example_value(label, goal):
+    """A harmless value for a field the goal asks to fill with "a valid email",
+    "a username" and names none; else None."""
+    words = primitives.label_words(label or "")
+    for m in ANY_VALUE.finditer(QUOTED.sub(" ", goal)):
+        asked = primitives.label_words(m.group(1))
+        if not words or not (words - MODIFIERS) <= asked | MODIFIERS or not (words & asked):
+            continue
+        for kinds, value in EXAMPLES:
+            if words & kinds:
+                return value
+    return None
 
 
 # Words a field's label may add to a profile key and still mean it: "Email
@@ -1214,6 +1252,8 @@ class Run:
             return value, f"the person's {key}", None
         if self.from_files:
             return written                  # asked already: nothing new to read
+        if (example := example_value(label, self.goal)):
+            return example, "an example: the goal names none", None
         return self.written_value(label, state)
 
     def written_value(self, label, state):
@@ -1231,7 +1271,10 @@ class Run:
             value = json.loads(reply).get("text")
         except (TypeError, ValueError, AttributeError):     # None: no writer answered
             value = None
-        if value and str(value).strip() and not fits(label, str(value)):
+        if value and _field(str(value)) == _field(label):
+            # The field's own name read off the page: "Username" typed into Username.
+            why = f"{value!r} is the field's name, not a value for it"
+        elif value and str(value).strip() and not fits(label, str(value)):
             why = f"{value!r} does not look like a {label}"
         elif value and str(value).strip():
             source, _ = loop.value_source(value, self.goal,

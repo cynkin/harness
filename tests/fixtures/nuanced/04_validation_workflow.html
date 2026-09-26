@@ -1,0 +1,32 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>[cuse] Validation Workflow</title>
+<style>body{font-family:Arial;max-width:700px;margin:30px auto}input{padding:10px;margin:6px 0;width:90%}.err{color:#b00}.ok{color:green}button{padding:10px 18px}
+.status-success{color:#087f23 !important;font-weight:700 !important}
+</style></head>
+<body>
+<h1>Registration</h1>
+<p>Submit once with bad data to trigger validation, then correct it.</p>
+<label>Username<br><input id="user" placeholder="required"></label><div id="e1" class="err"></div>
+<label>Email<br><input id="email" placeholder="name@example.com"></label><div id="e2" class="err"></div>
+<button id="submit">Create account</button><p id="status">Waiting…</p>
+<script>const user = document.getElementById("user");
+const e1 = document.getElementById("e1");
+const email = document.getElementById("email");
+const e2 = document.getElementById("e2");
+const submit = document.getElementById("submit");
+const status = document.getElementById("status");
+const _statusObserver = new MutationObserver(() => {
+  const _pass = status.textContent.trim().startsWith("PASS:");
+  status.classList.toggle("status-success", _pass);
+});
+_statusObserver.observe(status, {childList:true, characterData:true, subtree:true});
+
+let attempted=false;
+submit.onclick=()=>{
+ attempted=true;e1.textContent=user.value.trim()?"":"Username is required";
+ e2.textContent=/^[^@]+@[^@]+\.[^@]+$/.test(email.value)?"":"Enter a valid email";
+ if(user.value.trim()&&/^[^@]+@[^@]+\.[^@]+$/.test(email.value)){status.className="ok";status.textContent="PASS: validation completed and valid submission accepted."}
+ else status.textContent="Validation blocked submission. Fix the errors and resubmit."
+};
+</script>
+</body></html>

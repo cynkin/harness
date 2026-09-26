@@ -1,0 +1,35 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>[cuse] Modal Workflow</title>
+<style>
+body{font-family:Arial;max-width:800px;margin:30px auto}.modal{position:fixed;inset:0;background:#0008;display:flex;align-items:center;justify-content:center}.dialog{background:#fff;padding:28px;width:500px}.hidden{display:none}
+input{padding:10px;width:90%}button{padding:10px 18px}
+
+.status-success{color:#087f23 !important;font-weight:700 !important}
+</style></head><body>
+<h1>Profile Update</h1>
+<button id="open">Open edit form</button>
+<div id="modal" class="modal hidden"><div class="dialog">
+<h2>Confirm identity</h2><p>Read this notice, close it, then enter the requested value on the page.</p>
+<button id="close">Continue</button></div></div>
+<div id="form" class="hidden">
+<p>Enter <b>CUSE-2048</b>:</p><input id="code"><button id="save">Save</button>
+</div>
+<p id="status">Waiting…</p>
+<script>const open = document.getElementById("open");
+const modal = document.getElementById("modal");
+const close = document.getElementById("close");
+const form = document.getElementById("form");
+const code = document.getElementById("code");
+const save = document.getElementById("save");
+const status = document.getElementById("status");
+const _statusObserver = new MutationObserver(() => {
+  const _pass = status.textContent.trim().startsWith("PASS:");
+  status.classList.toggle("status-success", _pass);
+});
+_statusObserver.observe(status, {childList:true, characterData:true, subtree:true});
+
+open.onclick=()=>modal.classList.remove("hidden");
+close.onclick=()=>{modal.classList.add("hidden");form.classList.remove("hidden");status.textContent="Modal closed. Form revealed."};
+save.onclick=()=>status.textContent=code.value==="CUSE-2048"?"PASS: modal → form → correct submission.":"FAIL: incorrect value.";
+</script>
+</body></html>

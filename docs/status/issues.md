@@ -10,7 +10,8 @@ Last updated 26 Sept 2026. The full notes, runs and ideas for each are in
 | 36 | Desktop input without taking the mouse, and apps where real clicks fail (Win32/WinForms fixed; XAML and others still front the app) | 24 Sept |
 | 37 | Two apps, one goal: the second text for Notepad is the first one again | 25 Sept |
 | 38 | Services: a list only OCR can read cannot be scrolled | 25 Sept |
-| 39 | Items that are plain `<li>` with a click handler are not offered (also the W3C mouse viewer's divs) | 25 Sept |
+| 39 | Items that are plain `<li>` with a click handler are not offered (also the W3C mouse viewer's divs). **Likely fixed 26 Sept**: observe.js offers elements with an onclick or their own pointer; awaiting a live run on the W3C page | 25 Sept |
+| 44 | Jev clicks "View" before the "sort" the goal asks for first, and the checklist ticks the sort anyway (bench sort-table-action) | 26 Sept |
 | 43 | DONE accepted while the page's status line still says "Waiting" (a click that changed something taken for the one that finished the goal) | 26 Sept |
 | 42 | A window with over 255 controls (Character Map) is refused by Jev ("too many choices"); DeepSeek stands in | 26 Sept |
 | 41 | Excel: a cell is named by its address, and a selection does not show | 26 Sept |

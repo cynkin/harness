@@ -1,0 +1,21 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>[cuse] Slider</title>
+<style>body{font-family:Arial;max-width:700px;margin:30px auto}input{width:500px}output{font-size:25px;font-weight:bold}
+.status-success{color:#087f23 !important;font-weight:700 !important}
+</style></head>
+<body>
+<h1>Volume Control</h1>
+<p>Set the slider to exactly <b>73</b>, then click Apply.</p>
+<input id="slider" type="range" min="0" max="100" value="20"><output id="value">20</output><br><br>
+<button id="apply">Apply</button><p id="status">Waiting…</p>
+<script>const slider = document.getElementById("slider");
+const value = document.getElementById("value");
+const apply = document.getElementById("apply");
+const status = document.getElementById("status");
+const _statusObserver = new MutationObserver(() => {
+  const _pass = status.textContent.trim().startsWith("PASS:");
+  status.classList.toggle("status-success", _pass);
+});
+_statusObserver.observe(status, {childList:true, characterData:true, subtree:true});
+slider.oninput=()=>value.textContent=slider.value;apply.onclick=()=>status.textContent=slider.value==="73"?"PASS: exact slider value applied.":"FAIL: value is "+slider.value;</script>
+</body></html>

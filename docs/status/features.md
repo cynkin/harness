@@ -28,6 +28,8 @@ model) picks each move from a numbered list of what the screen offers.
 - GO_BACK, NAVIGATE (an address the advisor writes, checked), SWITCH_TAB/CLOSE_TAB, OPEN_APP, SWITCH_WINDOW/CLOSE_WINDOW (only what the run opened).
 - COPY and PASTE between apps; UPLOAD_FILE (paths the goal names); downloads noticed; WRITE_FILE.
 - Terminal commands, in the goal's order (`agent/commands.py`).
+- Sliders (`<input type=range>`) set to a number the goal gives; elements a script made clickable (an onclick, their own pointer: autocomplete suggestions, sortable headers) offered as clicks.
+- "a username", "a valid email" with no value given: a harmless example (`cusetest`, `cuse.test@example.com`) when the profile has none.
 
 - A click that only recolours (an outline, a background) counts as a change: each control's look and the keyboard focus are in the page's fingerprint.
 - Plain boxes drawn to be pointed at ("TEST BOX", "HOVER ME", "DROP HERE") offered to hover, drag, double- and right-click.

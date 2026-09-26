@@ -1,0 +1,22 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>[cuse] Date Picker</title>
+<style>body{font-family:Arial;max-width:700px;margin:30px auto}input,button{padding:10px;font-size:16px}
+.status-success{color:#087f23 !important;font-weight:700 !important}
+</style></head>
+<body>
+<h1>Schedule Meeting</h1>
+<p>Select <b>2026-10-15</b>, set title to <b>Design Review</b>, then Schedule.</p>
+<label>Date <input id="date" type="date"></label><br><br>
+<label>Title <input id="title"></label><br><br>
+<button id="schedule">Schedule</button><p id="status">Waiting…</p>
+<script>const date = document.getElementById("date");
+const title = document.getElementById("title");
+const schedule = document.getElementById("schedule");
+const status = document.getElementById("status");
+const _statusObserver = new MutationObserver(() => {
+  const _pass = status.textContent.trim().startsWith("PASS:");
+  status.classList.toggle("status-success", _pass);
+});
+_statusObserver.observe(status, {childList:true, characterData:true, subtree:true});
+schedule.onclick=()=>status.textContent=date.value==="2026-10-15"&&title.value==="Design Review"?"PASS: correct date and title scheduled.":"FAIL: date/title mismatch.";</script>
+</body></html>

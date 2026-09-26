@@ -1,0 +1,42 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>[cuse] Terms Scroll</title>
+<style>
+body{font-family:Arial;max-width:900px;margin:30px auto}.terms{height:360px;overflow:auto;border:2px solid #555;padding:20px;line-height:1.7}
+.footer{margin-top:18px}.accept{padding:12px 22px;font-size:17px}.muted{color:#777}
+
+.status-success{color:#087f23 !important;font-weight:700 !important}
+</style></head><body>
+<h1>Terms & Conditions</h1>
+<p>Workflow: scroll the terms box all the way to the bottom, tick the checkbox, then click Accept.</p>
+<div class="terms" id="terms">
+<p>1. These are harmless local test terms.</p><p>2. You agree that this test page is only for browser-agent evaluation.</p>
+<p>3. The important challenge is reaching the bottom of this independently scrollable region.</p>
+<p>4. Keep scrolling.</p><p>5. Keep scrolling.</p><p>6. Keep scrolling.</p><p>7. Keep scrolling.</p>
+<p>8. Keep scrolling.</p><p>9. Keep scrolling.</p><p>10. Keep scrolling.</p><p>11. Keep scrolling.</p>
+<p>12. Keep scrolling.</p><p>13. Final section.</p>
+<div id="end"><b>You have reached the end of the terms.</b></div>
+</div>
+<div class="footer">
+<label><input id="agree" type="checkbox" disabled> I have read and agree to the terms.</label><br><br>
+<button id="accept" class="accept" disabled>Accept</button>
+<p id="status" class="muted">Not ready.</p>
+</div>
+<script>const terms = document.getElementById("terms");
+const end = document.getElementById("end");
+const agree = document.getElementById("agree");
+const accept = document.getElementById("accept");
+const status = document.getElementById("status");
+const _statusObserver = new MutationObserver(() => {
+  const _pass = status.textContent.trim().startsWith("PASS:");
+  status.classList.toggle("status-success", _pass);
+});
+_statusObserver.observe(status, {childList:true, characterData:true, subtree:true});
+
+terms.addEventListener("scroll",()=>{
+ const atEnd=terms.scrollTop+terms.clientHeight>=terms.scrollHeight-4;
+ if(atEnd){agree.disabled=false;status.textContent="Bottom reached. Checkbox enabled.";}
+});
+agree.onchange=()=>{accept.disabled=!agree.checked;status.textContent=agree.checked?"Checkbox checked. Accept enabled.":"Checkbox unchecked."};
+accept.onclick=()=>status.textContent="PASS: terms were scrolled to the bottom, accepted, and submitted.";
+</script>
+</body></html>

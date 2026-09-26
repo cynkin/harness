@@ -121,6 +121,8 @@ globalThis.__cuseRun = {
       const t = (e.getAttribute('type') || 'text').toLowerCase();
       if (TEXT.includes(t)) return ['fill', role === 'combobox' ? 'combobox' : t === 'search' ? 'searchbox' : 'textbox'];
       if (t in DATES) return ['fill', t];
+      // A slider takes a number, set through the DOM as a date is.
+      if (t === 'range') return ['fill', 'slider'];
       if (t === 'checkbox' || t === 'radio') return ['click', t];
       if (['button', 'submit', 'reset', 'image'].includes(t)) return ['click', 'button'];
       // Filled only when the goal says to sign in (agent/passwords.py).
@@ -268,6 +270,9 @@ globalThis.__cuseRun = {
       control.value = e.type === 'password' ? (e.value ? '<your password>' : '')
         : e.isContentEditable ? squash(e.innerText) : String(e.value ?? '');
       if (DATES[kind[1]]) control.format = DATES[kind[1]];
+      if (kind[1] === 'slider')
+        control.format = `a number from ${e.min || 0} to ${e.max || 100}` +
+          (e.step && e.step !== '1' && e.step !== 'any' ? ` in steps of ${e.step}` : '');
     } else if (kind[0] === 'select') {
       control.value = [...e.selectedOptions].map(o => squash(o.label)).join(', ');
       control.options = [...e.options].filter(o => !o.disabled && !o.closest('optgroup[disabled]'))
@@ -298,6 +303,39 @@ globalThis.__cuseRun = {
   // runs found nothing to hover on the-internet's /hovers, nothing to drag on
   // its /drag_and_drop.
   const taken = new Set(controls.map(x => c.nodes.get(x.id)));
+  // What a script made clickable with no role saying so: an autocomplete's
+  // suggestions (divs with an onclick), a table's sortable header (a <th>
+  // with a pointer). Live bench runs could neither pick "Wireless Mouse" nor
+  // sort by Amount. The outermost of a pointer's box only, a short label, no
+  // real control inside.
+  const pointer = e => getComputedStyle(e).cursor === 'pointer';
+  let clickables = 0;
+  for (const e of roots.flatMap(root => [...root.querySelectorAll('*')])) {
+    if (clickables >= 40) break;
+    if (e === document.body || e === document.documentElement) continue;
+    if (taken.has(e) || e.closest(selector) || e.querySelector(selector)) continue;
+    const scripted = typeof e.onclick === 'function' || e.hasAttribute('onclick');
+    if (!scripted && !(pointer(e) && !(e.parentElement && pointer(e.parentElement)))) continue;
+    if (!shown(e)) continue;
+    const r = c.rectOf(e);
+    if (r.width < 8 || r.height < 8 || r.height > 200) continue;
+    const x = r.x + r.width / 2, y = r.y + r.height / 2;
+    if (x < 0 || x >= innerWidth) continue;
+    const label = squash(e.getAttribute('aria-label') || e.innerText || e.getAttribute('title') || '');
+    if (!label || label.length > 80) continue;
+    const where = y < 0 ? 'above' : y >= innerHeight ? 'below' : 'in view';
+    const control = {id: idOf(e), kind: 'click', role: e.tagName === 'TH' ? 'sort button' : 'item',
+                     label, where, guard: c.guard(e)};
+    if (where === 'in view') {
+      const [ok, hit, at] = reachable(e, r);
+      if (!ok) control.covered_by = hit ? coverName(hit) : 'something in front of it';
+      else if (at[0] !== 0.5 || at[1] !== 0.5) control.at = at;
+    }
+    Object.assign(control, look(e));
+    controls.push(control);
+    taken.add(e);
+    clickables++;
+  }
   let points = 0;
   const POINTED = '[draggable="true"],img[alt]:not([alt=""]),[aria-haspopup]:not([aria-haspopup="false"]),[title]';
   for (const e of roots.flatMap(root => [...root.querySelectorAll(POINTED + ',div,span,section')])) {
