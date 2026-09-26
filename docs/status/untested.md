@@ -8,14 +8,11 @@ these; what is missing is a run on the real screen.
 | Feature | Commit | What a live check needs |
 |---|---|---|
 | Typing a password when the goal says to log in, on a real site | (this round) | a test site's login (e.g. the-internet.herokuapp.com/login) |
-| Opening a browser taken as a yes after 10 s | 47f4bfe | a goal that opens Chrome from a desktop app, nobody answering |
 | Terminal: a command that needs a yes (rm, sudo, mv) | d80d228 | a goal with such a command, answered at the prompt |
 | Terminal: a password prompt handed to the person | d80d228 | an ssh host without a key |
 | qwen3:4b first, DeepSeek for the hard cases, in a whole run | (this round) | a run that gets stuck; qwen answered live alone (commands 3.0 s, advice 0.3 s) |
 | An app over its debugging port (Obsidian) | 83d385f | Obsidian installed |
 | The real-click rung in a desktop app | 94b2e50 | an app that ignores a posted click |
-| The `ext` bench arm's captcha task, after its fix | — | `bench_engines.py --arm ext` |
-| Policy file edits (a deny or ask rule) on a real site | 6fb8673 | a rule added to `policy.toml` |
 
 ## Failing at the last live run (`runs/demos/`)
 
@@ -33,6 +30,9 @@ these; what is missing is a run on the real screen.
 
 cuse answering "Allow remote debugging?" (Edge, keys demo, 2.6 s), NAVIGATE
 (the hotel demo reached booking.com's results; the task itself is issue 35),
+a browser opened as a yes after 10.4 s unanswered (Character Map to Chrome),
+the ext bench's captcha task (pass, 7 s), a deny rule in the policy file (Start
+never clicked on the-internet),
 terminal ssh/cd/echo, triple-click, Shift+click, emergency stop, how-to
 notes, and the demos keys, hover, drag, double, right, wait, tabs, find,
 embed, closewin, fields, frame, section, checklist, stars, godel, flights,
