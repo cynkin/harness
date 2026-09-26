@@ -188,6 +188,39 @@ globalThis.__cuseRun = {
     name(e), e.type === 'password' ? (e.value || '').length : e.value ?? null, e.checked ?? null, e.selectedIndex ?? null,
     e.matches(':disabled'), shown(e)]) : null;
 
+  // How a control looks, as a short hash: its classes, its own style and the
+  // colours a page changes to answer a click (an outline turned green, a box
+  // turned blue). Not for Jev; in the fingerprint, so a click that only
+  // recolours reads as a change, not as "did nothing". And whether it has
+  // the keyboard's focus, which Tab moves.
+  const deepActive = () => {
+    let a = document.activeElement;
+    while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+    return a;
+  };
+  const active = deepActive();
+  const look = e => {
+    const s = getComputedStyle(e);
+    const text = [e.className && e.className.baseVal === undefined ? e.className : '', e.style.cssText,
+                  s.outlineStyle, s.outlineColor, s.backgroundColor, s.borderColor, s.color].join('|');
+    let h = 0;
+    for (let i = 0; i < text.length; i++) h = (h * 31 + text.charCodeAt(i)) | 0;
+    const out = {look: (h >>> 0).toString(36)};
+    if (e === active) out.focused = true;
+    return out;
+  };
+  const painted = s => s.backgroundColor !== 'rgba(0, 0, 0, 0)' && s.backgroundColor !== 'transparent';
+  const boxed = e => {
+    const r = e.getBoundingClientRect();
+    if (r.width < 30 || r.height < 20 || r.width > innerWidth * 0.6 || r.height > 400) return false;
+    const text = squash(e.innerText || '');
+    if (text.length < 2 || text.length > 40 || e.querySelector(selector)) return false;
+    if ([...e.children].some(ch => getComputedStyle(ch).display === 'block')) return false;
+    const s = getComputedStyle(e), p = e.parentElement && getComputedStyle(e.parentElement);
+    const bordered = parseFloat(s.borderTopWidth) > 0 && s.borderTopStyle !== 'none';
+    return bordered || (painted(s) && (!p || s.backgroundColor !== p.backgroundColor));
+  };
+
   const controls = [];
   const selector = 'a[href],button,input,textarea,select,summary,[contenteditable="true"],' +
     '[role="textbox"],[role="searchbox"],[role="combobox"],' +
@@ -256,6 +289,7 @@ globalThis.__cuseRun = {
     if (e.required || e.getAttribute('aria-required') === 'true') control.required = true;
     if (e.getAttribute('aria-invalid') === 'true') control.invalid = true;
     if (kind[1] === 'link') control.href = e.href;
+    Object.assign(control, look(e));
     controls.push(control);
   }
   // What a person hovers over or drags that is no control: a box made to be
@@ -265,10 +299,15 @@ globalThis.__cuseRun = {
   // its /drag_and_drop.
   const taken = new Set(controls.map(x => c.nodes.get(x.id)));
   let points = 0;
-  for (const e of roots.flatMap(root => [...root.querySelectorAll(
-      '[draggable="true"],img[alt]:not([alt=""]),[aria-haspopup]:not([aria-haspopup="false"]),[title]')])) {
+  const POINTED = '[draggable="true"],img[alt]:not([alt=""]),[aria-haspopup]:not([aria-haspopup="false"]),[title]';
+  for (const e of roots.flatMap(root => [...root.querySelectorAll(POINTED + ',div,span,section')])) {
     if (points >= 40) break;
     if (taken.has(e) || e.closest(selector) || !shown(e)) continue;
+    // A plain box drawn to be pointed at: a "TEST BOX" with a double-click
+    // listener, "HOVER ME", a "DROP HERE" target. No attribute says so; it is
+    // a short label in a box of its own (a border or a background), with no
+    // control inside.
+    if (!e.matches(POINTED) && !boxed(e)) continue;
     const r = c.rectOf(e);
     if (r.width < 8 || r.height < 8) continue;
     const x = r.x + r.width / 2, y = r.y + r.height / 2;
@@ -277,7 +316,8 @@ globalThis.__cuseRun = {
     if (!label) continue;
     const drags = e.getAttribute('draggable') === 'true';
     controls.push({id: idOf(e), kind: 'point', role: drags ? 'draggable' : e.tagName === 'IMG' ? 'image' : 'item',
-                   label, where: y < 0 ? 'above' : y >= innerHeight ? 'below' : 'in view', guard: c.guard(e)});
+                   label, where: y < 0 ? 'above' : y >= innerHeight ? 'below' : 'in view', guard: c.guard(e),
+                   ...look(e)});
     taken.add(e);
     points++;
   }

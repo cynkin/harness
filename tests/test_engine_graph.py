@@ -1464,3 +1464,37 @@ def test_only_a_browser_is_asked_with_a_default_yes(open_page, monkeypatch):
     monkeypatch.setattr(engine_graph.settings, "ASK_BEFORE_OPENING", ("notes",))
     go(chat, CHAT_GOAL, scripted([("OPEN_APP", None, None), ("DONE", None, None)]), monkeypatch)
     assert requests and "yes_after" not in requests[0]
+
+
+# ---------------------------------------- what a click changes that is no text
+
+RECOLOUR = """<title>[cuse] Grid</title><style>.good{outline:3px solid limegreen}</style>
+<button onclick="this.classList.add('good')">7</button><button>2</button>
+<div style="border:2px solid #555;width:120px;height:60px">TEST BOX</div>"""
+
+
+def test_a_click_that_only_recolours_a_button_is_a_change(open_page):
+    # sequence-click: the page's only answer to a right click is a green outline.
+    from agent.web.page import fingerprint
+    page = open_page(html=RECOLOUR)
+    before = page.observe()
+    seven = next(c for c in before["controls"] if c["label"] == "7")
+    assert page.act(seven)[0]
+    assert fingerprint(page.observe()) != fingerprint(before)
+
+
+def test_a_plain_box_is_offered_to_double_and_right_click_only(open_page):
+    state = open_page(html=RECOLOUR).observe()
+    box = next(c for c in state["controls"] if c["label"] == "TEST BOX")
+    assert box["kind"] == "point"
+    assert "TEST BOX" in [c["label"] for c in engine.View(state, "double click the TEST BOX", {}, {}, []).offered]
+    assert "TEST BOX" not in [c["label"] for c in engine.View(state, "click 7", {}, {}, []).offered]
+
+
+def test_without_clicking_offers_only_keys(open_page):
+    state = open_page(html=RECOLOUR).observe()
+    state["can_press"] = True                   # what Run.observe adds for a page that takes keys
+    view = engine.View(state, "use Tab to reach 2 and activate it without clicking it", {}, {}, [])
+    ops = view.operations()
+    assert "CLICK" not in ops and "PRESS_KEY" in ops
+    assert {"tab", "enter", "space"} <= set(view.keys)

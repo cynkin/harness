@@ -29,6 +29,11 @@ model) picks each move from a numbered list of what the screen offers.
 - COPY and PASTE between apps; UPLOAD_FILE (paths the goal names); downloads noticed; WRITE_FILE.
 - Terminal commands, in the goal's order (`agent/commands.py`).
 
+- A click that only recolours (an outline, a background) counts as a change: each control's look and the keyboard focus are in the page's fingerprint.
+- Plain boxes drawn to be pointed at ("TEST BOX", "HOVER ME", "DROP HERE") offered to hover, drag, double- and right-click.
+- "Without clicking" / "with the keyboard": no clicks offered, only Tab, Shift+Tab, Enter and Space; Jev sees which control has the focus.
+- A click moves the pointer there first, as a person's does.
+
 ## Deciding and checking
 
 - One Jev request a step; DONE only when Jev sees the page show it.
@@ -56,5 +61,6 @@ model) picks each move from a numbered list of what the screen offers.
 
 ## Measured
 
-Bench: 35/35, 0 false claims, median 2.1 s (26 Sept). With Jev unreachable
+Bench: 43/43, 0 false claims, median 2.2 s (26 Sept, with the 8 mouse tasks;
+those 8 also pass 8/8 through the extension, median 3.0 s). With Jev unreachable
 and DeepSeek standing in: 35/35, median 5.1 s. 779 unit tests.

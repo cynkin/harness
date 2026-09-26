@@ -11,5 +11,6 @@ Last updated 26 Sept 2026. The full notes, runs and ideas for each are in
 | 37 | Two apps, one goal: the second text for Notepad is the first one again | 25 Sept |
 | 38 | Services: a list only OCR can read cannot be scrolled | 25 Sept |
 | 39 | Items that are plain `<li>` with a click handler are not offered (also the W3C mouse viewer's divs) | 25 Sept |
+| 43 | DONE accepted while the page's status line still says "Waiting" (a click that changed something taken for the one that finished the goal) | 26 Sept |
 | 42 | A window with over 255 controls (Character Map) is refused by Jev ("too many choices"); DeepSeek stands in | 26 Sept |
 | 41 | Excel: a cell is named by its address, and a selection does not show | 26 Sept |

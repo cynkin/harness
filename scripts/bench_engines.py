@@ -94,6 +94,19 @@ class Row(NamedTuple):
 
 # ---------------------------------------------------------------- local arms
 
+
+def outcome(title, page, task):
+    """The page's title, or, for a page that says how it went in its own text
+    rather than its title (the mouse fixtures' "PASS: ..." status line), the
+    title that result means. Only the expected words themselves count."""
+    if bench.page_title(title) == task.expect:
+        return title
+    try:
+        text = page.observe()["text"]
+    except Exception:
+        return title
+    return f"[cuse] {task.expect}" if task.expect.rstrip(".") in (text or "") else title
+
 def screen_ready():
     """Can the screen be grabbed at all?
 
@@ -228,7 +241,7 @@ def web_trial(task, n):
                 profile.use(task.facts or {}):
             claimed, stop, r = through_graph(page, task, _stand_in(task))
         seconds = time.time() - t0
-        title = page.evaluate("document.title")
+        title = outcome(page.evaluate("document.title"), page, task)
     except Exception as e:
         traceback.print_exc(file=bench._Tee(sys.stdout, transcript))
         if page is not None:
@@ -440,7 +453,7 @@ def ext_trial(task, n):
             with contextlib.redirect_stdout(bench._Tee(sys.stdout, transcript)),                     profile.use(task.facts or {}):
                 claimed, stop, r = through_graph(tab, task, stand_in if task.handover else None)
             seconds = time.time() - t0
-            title = tab.title()
+            title = outcome(tab.title(), tab, task)
         except Exception as e:
             traceback.print_exc(file=bench._Tee(sys.stdout, transcript))
             return Row(task.name, "ext", "error", time.time() - t0, None, 0, 0, str(e)[:60])

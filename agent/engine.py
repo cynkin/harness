@@ -178,6 +178,9 @@ ASKS_DRAG = re.compile(r"\bdrag|\bdrop\b", re.I)
 ASKS_RIGHT = re.compile(r"\bright[- ]?click|\bcontext menu", re.I)
 ASKS_TRIPLE = re.compile(r"\btriple[- ]?click|\bselect (the )?(whole|entire) (line|paragraph)", re.I)
 ASKS_CTRL = re.compile(r"\b(ctrl|control)[- +]?click|\bin a new tab\b|\b(several|multiple|each of)\b", re.I)
+NAV_KEYS = {"tab", "shift+tab", "up", "down", "left", "right"}
+KEYBOARD_ONLY = re.compile(r"\bwithout (clicking|the mouse|using the mouse)|\b(with|using|by) the keyboard( only)?\b"
+                           r"|\bkeyboard only\b", re.I)
 ASKS_SHIFT = re.compile(r"\bshift[- +]?click|\bselect (everything |all )?from\b", re.I)
 # A double-click on one of these starts a program: only when the goal names it.
 RUNS_SOMETHING = re.compile(r"\.(exe|bat|cmd|ps1|msi|lnk|vbs|scr|com|js)$", re.I)
@@ -299,9 +302,9 @@ def signature(state):
     ticked. typesafe's OCR sees a field's text; cuse's page text does not, and
     two fills and a tick read as "three moves that left the screen as it was"."""
     held = tuple((c.get("label"), c.get("value"), c.get("checked"), c.get("selected"),
-                  c.get("expanded")) for c in state.get("controls") or ()
+                  c.get("expanded"), c.get("look"), c.get("focused")) for c in state.get("controls") or ()
                  if c.get("kind") in ("fill", "select") or "checked" in c or "selected" in c
-                 or "expanded" in c)
+                 or "expanded" in c or "look" in c or "focused" in c)
     return (state.get("url") or "", state.get("title") or "",
             tuple(line for line in (state.get("text") or "").splitlines() if line.strip()), held)
 
@@ -532,7 +535,8 @@ class View:
                 # live booking.com run expanded the Brands filter and collapsed
                 # it again, round and round, instead of ticking the brand.
                 why = "it only hides choices the list has just shown"
-            elif c["kind"] == "point" and not (ASKS_HOVER.search(goal) or ASKS_DRAG.search(goal)):
+            elif c["kind"] == "point" and not (ASKS_HOVER.search(goal) or ASKS_DRAG.search(goal)
+                                              or ASKS_DOUBLE.search(goal) or ASKS_RIGHT.search(goal)):
                 continue            # something only to hover over or drag: not asked for
             elif c.get("secret") == "a password" and passwords.allowed(goal):
                 pass                # the goal says to sign in: filled with "<your password>"
@@ -600,9 +604,12 @@ class View:
         # Other windows this run has worked in, still open.
         self.windows = {f"w{w['n']}": w for w in state.get("windows") or ()}
         self.can_close_window = bool(state.get("can_close_window"))
+        # "Use Tab to reach C7 and activate it without clicking it": no click
+        # of any kind is offered, only the keys (keys.KEYBOARD).
+        self.keyboard_only = bool(KEYBOARD_ONLY.search(goal))
         # Double-click, hover and drag: which the goal or the place asks for.
         self.gestures = set()
-        if state.get("can_gesture"):
+        if state.get("can_gesture") and not self.keyboard_only:
             clicks = [c for c in self.index.values() if c["kind"] in ("click", "point")]
             listed = any(c["role"] in ("listitem", "treeitem") for c in clicks)
             if ASKS_DOUBLE.search(goal) or (listed and not state.get("url")):
@@ -632,6 +639,10 @@ class View:
             self.keys = {k: does for k, does in keys.offered(goal, not state.get("url"),
                                                              self.after_fill).items()
                          if f"key:{k}" not in stale and f"key:{k}" not in refused}
+            if self.keyboard_only:
+                for k, does in keys.KEYBOARD.items():
+                    if f"key:{k}" not in refused:
+                        self.keys.setdefault(k, does)
         self.model_state = {
             "goal": goal,
             # Dates with how far away they are (typesafe's dates.py): Jev
@@ -675,7 +686,7 @@ class View:
         if _key(c) in self.new:
             row["new"] = True
         for k in ("value", "checked", "selected", "expanded", "pressed", "required", "invalid",
-                  "format"):
+                  "format", "focused"):
             if k in c:
                 row[k] = c[k]
         if c.get("options"):
@@ -706,7 +717,7 @@ class View:
     def operations(self):
         kinds = {c["kind"] for c in self.offered}
         ops = []
-        if "click" in kinds:
+        if "click" in kinds and not self.keyboard_only:
             ops.append("CLICK")
         if "fill" in kinds:
             ops.append("TYPE_TEXT")
@@ -775,10 +786,11 @@ class View:
                  "the goal mean? A whole reply or article is one block; so is each paragraph in it."},
                 {k: {"text": preview(t), "characters": len(t)} for k, t in self.blocks.items()})
         clicks = {i: self._row(i, c) for i, c in self.index.items() if c["kind"] == "click"}
+        pointable = {i: self._row(i, c) for i, c in self.index.items() if c["kind"] in ("click", "point")}
         runs = {i for i, c in self.index.items()
                 if RUNS_SOMETHING.search(c["label"]) and c["label"].lower() not in goal.lower()}
         for op, qid, rows, question in (
-                ("DOUBLE_CLICK", "double_click_target", {i: r for i, r in clicks.items() if i not in runs},
+                ("DOUBLE_CLICK", "double_click_target", {i: r for i, r in pointable.items() if i not in runs},
                  "If the next operation is DOUBLE_CLICK, which control is it for?"),
                 ("HOVER", "hover_target", {i: self._row(i, c) for i, c in self.index.items()
                                            if c["kind"] in ("click", "point")},
@@ -2574,8 +2586,13 @@ class Run:
         # The same move again and again, each time "done": a live booking.com run
         # clicked "Find properties" six times, and a Notepad run pressed Ctrl+S
         # seven, each changing the screen a little and nothing the goal needed.
+        # Tab and the arrows move the focus one control at a time: seven Tabs
+        # to reach the seventh button are a way there, not a circle. One that
+        # moves nothing leaves the screen as it was (the focus is in the
+        # screen's signature), and the rule below that catches it.
         moves = [(h["action"], h["control"]) for h in self.history
-                 if h["action"] in INPUTS | {"SAVE_FILE", "PRESS_ENTER", "PRESS_ESCAPE", "PRESS_KEY"}]
+                 if h["action"] in INPUTS | {"SAVE_FILE", "PRESS_ENTER", "PRESS_ESCAPE", "PRESS_KEY"}
+                 and not (h["action"] == "PRESS_KEY" and (h["control"] or "").lower() in NAV_KEYS)]
         last = moves[-3:]
         if len(last) == 3 and len(set(last)) == 1:
             action, control = last[0]

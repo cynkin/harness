@@ -44,6 +44,13 @@ AFTER_FILL = {"down": "Move to the first suggestion listed under the field just 
               "up": "Move to the suggestion above in the list under the field",
               "tab": "Move to the next field, leaving this one as it is"}
 
+# A goal that says to do it "without clicking" / "with the keyboard": the keys
+# a person moves and presses with instead.
+KEYBOARD = {"tab": "Move the keyboard focus to the next control",
+            "shift+tab": "Move the keyboard focus to the control before",
+            "enter": "Activate the control that has the keyboard focus",
+            "space": "Press or tick the control that has the keyboard focus"}
+
 IN_APP = {"tab": "Move the keyboard focus to the next control",
           "shift+tab": "Move the keyboard focus to the control before",
           "down": "Move down one item in a list, a menu or a tree",

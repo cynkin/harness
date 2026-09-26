@@ -556,6 +556,9 @@ class Page(Dom):
         if control["kind"] == "select" or a.get("set"):
             return True, detail
         x, y = detail["x"], detail["y"]
+        # The pointer goes there first, as a person's does: a menu or a tip a
+        # hover revealed sees it arrive and stays open for the press.
+        self.call("Input.dispatchMouseEvent", type="mouseMoved", x=x, y=y)
         for kind in ("mousePressed", "mouseReleased"):
             self.call("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
         if control["kind"] == "fill" and text is not None:
