@@ -35,7 +35,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from . import advisor, clipboard, config, dates, decide, effects, files, keys, loop, ollama, policy, primitives, profile, vision, websearch
+from . import advisor, clipboard, commands, config, dates, decide, effects, files, keys, loop, ollama, policy, primitives, profile, vision, websearch
 from .web.page import PageChanged
 
 OPERATIONS = {
@@ -461,7 +461,9 @@ def value_candidates(control, goal):
     in the field's own format — Jev reads dates as text and compares them
     badly, so the arithmetic stays here.
     """
-    if control.get("format") == "YYYY-MM-DD":
+    if control.get("role") == "terminal":
+        values = commands.from_goal(goal)       # "ssh into wdesktop": ssh wdesktop
+    elif control.get("format") == "YYYY-MM-DD":
         values = iso_dates(goal)
     else:
         values = [v for v in goal_values(goal) if v.strip()]
@@ -852,9 +854,11 @@ class View:
             self.values[i] = candidates
             criteria = {k: {"value": v} for k, v in candidates.items()}
             criteria["NONE"] = "The goal gives none of these values for this field."
+            question = ("Which of the goal's commands is the next to run, after what the terminal "
+                        "shows and recent_actions have already run?" if c["role"] == "terminal"
+                        else "Which value does `goal` say to enter in `field`?")
             ask[f"value_{i}"] = decide.choice(
-                {"goal": goal, "field": c["label"],
-                 "question": "Which value does `goal` say to enter in `field`?"}, criteria)
+                {"goal": goal, "field": c["label"], "question": question}, criteria)
         for n, item in enumerate(self.checklist):
             if not item["done"]:
                 ask[f"part_{n}"] = decide.noul(
@@ -1254,7 +1258,9 @@ class Run:
 
     def allowed(self, decision):
         """A person's yes at the terminal. Nobody there: no."""
-        print(f"\n  !! {decision['needs_yes']}: click '{decision['label']}'")
+        what = f"run {decision['text']!r}" if decision.get("op") == "TYPE_TEXT" \
+            else f"click '{decision['label']}'"
+        print(f"\n  !! {decision['needs_yes']}: {what}")
         if config.UNATTENDED:
             print("  (refused: this needs a person's yes and nobody is here to give it)")
             return False
@@ -1359,6 +1365,11 @@ class Run:
         if loop.is_blocked("look", "", state["text"]):
             # A bot check is the person's to do, never the agent's.
             return "handover", "the page asks to prove a person is here"
+        if (why := next((commands.asks_for_secret(c.get("value")) for c in state["controls"]
+                         if c.get("role") == "terminal"), None)):
+            # A password, or a new host's key: the person's to answer, never
+            # typed by the agent. A login by key never asks, and goes on.
+            return "handover", why
         if self.signing_in(state):
             # The whole sign-in, once: never field by field, and never typed by
             # the agent whatever the goal says (docs/designs/signed-out.md).
@@ -2190,6 +2201,10 @@ class Run:
                                  lambda reply: self._chose(reply, open_choice, view, op, answers,
                                                            state, target))
         needs_yes = view.needs_yes.get(control["id"]) if op in CLICKING else None
+        if op == "TYPE_TEXT" and control["role"] == "terminal":
+            # A command line: deleting, overwriting, admin, and moves the goal
+            # does not spell out wait for the person's yes (agent/commands.py).
+            needs_yes = commands.needs_yes(text, self.goal)
         if op == "DRAG":
             to = view.index.get(answers.get("drop_target", {}).get("choice"))
             if to is None or to is control:
@@ -2211,7 +2226,8 @@ class Run:
         for i, c in view.index.items():
             answer = answers.get(f"value_{i}") or {}
             pick = answer.get("choice")
-            if i == index or c["kind"] != "fill" or not pick or pick == "NONE":
+            if i == index or c["kind"] != "fill" or c["role"] == "terminal" or not pick \
+                    or pick == "NONE":
                 continue
             value = view.values[i][pick]
             if (answer.get("probabilities") or {}).get(pick, 0) < config.SURE_OF_VALUE                     or value in used or value == c.get("value")                     or _key(c) in self.refused or _key(c) in self.stale:
@@ -2417,6 +2433,12 @@ class Run:
             changed = True
             self.record("DOWNLOAD", label, ", ".join(got),
                         result=f"the click downloaded it to {config.DOWNLOADS}", done=True, step=False)
+        if op == "TYPE_TEXT" and control["role"] == "terminal":
+            # A command's effect is what the terminal printed, not the line.
+            last = " / ".join((detail.get("value") or "").splitlines()[-4:])
+            self.record(op, label, text, result=f"ran it; the terminal now ends with: {last}",
+                        done=True, effect=effects.effect(True, False))
+            return
         if op == "TYPE_TEXT":
             result = (f"done: typed {detail['value']!r}, but {detail['unverified']}"
                       if detail.get("unverified") else

@@ -82,7 +82,11 @@ ROLES = {
     "TreeItemControl": ("click", "treeitem"),
     "TabItemControl": ("click", "tab"),
     "HyperlinkControl": ("click", "link"),
+    # Windows Terminal's text area: UI Automation calls it text, but it is typed
+    # into. Read as "TermControl" (its class), a command line (agent/commands.py).
+    "TermControl": ("fill", "terminal"),
 }
+TERMINAL_LINES = 40         # a terminal's last lines, as its value: what the last command did
 # Window chrome and scrolling: never the task's.
 SKIP = {"TitleBarControl", "ScrollBarControl", "ThumbControl"}
 # A row's cells are part of the row. Offering one as a field renamed a file in
@@ -159,6 +163,12 @@ def _pattern(element, pattern_id):
 def _clean(name):
     """A name without the invisible direction marks Explorer puts in its paths."""
     return (name or "").replace("‎", "").replace("‏", "").strip()
+
+
+def terminal_tail(element):
+    """A terminal's last TERMINAL_LINES lines that hold anything."""
+    lines = (_text_of(element) or "").rstrip().splitlines()
+    return "\n".join(line.rstrip() for line in lines[-TERMINAL_LINES:])
 
 
 def _text_of(element):
@@ -569,6 +579,8 @@ class Window:
                     edit = next((ch for ch in c.GetChildren() if ch.ControlTypeName == "EditControl"), None)
                     if edit is not None:
                         c, ct, name = edit, "EditControl", name or _clean(edit.Name)
+                if ct == "TextControl" and c.ClassName == "TermControl":
+                    ct = "TermControl"
                 if ct == "TextControl":
                     if name and not c.IsOffscreen:
                         words.append(name)
@@ -634,6 +646,8 @@ class Window:
                 if value.IsReadOnly:
                     return None
                 control["value"] = value.Value
+        elif ct == "TermControl":
+            control["value"] = terminal_tail(c)
         elif ct == "ComboBoxControl":
             value = _pattern(c, auto.PatternId.ValuePattern)
             control["value"] = value.Value if value is not None else ""
@@ -821,6 +835,8 @@ class Window:
                 return False, stale
             if not self.background:
                 self._front()
+            if control["role"] == "terminal":
+                return self._run_command(element, text)
             if control["kind"] == "fill":
                 return self._fill(element, text)
             if control["kind"] == "select":
@@ -838,7 +854,8 @@ class Window:
         if ct is None:
             return None
         now_ct, now = element.ControlTypeName, _clean(element.Name)
-        if now_ct != ct and not (ct == "EditControl" and now_ct == "ComboBoxControl"):
+        if now_ct != ct and not (ct == "EditControl" and now_ct == "ComboBoxControl") \
+                and not (ct == "TermControl" and now_ct == "TextControl"):
             return {"why": "stale", "now": f"a {now_ct.replace('Control', '').lower()} now"}
         # A field's name may follow what it holds: only a click's is its identity.
         if name and now != name and control["kind"] != "fill":
@@ -875,6 +892,21 @@ class Window:
         # It took the value and did not keep it: Notepad's Save As read its file
         # name box back empty, and the run gave up in front of the dialog.
         return self._type_into(element, text)
+
+    def _run_command(self, element, text):
+        """Type the command line `text` into a terminal and press Enter. Never
+        emptied first (Ctrl+A there is not "select all"). What it did is the
+        terminal's last lines, read after it has had a moment to answer."""
+        if text is None:
+            element.SetFocus()
+            return True, {}
+        self._front()
+        element.SetFocus()
+        primitives.type_text(text)
+        time.sleep(0.1)
+        element.SendKeys("{Enter}", waitTime=0.1)
+        time.sleep(1.5)
+        return True, {"value": terminal_tail(element)}
 
     def _type_into(self, element, text):
         """Empty the field and type `text` at the keyboard, into the app in front.

@@ -114,7 +114,8 @@ def gate(state, config):
     decision = run.pending
     if decision["needs_yes"]:
         allowed = interrupt({"kind": "approval", "reason": decision["needs_yes"],
-                             "verb": "click", "arg": decision["label"]})
+                             "verb": "run" if decision["op"] == "TYPE_TEXT" else "click",
+                             "arg": decision["text"] if decision["op"] == "TYPE_TEXT" else decision["label"]})
         run.answered()
         if not allowed:
             run.refuse(decision)
