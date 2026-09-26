@@ -222,6 +222,9 @@ class Tab(Dom):
         point, why = self._screen_point(detail["x"], detail["y"], hwnd)
         if point is None:
             return False, why
+        missed = primitives.reach(*point, window=hwnd)
+        if missed:
+            return False, missed
         primitives.pyautogui.click(*point)
         if control["kind"] == "fill" and text is not None:
             time.sleep(0.05)
@@ -262,6 +265,9 @@ class Tab(Dom):
         point, why = self._screen_point(detail["x"], detail["y"], hwnd)
         if point is None:
             return False, why
+        missed = primitives.reach(*point, window=hwnd)
+        if missed:
+            return False, missed
         if how == "double":
             primitives.pyautogui.doubleClick(*point)
         elif how == "triple":

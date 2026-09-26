@@ -54,6 +54,7 @@ def opened_by_tests(hwnd=None):
 def no_advisor(monkeypatch):
     monkeypatch.setenv("CUSE_ADVISOR", "off")
     monkeypatch.setenv("CUSE_WEBSEARCH", "off")
+    monkeypatch.setenv("CUSE_GUARD", "0")           # its tests turn it on
     # Nor the vision model's look at a stuck screen: a test that turns the
     # advisor on is about the advisor, and stands in its own look if it wants one.
     from agent import vision

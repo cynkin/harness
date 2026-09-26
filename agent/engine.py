@@ -963,7 +963,7 @@ class Run:
         if before is not None and after is not None:
             found = effects.changes(read_for_effects(before), read_for_effects(after))
             hint = effects.next_to_try(action, effect or ("confirmed" if done else "suspected_noop"),
-                                       found, after)
+                                       found, after, result)
             entry.update({k: v for k, v in (("changes", found), ("next", hint)) if v})
         self.history.append(entry)
         self.trace.append({"type": "action", "ms": self.ms(), **entry})
@@ -2291,6 +2291,12 @@ class Run:
             why = detail.get("why")
             if why == "covered":
                 why = f"covered by '{detail.get('by')}'"
+            elif why == "stale":
+                why = f"it changed since the page was read (it is {detail.get('now')}): read again"
+            elif why == "ambiguous":
+                why = f"{detail.get('count')} items there read '{label}': the click could land on any"
+            if op == "TYPE_TEXT" and detail.get("value") is not None:
+                why += self.put_back(control, text, detail["value"])
             self.stale[key] = why
             self.record(op, label, preview(text, 60) if text else None, result=f"not done: {why}",
                         step=False)
@@ -2363,6 +2369,16 @@ class Run:
             result = f"did not stick: the field is empty after typing {preview(text, 40)!r}"
             self.stale[key] = "text typed into it did not stay"
             changed = False
+        elif op == "TYPE_TEXT" and changed and text and not detail.get("unverified") \
+                and not effects.kept(text, detail.get("value")):
+            # typesafe's check after typing: the field holds something else than
+            # what was typed, or than the page's own formatting of it (a length
+            # limit cut it, a script mangled it). What it held is put back, so
+            # a Save after it never saves the wrong value.
+            result = (f"not kept: the field held {preview(detail['value'], 40)!r} after typing "
+                      f"{preview(text, 40)!r}" + self.put_back(control, text, detail["value"]))
+            self.stale[key] = "the field does not keep that text"
+            changed = False
         shown = option["label"] if op == "SELECT" else preview(text, 60) if op == "PASTE" else text
         # cua's effect: what can be said of the input, for whoever reads the run.
         effect = effects.effect(changed, bool(detail.get("unverified")))
@@ -2373,6 +2389,24 @@ class Run:
         self.reflection = self.reflect()
         if changed and decision.get("more"):
             self.fill_more(decision["more"], state)
+
+    def put_back(self, control, typed, held):
+        """What a field held before `typed` went in, back in it when it now holds
+        `held` instead; the words to add to the action's result."""
+        was = control.get("value")
+        if was is None or held == was:
+            return ""
+        try:
+            # Read again: a page's check on a control counts what it holds.
+            fresh = next((c for c in self.page.observe()["controls"] if _key(c) == _key(control)),
+                         None)
+            ok, detail = self.page.act(fresh, text=was) if fresh else (False, {})
+            back = ok and (detail.get("value") is None or (detail["value"] or "") == was)
+        except PageChanged:
+            back = False
+        self.page.settle()
+        return (f"; put back what it held, {preview(was, 40)!r}" if back
+                else f"; what it held, {preview(was, 40)!r}, could not be put back")
 
     def fill_more(self, more, before):
         """The rest of one decision's fields, while the page stays the form it

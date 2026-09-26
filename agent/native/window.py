@@ -57,6 +57,14 @@ WM_KEYDOWN, WM_KEYUP = 0x100, 0x101
 WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP = 0x200, 0x201, 0x202
 MK_LBUTTON = 1
 WM_CLOSE, SW_RESTORE = 0x10, 9
+CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT = 0x1, 0x4
+BM_CLICK, WM_SETTEXT, SMTO_ABORTIFHUNG = 0x00F5, 0x000C, 0x0002
+CB_FINDSTRINGEXACT, CB_SETCURSEL, CBN_SELCHANGE, WM_COMMAND = 0x0158, 0x014E, 1, 0x0111
+user32.GetParent.restype = wintypes.HWND
+user32.SendMessageTimeoutW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, ctypes.c_wchar_p,
+                                       wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t)]
+user32.ChildWindowFromPointEx.argtypes = [wintypes.HWND, wintypes.POINT, wintypes.UINT]
+user32.ChildWindowFromPointEx.restype = wintypes.HWND
 KEYS = {"Enter": 0x0D, "Escape": 0x1B, "Tab": 0x09}
 
 # UI Automation control types, as the web engine's kinds and roles.
@@ -311,12 +319,14 @@ class Window:
     def __init__(self, pid, bring_to_front=True, anchor=None):
         self.pid = pid
         self.bring_to_front = bring_to_front
+        self.background = config.BACKGROUND_INPUT
         # The window the run works in, when it is known. A browser's windows are
         # all one process, so without it a live run read three Edge windows as
         # one page: 196 controls, with another window's sign-in among them.
         self.anchor = anchor
         self._only_anchor = bool(anchor) and _is_browser(anchor)
         self.elements = {}          # control id -> UI Automation element
+        self._read_as = {}          # control id -> (control type, name) as it was read
         self._options = {}          # (window, label) -> a dropdown's options, read once
         self._known = set()         # top-level windows already seen, for follow_new_tab
         self._gaps = []             # regions the tree leaves empty, in the current read
@@ -410,6 +420,7 @@ class Window:
             (w for w in enabled if w.ControlTypeName == "WindowControl"), None)
         blocker_name = (blocker.Name or "a dialog").strip() if blocker and blocked else None
         self.elements = {}
+        self._read_as = {}
         self._gaps = []
         self._passwords = 0
         self._other_tabs = 0
@@ -576,6 +587,7 @@ class Window:
                         control["region"] = region
                         control["id"] = str(len(controls) + 1)
                         self.elements[control["id"]] = c
+                        self._read_as[control["id"]] = (ct, name)
                         controls.append(control)
                         self._offered.append((name, (r.left, r.top, r.right, r.bottom)))
                 had = len(controls), len(words)
@@ -804,7 +816,11 @@ class Window:
         try:
             if not element.Exists(0, 0) or not element.IsEnabled:
                 return False, {"why": "it is no longer there or not enabled"}
-            self._front()
+            stale = self._stale(control, element)
+            if stale:
+                return False, stale
+            if not self.background:
+                self._front()
             if control["kind"] == "fill":
                 return self._fill(element, text)
             if control["kind"] == "select":
@@ -812,6 +828,22 @@ class Window:
             return self._click(element, control["role"])
         except Exception as e:
             return False, {"why": f"UI Automation refused it: {e}"}
+
+    def _stale(self, control, element):
+        """agent-desktop's STALE_REF: the control this id was read as is not
+        what the element is now (a button renamed, a row reused for another
+        item), so an input meant for the one would land on the other. The why
+        says what it is now; the next read offers it as that."""
+        ct, name = self._read_as.get(control["id"], (None, None))
+        if ct is None:
+            return None
+        now_ct, now = element.ControlTypeName, _clean(element.Name)
+        if now_ct != ct and not (ct == "EditControl" and now_ct == "ComboBoxControl"):
+            return {"why": "stale", "now": f"a {now_ct.replace('Control', '').lower()} now"}
+        # A field's name may follow what it holds: only a click's is its identity.
+        if name and now != name and control["kind"] != "fill":
+            return {"why": "stale", "now": f"'{now}' now" if now else "unnamed now"}
+        return None
 
     def _fill(self, element, text):
         if text is None:
@@ -824,7 +856,18 @@ class Window:
             # skips the page's own input events, and ChatGPT's box would not
             # know it had text.
             return self._type_into(element, text)
-        element.SetFocus()
+        if self.background and getattr(element, "NativeWindowHandle", 0) \
+                and "edit" in element.ClassName.lower():
+            # A Win32 or WinForms edit box takes its text by message, wherever
+            # the app is; UI Automation's SetValue gives it the focus first,
+            # which brings the app forward.
+            result = ctypes.c_size_t()
+            user32.SendMessageTimeoutW(element.NativeWindowHandle, WM_SETTEXT, 0, ctypes.c_wchar_p(text),
+                                       SMTO_ABORTIFHUNG, 1000, ctypes.byref(result))
+            if _same(value.Value, text):
+                return True, {"value": value.Value}
+        if not self.background:
+            element.SetFocus()
         value.SetValue(text)
         now = value.Value
         if _same(now, text):
@@ -833,10 +876,10 @@ class Window:
         # name box back empty, and the run gave up in front of the dialog.
         return self._type_into(element, text)
 
-    @staticmethod
-    def _type_into(element, text):
+    def _type_into(self, element, text):
         """Empty the field and type `text` at the keyboard, into the app in front.
         Pasted when it is long — a reply carried over from a chat."""
+        self._front()               # the keyboard goes to the window in front
         element.SetFocus()
         element.SendKeys("{Ctrl}a{Del}", waitTime=0.05)
         if (len(text) > 40 or "\n" in text) and clipboard.write(text):
@@ -848,17 +891,60 @@ class Window:
         ok = _same(now, text)
         return ok, {"value": now, **({} if ok else {"why": f"it reads back as {now!r}"})}
 
+    def _choose_by_message(self, combo, label):
+        """A Win32 or WinForms dropdown's choice made by its own messages,
+        wherever the app is: the option found by its exact words, chosen, and
+        the change told to the window that owns the dropdown, as a click on it
+        would. None when the dropdown is not one that takes them."""
+        hwnd = combo.NativeWindowHandle
+        if not hwnd or "combobox" not in combo.ClassName.lower():
+            return None
+        found = ctypes.c_size_t()
+        if not user32.SendMessageTimeoutW(hwnd, CB_FINDSTRINGEXACT, ctypes.c_size_t(-1).value,
+                                          ctypes.c_wchar_p(label), SMTO_ABORTIFHUNG, 1000,
+                                          ctypes.byref(found)):
+            return None
+        index = ctypes.c_ssize_t(found.value).value
+        if index < 0:
+            return False, {"why": f"the list has no {label!r}"}
+        user32.SendMessageTimeoutW(hwnd, CB_SETCURSEL, index, None, SMTO_ABORTIFHUNG, 1000,
+                                   ctypes.byref(found))
+        control_id = user32.GetDlgCtrlID(hwnd)
+        user32.PostMessageW(user32.GetParent(hwnd), WM_COMMAND, (CBN_SELCHANGE << 16) | (control_id & 0xFFFF),
+                            hwnd)
+        time.sleep(0.2)
+        value = _pattern(combo, auto.PatternId.ValuePattern)
+        now = value.Value if value is not None else label
+        return (True, {"value": now}) if now == label else None
+
     def _select(self, combo, label):
-        ok, detail = self._post_click(combo)
-        if not ok:
-            return ok, detail
+        # Behind, a dropdown's list does not open to a posted click; UI
+        # Automation's Expand opens it wherever the app is. When its items do
+        # not come (a live run: once in five), the app is brought forward and
+        # the list opened by a click, as before.
+        if self.background:
+            chosen = self._choose_by_message(combo, label)
+            if chosen is not None:
+                return chosen
+        expand = _pattern(combo, auto.PatternId.ExpandCollapsePattern) if self.background else None
         item = None
-        deadline = time.monotonic() + 1.5
-        while time.monotonic() < deadline and item is None:
-            time.sleep(0.1)
-            item = next((i for i in self._list_items(combo) if i.Name == label), None)
-        if item is None:
+        for opener in ("pattern", "click") if expand is not None else ("click",):
+            if opener == "pattern":
+                expand.Expand()
+            else:
+                self._front()
+                ok, detail = self._post_click(combo)
+                if not ok:
+                    return ok, detail
+            deadline = time.monotonic() + 1.5
+            while time.monotonic() < deadline and item is None:
+                time.sleep(0.1)
+                item = next((i for i in self._list_items(combo) if i.Name == label), None)
+            if item is not None:
+                break
             self._post_key(combo.NativeWindowHandle, "Escape")
+            time.sleep(0.15)
+        if item is None:
             return False, {"why": f"the list has no {label!r}"}
         # Selected through UI Automation and committed with Enter. A posted
         # click on the item chose nothing: an open list follows the real cursor.
@@ -909,6 +995,9 @@ class Window:
             _, covered = self._hit(*point)
             if covered:
                 return False, covered
+        missed = self._reach(points[0])
+        if missed:
+            return False, missed
         gui = primitives.pyautogui
         if how == "double":
             gui.doubleClick(*points[0])
@@ -943,12 +1032,21 @@ class Window:
             if selection is not None:
                 selection.Select()
                 return True, {}
-        if element.FrameworkId in ("XAML", "WinUI"):
-            # XAML takes pointer input only from the OS: Notepad's File menu,
-            # clicked twice by posted messages, never opened.
+        if element.FrameworkId in ("XAML", "WinUI", "DirectUI"):
+            # These take pointer input only from the OS: Notepad's File menu,
+            # clicked twice by posted messages, never opened, and the Save and
+            # Cancel of its Save As dialog reported a click and did nothing.
             self._rung = "real"
             return self._real_click_at(*_centre(element))
         self._rung = "posted"
+        button = element.ControlTypeName == "ButtonControl" and element.NativeWindowHandle
+        if self.background and button:
+            # A button with a window of its own (Win32, WinForms) is clicked by
+            # its own message, BM_CLICK, wherever the app is: a posted mouse
+            # click, covered, did nothing (a WinForms button reads where the
+            # real pointer is when the button goes up).
+            user32.PostMessageW(element.NativeWindowHandle, BM_CLICK, 0, 0)
+            return True, {}
         return self._post_click(element)
 
     def _click_seen(self, seen):
@@ -962,6 +1060,13 @@ class Window:
         left, top, right, bottom = seen["box"]
         point = seen.get("point")
         if point is None:
+            # agent-desktop's AMBIGUOUS_TARGET: the vision model is asked for
+            # the item by its words, and two items with those words are two
+            # places it could click.
+            twins = sum(1 for other in self.elements.values() if isinstance(other, dict)
+                        and other["box"] == seen["box"] and other["label"] == seen["label"])
+            if twins > 1:
+                return False, {"why": "ambiguous", "count": twins}
             try:
                 x, y = vision.locate(seen["image"], f"the item labelled '{seen['label']}'")
             except ValueError as e:
@@ -972,7 +1077,7 @@ class Window:
         ok, detail = self._post_click_at(*point)
         if ok and seen["role"] == "treeitem":
             time.sleep(0.1)
-            hwnd = user32.WindowFromPoint(wintypes.POINT(*point))
+            hwnd = self._own_window_at(*point) or user32.WindowFromPoint(wintypes.POINT(*point))
             user32.PostMessageW(hwnd, WM_KEYDOWN, VK_RIGHT, 0)
             user32.PostMessageW(hwnd, WM_KEYUP, VK_RIGHT, 0xC0000001)
         return ok, detail
@@ -981,7 +1086,27 @@ class Window:
         """A left click posted to the window under `element`'s centre."""
         return self._post_click_at(*_centre(element))
 
-    def _hit(self, x, y):
+    def _own_window_at(self, x, y):
+        """This app's own window at screen point (x, y), whatever lies over it:
+        the top one of its windows there, then the deepest child window at the
+        point. None when no window of the app is there."""
+        at = wintypes.POINT(x, y)
+        for top in self.handles():                  # z-order, the top one first
+            box = wintypes.RECT()
+            if not user32.GetWindowRect(top, ctypes.byref(box)) or not (
+                    box.left <= x < box.right and box.top <= y < box.bottom):
+                continue
+            hwnd = top
+            while True:
+                inner = wintypes.POINT(at.x, at.y)
+                user32.ScreenToClient(hwnd, ctypes.byref(inner))
+                child = user32.ChildWindowFromPointEx(hwnd, inner, CWP_SKIPINVISIBLE | CWP_SKIPTRANSPARENT)
+                if not child or child == hwnd:
+                    return hwnd
+                hwnd = child
+        return None
+
+    def _hit(self, x, y, front=True):
         """(the window under screen point (x, y), None) when it is this app's, or
         (it, why it is covered) when another app's window is in front of it.
 
@@ -999,6 +1124,8 @@ class Window:
             if hwnd and (_pid(hwnd) == self.pid or user32.GetAncestor(hwnd, GA_ROOT) in self._known):
                 return hwnd, None
             if attempt == 0:
+                if not front:
+                    break
                 self._front()
                 time.sleep(0.4)
         if not hwnd:
@@ -1077,9 +1204,18 @@ class Window:
         """A left click posted to the window under screen point (x, y).
 
         Hit-tested first: if the point is on another process's window, the
-        control is covered and nothing is sent.
+        control is covered and nothing is sent. In the background (issue 36),
+        a click posted to this app's own window under the point needs no point
+        on the screen: it is sent there however the app is covered, and the
+        app is not brought forward.
         """
-        hwnd, covered = self._hit(x, y)
+        hwnd, covered = self._hit(x, y, front=not self.background)
+        if covered and self.background:
+            own = self._own_window_at(x, y)
+            if own:
+                hwnd, covered = own, None
+        if covered:
+            hwnd, covered = self._hit(x, y)
         if covered:
             return False, covered
         origin = wintypes.POINT(0, 0)
@@ -1098,11 +1234,24 @@ class Window:
 
     def _real_click_at(self, x, y):
         """A real left click at screen point (x, y), hit-tested as a posted one is."""
+        self._front()
         _, covered = self._hit(x, y)
         if covered:
             return False, covered
+        missed = self._reach((x, y))
+        if missed:
+            return False, missed
         primitives.pyautogui.click(x, y)
         return True, {}
+
+    def _reach(self, point):
+        """The pointer at `point` and read back there, still over this app's
+        window (primitives.reach), or why not: a real click is never sent to
+        where the pointer did not get, nor to a window that came up over it."""
+        missed = primitives.reach(*point)
+        if missed:
+            return missed
+        return self._hit(*point)[1]
 
     def _post_key(self, hwnd, name):
         user32.PostMessageW(hwnd, WM_KEYDOWN, KEYS[name], 0)
@@ -1231,5 +1380,4 @@ def fingerprint(state):
     # OCR's lines stay out: two reads of one screen can differ by a letter.
     text = "\n".join(l for l in state["text"].split("\n") if not l.startswith("[ocr] "))
     blob = json.dumps([state["title"], text, keep], sort_keys=True)
-
     return hashlib.sha256(blob.encode()).hexdigest()[:16]

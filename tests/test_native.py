@@ -301,6 +301,7 @@ def test_a_xaml_control_gets_a_real_click(monkeypatch):
     clicks = []
     monkeypatch.setattr(window.primitives.pyautogui, "click", lambda x, y: clicks.append((x, y)))
     monkeypatch.setattr(window.user32, "WindowFromPoint", lambda point: 5)
+    monkeypatch.setattr(window.primitives, "reach", lambda x, y, window=None: None)
     monkeypatch.setattr(window, "_pid", lambda hwnd: 1)
     item = _El("MenuItemControl", "File")
     item.FrameworkId = "XAML"
@@ -377,6 +378,7 @@ def test_a_gesture_goes_to_the_controls_centres_and_never_through_another_window
     monkeypatch.setattr(w, "_front", lambda: None, raising=False)
     monkeypatch.setattr(w, "_hit", lambda x, y: (1, None), raising=False)
     monkeypatch.setattr(native.primitives, "pyautogui", Gui())
+    monkeypatch.setattr(native.primitives, "reach", lambda x, y, window=None: None)
     assert w.gesture({"id": "1"}, "double")[0] and moves == [("double", 20, 30)]
     moves.clear()
     assert w.gesture({"id": "1"}, "drag", to={"id": "2"})[0]
@@ -452,3 +454,20 @@ def test_a_crowded_app_is_opened_region_by_region(open_app, monkeypatch):
          ("DONE", None, None)], calls=calls), monkeypatch)
     assert title == "[cuse] Pressed: S6 Button 17"
     assert any(row.get("new") for row in calls[1][0]["controls"])     # the region's buttons, just listed
+
+
+def test_no_real_click_where_the_pointer_did_not_get(monkeypatch):
+    # typesafe's read-back (issue 33): a secure prompt or a stuck pointer
+    # never takes a click meant for the app.
+    from agent.native import window as native
+    clicks = []
+    w = native.Window.__new__(native.Window)
+    monkeypatch.setattr(w, "_front", lambda: None, raising=False)
+    monkeypatch.setattr(w, "_hit", lambda x, y: (1, None), raising=False)
+    monkeypatch.setattr(native.primitives.pyautogui, "click", lambda *a: clicks.append(a))
+    monkeypatch.setattr(native.primitives, "reach",
+                        lambda x, y, window=None: {"why": "the pointer stopped at (0, 0), not (5, 5)"})
+    assert w._real_click_at(5, 5) == (False, {"why": "the pointer stopped at (0, 0), not (5, 5)"})
+    assert clicks == []
+    monkeypatch.setattr(native.primitives, "reach", lambda x, y, window=None: None)
+    assert w._real_click_at(5, 5) == (True, {}) and clicks == [(5, 5)]

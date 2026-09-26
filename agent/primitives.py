@@ -317,6 +317,40 @@ def screen_locked():
     return cls.value == "LockScreenBackstopFrame"
 
 
+def reach(x, y, window=None):
+    """Move the pointer to screen point (x, y) and read it back before a real
+    click (typesafe's Windows adapter). None when it is there, else why not:
+    a secure desktop (a UAC prompt, the lock screen) takes no pointer, and the
+    pointer stops short of where it was sent. With `window` (a top-level
+    handle), the point must also still be on that window once the pointer is
+    there: a window that came up over it in the meantime takes no click
+    meant for the app (issue 33)."""
+    if screen_locked():
+        return {"why": "the screen is locked or a secure prompt is up"}
+    try:
+        pyautogui.moveTo(x, y)
+    except pyautogui.FailSafeException:
+        raise
+    except Exception as e:
+        return {"why": f"the pointer could not be moved: {e}"}
+    at = ctypes.wintypes.POINT()
+    if not ctypes.windll.user32.GetCursorPos(ctypes.byref(at)):
+        return {"why": "the pointer cannot be read: a secure prompt may be up"}
+    if abs(at.x - x) > 2 or abs(at.y - y) > 2:
+        return {"why": f"the pointer stopped at ({at.x}, {at.y}), not ({x}, {y})"}
+    if window is not None:
+        user32 = ctypes.windll.user32
+        user32.WindowFromPoint.restype = ctypes.c_void_p
+        user32.WindowFromPoint.argtypes = [ctypes.wintypes.POINT]
+        user32.GetAncestor.restype = ctypes.c_void_p
+        user32.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        under = user32.WindowFromPoint(at)
+        if not under or user32.GetAncestor(under, 2) != window:              # GA_ROOT
+            top = user32.GetAncestor(under, 2) if under else None
+            return {"why": "covered", "by": (window_title(top) if top else "") or "another window"}
+    return None
+
+
 # Typing as Unicode key events (SendInput with KEYEVENTF_UNICODE), the way
 # typesafe-computer-use's Windows adapter types. SendKeys reads braces and some
 # words as key names and needs its own escaping, which cuse got wrong: "{" and

@@ -203,6 +203,15 @@ TASKS = [
     Task("picks", "moreclicks/index.html",
          "click Beach, ctrl-click Snow, then shift-click Desert",
          ready="Files", expect="Picked: Beach, Desert, Snow", steps=8),
+    # A field that formats what is typed: the same number, so kept.
+    Task("formatted", "kept/index.html",
+         "set the phone to 5550100, then click Save",
+         ready="Order details", expect="Saved: phone=555-0100, code=XY-01", steps=8),
+    # A field that cuts what is typed to five characters: not what was asked,
+    # so what it held is put back and nothing is saved.
+    Task("cut", "kept/index.html",
+         "set the reference code to AB-12345, then click Save",
+         ready="Order details", expect="Order details", steps=8),
     # A native Windows app, not a web page: a WinForms window found through UI
     # Automation like any page, and judged by its title the same way.
     Task("desktop-form", "desktop/form.ps1",

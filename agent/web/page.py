@@ -565,7 +565,12 @@ class Page(Dom):
             self.call("Input.dispatchKeyEvent", type="keyDown", key="a", code="KeyA",
                       modifiers=2, commands=["selectAll"])
             self.call("Input.dispatchKeyEvent", type="keyUp", key="a", code="KeyA", modifiers=2)
-            self.call("Input.insertText", text=text)
+            if text:
+                self.call("Input.insertText", text=text)
+            else:                           # emptied: what a field held before was nothing
+                for kind in ("keyDown", "keyUp"):
+                    self.call("Input.dispatchKeyEvent", type=kind, key="Delete", code="Delete",
+                              windowsVirtualKeyCode=46)
             detail["value"] = self.run("value", control["id"])
         return True, detail
 

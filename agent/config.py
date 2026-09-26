@@ -55,6 +55,12 @@ STEP_PAUSE = 0.5           # pause after any action, before re-perceiving
 # screen time to react. Its default is 0.1s. Halved, pending a live bench run to
 # confirm fills still land.
 INPUT_PAUSE = 0.05
+# A desktop app is worked in the background where UI Automation can do it
+# without the window in front or the mouse (open issue 36): a tick, a choice
+# in a list, a tree node, a value set in a field, a click posted to a control
+# no other window covers. A dropdown, typing at the keyboard and a real click
+# still bring the app forward. CUSE_BACKGROUND=0: every input brings it forward.
+BACKGROUND_INPUT = os.environ.get("CUSE_BACKGROUND", "1") != "0"
 
 # After an action the graph engine waits for the screen to stop changing rather
 # than for a fixed STEP_PAUSE. It polls, returns once two looks in a row match

@@ -73,9 +73,12 @@ def changes(before, after):
     return out
 
 
-def next_to_try(op, how, found, after):
+def next_to_try(op, how, found, after, result=""):
     """A hint for the next decision, or None: what the page asks for when it
     refused, or another way when the action (`how`, its effect) did nothing."""
+    if result.startswith("not kept"):
+        return ("the field does not take this text as it is (it cut or changed it): typing it "
+                "again will not help; say so, or give it a value it takes")
     refused = next((f for f in found if f.startswith("the page now says") and REFUSES.search(f)), None)
     if refused:
         return f"{refused[len('the page now says '):]} — do what it asks before trying again"
@@ -87,7 +90,7 @@ def next_to_try(op, how, found, after):
         return (f"the page itself does not scroll; '{panels[0]['label']}' does: SCROLL_IN"
                 if panels else "the page shows all it has this way")
     if op == "TYPE_TEXT":
-        return "click the field first, or PASTE the text"
+        return "the field may already hold it, or needs a click first, or PASTE"
     if op == "PRESS_KEY":
         return "the key does nothing here: use a control instead"
     if op == "GO_BACK":
@@ -99,6 +102,23 @@ def next_to_try(op, how, found, after):
     if panels:
         return f"'{panels[0]['label']}' has more below that may be needed first: SCROLL_IN"
     return "something the page wants first (a field, a tick, a choice), or another control"
+
+
+def kept(typed, held):
+    """Does a field that holds `held` hold what was `typed`, as the page may
+    format it? The same letters and digits in any order or case, whatever the
+    punctuation ("5550100" as "555-0100"; a date turned around), or a number
+    given its decimals ("1000" as "1,000.00"). None held: nothing to tell,
+    so it is taken as kept."""
+    if held is None:
+        return True
+    a, b = _chars(typed), _chars(held)
+    return a == b or sorted(a) == sorted(b) or \
+        (a.isdigit() and b.startswith(a) and not b[len(a):].strip("0"))
+
+
+def _chars(text):
+    return "".join(ch for ch in str(text).lower() if ch.isalnum())
 
 
 def _lines(state):
