@@ -260,10 +260,11 @@ def test_a_value_left_empty_is_not_asked_again_and_the_rest_is_reported(open_pag
     decider = oracle({"Name": "Ana", "Phone": "555-0123"})
 
     def ask(state, questions):
-        if "operation" not in questions:          # the closing question: which parts are done
-            return {q: {"type": "noul", "noul": 0.9 if "fill" in questions[q]["instructions"]["part"]
-                        else 0.1} for q in questions}, {"seconds": 0.0}
-        return decider(state, questions)
+        # Which parts are done: asked with every decision now (the checklist).
+        parts = {q: {"type": "noul", "noul": 0.9 if "fill" in questions[q]["instructions"]["part"]
+                     else 0.1} for q in questions if q.startswith("part_")}
+        answers, info = decider(state, {q: v for q, v in questions.items() if q not in parts})
+        return {**answers, **parts}, info
     with profile.use({"name": "Ana", "email": "Ana@gmail.com"}):
         claimed, why, run, title = go(open_page("required"), REQUIRED, ask, monkeypatch)
     assert title == "[cuse] Contact form" and not claimed
@@ -1342,3 +1343,49 @@ def test_a_run_stops_when_its_time_is_spent(monkeypatch):
     run.started -= 5
     state = engine_graph.decide({"goal": "goal"}, {"configurable": {"run": run}})
     assert state == {"move": "stop"} and "time" in run.pending[1]
+
+
+def test_the_pointer_in_a_corner_stops_the_run_and_every_input(monkeypatch):
+    """pyautogui's corner stop covers only its own calls; a posted click or a
+    CDP event never asks it. The engine does, before every read and input."""
+    class Page:
+        os_input = False
+
+        def observe(self):
+            raise AssertionError("nothing is read after the emergency stop")
+
+        def act(self, *a, **k):
+            raise AssertionError("no input after the emergency stop")
+    monkeypatch.setattr(engine.primitives, "stop_asked", lambda: True)
+    run = engine.Run(Page(), "fill the name as 'Ana'")
+    assert run.next_move() == ("stop", (False, engine.primitives.STOPPED_WHY))
+    run.perform({"op": "CLICK", "control": {"kind": "click"}, "label": "Save", "key": "k",
+                 "text": None, "option": None, "state": {}})
+    assert run.history[-1]["result"] == "not done: the emergency stop"
+
+
+def test_the_checklist_is_ticked_from_each_decision_and_ends_the_run_with_what_is_left(
+        open_page, monkeypatch):
+    """browser-use's todo.md: the goal's parts, each asked about in the
+    decision's own request and ticked for good once Jev sees it done. The list
+    is not in Jev's state: there it slowed a live form2 run's DONE."""
+    decider = oracle({"Name": "Ana", "Email": "Ana@gmail.com"}, clicks=("Save changes",))
+    seen = []
+
+    def ask(state, questions):
+        seen.append(state.get("goal_parts_done"))
+        parts = {q: {"type": "noul", "noul": 0.9 if "name" in questions[q]["instructions"]["part"]
+                     else 0.1} for q in questions if q.startswith("part_")}
+        answers, info = decider(state, {q: v for q, v in questions.items() if q not in parts})
+        return {**answers, **parts}, info
+    goal = "fill the name as 'Ana', fill the email as 'Ana@gmail.com', then click Save changes"
+    claimed, why, run, title = go(open_page("form"), goal, ask, monkeypatch)
+    assert seen == [None] * len(seen)
+    assert run.unmet() == ["fill the email as 'Ana@gmail.com'", "click Save changes"]
+
+
+def test_a_part_done_ticks_the_parts_before_it():
+    run = engine.Run(None, "click the search box, clear it, type 'x', then press enter")
+    run.log = lambda *_: None
+    run.tick({"part_2": {"noul": 0.9}, "part_1": {"noul": 0.1}})
+    assert [i["done"] for i in run.checklist] == [True, True, True, False]

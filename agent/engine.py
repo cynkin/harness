@@ -35,7 +35,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from . import advisor, clipboard, config, dates, decide, effects, files, keys, loop, ollama, primitives, profile, vision, websearch
+from . import advisor, clipboard, config, dates, decide, effects, files, keys, loop, ollama, policy, primitives, profile, vision, websearch
 from .web.page import PageChanged
 
 OPERATIONS = {
@@ -377,6 +377,9 @@ def preview(text, n=160):
     return text if len(text) <= n else text[:n - 3] + "..."
 
 
+TICKED = 0.7            # how sure Jev must be that a part of the goal is done
+
+
 def goal_parts(goal):
     """The goal's parts, in order. Quoted text is never split."""
     quoted = [m.span() for m in QUOTED.finditer(goal)]
@@ -490,7 +493,7 @@ class View:
     """One observation, filtered: what Jev is shown and what it may choose."""
 
     def __init__(self, state, goal, refused, stale, history, apps=None, consented=(),
-                 consent_all=None, lessons=(), carried=None, focus=None, new=()):
+                 consent_all=None, lessons=(), carried=None, focus=None, new=(), checklist=()):
         self.state = state
         self.new = set(new)         # controls (role, label) that appeared since the last step
         self.to_write = None if "op:WRITE_FILE" in refused else goal_file_name(goal)
@@ -543,6 +546,12 @@ class View:
                     why = refused[_key(c)] = "it leads to another website the goal never named"
                 elif reason:
                     self.needs_yes[c["id"]] = reason
+            if not why and (rule := policy.rule_for(c, label)):
+                if rule.get("action") == "deny":
+                    why = refused[_key(c)] = ("the policy file denies it"
+                                              + (f": {rule['why']}" if rule.get("why") else ""))
+                elif rule.get("action") == "ask":
+                    self.needs_yes[c["id"]] = "POLICY"
             if why:
                 self.not_offered.append({"control": label, "why": why})
             else:
@@ -629,6 +638,12 @@ class View:
         }
         if lessons:
             self.model_state["lessons_from_earlier_runs_here"] = list(lessons)
+        # browser-use's todo.md: the goal's parts, ticked as they get done.
+        # The parts still open, each asked about in this same request. The
+        # list itself is not shown to Jev: in its state, even only the parts
+        # done, a live form2 run was refused DONE three times after its save
+        # (finished 0.60 -> 0.34), 1 run in 2; asked only, 0 in 3.
+        self.checklist = list(checklist)
         if carried:
             self.model_state["copied_text"] = preview(carried, 300)
         if focus:
@@ -727,7 +742,7 @@ class View:
             ops.append("GO_BACK")
         if self.state.get("can_navigate"):
             ops.append("NAVIGATE")
-        return ops + ["WAIT", "DONE", "BLOCKED"]
+        return [op for op in ops if policy.allows(op)] + ["WAIT", "DONE", "BLOCKED"]
 
     def questions(self, goal):
         """Everything Jev is asked about this view, as one request."""
@@ -840,6 +855,13 @@ class View:
             ask[f"value_{i}"] = decide.choice(
                 {"goal": goal, "field": c["label"],
                  "question": "Which value does `goal` say to enter in `field`?"}, criteria)
+        for n, item in enumerate(self.checklist):
+            if not item["done"]:
+                ask[f"part_{n}"] = decide.noul(
+                    {"goal": goal, "part": item["part"],
+                     "question": "Do the page or `recent_actions` show this part of the goal done?"},
+                    yes="The page shows it, or an action in recent_actions did it and succeeded.",
+                    no="Nothing shows it done yet.")
         ask["finished"] = decide.noul(
             {"goal": goal, "question": "Does the page show that every part of `goal` has been done?"},
             yes="Every value the goal asks for is in place and the page shows the last part "
@@ -920,6 +942,10 @@ class Run:
         # Input before now is the person starting the run, not using the machine.
         self.acted_at = time.time()
         self.lessons = []       # from earlier runs on this site (agent/memory.py)
+        # The goal's parts, ticked as Jev sees each done (browser-use's todo.md).
+        # One part: nothing to keep a list of. CUSE_CHECKLIST=0: none.
+        parts = goal_parts(goal) if os.getenv("CUSE_CHECKLIST", "1") != "0" else []
+        self.checklist = [{"part": part, "done": False} for part in parts] if len(parts) > 1 else []
         # Pop-ups the agent's own input raised: a "Save this order?" after its
         # Save is part of that action, never an interruption to dismiss.
         self.raised = set()
@@ -1127,14 +1153,12 @@ class Run:
     # ------------------------------------------------------------ one step
 
     def write_locally(self, prompt, num_predict):
-        """A value or a file's text, as JSON, from the writer: the advisor's
-        model, as typesafe-computer-use's writer is (DeepSeek, else MAI-UI on
-        the host). With a file of the person's in the prompt, MAI-UI only: what
-        a file holds stays on this machine."""
+        """A value or a file's text, as JSON, from the writer: DeepSeek, as
+        typesafe-computer-use's writer is; None when it has none. With a file
+        of the person's in the prompt, the model on the host instead: what a
+        file holds stays on this machine."""
         if not self.from_files:
-            reply = advisor.write(prompt)
-            if reply:
-                return reply
+            return advisor.write(prompt)    # DeepSeek: MAI-UI does not stand in for text
         return ollama.generate(config.VLM, prompt, schema=VALUE_SCHEMA,
                                num_predict=num_predict, label="value calls")
 
@@ -1183,7 +1207,7 @@ class Run:
         reply = self.write_locally(prompt, 96)
         try:
             value = json.loads(reply).get("text")
-        except (ValueError, AttributeError):
+        except (TypeError, ValueError, AttributeError):     # None: no writer answered
             value = None
         if value and str(value).strip() and not fits(label, str(value)):
             why = f"{value!r} does not look like a {label}"
@@ -1309,6 +1333,8 @@ class Run:
           ("act", decision)           an input to make, once the gates allow it
           ("open_app", name)          the goal goes on in an app (Run.apps)
         """
+        if primitives.stop_asked():
+            return "stop", (False, primitives.STOPPED_WHY)
         if getattr(self.page, "os_input", True) and primitives.screen_locked():
             # Real input cannot reach an app behind the lock screen. Only the
             # person can unlock it; trying anyway refuses every click as covered.
@@ -1356,7 +1382,8 @@ class Run:
         state["awaitable"] = self.awaitable(state)
         view = View(state, self.goal, self.refused, self.stale, self.history, apps=elsewhere,
                     consented=self.consented, consent_all=self.consent_all, lessons=self.lessons,
-                    carried=self.carried, focus=self.focus, new=self.appeared(state))
+                    carried=self.carried, focus=self.focus, new=self.appeared(state),
+                    checklist=self.checklist)
         self.last_view = view
         # A panel still to scroll is something to use: the terms bench task
         # stopped here with the rest of the terms unread.
@@ -1386,6 +1413,9 @@ class Run:
 
         questions = view.questions(self.goal)
         answers, info = decide.ask(view.model_state, questions)
+        if primitives.stop_asked():         # the corner, while Jev was deciding
+            return "stop", (False, primitives.STOPPED_WHY)
+        self.tick(answers)
         self.decisions += 1
         self.view_values = view.values
         op = answers["operation"]["choice"]
@@ -1395,7 +1425,8 @@ class Run:
                            "state": view.model_state,
                            "answers": {q: a.get("choice", a.get("noul")) for q, a in answers.items()},
                            "operation": answers["operation"]["probabilities"]})
-        self.log(f"  {self.ms():>6}ms  {decide.name()} {info['seconds'] * 1000:.0f}ms: "
+        who = "deepseek" if "deepseek" in str(info.get("model")) else decide.name()
+        self.log(f"  {self.ms():>6}ms  {who} {info['seconds'] * 1000:.0f}ms: "
                  f"{op} (p={p:.2f}), finished={finished:.2f}")
 
         # A layer the goal does not ask about is dealt with first — unless the
@@ -1910,7 +1941,7 @@ class Run:
             reply = self.write_locally(prompt, 300)
             try:
                 text = (json.loads(reply).get("text") or "").strip()
-            except (ValueError, AttributeError):
+            except (TypeError, ValueError, AttributeError):
                 text = ""
             source, _ = loop.value_source(text, self.goal,
                                           read=[page] + self.from_files + earlier + self.said) \
@@ -2012,7 +2043,7 @@ class Run:
         where a live booking.com run stayed stuck. The model is local, so the
         screen never leaves the machine. Not with the advisor off.
         """
-        if advisor.name() is None or getattr(self.page, "screenshot", None) is None:
+        if not advisor.on() or getattr(self.page, "screenshot", None) is None:
             return None
         try:
             from PIL import Image
@@ -2039,7 +2070,10 @@ class Run:
         self.advised += 1
         # DeepSeek reads the state first; MAI-UI looks at the screen when
         # DeepSeek says the text cannot tell, or has no move, or is not there.
-        reply = advisor.advise(view.model_state, why, how_to=self.how_to(view))
+        state = view.model_state
+        if (done := [i["part"] for i in self.checklist if i["done"]]):
+            state = {**state, "goal_parts_done": done}      # the advisor reads the checklist
+        reply = advisor.advise(state, why, how_to=self.how_to(view))
         if not reply or reply.get("look") or not (reply["focus"] or reply["question"]):
             reply = self.look_for_move(why) or reply
         if not reply:
@@ -2239,6 +2273,9 @@ class Run:
         Asked when a run ends without its claim, so the person hears what is
         left rather than only that something is. [] when it cannot be told.
         """
+        if self.checklist:
+            # Ticked as the run went: no request of its own at the end.
+            return [item["part"] for item in self.checklist if not item["done"]]
         parts = goal_parts(self.goal)
         if len(parts) < 2 or self.last_view is None:
             return []
@@ -2254,6 +2291,30 @@ class Run:
         except decide.DecisionError:
             return []
         return [part for n, part in enumerate(parts) if answers[f"part_{n}"]["noul"] < 0.5]
+
+    def tick(self, answers):
+        """Tick the checklist's parts Jev now sees done; a part stays ticked."""
+        seen = [n for n, item in enumerate(self.checklist)
+                if not item["done"] and answers.get(f"part_{n}", {}).get("noul", 0) >= TICKED]
+        # The parts are in the goal's order: one done means those before it
+        # are too. "clear it" and "tick the box if present" never show done on
+        # their own, and left unticked, a live bench run went back to them
+        # and would not end (search, form2).
+        last = max(seen, default=-1)
+        ticked = [item["part"] for item in self.checklist[:last + 1] if not item["done"]]
+        for item in self.checklist[:last + 1]:
+            item["done"] = True
+        if ticked:
+            self.log("  checklist: " + "  ".join(f"[{'x' if i['done'] else ' '}] {i['part']}"
+                                                 for i in self.checklist))
+            try:                            # browser-use's todo.md, for whoever watches
+                (config.RUNS_DIR / "todo.md").write_text(
+                    f"# {self.goal}\n\n" + "".join(f"- [{'x' if i['done'] else ' '}] {i['part']}\n"
+                                                      for i in self.checklist), encoding="utf-8")
+            except OSError:
+                pass
+            self.trace.append({"type": "checklist", "ms": self.ms(),
+                               "checklist": [dict(i) for i in self.checklist]})
 
     def lessons_learned(self):
         """What this run found about the site that the next run there should know.
@@ -2274,12 +2335,36 @@ class Run:
                 found.append("The page can take a few seconds to change on its own; waiting works.")
             elif h["action"] == "NEW_TAB":
                 found.append("A link here opens a new tab.")
+            elif h["action"] == "CLICK" and result.startswith("done, with a real click"):
+                # How-to notes per app (Agent-S's procedural memory): what the
+                # app needs that the engine found out the slow way.
+                found.append(f"'{h['control']}' takes only a real click here; a posted one does "
+                             f"nothing.")
+            elif h["action"] == "PRESS_KEY" and h.get("effect") == "confirmed":
+                found.append(f"The key {h['control']} works here.")
+        # The advisor's move that got a stuck run going again: the next input
+        # after it worked.
+        for n, h in enumerate(self.history):
+            if h["action"] == "ADVICE" and " suggests: " in (h.get("result") or ""):
+                after = [a for a in self.history[n + 1:n + 4] if a["action"] not in ("ADVICE", "REFLECT")]
+                move = h["result"].split(" suggests: ", 1)[1][:200]
+                # Never what was typed in the run or a profile value: the
+                # memory file keeps how a site works, not the person's details.
+                typed = [a["text"] for a in self.history if a.get("text") and len(a["text"]) > 2]
+                if after and after[0].get("done") and profile.mask(move) == move \
+                        and not any(t in move for t in typed):
+                    found.append("When stuck here, this worked: " + move)
         return list(dict.fromkeys(found))
 
     def perform(self, decision):
         """Make the input `decision` describes, settle, and record what it changed."""
         op, control, label, key = decision["op"], decision["control"], decision["label"], decision["key"]
         text, option, state = decision["text"], decision["option"], decision["state"]
+        if primitives.stop_asked():
+            # The emergency stop before every input, a posted or a CDP one too:
+            # the next read ends the run.
+            self.record(op, label, result="not done: the emergency stop", step=False)
+            return
         copies = clipboard.sequence()
         files_before = downloads() if op == "CLICK" else None
         if op in GESTURES:

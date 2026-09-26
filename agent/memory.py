@@ -27,6 +27,7 @@ import json
 import re
 import time
 import urllib.parse
+from pathlib import Path
 
 from . import config, loop
 
@@ -64,11 +65,32 @@ def _load(path):
         return {}
 
 
-def recall(site, path=None):
-    """The lessons kept for a site, oldest first."""
+def recall(site, path=None, howto=None):
+    """The notes for a site or an app: the person's own first (howto/), then
+    the lessons runs kept, oldest first."""
     if not site:
         return []
-    return [entry["lesson"] for entry in _load(_path(path)).get(site, [])]
+    return notes(site, howto) + [entry["lesson"] for entry in _load(_path(path)).get(site, [])]
+
+
+def notes_file(site, howto=None):
+    """Where the person's how-to notes for `site` are: howto/<site>.md, the
+    site's name made a file name ("app:notepad.exe" -> app-notepad.exe.md)."""
+    name = re.sub(r"[^\w.-]+", "-", site).strip("-") or "site"
+    return Path(howto or config.HOWTO_DIR) / f"{name}.md"
+
+
+def notes(site, howto=None):
+    """The person's how-to notes for `site`: each line of its file that starts
+    with "- " (Agent-S's knowledge base, written by hand). Theirs, so kept as
+    written; the same checks as a lesson still apply, as a file can be
+    copied from anywhere."""
+    try:
+        text = notes_file(site, howto).read_text(encoding="utf-8")
+    except OSError:
+        return []
+    found = [line[2:].strip() for line in text.splitlines() if line.startswith("- ")]
+    return [n for n in found if usable(n)][:config.MEMORY_LIMIT * 2]
 
 
 def learn(site, lessons, goal="", path=None):

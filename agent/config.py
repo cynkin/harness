@@ -1,5 +1,7 @@
 """Every knob in one place. Edit here, not in the modules."""
 import os
+
+from . import policy
 from pathlib import Path
 from dotenv import load_dotenv
 
@@ -133,9 +135,9 @@ BRIDGE_WAIT = 1.5
 EVERYDAY_WAIT = 20
 # The most seconds one run may take before it stops cleanly (cua's budget
 # callback). 0: no limit beyond the run's steps.
-RUN_SECONDS = 600
+RUN_SECONDS = policy.POLICY["limits"]["run_seconds"]        # policy.toml
 # How many addresses the advisor may write for one run (engine NAVIGATE).
-NAVIGATE_LIMIT = 2
+NAVIGATE_LIMIT = policy.POLICY["limits"]["navigate"]        # policy.toml
 # A WAIT for words the goal names ends when they appear, or after this long.
 WAIT_FOR_SECONDS = 20
 # browser-use's max_actions_per_step: fields filled from one decision, and how
@@ -149,10 +151,10 @@ SURE_OF_VALUE = 0.8
 # and prohibited_domains), as site names: "booking.com". Empty ALLOWED_SITES
 # means any site the start page or the goal names; BLOCKED_SITES always wins.
 # Also from .env, comma-separated: CUSE_ALLOWED_SITES, CUSE_BLOCKED_SITES.
-ALLOWED_SITES = tuple(s.strip().lower() for s in os.getenv("CUSE_ALLOWED_SITES", "").split(",")
-                      if s.strip())
-BLOCKED_SITES = tuple(s.strip().lower() for s in os.getenv("CUSE_BLOCKED_SITES", "").split(",")
-                      if s.strip())
+ALLOWED_SITES = tuple(s.strip().lower() for s in [*policy.POLICY["sites"]["allowed"],
+                      *os.getenv("CUSE_ALLOWED_SITES", "").split(",")] if s.strip())
+BLOCKED_SITES = tuple(s.strip().lower() for s in [*policy.POLICY["sites"]["blocked"],
+                      *os.getenv("CUSE_BLOCKED_SITES", "").split(",")] if s.strip())
 # Below this probability for its operation, Jev is unsure, and the helper is
 # asked for the next move (typesafe-computer-use hands over under 0.4).
 UNSURE_BELOW = 0.4
@@ -168,14 +170,13 @@ WRITE_DIR = Path.home() / "Documents"
 ASK_BELOW = 0.5
 # How many times a run may ask the advisor (agent/advisor.py) for a next move
 # when Jev has stopped. Each ask is one text-model call.
-ADVISOR_LIMIT = 3
+ADVISOR_LIMIT = policy.POLICY["limits"]["advisor"]          # policy.toml
 # How long a run waits, in all, on pages that say they are busy: loading, or a
 # chat still writing its reply behind a Stop button (engine.Run.wait_while_busy).
 BUSY_SECONDS = 90
 # Apps whose windows are never read into a request to TypeSafe: the run stops
 # rather than send them. Process names, without .exe.
-LOCAL_ONLY_APPS = ("keepass", "keepassxc", "bitwarden", "1password", "lastpass", "dashlane",
-                   "enpass", "credentialuibroker")
+LOCAL_ONLY_APPS = tuple(policy.POLICY["apps"]["local_only"])            # policy.toml
 
 UNATTENDED = False         # when True, anything needing a person's yes is refused
 # Someone stands in for the person on a handover even when unattended: the bench,
@@ -195,13 +196,7 @@ APP_MAKERS = frozenset("microsoft google apple mozilla adobe windows intel nvidi
 # signed in as them, reaches other people, or can run commands or change the
 # machine. Any other app the goal names or mentions opens unasked
 # (engine_graph.open_app). Matched as whole words of the app's name.
-ASK_BEFORE_OPENING = (
-    "claude", "teams", "outlook", "mail", "slack", "discord", "whatsapp", "telegram",
-    "signal", "zoom", "skype", "messenger",
-    "chrome", "edge", "firefox", "brave", "opera",
-    "terminal", "powershell", "command prompt", "cmd", "visual studio", "code", "cursor",
-    "settings", "control panel", "registry editor", "task manager", "services",
-)
+ASK_BEFORE_OPENING = tuple(policy.POLICY["apps"]["ask_before_opening"])   # policy.toml
 NOTIFY_SOUND = True        # play a sound when the agent asks you a question
 STUCK_LIMIT = 4
 # After this many steps without progress, the planner stops to reflect on why
@@ -223,3 +218,6 @@ TRACK_SUBGOALS = True        # watch the screen for each step's outcome
 MEMORY = True
 MEMORY_PATH = None           # None: runs/memory.json
 MEMORY_LIMIT = 5             # lessons kept per site, the newest
+# The person's own how-to notes, one file per site or app (agent/memory.notes):
+# howto/app-notepad.exe.md, howto/booking.com.md. Read with the lessons.
+HOWTO_DIR = Path(__file__).resolve().parent.parent / "howto"

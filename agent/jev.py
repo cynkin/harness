@@ -17,7 +17,7 @@ import requests
 from . import timing
 from .decide import DecisionError, check
 
-URL = "https://api.typesafe.ai/v1/systemone"
+URL = os.getenv("TYPESAFE_URL", "https://api.typesafe.ai/v1/systemone")
 # Pinned, not "jev-latest": an alias moves when a new version ships, and a
 # benchmark must know which model it measured.
 MODEL = os.getenv("TYPESAFE_MODEL", "jev-1.13.0")

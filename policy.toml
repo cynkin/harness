@@ -1,0 +1,63 @@
+# cuse's policy: what a run may do, in one file (cua's permission policies).
+#
+# Read once when cuse starts (agent/policy.py). A missing file, or a missing
+# entry, keeps cuse's own default: what is written below. CUSE_POLICY names
+# another file. The lines that are never a choice stay in the code, whatever
+# this file says: no password or code is typed, no CAPTCHA is worked, page text
+# addressed to AI agents is cut, a local-only app is never sent anywhere.
+
+[sites]
+# Websites a run may use, as site names ("booking.com"). Empty: any site the
+# start page or the goal names. `blocked` always wins. CUSE_ALLOWED_SITES and
+# CUSE_BLOCKED_SITES in .env add to these.
+allowed = []
+blocked = []
+
+[apps]
+# Opened only after the person's yes, even when the goal names them: each is
+# signed in as them, reaches other people, or can run commands or change the
+# machine. Whole words of the app's name.
+ask_before_opening = [
+    "claude", "teams", "outlook", "mail", "slack", "discord", "whatsapp", "telegram",
+    "signal", "zoom", "skype", "messenger",
+    "chrome", "edge", "firefox", "brave", "opera",
+    "terminal", "powershell", "command prompt", "cmd", "visual studio", "code", "cursor",
+    "settings", "control panel", "registry editor", "task manager", "services",
+]
+# Apps whose windows are never read into a request to a hosted model: the run
+# stops rather than send them. Process names, without .exe.
+local_only = ["keepass", "keepassxc", "bitwarden", "1password", "lastpass", "dashlane",
+              "enpass", "credentialuibroker"]
+
+[words]
+# A control whose label has one of these needs the person's yes...
+ask = ["send", "submit", "delete", "remove", "confirm", "purchase", "buy", "pay", "publish",
+       "post", "disable", "turn off", "deactivate", "revoke", "reset", "overwrite", "format",
+       "rm", "2fa", "two.factor", "password", "sign out", "log out"]
+# ...unless the goal says it in its own words, for these only.
+goal_can_allow = ["send", "submit", "post", "publish", "confirm"]
+# On a tick box, only these ask: "Send me offers" is not a send.
+ask_on_a_tick = ["delete", "remove", "purchase", "buy", "pay", "disable", "turn off",
+                 "deactivate", "revoke", "reset", "overwrite", "format", "rm", "2fa",
+                 "two.factor", "password", "sign out", "log out"]
+
+[limits]
+navigate = 2        # addresses the advisor may write for one run
+advisor = 3         # times a run may ask the advisor for a move
+run_seconds = 600   # the most one run may take; 0: no limit beyond its steps
+
+[operations]
+# "allow" or "deny" for each of the engine's operations (engine.OPERATIONS);
+# one not listed is allowed. A denied one is never offered to Jev.
+# NAVIGATE = "deny"
+# DRAG = "deny"
+
+# Rules on a control's words: never offered ("deny"), or clicked only after
+# the person's yes ("ask", for clicks). `op` is CLICK, TYPE_TEXT or SELECT, or
+# left out for any; `label` is a regular expression, matched without regard
+# to case.
+# [[rule]]
+# op = "CLICK"
+# label = "delete (my )?account|close account"
+# action = "deny"
+# why = "closing an account is the person's to do"

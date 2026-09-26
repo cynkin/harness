@@ -6,12 +6,10 @@ check) and its planner. That engine was retired on 25 Sept 2026 and moved to
 legacy/loop_engine.py (legacy/README.md); what the Jev engine uses stayed here.
 """
 import functools, json, re, urllib.parse
-from . import config, ollama, profile
+from . import config, policy, profile
 
-RISKY = re.compile(
-    r'\b(send|submit|delete|remove|confirm|purchase|buy|pay|publish|post|'
-    r'disable|turn off|deactivate|revoke|reset|overwrite|format|rm|'
-    r'2fa|two.factor|password|sign out|log out)\b', re.I)
+# The words on a control that need the person's yes: policy.toml [words].
+RISKY = policy.words("ask")
 
 # Never done by the agent, at any approval level. A CAPTCHA exists to prove a
 # person is present, so an agent completing one defeats its purpose. Unlike
@@ -123,9 +121,7 @@ TICK_KINDS = frozenset({"CheckBoxControl", "RadioButtonControl"})
 
 
 # RISKY without the words that only say what the form does when it is sent.
-RISKY_TICK = re.compile(
-    r'\b(delete|remove|purchase|buy|pay|disable|turn off|deactivate|revoke|reset|'
-    r'overwrite|format|rm|2fa|two.factor|password|sign out|log out)\b', re.I)
+RISKY_TICK = policy.words("ask_on_a_tick")        # policy.toml
 
 
 # Keys that take the keyboard to another window: the Start menu, the window
@@ -137,7 +133,7 @@ LEAVES_WINDOW = re.compile(r"^\s*(win\b|alt\+(tab|esc)|ctrl\+esc)", re.I)
 # Risky words the person's goal can say yes to by itself: "send the prompt" is
 # the yes for a "Send prompt" button, and asking again stopped a live ChatGPT
 # run for it. Paying, passwords, deleting and the rest are asked whatever it says.
-GOAL_CAN_ALLOW = frozenset({"send", "submit", "post", "publish", "confirm"})
+GOAL_CAN_ALLOW = frozenset(policy.POLICY["words"]["goal_can_allow"])    # policy.toml
 
 
 # Not the part of an email address after its @: "the email as 'ana@example.com',
@@ -317,41 +313,44 @@ DIFFER_SCHEMA = {
 }
 
 
+# Profile entries that are plain facts, the same wherever they are given.
+PLAIN_FACTS = re.compile(r"\b(name|email|e-mail|phone|mobile|age|birth|dob|address|street|city|"
+                         r"town|country|zip|postcode|postal|state|job|title|company|employer|"
+                         r"website|linkedin|github)\b", re.I)
+WRITTEN_FOR_A_SITE = re.compile(r"\b(about|bio|note|message|reason|headline|summary|cover)\b", re.I)
+
+
 @functools.lru_cache(maxsize=256)
 def might_differ(key, value, field, goal):
     """Would the person likely give another answer here than their profile's?
 
-    A judgement, so the planner model makes it: a bio is written for a site and
-    an age is not, and no rule about length or wording tells those apart.
-    Cached, because the graph re-runs a node when a question it asked is
-    answered, and a second opinion that differed from the first would ask a
-    different question from the one that was answered. When the answer cannot
-    be read, it says yes: asking is the safe side.
+    A plain fact (a name, an email, an age) is the same wherever it is given,
+    and needs no model. Anything else is a judgement DeepSeek makes: a bio is
+    written for a site and a motto may not be. It is given the entry's name,
+    the field and the goal, never the value itself. Cached, because the graph
+    re-runs a node when a question it asked is answered, and a second opinion
+    that differed from the first would ask a different question from the one
+    that was answered. With no answer it says yes: asking is the safe side.
     """
-    raw = ollama.generate(
-        # The same num_ctx as every other planner call. Ollama reloads the model
-        # when it changes: alternating 2048 and 4096 cost 1.7-6.5s a call
-        # against 0.09s, and a live bench task spent 13.7s in 8 planner calls.
-        # MAI-UI on the host, the only local model since 25 Sept: the prompt
-        # holds a profile value, so it never goes to DeepSeek.
-        config.VLM, num_predict=40, temperature=0, num_ctx=config.VLM_CTX,
-        schema=DIFFER_SCHEMA, label="planner: judging a profile value",
-        prompt=f"A form field is about to be filled in from a person's saved profile.\n"
-               f"Profile entry: {key}: {value}\n"
-               f"Form field: {field}\n"
-               f"The person's task: {goal}\n\n"
-               f"Would this person quite likely give a DIFFERENT answer in this field "
-               f"than the saved one?\n"
-               f"- true for things people write differently depending on the site or "
-               f"the purpose: a bio, an 'about me', a cover note, a reason for "
-               f"applying, a headline, a message.\n"
-               f"- false for plain facts that are the same wherever they are given: "
-               f"name, email, phone, age, date of birth, address, job title, company. "
-               f"Someone who wanted a different one of those would have said so in "
-               f"the task.")
+    if PLAIN_FACTS.search(key) and not WRITTEN_FOR_A_SITE.search(f"{key} {field}"):
+        return False
+    from . import advisor
+    raw = advisor.write(
+        "A form field is about to be filled in from a person's saved profile.\n"
+        f"Profile entry: {key}\n"
+        f"Form field: {field}\n"
+        f"The person's task: {goal}\n\n"
+        "Would this person quite likely give a DIFFERENT answer in this field "
+        "than the saved one?\n"
+        "- true for things people write differently depending on the site or "
+        "the purpose: a bio, an 'about me', a cover note, a reason for "
+        "applying, a headline, a message.\n"
+        "- false for plain facts that are the same wherever they are given. "
+        "Someone who wanted a different one of those would have said so in "
+        "the task.\n\n"
+        'Answer as JSON: {"likely_different": true or false}', DIFFER_SCHEMA)
     try:
-        cleaned = re.sub(r"<think>.*?</think>", "", raw, flags=re.S).strip()
-        return bool(json.loads(cleaned)["likely_different"])
+        return bool(json.loads(raw)["likely_different"])
     except (json.JSONDecodeError, KeyError, TypeError):
         return True
 

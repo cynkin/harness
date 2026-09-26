@@ -317,6 +317,25 @@ def screen_locked():
     return cls.value == "LockScreenBackstopFrame"
 
 
+STOPPED_WHY = ("stopped: the pointer was put in a corner of the screen, the emergency stop. "
+               "Nothing more was done.")
+
+
+def stop_asked():
+    """Is the pointer in a corner of the screen: the person's emergency stop?
+
+    pyautogui stops only its own moves and clicks when the pointer sits in a
+    corner (FAILSAFE). A click posted to a window, a UI Automation pattern, a
+    CDP event or a message to a background app never asks it, so the engine
+    asks this before every input it makes (typesafe's corner check)."""
+    at = ctypes.wintypes.POINT()
+    if not ctypes.windll.user32.GetCursorPos(ctypes.byref(at)):
+        return False                    # a secure screen: screen_locked says so
+    w, h = pyautogui.size()
+    corners = {(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)}
+    return any(abs(at.x - x) <= 1 and abs(at.y - y) <= 1 for x, y in corners)
+
+
 def reach(x, y, window=None):
     """Move the pointer to screen point (x, y) and read it back before a real
     click (typesafe's Windows adapter). None when it is there, else why not:

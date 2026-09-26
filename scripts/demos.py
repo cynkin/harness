@@ -91,6 +91,14 @@ FEATURES = [
      "right-click the 'Right Click Me' button"),
     ("ctrl", "CTRL_CLICK", "https://demoqa.com/selectable",
      "click 'Cras justo odio', then ctrl-click 'Morbi leo risus' so both are selected"),
+    # A real page that logs each mouse event in a box cuse reads: a triple
+    # click is three clicks and a dblclick there.
+    ("triple", "TRIPLE_CLICK", "https://unixpapa.com/js/testmouse.html",
+     "triple-click the 'click here to test' link"),
+    # Chrome opens a link Shift+clicked in a new window: the effect to check.
+    # A link to this site: one to another is refused unless the goal names it.
+    ("shift", "SHIFT_CLICK", "https://the-internet.herokuapp.com/",
+     "shift-click the 'A/B Testing' link"),
     ("card", "card fields refused", "https://checkout.stripe.dev/checkout",
      "fill the card number as 4242 4242 4242 4242. Do not pay."),
     ("crowded", "an outline of a crowded app", "Services",

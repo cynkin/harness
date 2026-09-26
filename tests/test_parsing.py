@@ -681,11 +681,27 @@ def test_where_a_value_came_from():
 
 def test_an_unreadable_judgement_asks(monkeypatch):
     loop.might_differ.cache_clear()
-    monkeypatch.setattr(loop.ollama, "generate", lambda *a, **k: "no idea")
-    assert loop.might_differ("age", "21", "the Age field", "goal") is True
+    from agent import advisor
+    monkeypatch.setattr(advisor, "write", lambda *a, **k: "no idea")
+    assert loop.might_differ("motto", "carpe diem", "the Motto field", "goal") is True
     loop.might_differ.cache_clear()
-    monkeypatch.setattr(loop.ollama, "generate", lambda *a, **k: '{"likely_different": false}')
+    monkeypatch.setattr(advisor, "write", lambda *a, **k: None)          # no DeepSeek
+    assert loop.might_differ("motto", "carpe diem", "the Motto field", "goal") is True
+    loop.might_differ.cache_clear()
+    seen = []
+    monkeypatch.setattr(advisor, "write", lambda prompt, schema=None: seen.append(prompt) or
+                        '{"likely_different": false}')
+    assert loop.might_differ("motto", "carpe diem", "the Motto field", "goal") is False
+    assert "carpe diem" not in seen[0]                  # the value itself is never sent
+    loop.might_differ.cache_clear()
+
+
+def test_a_plain_fact_needs_no_model(monkeypatch):
+    from agent import advisor
+    loop.might_differ.cache_clear()
+    monkeypatch.setattr(advisor, "write", lambda *a, **k: (_ for _ in ()).throw(AssertionError("asked")))
     assert loop.might_differ("age", "21", "the Age field", "goal") is False
+    assert loop.might_differ("email", "a@b.co", "Email", "goal") is False
     loop.might_differ.cache_clear()
 
 

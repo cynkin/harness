@@ -17,6 +17,7 @@ contract, not either model's business.
 import importlib
 import math
 import os
+import time
 
 BACKENDS = ("jev", "laya")
 
@@ -72,12 +73,33 @@ def backend(chosen=None):
     return importlib.import_module(f".{chosen or name()}", __package__)
 
 
+# When Jev fails (down, rate-limited past its retries, or out of contract),
+# DeepSeek answers in its place for this long before Jev is tried again:
+# browser-use's fallback_llm. Without it, one outage ended every run.
+STAND_IN_SECONDS = 60
+_stand_in_until = 0.0
+stood_in = 0            # decisions DeepSeek answered in Jev's place, this process
+
+
 def ask(state, questions):
     """Every question answered against `state`, in one request.
 
     Returns (answers, info) where info has the model id, token usage and
-    seconds.
+    seconds. With Jev down, DeepSeek answers (agent/deepseek.py); with no
+    DeepSeek key, Jev's DecisionError stands.
     """
+    global _stand_in_until, stood_in
     # The person's details never reach a hosted decider: placeholders instead.
-    from . import profile
-    return backend().ask(profile.mask(state), profile.mask(questions))
+    from . import deepseek, profile
+    state, questions = profile.mask(state), profile.mask(questions)
+    chosen = name()
+    if chosen != "jev" or os.getenv("CUSE_STAND_IN", "1") == "0" or not deepseek.available():
+        return backend(chosen).ask(state, questions)
+    if time.monotonic() >= _stand_in_until:
+        try:
+            return backend(chosen).ask(state, questions)
+        except DecisionError as e:
+            _stand_in_until = time.monotonic() + STAND_IN_SECONDS
+            print(f"  !! Jev failed ({str(e)[:100]}); DeepSeek decides for {STAND_IN_SECONDS} s")
+    stood_in += 1
+    return deepseek.ask(state, questions)

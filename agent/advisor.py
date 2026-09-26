@@ -18,11 +18,13 @@ to AI agents already cut and the person's details masked — and nothing else.
 Which model, asked afresh each time:
 
     DeepSeek V4 Flash (DEEPSEEK_API_KEY; CUSE_ADVISOR_MODEL, default deepseek-flash)
-        first: it reasons over text better than anything that fits on the host
-    MAI-UI on the host (config.VLM) when DeepSeek fails or there is no key, and
-        always for a prompt that holds a file of the person's (`local`): what a
-        file holds never leaves the machine. The same model looks at the screen
-        when DeepSeek says the text cannot tell (engine.Run.advise, `look`).
+        every text: advice, values, answers, rows. When it fails there is no
+        text advice (26 Sept: DeepSeek for text, MAI-UI for the screen only;
+        MAI-UI from text alone named a control, not a move, open issue 40).
+    MAI-UI on the host (config.VLM) looks at the screen when DeepSeek says the
+        text cannot tell (engine.Run.advise, `look`), and reads a prompt that
+        holds a file of the person's (`local`): what a file holds never
+        leaves the machine, and there is no other local model.
     CUSE_ADVISOR=off         none: the engine stops or asks the person, as before
 
 qwen3:8b answered first until 25 Sept; with it gone MAI-UI has the host's
@@ -70,40 +72,45 @@ STATE:
 Answer as JSON: {{"focus": "..." or null, "question": "..." or null, "look": true or false}}"""
 
 
+def on():
+    """May the run ask a model for help at all? CUSE_ADVISOR=off: no."""
+    return os.getenv("CUSE_ADVISOR", "").lower() != "off"
+
+
 def name():
-    """Which advisor answers first, or None when there is none."""
-    if os.getenv("CUSE_ADVISOR", "").lower() == "off":
+    """The text advisor, DeepSeek, or None when there is none.
+
+    Each model keeps its role (26 Sept): DeepSeek reads and writes text,
+    MAI-UI only looks at the screen (engine.look_for_move). Without a DeepSeek
+    key there is no text advice; MAI-UI is never asked to stand in for it
+    (open issue 40: from text alone it named a control, "Name", not a move).
+    """
+    if not on() or not os.getenv("DEEPSEEK_API_KEY"):
         return None
-    if os.getenv("DEEPSEEK_API_KEY"):
-        return f"deepseek:{os.getenv('CUSE_ADVISOR_MODEL', 'deepseek-flash')}"
-    return f"ollama:{config.VLM}"
+    return f"deepseek:{os.getenv('CUSE_ADVISOR_MODEL', 'deepseek-flash')}"
 
 
 def fallback():
-    """The advisor asked when the first one fails: MAI-UI on the host, or None."""
-    who = name()
-    return f"ollama:{config.VLM}" if who and who.startswith("deepseek:") else None
+    """No text advisor stands in for DeepSeek: None."""
+    return None
 
 
-answered_by = None      # which model gave the last reply: DeepSeek, or MAI-UI after it failed
+answered_by = None      # which model gave the last reply
 
 
 def _ask(who, prompt, schema, label, num_predict=300, local=False):
-    """The reply text from `who`. DeepSeek that fails, or answers with nothing
-    usable, falls back to MAI-UI on the host. `local`: a prompt holding a file
-    of the person's goes only to MAI-UI, never leaving the machine."""
-    if who.startswith("deepseek:") and not local:
-        try:
-            with timing.timed(label):
-                text = _deepseek(prompt)
-            json.loads(text)
-            _answered(who)
-            return text
-        except Exception as e:
-            if fallback() is None:
-                raise
-            print(f"  .. {who} gave no answer ({str(e)[:80]}); asking {fallback()}")
-    return _local(prompt, schema, label, num_predict)
+    """The reply text from DeepSeek; an exception when it has none.
+
+    `local`: a prompt holding a file of the person's goes to the model on the
+    host instead, never leaving the machine. The one text MAI-UI is given:
+    there is no other local model, and what a file holds stays here."""
+    if local:
+        return _local(prompt, schema, label, num_predict)
+    with timing.timed(label):
+        text = _deepseek(prompt)
+    json.loads(text)
+    _answered(who)
+    return text
 
 
 def _local(prompt, schema, label, num_predict=300):
@@ -246,7 +253,7 @@ def extract(goal, pages, shape=None, local=False):
     Checked as `answer` is, cell by cell: a row with a value that is not in the
     pages is dropped. `local`: the pages hold a file of the person's, so only
     the local planner reads them."""
-    who = name()
+    who = name() or (on() and local and f"ollama:{config.VLM}") or None
     if who is None or not pages or not (shape or TABULAR.search(goal)):
         return None
     text = "\n\n--- an earlier page ---\n".join(pages)[:6000]

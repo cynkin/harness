@@ -88,3 +88,4 @@ def unlocked(monkeypatch):
         return
     from agent import primitives
     monkeypatch.setattr(primitives, "screen_locked", lambda: False)
+    monkeypatch.setattr(primitives, "stop_asked", lambda: False)     # nor where the pointer is
