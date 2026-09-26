@@ -7,12 +7,11 @@ these; what is missing is a run on the real screen.
 
 | Feature | Commit | What a live check needs |
 |---|---|---|
-| cuse answering Chrome's "Allow remote debugging?" | 47f4bfe | the chrome://inspect box ticked, one demo over CDP |
+| Typing a password when the goal says to log in, on a real site | (this round) | a test site's login (e.g. the-internet.herokuapp.com/login) |
 | Opening a browser taken as a yes after 10 s | 47f4bfe | a goal that opens Chrome from a desktop app, nobody answering |
 | Terminal: a command that needs a yes (rm, sudo, mv) | d80d228 | a goal with such a command, answered at the prompt |
 | Terminal: a password prompt handed to the person | d80d228 | an ssh host without a key |
 | qwen3:4b first, DeepSeek for the hard cases, in a whole run | (this round) | a run that gets stuck; qwen answered live alone (commands 3.0 s, advice 0.3 s) |
-| NAVIGATE on the hotel demo | 8a1d612 | `demos.py --only hotel` |
 | An app over its debugging port (Obsidian) | 83d385f | Obsidian installed |
 | The real-click rung in a desktop app | 94b2e50 | an app that ignores a posted click |
 | The `ext` bench arm's captcha task, after its fix | — | `bench_engines.py --arm ext` |
@@ -32,7 +31,9 @@ these; what is missing is a run on the real screen.
 
 ## Passed live (26 Sept)
 
-Terminal ssh/cd/echo, triple-click, Shift+click, emergency stop, how-to
+cuse answering "Allow remote debugging?" (Edge, keys demo, 2.6 s), NAVIGATE
+(the hotel demo reached booking.com's results; the task itself is issue 35),
+terminal ssh/cd/echo, triple-click, Shift+click, emergency stop, how-to
 notes, and the demos keys, hover, drag, double, right, wait, tabs, find,
 embed, closewin, fields, frame, section, checklist, stars, godel, flights,
 weather, raft.

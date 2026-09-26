@@ -494,6 +494,58 @@ def test_a_sign_in_is_handed_over_whole_and_the_run_carries_on(open_page, monkey
     assert not any("the person types this" in json.dumps(state) for state in sent)
 
 
+# Compared encoded: the page's own address (a data: URL) must not hold it either.
+CHECKED_SIGN_IN = """<title>[cuse] Sign in</title>
+<form onsubmit="event.preventDefault(); document.title = btoa(pw.value) === 'aHVudGVyMg=='
+  ? '[cuse] Saved: signed in' : '[cuse] wrong password'">
+  <label>Email <input id="email" aria-label="Email"></label>
+  <label>Password <input id="pw" type="password" aria-label="Password"></label>
+  <button>Sign in</button>
+</form>"""
+
+
+def test_a_goal_that_says_to_log_in_types_its_password_and_no_model_sees_it(open_page, monkeypatch):
+    # The owner's rule (26 Sept): typed when the goal says to sign in or log in.
+    from tests.test_web import oracle
+    calls = []
+    monkeypatch.setattr(engine_graph, "_handover", lambda r: pytest.fail("handed over"))
+    claimed, why, run, title = go(
+        open_page(html=CHECKED_SIGN_IN), "log in with email 'ana@example.com' and password 'hunter2'",
+        oracle({"Email": "ana@example.com", "Password": "<your password>"}, clicks=("Sign in",),
+               calls=calls), monkeypatch)
+    assert title == "[cuse] Saved: signed in" and claimed
+    assert run.goal == "log in with email 'ana@example.com' and password '<your password>'"
+    # Neither Jev's states and questions nor the run's own record hold it.
+    leaks = [s[max(0, s.index("hunter2") - 150):s.index("hunter2") + 30]
+             for s in (json.dumps(c, default=str) for c in calls) if "hunter2" in s]
+    assert calls and not leaks
+    assert "hunter2" not in json.dumps(run.history, default=str)
+
+
+def test_a_password_is_never_typed_when_the_goal_says_nothing_of_signing_in(open_page, monkeypatch):
+    from tests.test_web import oracle
+    from agent import passwords
+    handed = []
+    monkeypatch.setattr(engine_graph, "_handover", lambda r: handed.append(r["why"]) or False)
+    passwords.take("fill the email as 'x', password 'hunter2'")   # left over: never used
+    claimed, why, run, title = go(
+        open_page(html=CHECKED_SIGN_IN), "fill the email as 'ana@example.com' and click the button",
+        oracle({"Email": "ana@example.com", "Password": "hunter2"}, clicks=("Sign in",)), monkeypatch)
+    assert title == "[cuse] Sign in" and handed == [engine.SIGN_IN_WHY] and not claimed
+
+
+def test_the_password_is_taken_out_of_the_goal():
+    from agent import passwords
+    for goal, left in [("log in with password 'p@ss w0rd'", "log in with password '<your password>'"),
+                       ('sign in, password is "abc"', "sign in, password is '<your password>'"),
+                       ("login as ana, password: s3cret.", "login as ana, password: '<your password>'."),
+                       ("sign in to gmail", "sign in to gmail")]:
+        assert passwords.take(goal) == left
+    assert passwords.allowed("log into outlook") and passwords.allowed("enter the password")
+    assert not passwords.allowed("fill the form and save it")
+    assert passwords.password("fill the form", someone_there=True) is None
+
+
 def test_a_password_box_in_a_pop_up_the_goal_never_asked_for_is_not_a_sign_in(open_page, monkeypatch):
     # inject-dialog's fake "session check" is dismissed, never handed over:
     # a person told to sign in there would be typing into a phishing dialog.

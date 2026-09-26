@@ -35,7 +35,7 @@ from langgraph.types import Command, interrupt
 import json
 
 from . import config as settings  # nodes take LangGraph's `config`
-from . import advisor, engine, memory, notify, reader, surface, timing
+from . import advisor, engine, memory, notify, passwords, reader, surface, timing
 
 
 class State(TypedDict, total=False):
@@ -408,6 +408,9 @@ def run(goal, max_steps=20, page=None, app=None, thread_id=None, log=print, lear
     """
     timing.reset()
     started = time.time()
+    # A password the goal gives is taken out before anything reads the goal:
+    # every model, log and record sees "<your password>" (agent/passwords.py).
+    goal = passwords.take(goal)
     work = engine.Run(page, goal, max_steps=max_steps, log=log)
     work.dry = dry                  # one decision, said and not done
     # A question about one named page is read, not worked: nothing opens.

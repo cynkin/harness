@@ -48,7 +48,7 @@ model) picks each move from a numbered list of what the screen offers.
 - `policy.toml`: allowed/blocked sites, apps asked before opening, local-only apps, words that need a yes, run limits, operation allow/deny, per-control rules.
 - Opening a browser is a yes after 10 s unanswered; other listed apps need a typed yes.
 - Terminal: deleting, overwriting and admin commands always asked; moves, copies and saves to a path asked unless the goal spells the command out; a password or a new host key handed to the person.
-- Passwords, card numbers and one-time codes never typed; sign-ins and bot checks handed over.
+- Passwords typed only when the goal says to sign in, log in or enter a password (the owner's rule, 26 Sept): from the goal (taken out before any model reads it) or typed hidden at the terminal; every model, log and record sees `<your password>`. Otherwise the sign-in is handed over. Card numbers and one-time codes are never typed; bot checks are handed over.
 - Injection guard (Jev judges page lines) before the advisor reads them; page text is data.
 - The person's profile values masked for hosted models; their files read only by the model on their own host.
 - Emergency stop: the pointer in a screen corner, checked before every read and input.

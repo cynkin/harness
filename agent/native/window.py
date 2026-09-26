@@ -639,8 +639,11 @@ class Window:
         control = {"kind": kind, "role": role, "label": label, "where": "in view"}
         if ct in ("EditControl", "DocumentControl"):
             if c.IsPassword:
+                # Offered only when the goal says to sign in (engine, agent/passwords.py);
+                # what it holds is never read.
                 self._passwords += 1
-                return None         # the agent never types a password
+                control.update(secret="a password", value="")
+                return control
             value = _pattern(c, auto.PatternId.ValuePattern)
             if value is not None:
                 if value.IsReadOnly:

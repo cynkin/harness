@@ -35,7 +35,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from . import advisor, clipboard, commands, config, dates, decide, effects, files, keys, loop, ollama, policy, primitives, profile, vision, websearch
+from . import advisor, clipboard, commands, config, dates, decide, effects, files, keys, loop, ollama, passwords, policy, primitives, profile, vision, websearch
 from .web.page import PageChanged
 
 OPERATIONS = {
@@ -181,7 +181,8 @@ ASKS_CTRL = re.compile(r"\b(ctrl|control)[- +]?click|\bin a new tab\b|\b(several
 ASKS_SHIFT = re.compile(r"\bshift[- +]?click|\bselect (everything |all )?from\b", re.I)
 # A double-click on one of these starts a program: only when the goal names it.
 RUNS_SOMETHING = re.compile(r"\.(exe|bat|cmd|ps1|msi|lnk|vbs|scr|com|js)$", re.I)
-SIGN_IN_WHY = ("a sign-in is on screen; the agent never types a password or a code. "
+SIGN_IN_WHY = ("a sign-in is on screen, and the goal gives no password for it (or says nothing "
+               "of signing in); the agent never types a code. "
                "Sign in yourself, then press Enter when the page you were on is back")
 LOCKED_WHY = ("the screen is locked, so no click or key can reach the app. "
               "Unlock it, then press Enter to carry on")
@@ -461,7 +462,9 @@ def value_candidates(control, goal):
     in the field's own format — Jev reads dates as text and compares them
     badly, so the arithmetic stays here.
     """
-    if control.get("role") == "terminal":
+    if control.get("secret") == "a password":
+        values = [passwords.PLACEHOLDER]         # the real one is put in only as it is typed
+    elif control.get("role") == "terminal":
         values = commands.next_of(goal)         # "ssh into wdesktop": ssh wdesktop, first
     elif control.get("format") == "YYYY-MM-DD":
         values = iso_dates(goal)
@@ -531,6 +534,8 @@ class View:
                 why = "it only hides choices the list has just shown"
             elif c["kind"] == "point" and not (ASKS_HOVER.search(goal) or ASKS_DRAG.search(goal)):
                 continue            # something only to hover over or drag: not asked for
+            elif c.get("secret") == "a password" and passwords.allowed(goal):
+                pass                # the goal says to sign in: filled with "<your password>"
             elif c.get("secret"):
                 why = refused[_key(c)] = f"it asks for {c['secret']}: the person types those"
             elif c["kind"] == "fill" and loop.private_field(label, goal):
@@ -1371,9 +1376,12 @@ class Run:
             # A password, or a new host's key: the person's to answer, never
             # typed by the agent. A login by key never asks, and goes on.
             return "handover", why
-        if self.signing_in(state):
-            # The whole sign-in, once: never field by field, and never typed by
-            # the agent whatever the goal says (docs/designs/signed-out.md).
+        if self.signing_in(state) and not (passwords.allowed(self.goal)
+                                           and passwords.password(self.goal, not config.UNATTENDED)):
+            # A goal that says to sign in, with a password given or typed at
+            # the terminal, signs in itself (the owner, 26 Sept); else the
+            # person does, as before: the whole sign-in, once, never field by
+            # field (docs/designs/signed-out.md).
             return "handover", SIGN_IN_WHY
         if state.get("busy") and self.busy_waited < config.BUSY_SECONDS:
             # Nothing to decide on a page still loading, or a reply still being
@@ -2384,10 +2392,22 @@ class Run:
             return
         copies = clipboard.sequence()
         files_before = downloads() if op == "CLICK" else None
+        typed = text
+        if op == "TYPE_TEXT" and control.get("secret") == "a password":
+            # The one place the password exists outside passwords.py: the
+            # keystrokes. What comes back is scrubbed before anything records it.
+            typed = passwords.password(self.goal, not config.UNATTENDED) if text == passwords.PLACEHOLDER \
+                else None
+            if typed is None:
+                self.refused[key] = "no password to type: sign in yourself"
+                self.record(op, label, result="not typed: no password was given", step=False)
+                return
         if op in GESTURES:
             ok, detail = self.page.gesture(control, GESTURES[op], to=decision.get("to"))
         else:
-            ok, detail = self.page.act(control, text=text, option=option)
+            ok, detail = self.page.act(control, text=typed, option=option)
+        if typed is not text:
+            detail = {k: passwords.scrub(v) for k, v in detail.items()}
         self.acted_at = time.time()          # a failed act may still have typed or clicked
         if not ok:
             why = detail.get("why")

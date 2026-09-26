@@ -123,7 +123,9 @@ globalThis.__cuseRun = {
       if (t in DATES) return ['fill', t];
       if (t === 'checkbox' || t === 'radio') return ['click', t];
       if (['button', 'submit', 'reset', 'image'].includes(t)) return ['click', 'button'];
-      return null;                                  // password, file, hidden, range, color
+      // Filled only when the goal says to sign in (agent/passwords.py).
+      if (t === 'password') return ['fill', 'password'];
+      return null;                                  // file, hidden, range, color
     }
     if (['textbox', 'searchbox', 'combobox'].includes(role)) return ['fill', role];
     if (CLICK_ROLES.includes(role)) return ['click', role];
@@ -183,7 +185,7 @@ globalThis.__cuseRun = {
   c.reachable = reachable;
   c.coverName = coverName;
   c.guard = e => e && e.isConnected ? JSON.stringify([
-    name(e), e.value ?? null, e.checked ?? null, e.selectedIndex ?? null,
+    name(e), e.type === 'password' ? (e.value || '').length : e.value ?? null, e.checked ?? null, e.selectedIndex ?? null,
     e.matches(':disabled'), shown(e)]) : null;
 
   const controls = [];
@@ -213,8 +215,10 @@ globalThis.__cuseRun = {
     // typesafe's browser backend: what a field's autocomplete says it holds.
     // A card's details, a password or a one-time code is the person's to type.
     const auto = (e.getAttribute('autocomplete') || '').toLowerCase();
-    if (kind[0] === 'fill' && /\bcc-|password|one-time-code/.test(auto))
-      control.secret = /\bcc-/.test(auto) ? 'card details' : 'a password or a code';
+    if (kind[1] === 'password' || (kind[0] === 'fill' && /password/.test(auto)))
+      control.secret = 'a password';
+    else if (kind[0] === 'fill' && /\bcc-|one-time-code/.test(auto))
+      control.secret = /\bcc-/.test(auto) ? 'card details' : 'a one-time code';
     if (where === 'in view') {
       const [ok, hit, at] = reachable(e, r);
       if (!ok) control.covered_by = hit ? coverName(hit) : 'something in front of it';
@@ -227,7 +231,9 @@ globalThis.__cuseRun = {
     else for (let p = e; p && p !== document.body; p = p.parentElement)
       if (getComputedStyle(p).position === 'fixed') { control.inside = coverName(e); break; }
     if (kind[0] === 'fill') {
-      control.value = e.isContentEditable ? squash(e.innerText) : String(e.value ?? '');
+      // A password never leaves the page: whether the box holds one, as a placeholder.
+      control.value = e.type === 'password' ? (e.value ? '<your password>' : '')
+        : e.isContentEditable ? squash(e.innerText) : String(e.value ?? '');
       if (DATES[kind[1]]) control.format = DATES[kind[1]];
     } else if (kind[0] === 'select') {
       control.value = [...e.selectedOptions].map(o => squash(o.label)).join(', ');
