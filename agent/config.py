@@ -133,6 +133,12 @@ BRIDGE_WAIT = 1.5
 # How long the first CDP connection to the person's own browser waits for them to
 # answer Chrome's "Allow remote debugging?" (agent/web/everyday.py).
 EVERYDAY_WAIT = 20
+# That question answered Allow by cuse while its own connection waits; 0 leaves
+# it to the person.
+ALLOW_DEBUGGING = os.environ.get("CUSE_ALLOW_DEBUGGING", "1") != "0"
+# A yes/no question about opening a browser (not risky: it opens at the goal's
+# address or a blank page) is taken as yes when unanswered after this long.
+BROWSER_YES_SECONDS = 10
 # The most seconds one run may take before it stops cleanly (cua's budget
 # callback). 0: no limit beyond the run's steps.
 RUN_SECONDS = policy.POLICY["limits"]["run_seconds"]        # policy.toml

@@ -4,9 +4,11 @@ Chrome 144 and later can open its debugging port in a browser that is already
 running, profile and sign-ins included: the person ticks "Allow remote
 debugging for this browser instance" at chrome://inspect/#remote-debugging,
 and Chrome asks "Allow remote debugging?" when a client connects. cuse never
-ticks the box or answers the question itself (cua-driver does both; cuse
-leaves them to the person, since they open the whole browser). Neither lasts
-past the browser's restart.
+ticks the box: that stays the person's own choice. The question, asked while
+cuse itself connects to a port it checked is the browser's own, it answers
+Allow (as cua-driver does), so a run does not wait on the person;
+config.ALLOW_DEBUGGING (CUSE_ALLOW_DEBUGGING=0) leaves it to them again.
+Neither lasts past the browser's restart.
 
 With the box ticked, Chrome writes its port and websocket path to
 DevToolsActivePort in its user-data folder. cuse reads that file, checks the
@@ -103,9 +105,10 @@ PROMPT_TITLE = "Allow remote debugging?"
 
 
 def _watch_prompt(browser, seconds):
-    """While a connection waits, a sound and a notification the moment the
-    browser's "Allow remote debugging?" appears: the person is looking at
-    something else, and only they answer it. Set the event it returns to stop."""
+    """While cuse's own connection waits, the browser's "Allow remote
+    debugging?" is answered Allow the moment it appears (config.ALLOW_DEBUGGING);
+    else, or when the button is not found, a sound and a notification: the
+    person is looking at something else. Set the event it returns to stop."""
     import threading
     import time
     from .. import notify
@@ -114,7 +117,10 @@ def _watch_prompt(browser, seconds):
     def watch():
         end = time.time() + seconds
         while not done.is_set() and time.time() < end:
-            if prompt_open(browser):
+            if hwnd := prompt_open(browser):
+                if config.ALLOW_DEBUGGING and allow(hwnd):
+                    print(f"  .. answered {browser}'s 'Allow remote debugging?': Allow")
+                    return
                 notify.alert(f"cuse needs you in {browser.title()}",
                              "Answer 'Allow remote debugging?' there to let the run go on.")
                 return
@@ -123,8 +129,23 @@ def _watch_prompt(browser, seconds):
     return done
 
 
+def allow(hwnd):
+    """Press Allow in the "Allow remote debugging?" window `hwnd`, through UI
+    Automation (no mouse, the person's pointer stays where it is). True if pressed."""
+    try:
+        import uiautomation as auto
+        with auto.UIAutomationInitializerInThread():
+            button = auto.ControlFromHandle(hwnd).ButtonControl(Name="Allow", searchDepth=12)
+            if not button.Exists(2, 0.2):
+                return False
+            button.GetInvokePattern().Invoke()
+            return True
+    except Exception:
+        return False
+
+
 def prompt_open(browser):
-    """Is `browser`'s "Allow remote debugging?" question on screen?"""
+    """`browser`'s "Allow remote debugging?" window, or None when it is not on screen."""
     import ctypes
     from ctypes import wintypes
     from ..native.window import _pid, process_name
@@ -141,7 +162,7 @@ def prompt_open(browser):
                 return False
         return True
     user32.EnumWindows(visit, 0)
-    return bool(found)
+    return found[0] if found else None
 
 
 def _alive(cdp):

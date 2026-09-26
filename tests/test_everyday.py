@@ -98,6 +98,39 @@ def test_the_person_hears_when_chrome_asks_to_allow_debugging(monkeypatch):
     shown = iter([False, False, True])
     monkeypatch.setattr(everyday, "prompt_open", lambda browser: next(shown, True))
     monkeypatch.setattr(notify, "alert", lambda title, text: alerts.append(title))
+    monkeypatch.setattr(everyday.config, "ALLOW_DEBUGGING", False)
+    everyday._watch_prompt("chrome", 5)
+    for _ in range(50):
+        if alerts:
+            break
+        time.sleep(0.1)
+    assert alerts == ["cuse needs you in Chrome"]
+
+
+def test_cuse_answers_allow_itself_and_nobody_is_called(monkeypatch):
+    import time
+    from agent import notify
+    pressed = []
+    monkeypatch.setattr(everyday, "prompt_open", lambda browser: 1234)
+    monkeypatch.setattr(everyday, "allow", lambda hwnd: pressed.append(hwnd) or True)
+    monkeypatch.setattr(notify, "alert", lambda *a: pytest.fail("alerted though cuse answered"))
+    monkeypatch.setattr(everyday.config, "ALLOW_DEBUGGING", True)
+    everyday._watch_prompt("chrome", 5)
+    for _ in range(50):
+        if pressed:
+            break
+        time.sleep(0.1)
+    assert pressed == [1234]
+
+
+def test_the_person_is_called_when_allow_is_not_found(monkeypatch):
+    import time
+    from agent import notify
+    alerts = []
+    monkeypatch.setattr(everyday, "prompt_open", lambda browser: 1234)
+    monkeypatch.setattr(everyday, "allow", lambda hwnd: False)
+    monkeypatch.setattr(notify, "alert", lambda title, text: alerts.append(title))
+    monkeypatch.setattr(everyday.config, "ALLOW_DEBUGGING", True)
     everyday._watch_prompt("chrome", 5)
     for _ in range(50):
         if alerts:

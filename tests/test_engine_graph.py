@@ -1389,3 +1389,26 @@ def test_a_part_done_ticks_the_parts_before_it():
     run.log = lambda *_: None
     run.tick({"part_2": {"noul": 0.9}, "part_1": {"noul": 0.1}})
     assert [i["done"] for i in run.checklist] == [True, True, True, False]
+
+
+def test_a_browser_question_unanswered_is_a_yes(monkeypatch):
+    monkeypatch.setattr(engine_graph, "_notify", lambda: None)
+    monkeypatch.setattr(engine_graph.settings, "UNATTENDED", False)
+    monkeypatch.setattr(engine_graph, "_typed_within", lambda prompt, seconds: None)
+    request = {"reason": "LAUNCH", "verb": "launch", "arg": "Google Chrome", "yes_after": 10}
+    assert engine_graph._approve(request) is True
+    monkeypatch.setattr(engine_graph, "_typed_within", lambda prompt, seconds: "n")
+    assert engine_graph._approve(request) is False
+    # Nobody there: a browser opens; any other app on the list does not.
+    monkeypatch.setattr(engine_graph.settings, "UNATTENDED", True)
+    assert engine_graph._approve(request) is True
+    assert engine_graph._approve({**request, "arg": "Slack", "yes_after": None}) is False
+
+
+def test_only_a_browser_is_asked_with_a_default_yes(open_page, monkeypatch):
+    chat, notes, opened, asked = two_apps(open_page, monkeypatch)
+    requests = []
+    monkeypatch.setattr(engine_graph, "_approve", lambda r: requests.append(r) or True)
+    monkeypatch.setattr(engine_graph.settings, "ASK_BEFORE_OPENING", ("notes",))
+    go(chat, CHAT_GOAL, scripted([("OPEN_APP", None, None), ("DONE", None, None)]), monkeypatch)
+    assert requests and "yes_after" not in requests[0]

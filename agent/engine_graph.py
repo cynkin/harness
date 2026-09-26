@@ -148,8 +148,12 @@ def open_app(state, config):
     reason = None if name in run.apps_opened else surface.ask_before_opening(name)
     # Nothing is changed before the question: resumed, LangGraph runs this node
     # again from the top.
-    allowed = not reason or interrupt({"kind": "approval", "reason": reason, "verb": "launch",
-                                       "arg": name})
+    # A browser is not risky to open (it opens at the goal's address or a blank
+    # page): its question is taken as yes when unanswered (config.BROWSER_YES_SECONDS).
+    request = {"kind": "approval", "reason": reason, "verb": "launch", "arg": name}
+    if surface.browser_exe(name):
+        request["yes_after"] = settings.BROWSER_YES_SECONDS
+    allowed = not reason or interrupt(request)
     # Kept on the list: a goal can come back to an app ("... save it in Notepad,
     # then send it from gmail.com on Edge"). Run.apps_elsewhere leaves out the
     # one the run is in.
@@ -316,10 +320,35 @@ def _approve(request):
     """A person's yes at the terminal. Replaceable, like graph._choose."""
     _notify()
     print(f"\n  !! {request.get('reason', 'RISKY')}: {request['verb']}: {request['arg']}")
+    if (seconds := request.get("yes_after")) is not None:
+        if settings.UNATTENDED:
+            print("  (allowed: not risky, and nobody is here to say no)")
+            return True
+        said = _typed_within(f"  allow? [Y/n] (yes in {seconds} s) > ", seconds)
+        if said is None:
+            print("\n  (allowed: no answer)")
+            return True
+        return said.strip().lower() not in ("n", "no")
     if settings.UNATTENDED:
         print("  (refused: this needs a person's yes and nobody is here to give it)")
         return False
     return input("  allow? [y/N] > ").strip().lower() == "y"
+
+
+def _typed_within(prompt, seconds):
+    """A line typed at the terminal within `seconds`, or None when none was."""
+    import msvcrt
+    print(prompt, end="", flush=True)
+    end, typed = time.time() + seconds, ""
+    while time.time() < end:
+        while msvcrt.kbhit():
+            ch = msvcrt.getwche()
+            if ch in "\r\n":
+                print()
+                return typed
+            typed = typed[:-1] if ch == "\b" else typed + ch
+        time.sleep(0.05)
+    return typed or None
 
 
 def _choose(request):
