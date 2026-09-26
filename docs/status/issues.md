@@ -1,0 +1,14 @@
+# Open issues
+
+Last updated 26 Sept 2026. The full notes, runs and ideas for each are in
+`docs/open-issues.md`; closed and retired ones are listed there too.
+
+| # | Issue | Since |
+|---|---|---|
+| 2 | A dropdown and a radio read as "something is in front" after a click: passes, with wasted steps | 22 Sept |
+| 35 | Hotel demo: booking.com's own AI search box used instead of searching by hand | 23 Sept |
+| 36 | Desktop input without taking the mouse, and apps where real clicks fail (Win32/WinForms fixed; XAML and others still front the app) | 24 Sept |
+| 37 | Two apps, one goal: the second text for Notepad is the first one again | 25 Sept |
+| 38 | Services: a list only OCR can read cannot be scrolled | 25 Sept |
+| 39 | Items that are plain `<li>` with a click handler are not offered (also the W3C mouse viewer's divs) | 25 Sept |
+| 41 | Excel: a cell is named by its address, and a selection does not show | 26 Sept |

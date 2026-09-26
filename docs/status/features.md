@@ -1,0 +1,60 @@
+# What cuse does today
+
+Last updated 26 Sept 2026 (commit 751db0b).
+
+cuse carries out a goal typed in plain words on the person's own Windows PC:
+in their everyday browser and in desktop apps. Jev (TypeSafe's decision
+model) picks each move from a numbered list of what the screen offers.
+
+## Where it works
+
+| Route | How it reads | How it acts |
+|---|---|---|
+| The person's own Chrome or Edge over CDP (first) | the DOM (`observe.js`) | CDP events: no mouse, the person keeps working |
+| The same browser through cuse's extension (second) | the DOM | real mouse and keys |
+| Desktop apps over UI Automation (third) | the UIA tree, OCR over the window, MAI-UI for gaps | patterns, posted messages in the background, a real click as the last rung |
+| Windows Terminal | its last 40 lines | a command typed and entered; a busy terminal gets a new tab |
+
+- Chrome's "Allow remote debugging?" answered by cuse while its own connection waits (`CUSE_ALLOW_DEBUGGING=0` turns it off); the chrome://inspect box stays the person's.
+- A big app (over 200 controls) read as an outline, a region opened when needed.
+- Cross-origin frames over CDP; shadow DOM and same-origin frames on every route.
+- Chromium apps (Slack, VS Code, Obsidian) started with a debugging port and read as pages, with a yes each time.
+
+## Moves
+
+- CLICK, TYPE_TEXT (several fields from one decision), SELECT, PRESS_ENTER, PRESS_KEY (keys the goal names, Tab, arrows).
+- DOUBLE_CLICK, RIGHT_CLICK, TRIPLE_CLICK, CTRL_CLICK, SHIFT_CLICK, HOVER, DRAG (control onto control), when the goal asks.
+- SCROLL_DOWN/UP, SCROLL_IN (a panel), FIND_TEXT (scroll to words the goal names), WAIT (for words the goal names).
+- GO_BACK, NAVIGATE (an address the advisor writes, checked), SWITCH_TAB/CLOSE_TAB, OPEN_APP, SWITCH_WINDOW/CLOSE_WINDOW (only what the run opened).
+- COPY and PASTE between apps; UPLOAD_FILE (paths the goal names); downloads noticed; WRITE_FILE.
+- Terminal commands, in the goal's order (`agent/commands.py`).
+
+## Deciding and checking
+
+- One Jev request a step; DONE only when Jev sees the page show it.
+- Every input reports its effect (changed / unverifiable / did nothing) and what to try next; a real click when a lower rung did nothing.
+- Typed values read back, and put back when the field kept something else.
+- Stale or ambiguous desktop targets refused; the pointer read back before a real click.
+- The advisor (DeepSeek) when stuck, plus a web search for how an app does it; MAI-UI looks at the screen when the tree has nothing.
+- Stand-ins when Jev fails: qwen3:4b on wdesktop, then DeepSeek, for 60 s.
+- A checklist of the goal's parts, ticked from the same Jev request (`runs/todo.md`).
+- Answers read off pages; rows extracted into a shape, `.csv` or `.json`.
+- A reader for read-only goals (no screen taken); YouTube, RSS, GitHub readers.
+- A judge for demo runs; dry runs; `python -m agent.doctor`.
+- How-to notes per app or site (`howto/`), and lessons a run learned.
+
+## Safety
+
+- `policy.toml`: allowed/blocked sites, apps asked before opening, local-only apps, words that need a yes, run limits, operation allow/deny, per-control rules.
+- Opening a browser is a yes after 10 s unanswered; other listed apps need a typed yes.
+- Terminal: deleting, overwriting and admin commands always asked; moves, copies and saves to a path asked unless the goal spells the command out; a password or a new host key handed to the person.
+- Passwords, card numbers and one-time codes never typed; sign-ins and bot checks handed over.
+- Injection guard (Jev judges page lines) before the advisor reads them; page text is data.
+- The person's profile values masked for hosted models; their files read only by the model on their own host.
+- Emergency stop: the pointer in a screen corner, checked before every read and input.
+- Pauses while the person uses the mouse or keyboard; refuses to act behind the lock screen.
+
+## Measured
+
+Bench: 35/35, 0 false claims, median 2.1 s (26 Sept). With Jev unreachable
+and DeepSeek standing in: 35/35, median 5.1 s. 779 unit tests.
