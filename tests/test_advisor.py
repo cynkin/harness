@@ -7,17 +7,18 @@ def test_off_means_no_advisor(monkeypatch):
     assert advisor.advise({"goal": "x"}, "stuck") is None
 
 
-def test_deepseek_is_the_text_advisor_and_nothing_stands_in_for_it(monkeypatch):
-    # DeepSeek for text, MAI-UI for the screen only (26 Sept; open issue 40).
+def test_qwen_first_then_deepseek_and_mai_ui_never_for_text(monkeypatch):
+    # qwen3:4b, then DeepSeek, for text; MAI-UI for the screen only (26 Sept; open issue 40).
     monkeypatch.setenv("CUSE_ADVISOR", "on")
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
-    assert advisor.name() is None and advisor.on()
+    assert advisor.name() == "qwen3:4b" and advisor.on()
     monkeypatch.setenv("DEEPSEEK_API_KEY", "k")
     monkeypatch.delenv("CUSE_ADVISOR_MODEL", raising=False)
-    assert advisor.name() == "deepseek:deepseek-flash" and advisor.fallback() is None
+    assert advisor.name() == "qwen3:4b, then deepseek:deepseek-flash" and advisor.fallback() is None
 
 
-def deepseek_says(monkeypatch, reply, seen=None):
+def deepseek_says(monkeypatch, reply, seen=None, qwen=None):
+    """DeepSeek's reply; qwen3:4b's is `qwen` (None: qwen is down)."""
     monkeypatch.setenv("CUSE_ADVISOR", "on")
     monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test")
 
@@ -29,8 +30,44 @@ def deepseek_says(monkeypatch, reply, seen=None):
         return type("R", (), {"raise_for_status": lambda self: None,
                               "json": lambda self: {"choices": [{"message": {"content": reply}}]}})()
     monkeypatch.setattr(advisor.requests, "post", post)
-    monkeypatch.setattr(advisor.ollama, "generate", lambda *a, **k: (_ for _ in ()).throw(
-        AssertionError("MAI-UI asked for text")))
+    monkeypatch.setattr(advisor, "_qwen_advised", None)
+
+    def generate(model, *a, **k):
+        assert model == advisor.qwen.MODEL, "MAI-UI asked for text"
+        if qwen is None:
+            raise ConnectionError("qwen is down")
+        if seen is not None:
+            seen.setdefault("qwen", 0)
+            seen["qwen"] += 1
+        return qwen
+    monkeypatch.setattr(advisor.ollama, "generate", generate)
+
+
+def test_qwen_is_asked_first_and_deepseek_not_at_all(monkeypatch):
+    seen = {}
+    deepseek_says(monkeypatch, AssertionError("DeepSeek asked"), seen,
+                  qwen='{"focus": "Click \'Save\'", "question": null, "look": false}')
+    reply = advisor.advise({"goal": "save the form"}, "stuck")
+    assert reply["focus"] == "Click 'Save'" and reply["who"] == "ollama:qwen3:4b"
+    # The words cuse gets from qwen too: the goal's commands, a value.
+    assert advisor.write("x", {}) is not None and seen["qwen"] == 2
+
+
+def test_deepseek_when_qwen_has_no_move_or_its_move_did_not_help(monkeypatch):
+    seen = {}
+    deepseek_says(monkeypatch, '{"focus": "Click \'Next\'", "question": null, "look": false}', seen,
+                  qwen='{"focus": null, "question": null, "look": false}')
+    assert advisor.advise({"goal": "g"}, "stuck")["who"] == "deepseek:deepseek-flash"
+    # A control's name is not a move (qwen live: "Save").
+    deepseek_says(monkeypatch, '{"focus": "Click \'Next\'", "question": null, "look": false}', seen,
+                  qwen='{"focus": "Save", "question": null, "look": false}')
+    assert advisor.advise({"goal": "g"}, "stuck")["who"] == "deepseek:deepseek-flash"
+    deepseek_says(monkeypatch, '{"focus": "Click \'Next\'", "question": null, "look": false}', seen,
+                  qwen='{"focus": "Click \'Back\'", "question": null, "look": false}')
+    assert advisor.advise({"goal": "g"}, "stuck")["who"] == "ollama:qwen3:4b"
+    # Stuck again on the same goal after qwen's advice: the hard case, DeepSeek.
+    assert advisor.advise({"goal": "g"}, "stuck")["who"] == "deepseek:deepseek-flash"
+    assert advisor.advise({"goal": "g"}, "stuck")["who"] == "ollama:qwen3:4b"
 
 
 def test_deepseek_is_asked_for_json_and_read(monkeypatch):

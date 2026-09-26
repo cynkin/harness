@@ -11,7 +11,7 @@ these; what is missing is a run on the real screen.
 | Opening a browser taken as a yes after 10 s | 47f4bfe | a goal that opens Chrome from a desktop app, nobody answering |
 | Terminal: a command that needs a yes (rm, sudo, mv) | d80d228 | a goal with such a command, answered at the prompt |
 | Terminal: a password prompt handed to the person | d80d228 | an ssh host without a key |
-| qwen3:4b standing in for Jev | a1fb057 | Jev unreachable; not measured on the bench either |
+| qwen3:4b first, DeepSeek for the hard cases, in a whole run | (this round) | a run that gets stuck; qwen answered live alone (commands 3.0 s, advice 0.3 s) |
 | NAVIGATE on the hotel demo | 8a1d612 | `demos.py --only hotel` |
 | An app over its debugging port (Obsidian) | 83d385f | Obsidian installed |
 | The real-click rung in a desktop app | 94b2e50 | an app that ignores a posted click |

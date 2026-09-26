@@ -17,10 +17,13 @@ The advisor reads what Jev reads — the filtered state, with the page's notices
 to AI agents already cut and the person's details masked — and nothing else.
 Which model, asked afresh each time:
 
+    qwen3:4b on the host (agent/qwen.py), first, for every text: advice,
+        values, answers, rows, a goal's commands. Free, and nothing leaves.
     DeepSeek V4 Flash (DEEPSEEK_API_KEY; CUSE_ADVISOR_MODEL, default deepseek-flash)
-        every text: advice, values, answers, rows. When it fails there is no
-        text advice (26 Sept: DeepSeek for text, MAI-UI for the screen only;
-        MAI-UI from text alone named a control, not a move, open issue 40).
+        the hard cases (the owner, 26 Sept: its credits kept for them): qwen
+        failed, had no move, or its advice for this goal did not get the run
+        moving. MAI-UI is never asked for text (it named a control, not a
+        move, open issue 40).
     MAI-UI on the host (config.VLM) looks at the screen when DeepSeek says the
         text cannot tell (engine.Run.advise, `look`), and reads a prompt that
         holds a file of the person's (`local`): what a file holds never
@@ -36,7 +39,7 @@ import re
 
 import requests
 
-from . import config, guard, ollama, timing
+from . import config, guard, ollama, qwen, timing
 
 SCHEMA = {"type": "object",
           "properties": {"focus": {"type": ["string", "null"]},
@@ -85,9 +88,10 @@ def name():
     key there is no text advice; MAI-UI is never asked to stand in for it
     (open issue 40: from text alone it named a control, "Name", not a move).
     """
-    if not on() or not os.getenv("DEEPSEEK_API_KEY"):
+    if not on():
         return None
-    return f"deepseek:{os.getenv('CUSE_ADVISOR_MODEL', 'deepseek-flash')}"
+    deepseek = f"deepseek:{os.getenv('CUSE_ADVISOR_MODEL', 'deepseek-flash')}"
+    return f"{qwen.MODEL}, then {deepseek}" if os.getenv("DEEPSEEK_API_KEY") else qwen.MODEL
 
 
 def fallback():
@@ -98,18 +102,31 @@ def fallback():
 answered_by = None      # which model gave the last reply
 
 
-def _ask(who, prompt, schema, label, num_predict=300, local=False):
-    """The reply text from DeepSeek; an exception when it has none.
+def _ask(who, prompt, schema, label, num_predict=300, local=False, hard=False):
+    """The reply text: qwen3:4b's first, DeepSeek's when qwen fails or `hard`
+    (DeepSeek's credits kept for what qwen cannot do); an exception when
+    neither answers.
 
     `local`: a prompt holding a file of the person's goes to the model on the
     host instead, never leaving the machine. The one text MAI-UI is given:
-    there is no other local model, and what a file holds stays here."""
+    what a file holds stays here."""
     if local:
         return _local(prompt, schema, label, num_predict)
+    if not hard:
+        try:
+            with timing.timed(label):
+                text = qwen.text(prompt, schema, label, num_predict)
+            json.loads(text)
+            _answered(f"ollama:{qwen.MODEL}")
+            return text
+        except Exception as e:
+            if not os.getenv("DEEPSEEK_API_KEY"):
+                raise
+            print(f"  .. {qwen.MODEL} gave nothing ({str(e)[:80]}); DeepSeek")
     with timing.timed(label):
         text = _deepseek(prompt)
     json.loads(text)
-    _answered(who)
+    _answered(f"deepseek:{os.getenv('CUSE_ADVISOR_MODEL', 'deepseek-flash')}")
     return text
 
 
@@ -140,11 +157,21 @@ def advise(state, why, how_to=""):
              f"only if it matches what is on screen):\n{how_to}\n") if how_to else ""
     prompt = PROMPT.format(why=why, state=json.dumps(state, ensure_ascii=False, indent=1),
                            notes=notes)
+    goal = state.get("goal") or ""
+    # Hard: qwen's last advice for this goal did not get the run moving (the
+    # engine asks again only when stuck again), so DeepSeek this time.
+    hard = _qwen_advised == goal and bool(os.getenv("DEEPSEEK_API_KEY"))
     try:
-        reply = json.loads(_ask(who, prompt, SCHEMA, "advisor calls"))
+        reply = json.loads(_ask(who, prompt, SCHEMA, "advisor calls", hard=hard))
+        # qwen had no move: nothing, or a control's name without a verb ("Save",
+        # live 26 Sept; open issue 40), which is not a move.
+        if answered_by.startswith("ollama:") and os.getenv("DEEPSEEK_API_KEY") \
+                and not reply.get("question") and not MOVE.match(str(reply.get("focus") or "")):
+            reply = json.loads(_ask(who, prompt, SCHEMA, "advisor calls", hard=True))
     except Exception as e:
         print(f"  !! the advisor ({who}) gave no answer: {str(e)[:120]}")
         return None
+    _qwen_advice(goal)
     look = bool(reply.get("look"))
     reply = {k: (reply.get(k) or None) and str(reply[k]).strip()[:300] for k in ("focus", "question")}
     # A live check credited DeepSeek with MAI-UI's reply after a refused key.
@@ -152,6 +179,19 @@ def advise(state, why, how_to=""):
     if reply["focus"]:
         reply["question"] = None            # a move beats a question: the person is asked last
     return reply
+
+
+# A move, as the prompt asks for one: it starts with a verb.
+MOVE = re.compile(r"\s*(click|double|right|type|enter|fill|choose|select|pick|tick|untick|check|uncheck|"
+                  r"scroll|press|open|go|navigate|wait|close|dismiss|accept|reject|switch|drag|hover|"
+                  r"copy|paste|search|find|clear|expand|collapse|submit|save|sign|log|upload)\b\s+\S",
+                  re.I)                     # and says what to: "Save" alone is a name
+_qwen_advised = None      # the goal qwen's last advice was for; None after DeepSeek's
+
+
+def _qwen_advice(goal):
+    global _qwen_advised
+    _qwen_advised = goal if (answered_by or "").startswith("ollama:") else None
 
 
 def _deepseek(prompt):

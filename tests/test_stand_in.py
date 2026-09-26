@@ -1,5 +1,5 @@
-"""agent/decide.py, qwen.py and deepseek.py: qwen3:4b, then DeepSeek, answer Jev's questions while Jev is down."""
-from agent import decide, deepseek, jev, qwen
+"""agent/decide.py and agent/deepseek.py: DeepSeek answers Jev's questions while Jev is down."""
+from agent import decide, deepseek, jev
 
 QUESTIONS = {"operation": decide.choice({"question": "which?"}, {"CLICK": "x", "WAIT": "y", "DONE": "z"}),
              "finished": decide.noul({"question": "done?"})}
@@ -29,33 +29,17 @@ def test_jev_down_hands_decisions_to_deepseek_for_a_while(monkeypatch):
     def stand_in(state, questions):
         calls.append("deepseek")
         return {"x": 1}, {"model": "deepseek (standing in for Jev)"}
-    def qwen_down(state, questions):
-        calls.append("qwen")
-        raise decide.DecisionError("qwen3:4b not pulled")
     monkeypatch.setattr(jev, "ask", down)
-    monkeypatch.setattr(qwen, "ask", qwen_down)
     monkeypatch.setattr(deepseek, "ask", stand_in)
     assert decide.ask({}, QUESTIONS)[0] == {"x": 1}
     decide.ask({}, QUESTIONS)
-    # Jev not tried again at once; qwen first each time, DeepSeek after it
-    assert calls == ["jev", "qwen", "deepseek", "qwen", "deepseek"]
+    assert calls == ["jev", "deepseek", "deepseek"]         # Jev not tried again at once
 
 
-def test_qwen_stands_in_first_and_deepseek_is_not_asked(monkeypatch):
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "k")
-    monkeypatch.delenv("CUSE_DECIDER", raising=False)
-    monkeypatch.setattr(decide, "_stand_in_until", 0.0)
-    monkeypatch.setattr(jev, "ask", lambda *a: (_ for _ in ()).throw(decide.DecisionError("down")))
-    monkeypatch.setattr(qwen, "ask", lambda s, q: ({"q": 1}, {"model": "qwen3:4b"}))
-    monkeypatch.setattr(deepseek, "ask", lambda *a: (_ for _ in ()).throw(AssertionError("asked")))
-    assert decide.ask({}, QUESTIONS)[0] == {"q": 1}
-
-
-def test_no_stand_in_left_leaves_the_failure_as_it_is(monkeypatch):
+def test_no_deepseek_key_leaves_jevs_failure_as_it_is(monkeypatch):
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
     monkeypatch.setattr(decide, "_stand_in_until", 0.0)
     monkeypatch.setattr(jev, "ask", lambda *a: (_ for _ in ()).throw(decide.DecisionError("down")))
-    monkeypatch.setattr(qwen, "ask", lambda *a: (_ for _ in ()).throw(decide.DecisionError("no qwen")))
     try:
         decide.ask({}, QUESTIONS)
     except decide.DecisionError:

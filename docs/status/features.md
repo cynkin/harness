@@ -35,8 +35,8 @@ model) picks each move from a numbered list of what the screen offers.
 - Every input reports its effect (changed / unverifiable / did nothing) and what to try next; a real click when a lower rung did nothing.
 - Typed values read back, and put back when the field kept something else.
 - Stale or ambiguous desktop targets refused; the pointer read back before a real click.
-- The advisor (DeepSeek) when stuck, plus a web search for how an app does it; MAI-UI looks at the screen when the tree has nothing.
-- Stand-ins when Jev fails: qwen3:4b on wdesktop, then DeepSeek, for 60 s.
+- The advisor when stuck: qwen3:4b on wdesktop first (free), DeepSeek only for the hard cases (qwen failed, had no move, or its advice did not help); the same for every text (values, answers, rows, commands). Plus a web search for how an app does it; MAI-UI looks at the screen when the tree has nothing.
+- DeepSeek stands in when Jev fails, for 60 s. qwen3:4b never makes Jev's decisions.
 - A checklist of the goal's parts, ticked from the same Jev request (`runs/todo.md`).
 - Answers read off pages; rows extracted into a shape, `.csv` or `.json`.
 - A reader for read-only goals (no screen taken); YouTube, RSS, GitHub readers.

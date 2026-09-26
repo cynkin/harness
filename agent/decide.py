@@ -90,24 +90,18 @@ def ask(state, questions):
     """
     global _stand_in_until, stood_in
     # The person's details never reach a hosted decider: placeholders instead.
-    from . import deepseek, profile, qwen
+    from . import deepseek, profile
     state, questions = profile.mask(state), profile.mask(questions)
     chosen = name()
-    if chosen != "jev" or os.getenv("CUSE_STAND_IN", "1") == "0":
+    if chosen != "jev" or os.getenv("CUSE_STAND_IN", "1") == "0" or not deepseek.available():
         return backend(chosen).ask(state, questions)
     if time.monotonic() >= _stand_in_until:
         try:
             return backend(chosen).ask(state, questions)
         except DecisionError as e:
             _stand_in_until = time.monotonic() + STAND_IN_SECONDS
-            print(f"  !! Jev failed ({str(e)[:100]}); a stand-in decides for {STAND_IN_SECONDS} s")
-    # qwen3:4b on the project's own host first (no key, nothing leaves the
-    # machines), then DeepSeek. With neither, the last failure stands.
+            print(f"  !! Jev failed ({str(e)[:100]}); DeepSeek decides for {STAND_IN_SECONDS} s")
+    # Only DeepSeek stands in for Jev (the owner, 26 Sept): qwen3:4b never
+    # makes Jev's decisions; it is the advisor's cheap first try (advisor._ask).
     stood_in += 1
-    try:
-        return qwen.ask(state, questions)
-    except DecisionError as e:
-        if not deepseek.available():
-            raise
-        print(f"  !! {str(e)[:100]}; DeepSeek decides")
     return deepseek.ask(state, questions)
