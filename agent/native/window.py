@@ -38,7 +38,7 @@ from ctypes import wintypes
 import uiautomation as auto
 from PIL import ImageGrab
 
-from .. import clipboard, config, marks, primitives, timing, vision
+from .. import clipboard, commands, config, marks, primitives, timing, vision
 from ..web.page import PageChanged
 from . import ocr
 
@@ -901,12 +901,36 @@ class Window:
             element.SetFocus()
             return True, {}
         self._front()
+        if not commands.at_prompt(terminal_tail(element)):
+            # A program is running in it (the person's ollama chat): typed
+            # there, the command would be that program's input. It is the
+            # person's, never ended by a run: the command goes to a new tab.
+            element = self._new_terminal_tab(element)
+            if element is None:
+                return False, {"why": "a program is running in this terminal, not a command prompt, "
+                                      "and a new tab did not open"}
         element.SetFocus()
         primitives.type_text(text)
         time.sleep(0.1)
         element.SendKeys("{Enter}", waitTime=0.1)
         time.sleep(1.5)
         return True, {"value": terminal_tail(element)}
+
+    def _new_terminal_tab(self, old):
+        """Open a new tab in the terminal in front (Ctrl+Shift+T) and return its
+        text area once it shows a prompt, or None."""
+        old_id = tuple(old.GetRuntimeId())
+        old.SendKeys("{Ctrl}{Shift}t", waitTime=0.1)
+        top = old.GetTopLevelControl()
+        end = time.time() + 8
+        while time.time() < end:
+            time.sleep(0.4)
+            for c, _ in auto.WalkControl(top, maxDepth=MAX_DEPTH):
+                if c.ControlTypeName == "TextControl" and c.ClassName == "TermControl" \
+                        and not c.IsOffscreen and tuple(c.GetRuntimeId()) != old_id \
+                        and commands.at_prompt(terminal_tail(c)):
+                    return c
+        return None
 
     def _type_into(self, element, text):
         """Empty the field and type `text` at the keyboard, into the app in front.

@@ -462,7 +462,7 @@ def value_candidates(control, goal):
     badly, so the arithmetic stays here.
     """
     if control.get("role") == "terminal":
-        values = commands.from_goal(goal)       # "ssh into wdesktop": ssh wdesktop
+        values = commands.next_of(goal)         # "ssh into wdesktop": ssh wdesktop, first
     elif control.get("format") == "YYYY-MM-DD":
         values = iso_dates(goal)
     else:
@@ -907,6 +907,7 @@ class Run:
     def __init__(self, page, goal, max_steps=20, max_decisions=None, log=print,
                  handover=hand_over, apps=None):
         self.page, self.goal, self.log = page, goal, log
+        commands.start(goal)
         self.handover = handover
         self.dry = False            # one decision, said and not done (engine_graph.run(dry=True))
         self.first_url = {}         # id(page) -> the address the run found it on (GO_BACK)
@@ -2435,6 +2436,7 @@ class Run:
                         result=f"the click downloaded it to {config.DOWNLOADS}", done=True, step=False)
         if op == "TYPE_TEXT" and control["role"] == "terminal":
             # A command's effect is what the terminal printed, not the line.
+            commands.ran(self.goal, text)
             last = " / ".join((detail.get("value") or "").splitlines()[-4:])
             self.record(op, label, text, result=f"ran it; the terminal now ends with: {last}",
                         done=True, effect=effects.effect(True, False))

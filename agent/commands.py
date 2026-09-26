@@ -54,6 +54,18 @@ SECRET = re.compile(r"(password|passphrase|passcode|pin|verification code)[^\n]{
 HOST_KEY = re.compile(r"continue connecting \(yes/no[^)]*\)\?\s*$", re.I)
 
 
+# A shell waiting for a command: PowerShell's "PS C:\>", cmd's "C:\>", ssh into
+# Windows "user@HOST C:\>", a Unix "$" or "#". Not a program's own prompt:
+# Python's ">>>", or ollama's ">>> Send a message".
+PROMPT = re.compile(r"^(?!>>>|\.\.\.)(PS .*>|.*[A-Za-z]:\\[^>]*>|.*[$#%])\s*$")
+
+
+def at_prompt(shown):
+    """Is the terminal waiting for a command, rather than running a program?"""
+    lines = [line for line in (shown or "").splitlines() if line.strip()]
+    return bool(lines) and bool(PROMPT.match(lines[-1]))
+
+
 def _plain(text):
     return " ".join(text.lower().replace('"', "'").split())
 
@@ -81,6 +93,24 @@ def asks_for_secret(shown):
 
 
 _written = {}
+_ran = {}                   # goal -> how many of its commands this run has run
+
+
+def start(goal):
+    """A run of `goal` begins: none of its commands has run yet."""
+    _ran[goal] = 0
+
+
+def ran(goal, command):
+    """`command` was typed and entered: the goal's next one is the one after it."""
+    if next_of(goal) == [command]:
+        _ran[goal] = _ran.get(goal, 0) + 1
+
+
+def next_of(goal):
+    """The goal's next command, in its order ([] when all have run): typed
+    before `cd e:`, `ssh wdesktop` puts the rest on the other machine."""
+    return from_goal(goal)[_ran.get(goal, 0):][:1]
 
 
 def from_goal(goal):
@@ -91,7 +121,8 @@ def from_goal(goal):
         raw = advisor.write(
             "List, in order, the shell commands this goal asks to run in a terminal, each "
             "exactly as it would be typed. Only what the goal asks for: nothing added, no "
-            "password. Opening the terminal itself is not a command.\n\nGoal: " + goal,
+            "password. Opening the terminal itself is not a command.\n\nGoal: " + goal
+            + '\n\nAnswer as JSON: {"commands": ["...", ...]}',
             {"type": "object", "properties": {"commands": {"type": "array", "items": {"type": "string"}}},
              "required": ["commands"]})
         try:
