@@ -1,6 +1,6 @@
 # Design: tools beyond the GUI — files and commands, gated
 
-**Status: for later.** No Fable review; every acceptance criterion below is
+**Status: replaced** by `cli-agent.md` (28 Sept); this one was written for the retired loop engine. No Fable review; every acceptance criterion below is
 checkable offline or by the bench. Model: Opus, high effort (new verbs, new
 gates, the engine's outcome check gains a second channel). Read
 `docs/security.md` first: file contents and command output are third-party

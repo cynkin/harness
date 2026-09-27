@@ -1,6 +1,6 @@
 # Built, but not yet run live
 
-Last updated 27 Sept 2026. Unit tests and the headless bench cover all of
+Last updated 28 Sept 2026. Unit tests and the headless bench cover all of
 these; what is missing is a run on the real screen.
 
 ## Never run live
@@ -12,6 +12,9 @@ these; what is missing is a run on the real screen.
 | Terminal: a password prompt handed to the person | d80d228 | an ssh host without a key |
 | qwen3:4b first, DeepSeek for the hard cases, in a whole run | (this round) | a run that gets stuck; qwen answered live alone (commands 3.0 s, advice 0.3 s) |
 | An app over its debugging port (Obsidian) | 83d385f | Obsidian installed |
+| The command-line agent on the person's own folders (not the sandbox), and its yes asked at the terminal | (this round) | `demo.py --shell` with a goal that moves or deletes; the bench runs sandboxed and unattended only |
+| Carried to 29 Sept: `bench_shell.py --model deepseek-r1:8b` (stopped unfinished: slow, it thinks), the full qwen3:14b bench after the valorant check fix (last: 7/8, the miss was the bench's), and `demo.py --sandbox` through the planner | (this round) | the runs themselves |
+| A plan mixing screen steps and a shell step (MAI-UI unloaded for qwen3:14b, then loaded again) | (this round) | a goal such as "read the file name in Notepad, then find that file in Downloads" |
 | The real-click rung in a desktop app | 94b2e50 | an app that ignores a posted click |
 
 ## Failing at the last live run (`runs/demos/`)

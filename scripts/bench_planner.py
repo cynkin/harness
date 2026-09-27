@@ -48,6 +48,14 @@ CASES = {
                   ["app", "read"], [r"\bcua\b", r"github"], False),
     "open-notepad-qa": ("Find the answer to the questions listed in the currently open notepadfile "
                         "and list them out.", ["app", "read", "search"], [r"switch to notepad"], False),
+    "largest-pdf": ("Find the largest PDF in my Downloads folder and move it into a folder called Reports.",
+                    ["shell"], [r"largest", r"reports"], False),
+    "duplicates": ("Find duplicate files in the Downloads folder and list them without deleting anything.",
+                   ["shell"], [r"duplicate", r"without deleting"], False),
+    "weekly-images": ("Find all images downloaded this week and create a folder called Weekly Images, "
+                      "then move them there.", ["shell"], [r"weekly images", r"this week"], False),
+    "valorant": ("Write a script to check if valorant is running on wdesktop every minute.",
+                 ["shell"], [r"valorant", r"wdesktop", r"every minute"], False),
     "send-him":("Send the file to him", [], [], True),
     "restaurant": ("Book a table for two at the restaurant tomorrow", [], [], True),
     "rename-doc": ("Rename the document to final", [], [], True),

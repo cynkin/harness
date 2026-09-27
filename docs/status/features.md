@@ -1,6 +1,6 @@
 # What cuse does today
 
-Last updated 27 Sept 2026.
+Last updated 28 Sept 2026.
 
 cuse carries out a goal typed in plain words on the person's own Windows PC:
 in their everyday browser and in desktop apps. Jev (TypeSafe's decision
@@ -49,6 +49,17 @@ model) picks each move from a numbered list of what the screen offers.
 - A question is not asked again once answered; qwen asking about a goal code finds clear goes to DeepSeek. A value read and never used, or a website the goal does not name, fails the checks. DeepSeek gets one retry with its problems too.
 - A read goes page by page (the screen, then the pages the run read), gives the page's address too, takes a list's lines, and is looked at again by DeepSeek ("is this the installation command?": 16/16 against qwen3:4b's 12/16); the engine's own answer is the last source.
 - `scripts/demo.py` plans goals with several parts or a question (`--plan`, `--no-plan`; `--dry` shows the plan only).
+
+## Command line (28 Sept)
+
+- A goal done with shell commands, no window (`agent/shell.py`, `docs/designs/cli-agent.md`): one command a turn, its output read before the next. PowerShell 5.1 or Git's bash (grep, sed, awk, find, sha256sum, pdftotext); scripts (.ps1, .sh) written, tested once and explained; other PCs over ssh (wdesktop).
+- Finds, lists, moves, renames, copies, creates; searches file names and contents, PDFs included; reads what files hold.
+- The gate (`commands.gate`) reads each command's words: reading runs; a move, rename, copy, new folder or started program runs when the person's words ask for that kind; a delete, overwrite, closed program, scheduled task or anything as administrator is asked, always; a delete in a goal that says "without deleting" is refused. A script's content is gated when it runs. In a plan the gate hears the person's words, never the step's.
+- Checks on the model: the same command thrice, "done" before looking at a change, numbers no command printed; each check on "done" said once.
+- qwen3:14b on the host, with MAI-UI and qwen3:4b unloaded first; DeepSeek flash for the rest of a run when it is stuck (two failed turns, or half the turns gone).
+- A sandbox (`agent/sandbox.py`): a made-up home under runs/sandbox/ with a person's kind of files; commands start there with HOME in it; paths outside it refused; ssh still reaches wdesktop with the person's keys.
+- In a plan: a `shell` tool; a plan of shell steps alone is one step in the person's words; File Explorer or a terminal for a file job fails the plan's checks.
+- `scripts/demo.py --shell [--sandbox] "goal"`: terminal only, no countdown.
 
 ## Deciding and checking
 

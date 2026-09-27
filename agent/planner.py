@@ -18,6 +18,8 @@ Each step names one tool:
             (engine_graph.run): the only step that touches the screen
     read    one value read off the screen in front, kept by name; checked
             against the text it came from, as advisor.answer checks a number
+    shell   files, folders, scripts and processes, done with commands and no
+            window (agent/shell.py): faster and exact where the job allows
     copy    a text put on the clipboard
     save    a text written to a file on the Desktop or in Documents, never
             over an existing one
@@ -43,7 +45,7 @@ from pathlib import Path
 
 from . import advisor, clipboard, config, engine, guard, passwords, surface, timing
 
-TOOLS = ("app", "read", "search", "write", "copy", "save")
+TOOLS = ("app", "read", "search", "write", "shell", "copy", "save")
 MAX_SEARCHES = 8            # a search step looks up this many items at most
 # A search step's, in order: Google's answer box, then ChatGPT's page (the
 # owner, 27 Sept: "use chatgpt.com if google.com doesn't work"). A web page,
@@ -90,11 +92,18 @@ Each step uses one tool:
           an editor) with "do", usually "{{answers}}". Only when the request says
           to paste or write into it; "paste the answer below each question" is
           "{{answers}}", which has each answer below its question.
+  "shell" a job done with commands, no window: find, list, move, rename, copy or
+          delete files and folders; search in them and read what they hold;
+          write and run a script; check or start a program, on this PC or
+          another over ssh. "do" is the job in the request's words; "keep"
+          names what it finds, or null.
   "copy"  put a text on the clipboard. "do" is the text, usually "{{name}}".
   "save"  write a text file. "do" is the text, usually "{{name}}"; "file" is where:
           "desktop\\name.txt" or "documents\\name.txt".
 
 Rules:
+- Files, folders, scripts and processes: a "shell" step, never File Explorer,
+  a terminal or an editor, unless the request names the app.
 - To find something on the web, open Edge at bing.com and search, unless the
   request names a browser or a website.
 - Something already open (an open file, "the window in front"): switch to it and
@@ -189,7 +198,7 @@ def draft(goal, heard=(), log=print):
         except Exception as e:
             log(f"  plan: {'DeepSeek' if hard else advisor.qwen.MODEL} wrote none ({str(e)[:100]})")
             continue
-        found = tidy(reply)
+        found = one_shell(tidy(reply), goal)
         found["by"] = advisor.answered_by
         trouble = asked_wrongly(found, goal, heard, hard)
         if found["question"] and not trouble:
@@ -199,6 +208,23 @@ def draft(goal, heard=(), log=print):
             return found
         log(f"  plan by {found['by']} fails its checks: " + "; ".join(trouble))
     return None
+
+
+def one_shell(found, goal):
+    """A plan of shell steps alone, made one shell step in the request's own
+    words. The shell agent plans its own commands, reading each one's output
+    first; steps split in advance lost what the request said (qwen3:4b's
+    "check if 'valo' is running", then "start 'valo'", for a script that
+    checks wdesktop every minute)."""
+    steps = found["steps"]
+    if not steps or any(s["tool"] != "shell" for s in steps):
+        return found
+    names = [n.lower() for n in NAME.findall(found["answer"] or "")]
+    keep = next((s["keep"] for s in reversed(steps) if s["keep"]), None) or (names[0] if names else None)
+    found["steps"] = [{"tool": "shell", "do": goal, "keep": keep, "file": None}]
+    if any(n != keep for n in names):
+        found["answer"] = None              # the shell's own answer is shown instead
+    return found
 
 
 def asked_wrongly(found, goal, heard, hard):
@@ -258,8 +284,14 @@ def problems(found, goal, answered=False):
             if not s["keep"]:
                 out.append(f"step {n} reads a value and keeps it under no name")
             kept.add(s["keep"])
+        elif s["tool"] == "shell" and s["keep"]:
+            kept.add(s["keep"])
         elif s["keep"]:
-            out.append(f"step {n} keeps '{s['keep']}', but only a read or search step keeps a value")
+            out.append(f"step {n} keeps '{s['keep']}', but only a read, search or shell step keeps a value")
+        if s["tool"] == "app" and FILE_JOB.search(goal) and BY_HAND.search(s["do"]) \
+                and not BY_HAND.search(goal):
+            out.append(f"step {n} works files or commands in a window: a \"shell\" step does it "
+                       f"with commands, faster")
         at = AT_SITE.search(s["do"]) if s["tool"] == "app" else None
         site = at.group(1).rstrip(".,;").lower().removeprefix("www.") if at else ""
         if at and not engine.loop.SITE_IN_GOAL.fullmatch(site):
@@ -281,7 +313,8 @@ def problems(found, goal, answered=False):
     # model "what are the questions in the file?" without it (live, 27 Sept).
     for n, s in enumerate(steps, 1):
         later = " ".join(t["do"] + " " + (t["file"] or "") for t in steps[n:]) + " " + (found["answer"] or "")
-        if s["keep"] and "{" + s["keep"] + "}" not in later.lower():
+        # A shell step says what it found anyway; its name may go unused.
+        if s["keep"] and s["tool"] != "shell" and "{" + s["keep"] + "}" not in later.lower():
             out.append(f"step {n} keeps {{{s['keep']}}}, and no later step or the answer uses it")
     if advisor.ASKS.search(goal) and not kept and not found["answer"]:
         out.append("the request asks to be told something, and no step reads it")
@@ -320,6 +353,12 @@ def problems(found, goal, answered=False):
     return out
 
 
+# A job for commands, and the windows a small model reaches for to do it
+# by hand; the request naming one of them keeps it.
+FILE_JOB = re.compile(r"\b(files?|folders?|downloads|documents|pdfs?|images|photos|duplicates?|scripts?"
+                      r"|process(es)?|is running|running on)\b", re.I)
+BY_HAND = re.compile(r"\b(file explorer|explorer|terminal|powershell|command prompt|cmd|notepad|"
+                     r"visual studio code|vs ?code)\b", re.I)
 ALREADY_OPEN = re.compile(r"\b(?:currently|already|now)\s+open\b|\bopen(?:ed)?\s+(?:in\s+)?\w*\s*(?:file|window|document)\b"
                           r"|\bin front\b|\bon (?:my|the) screen\b", re.I)
 SEARCHES = re.compile(r"\b(?:bing|google)\.com\b|\bsearch for\b", re.I)
@@ -813,12 +852,13 @@ def write_plan(found, done):
         pass
 
 
-def run(goal, max_steps=20, dry=False, log=print, ask=None, page=None):
+def run(goal, max_steps=20, dry=False, log=print, ask=None, page=None, home=None):
     """Plan `goal`, then carry the plan out. Returns (claimed, why, values).
 
     `ask`: how to put a question to the person (engine_graph's terminal front
     by default). No plan: the goal is worked as it is, by engine_graph.run.
-    `dry`: the plan is shown, and nothing is done."""
+    `dry`: the plan is shown, and nothing is done. `home`: a sandbox home
+    (agent/sandbox.py) for the plan's shell steps."""
     from . import engine_graph
     # A password the goal gives never reaches a model, the planner's either.
     goal = passwords.take(goal)
@@ -838,13 +878,13 @@ def run(goal, max_steps=20, dry=False, log=print, ask=None, page=None):
     if dry:
         log("DRY RUN: planned only, nothing done")
         return False, "planned only (dry run): nothing done", {}
-    claimed, why, values = carry_out(found, goal, page, max_steps, log)
+    claimed, why, values = carry_out(found, goal, page, max_steps, log, ask=ask, home=home)
     if not claimed:
         log(f"\nNOT DONE: {why}")
     return claimed, why, values
 
 
-def carry_out(found, goal, page, max_steps, log):
+def carry_out(found, goal, page, max_steps, log, ask=None, home=None):
     """The plan's steps, in order. Returns (claimed, why, values)."""
     from . import engine_graph
     from .native.window import Window
@@ -915,6 +955,15 @@ def carry_out(found, goal, page, max_steps, log):
             if target is None or not write_into(target, text):
                 return False, f"step {n}: there is no editor in front to write into", values
             log(f"  wrote {len(text)} characters into it (pasted over its text; Ctrl+Z brings it back)")
+        elif step["tool"] == "shell":
+            from . import shell
+            # The gate hears the person's own words, never the plan's: a
+            # planner that wrote "move" into a step would say the yes itself.
+            result = shell.run(text, home=home, ask=ask, log=log, said=goal)
+            if not result["done"]:
+                return False, f"step {n} ({text}) was not done: {result['answer']}", values
+            if step["keep"]:
+                values[step["keep"]] = result["answer"]
         elif step["tool"] == "copy":
             carried = text
             log(f"  copied {len(text)} characters" + ("" if clipboard.write(text) else

@@ -17,13 +17,20 @@ fails its checks, and each step is carried out in turn. --plan plans any goal;
 
     python scripts/demo.py "Find out the population of Japan" --dry
 
+--shell works the goal with commands alone (agent/shell.py): files, folders,
+scripts, processes, and no window touched, so there is no countdown. A plan's
+"shell" steps do the same. --sandbox puts either in a made-up home folder
+(agent/sandbox.py) instead of the person's own.
+
+    python scripts/demo.py --shell --sandbox "Find duplicate files in Downloads and list them"
+
 The old engines (--graph, --loop) were retired on 25 Sept 2026: legacy/README.md.
 """
 import argparse
 import sys
 import time
 
-from agent import engine_graph, planner
+from agent import engine_graph, planner, sandbox, shell
 
 # A goal or an answer can hold ₹ or é; the Windows console codepage cannot.
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -40,15 +47,22 @@ p.add_argument("--dry", action="store_true", help="decide once and say what it w
 p.add_argument("--steps", type=int, default=20)
 p.add_argument("--plan", action=argparse.BooleanOptionalAction, default=None,
                help="plan the goal into steps first (default: when it has several parts or asks something)")
+p.add_argument("--shell", action="store_true", help="work the goal with commands only, no window")
+p.add_argument("--sandbox", action="store_true", help="in a made-up home folder under runs/sandbox/, "
+                                                      "not the person's own")
 args = p.parse_args()
 planning = planner.worth_planning(args.goal) if args.plan is None else args.plan
+home = sandbox.make() if args.sandbox else None
 
+if args.shell:
+    shell.run(args.goal, home=home, ask=planner._terminal_ask)
+    sys.exit()
 print(f"GOAL: {args.goal}\nSwitch to the window to work in. Starting in...")
 for i in range(3, 0, -1):
     print(i, end=" ", flush=True)
     time.sleep(1)
 print()
 if planning:
-    planner.run(args.goal, max_steps=args.steps, dry=args.dry)
+    planner.run(args.goal, max_steps=args.steps, dry=args.dry, home=home)
 else:
     engine_graph.run(args.goal, max_steps=args.steps, dry=args.dry)

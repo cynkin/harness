@@ -20,9 +20,11 @@ import re
 from . import advisor
 
 # A command's words, wherever it starts in the line: after ;, &&, ||, |, or
-# the line's start (sudo rm, ssh host rm ... included, as the words are seen).
-_START = r"(?:^|[;&|(]\s*|\bsudo\s+|\bssh\s+\S+\s+['\"]?)"
-_CMD = lambda words: re.compile(_START + r"(?:" + words + r")(?=\s|$|;)", re.I)
+# the line's start (sudo rm, ssh host rm ... included, as the words are seen);
+# in a script, any line's start, a block's { and find -exec or xargs.
+_START = (r"(?:^\s*|[;&|({]\s*|\bsudo\s+|\bssh\s+\S+\s+['\"]?|-exec\s+|\bxargs\s+(?:-\S+\s+)*"
+          r"|\b(?:then|do|else)\s+)")
+_CMD = lambda words: re.compile(_START + r"(?:" + words + r")(?=\s|$|;)", re.I | re.M)
 
 ADMIN = [
     (re.compile(r"(?:^|[;&|(]\s*)(sudo|su|doas|runas|pkexec)\b", re.I), "runs as administrator"),
@@ -47,6 +49,102 @@ MOVES = [
     (_CMD(r"New-Item|ni|mkdir|md|touch|Out-File|tee|Export-\w+"), "saves at a path"),
     (re.compile(r">>\s*[^\s|&;]+"), "saves at a path (a >> redirect)"),
 ]
+
+# What a command does to files and programs, for the command-line agent's gate
+# (gate(), agent/shell.py): the same patterns, sorted by what the person is asked.
+_REDIRECT = IRREVERSIBLE[2][0]
+_WRITES_TO = re.compile(r"\b(?:Set-Content|Out-File|sc)\s+(?:-(?:File)?Path\s+)?(['\"]?)([^\s'\"|;]+)\1", re.I)
+KINDS = [
+    ("admin", [p for p, _ in ADMIN] + [
+        _CMD(r"schtasks(\.exe)?\s+/(create|change|delete)|Register-ScheduledTask|Unregister-ScheduledTask"
+             r"|New-Service|Set-Service|crontab")]),
+    ("kill", [_CMD(r"taskkill|Stop-Process|spps|kill|pkill|killall")]),
+    ("delete", [IRREVERSIBLE[0][0], IRREVERSIBLE[1][0],
+                re.compile(r"\s-delete\b|\bos\.(remove|unlink|rmdir|removedirs)\(|\bshutil\.rmtree\("
+                           r"|\.unlink\(|\[(System\.)?IO\.(File|Directory)\]::Delete\b", re.I)]),
+    ("overwrite", [_REDIRECT, IRREVERSIBLE[3][0], IRREVERSIBLE[4][0],
+                   re.compile(r"\[(System\.)?IO\.File\]::Write(AllText|AllLines|AllBytes)\b", re.I)]),
+    ("move", [_CMD(r"mv|move|Move-Item|mi"), re.compile(r"\brobocopy\b[^\n]*\s/mov", re.I),
+              re.compile(r"\bshutil\.move\(|\bos\.(rename|replace)\(|\[(System\.)?IO\.(File|Directory)\]::Move\b", re.I)]),
+    ("rename", [_CMD(r"ren|rename|Rename-Item|rni")]),
+    ("copy", [_CMD(r"cp|copy|Copy-Item|cpi|xcopy|robocopy|scp|rsync"),
+              re.compile(r"\bshutil\.copy\w*\(|\[(System\.)?IO\.File\]::Copy\b", re.I)]),
+    ("create", [MOVES[1][0], MOVES[2][0], re.compile(r"\bos\.makedirs?\(|\.mkdir\(", re.I)]),
+    ("start", [_CMD(r"Start-Process|saps|start|Start-Job|nohup|setsid")]),
+]
+# The goal's own words that say yes to a kind: "move it into Reports" is the
+# yes to Move-Item (the owner, 27 Sept: the goal's words are the yes).
+GOAL_SAYS = {
+    # A rename is a move within a folder: mv a b, Move-Item.
+    "move": re.compile(r"\b(move|put|organi[sz]e|sort (?:them|it|out)|tidy|file (?:them|it)|renam\w*)\b", re.I),
+    "rename": re.compile(r"\brenam", re.I),
+    "copy": re.compile(r"\b(copy|back ?up|make a copy)\b", re.I),
+    # "into a folder called Reports" asks for one; "in the Downloads folder" does not.
+    "create": re.compile(r"\b(create|make|new|save|write|script|log|record|export|note down"
+                         r"|(?:a|an|into a|to a) (?:\w+ )?folder)\b", re.I),
+    "start": re.compile(r"\b(start|launch|run it|keep (?:it )?running|in the background)\b", re.I),
+}
+ALWAYS_ASKED = ("admin", "kill", "delete", "overwrite")
+# "Find duplicates ... without deleting anything": a delete is refused, not asked.
+NO_DELETING = re.compile(r"\b(without|no|never|not|don'?t|do not)\s+(deleting|delete|removing|remove)\b", re.I)
+NULL_DEVICE = re.compile(r"^(\$null|nul|/dev/null|NUL:?)$", re.I)
+
+
+def kinds(command):
+    """What `command` does beyond reading: ["move", "create", ...], in KINDS'
+    order, [] for a command that only reads. Word by word, as needs_yes reads."""
+    return [kind for kind, patterns in KINDS if any(p.search(command) for p in patterns)]
+
+
+def _writes(command, cwd):
+    """What the files `command` writes with > or Set-Content are: "nothing"
+    when each is the null device (> $null), "new" when each is that or a file
+    not there yet, else "old": one is there, or where one points is not known.
+    `cwd` is the home folder the command starts in: ~ and $HOME are it."""
+    from pathlib import Path
+    targets = [m.group(0).lstrip(">").strip().strip("'\"") for m in _REDIRECT.finditer(command)]
+    targets += [m.group(2) for m in _WRITES_TO.finditer(command)]
+    files = [t for t in targets if not NULL_DEVICE.match(t)]
+    if targets and not files:
+        return "nothing"
+    if not files or cwd is None:
+        return "old"
+    for t in files:
+        t = re.sub(r"^(~|\$HOME|\$env:USERPROFILE)(?=[\\/]|$)", lambda _: str(cwd), t, flags=re.I)
+        if "$" in t or (Path(cwd) / t).exists():    # a variable: where it points is not known
+            return "old"
+    return "new"
+
+
+def gate(command, goal, cwd=None):
+    """("run" | "ask" | "refuse", why) for the command-line agent's `command`.
+
+    Reading runs unasked. Moving, renaming, copying, creating and starting a
+    program run unasked when the goal's words ask for that kind of change, and
+    are asked about otherwise. Deleting, overwriting, killing a program and
+    anything as administrator or scheduled are asked about always; a delete in
+    a goal that says "without deleting" is refused. `cwd`: where a relative
+    path in the command points, to tell a new file (> list.txt) from an
+    existing one."""
+    found = kinds(command)
+    if "overwrite" in found and (writes := _writes(command, cwd)) != "old":
+        found = [k for k in found if k != "overwrite"] + (["create"] if writes == "new" else [])
+    if "delete" in found and NO_DELETING.search(goal):
+        return "refuse", "it deletes, and the request says not to delete anything"
+    for kind in ALWAYS_ASKED:
+        if kind in found:
+            return "ask", f"it {WHY[kind]}"
+    for kind in found:
+        if not GOAL_SAYS[kind].search(goal):
+            return "ask", f"it {WHY[kind]}, and the request does not ask to"
+    return "run", ""
+
+
+WHY = {"admin": "changes the system or runs as administrator", "kill": "closes a running program",
+       "delete": "deletes files", "overwrite": "overwrites a file that is there",
+       "move": "moves files", "rename": "renames files", "copy": "copies files",
+       "create": "creates files or folders", "start": "starts a program that keeps running"}
+
 
 # What a terminal shows when it waits for a secret, or for a yes about a host
 # it has not met.

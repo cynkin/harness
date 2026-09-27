@@ -1,6 +1,6 @@
 # Features not built yet
 
-Last updated 27 Sept 2026.
+Last updated 28 Sept 2026.
 
 Value: **H** next, **M** when a run shows the need, **L** only if a use comes
 up, **—** not for cuse.
@@ -20,7 +20,9 @@ up, **—** not for cuse.
 | A cursor overlay showing the next move | agent-desktop | L | |
 | Offline replay of a Jev step from its saved state | typesafe `replay` | L | |
 | Scenario tests on a simulated computer | typesafe `world.py` | L | |
-| A code agent for data and file work | Agent-S | L | designed (`docs/designs/tools-beyond-gui.md`) |
+| A code agent for data and file work | Agent-S | — | built 28 Sept as the command-line agent (`docs/designs/cli-agent.md`) |
+| An OS-level sandbox for the command-line agent (Windows Sandbox, a container) | Claude Code's sandbox | L | a fence of words and a before-and-after listing today; Windows Sandbox needs Pro |
+| Deletes to the Recycle Bin instead of for good | — | M | every delete is asked today |
 | Backup lists per capability for search and reading | Agent-Reach | L | |
 | Invisible headless reader measured on the bench | moli | L | |
 | Best of N runs with a judge | Agent-S bBoN | — | N times the person's screen |
@@ -44,7 +46,7 @@ What Claude's computer-use tool and its desktop harness do that cuse does not.
 | Links in mail and messages treated as suspicious; the full address seen before following | harness rules | off-site links refused unless the goal names the site; no special rule for mail | M |
 | Trades and money transfers never done | harness rules | card fields refused, words like "pay" need a yes; no rule for trading apps | M |
 | The person teaches a task step by step | teach mode | how-to notes written by hand | L |
-| A shell and a file editor beside the GUI | bash and text editor tools | terminal commands (new), WRITE_FILE | built in part |
+| A shell and a file editor beside the GUI | bash and text editor tools | the command-line agent (`agent/shell.py`), WRITE_FILE | built (28 Sept); no in-place file editor |
 
 Already in cuse from the same list: screenshot, type, key, left, right,
 double and triple click, Ctrl/Shift+click, wait, cursor position read back,

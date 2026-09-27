@@ -99,6 +99,19 @@ def generate(model, prompt, image=None, num_predict=64, temperature=0.0,
     return reply
 
 
+def running():
+    """The models Ollama holds in memory now."""
+    r = _HTTP.get(f"{config.OLLAMA_URL}/api/ps", timeout=30)
+    r.raise_for_status()
+    return [m["name"] for m in r.json().get("models", [])]
+
+
+def unload(model):
+    """Ollama lets go of `model` now, freeing its GPU memory for another."""
+    _HTTP.post(f"{config.OLLAMA_URL}/api/generate", json={"model": model, "keep_alive": 0},
+               timeout=60).raise_for_status()
+
+
 def installed_models():
     r = _HTTP.get(f"{config.OLLAMA_URL}/api/tags", timeout=30)
     r.raise_for_status()
