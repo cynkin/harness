@@ -42,6 +42,7 @@ model) picks each move from a numbered list of what the screen offers.
 - qwen3:4b plans; its plan is checked in code (values used before they are read, the goal's numbers, sites and files kept, a copy or save the goal asks for, a real site address, an unnamed thing asked about). If a check fails, qwen gets its problems back once, then DeepSeek. `runs/plan.md` ticks the steps.
 - An unclear goal ("send the file to him") is asked about before anything is done: options with the best guess first, or a typed answer, then planned again. Nobody there: the best guess, logged; no guess: stopped.
 - "Open Edge at bing.com" offers Edge to open; a browser the goal names is started by its program even when the Start menu list misses it. A desktop icon is opened (Invoke, else a double-click), not just selected.
+- An `app` step that starts "Open <app> [at <site>]" is opened in code, and "search for 'x'" on bing, google, github, youtube or wikipedia goes straight to the results page: no Jev decisions for it.
 - `scripts/demo.py` plans goals with several parts or a question (`--plan`, `--no-plan`; `--dry` shows the plan only).
 
 ## Deciding and checking
@@ -62,6 +63,7 @@ model) picks each move from a numbered list of what the screen offers.
 
 - `policy.toml`: allowed/blocked sites, apps asked before opening, local-only apps, words that need a yes, run limits, operation allow/deny, per-control rules.
 - Apps open unasked, browsers included; only the risky list in `policy.toml` needs a typed yes: WhatsApp, File Explorer, coding IDEs, Settings, and admin tools (Registry Editor, Task Manager, Services, Device Manager...).
+- Enter in a search box submits with its suggestions open (they are not closed first); a DONE refused twice over a layer the agent opened closes it with Escape instead of looping.
 - A cross-origin frame that does not answer in 3 s is left out of the page (bing.com's adverts crashed a live run).
 - Terminal: deleting, overwriting and admin commands always asked; moves, copies and saves to a path asked unless the goal spells the command out; a password or a new host key handed to the person.
 - Passwords typed only when the goal says to sign in, log in or enter a password (the owner's rule, 26 Sept): from the goal (taken out before any model reads it) or typed hidden at the terminal; every model, log and record sees `<your password>`. Otherwise the sign-in is handed over. Card numbers and one-time codes are never typed; bot checks are handed over.

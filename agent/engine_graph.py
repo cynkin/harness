@@ -337,7 +337,17 @@ def _approve(request):
     if settings.UNATTENDED:
         print("  (refused: this needs a person's yes and nobody is here to give it)")
         return False
-    return input("  allow? [y/N] > ").strip().lower() == "y"
+    return (_input("  allow? [y/N] > ") or "").strip().lower() == "y"
+
+
+def _input(prompt):
+    """A line typed at the terminal, or None when there is no terminal to type
+    at (stdin closed: a run started by a script); the question's default then."""
+    try:
+        return input(prompt)
+    except EOFError:
+        print("(no terminal to answer at)")
+        return None
 
 
 def _typed_within(prompt, seconds):
@@ -371,7 +381,10 @@ def _choose(request):
     for n, option in enumerate(request["options"], 1):
         print(f"     {n}. {option}")
     while True:
-        picked = input("  > ").strip()
+        picked = _input("  > ")
+        if picked is None:
+            return request.get("default")       # no terminal to answer at
+        picked = picked.strip()
         if picked.isdigit() and 1 <= int(picked) <= len(request["options"]):
             return request["options"][int(picked) - 1]
         print(f"  (type a number from 1 to {len(request['options'])})")
@@ -382,7 +395,8 @@ def _answer(request):
     if settings.UNATTENDED and not settings.STAND_IN:
         return request.get("default", "")
     _notify()
-    return input(f"\n  ?? {request['question']}\n  > ")
+    typed = _input(f"\n  ?? {request['question']}\n  > ")
+    return request.get("default", "") if typed is None else typed
 
 
 def _handover(request):
@@ -395,8 +409,7 @@ def _handover(request):
     if settings.UNATTENDED:
         print("  (nobody is here to take over)")
         return False
-    input("  press Enter when you have handed back > ")
-    return True
+    return _input("  press Enter when you have handed back > ") is not None
 
 
 def run(goal, max_steps=20, page=None, app=None, thread_id=None, log=print, learn=True, dry=False,

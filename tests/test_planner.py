@@ -6,6 +6,8 @@ import pytest
 
 from agent import advisor, config, engine_graph, passwords, planner
 
+OPEN_FIRST = planner.open_first
+
 
 def step(tool, do, keep=None, file=None):
     return {"tool": tool, "do": do, "keep": keep, "file": file}
@@ -18,6 +20,12 @@ def plan_of(*steps, answer=None, question=None, options=()):
 JAPAN = plan_of(step("app", "Open Edge at bing.com and search for 'population of Japan'"),
                 step("read", "the population of Japan, as a number only", "population"),
                 answer="Japan has {population} people.")
+
+
+@pytest.fixture(autouse=True)
+def nothing_opened(monkeypatch):
+    """An `app` step's opening is left to the stood-in engine: no test starts Edge."""
+    monkeypatch.setattr(planner, "open_first", lambda text, log=print: (None, text))
 
 
 @pytest.fixture
@@ -261,3 +269,28 @@ def test_a_browser_is_started_by_its_program_when_the_start_menu_misses_it(monke
     assert surface.browsers_named("search in Microsoft Edge") == {"Edge": r"C:edge.exe"}
     assert surface.browsers_named("go to edge.com") == {}
     assert surface.browsers_named("open Chrome") == {}            # not installed here
+
+
+def test_an_open_step_is_opened_in_code_and_a_search_goes_to_its_results(monkeypatch):
+    from agent import surface
+    monkeypatch.setattr(planner, "open_first", OPEN_FIRST)     # the real one, surface stood in
+    opened = []
+    monkeypatch.setattr(surface, "browser_exe", lambda name: "msedge.exe" if "edge" in name.lower() else None)
+    monkeypatch.setattr(surface, "open_app", lambda app_id, name="", url=None, **k: opened.append((name, url)) or "win")
+    monkeypatch.setattr(surface, "apps_named", lambda goal: {"Notepad": "np"} if "notepad" in goal.lower() else {})
+    say = lambda *_: None
+    assert planner.open_first("Open Edge at bing.com and search for 'population of japan'", say) == ("win", "")
+    assert opened[-1] == ("Edge", "https://www.bing.com/search?q=population+of+japan")
+    assert planner.open_first("Open Edge at example.com and click 'More'", say) == ("win", "click 'More'")
+    assert opened[-1] == ("Edge", "https://example.com")
+    assert planner.open_first("Open Notepad and type 'hi'", say) == ("win", "type 'hi'")
+    assert planner.open_first("In Calculator, calculate 5 * 3", say) == (None, "In Calculator, calculate 5 * 3")
+    assert planner.open_first("Open Paint and draw", say) == (None, "Open Paint and draw")
+
+
+def test_no_terminal_to_answer_at_gives_the_default(monkeypatch):
+    import builtins
+    monkeypatch.setattr(builtins, "input", lambda prompt="": (_ for _ in ()).throw(EOFError()))
+    monkeypatch.setattr(engine_graph, "_notify", lambda: None)
+    assert engine_graph._choose({"question": "q", "options": ["a", "b"], "default": "a"}) == "a"
+    assert engine_graph._answer({"question": "q", "default": ""}) == ""

@@ -7,7 +7,7 @@ these; what is missing is a run on the real screen.
 
 | Feature | Commit | What a live check needs |
 |---|---|---|
-| A planned goal, step by step (`planner.run`): the owner's three examples (Japan's population; USD to INR in Calculator; cua's install command to a Desktop file) | (this round) | `python scripts/demo.py "<goal>"`; the plans are benched, the hand-offs between steps only with stand-ins |
+| A planned goal, step by step (`planner.run`): USD to INR in Calculator; cua's install command to a Desktop file. Japan's population passed live 27 Sept (122.66 million, 0 Jev decisions, ~10 s) | (this round) | `python scripts/demo.py "<goal>"`; the plans are benched, the hand-offs between steps only with stand-ins |
 | Typing a password when the goal says to log in, on a real site | (this round) | a test site's login (e.g. the-internet.herokuapp.com/login) |
 | Terminal: a command that needs a yes (rm, sudo, mv) | d80d228 | a goal with such a command, answered at the prompt |
 | Terminal: a password prompt handed to the person | d80d228 | an ssh host without a key |

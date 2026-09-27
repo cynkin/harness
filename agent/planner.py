@@ -371,6 +371,49 @@ def desktop():
         return Path.home() / "Desktop"
 
 
+# "Open Edge at bing.com and search for 'x'": the opening is done in code, not
+# left to Jev. A live run began with the Claude app in front, and Jev clicked
+# about in it instead of opening Edge; another took 60 decisions to search Bing.
+OPEN_STEP = re.compile(r"^\s*(?:open|launch|start)\s+(?P<app>.+?)(?:\s+at\s+(?P<site>[\w.-]+\.[a-z]{2,}))?"
+                       r"(?:\s*(?:,|\band\b|\bthen\b)\s*(?P<rest>.*))?\s*$", re.I)
+SEARCH_STEP = re.compile(r"^\s*(?:then\s+)?search(?:\s+it)?\s+for\s+['\"‘“](?P<q>.+?)['\"’”]\s*\.?\s*$", re.I)
+SEARCH_URL = {"bing.com": "https://www.bing.com/search?q={}",
+              "google.com": "https://www.google.com/search?q={}",
+              "github.com": "https://github.com/search?q={}&type=repositories",
+              "youtube.com": "https://www.youtube.com/results?search_query={}",
+              "wikipedia.org": "https://en.wikipedia.org/w/index.php?search={}"}
+
+
+def open_first(text, log=print):
+    """Open the app or site an `app` step starts with, in code. Returns (the
+    window or page, what is left of the step for the engine: "" when nothing),
+    or (None, text) when the step opens nothing this can open."""
+    from urllib.parse import quote_plus
+    m = OPEN_STEP.match(text)
+    if not m:
+        return None, text
+    app, site, rest = m["app"].strip(), (m["site"] or "").lower(), (m["rest"] or "").strip()
+    program = surface.browser_exe(app)
+    if program:
+        url = f"https://{site}" if site else None
+        search = SEARCH_STEP.match(rest)
+        if site and search and site.removeprefix("www.") in SEARCH_URL:
+            url, rest = SEARCH_URL[site.removeprefix("www.")].format(quote_plus(search["q"])), ""
+        window = surface.open_app(program, name=app, url=url or surface.BLANK)
+    else:
+        named = surface.apps_named(f"open {app}")
+        if not named or site:
+            return None, text
+        name, app_id = next(iter(named.items()))
+        if surface.ask_before_opening(name):
+            return None, text           # a risky app: the engine asks the person first
+        window = surface.open_app(app_id, name=name)
+    if window is None:
+        return None, text
+    log(f"  opened {app}" + (f" at {url}" if program and url else "") + " (in code, no decisions)")
+    return window, rest
+
+
 def write_plan(found, done):
     """runs/plan.md: the plan with its steps ticked, for whoever watches."""
     try:
@@ -413,6 +456,10 @@ def run(goal, max_steps=20, dry=False, log=print, ask=None, page=None):
         text = fill(step["do"], values)
         log(f"\n== step {n}/{len(found['steps'])}: {step['tool']} {text}")
         if step["tool"] == "app":
+            opened, text = open_first(text, log)
+            page = opened or page
+            if opened is not None and not text:
+                continue                            # opening it was the whole step
             claimed, why, work = engine_graph.run(text, max_steps=max_steps, page=page,
                                                   carried=carried, learn=False)
             page, carried = work.page or page, work.carried or carried

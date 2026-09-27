@@ -1515,6 +1515,10 @@ class Run:
             self.record(op, result=f"a dry run: would {first}{self.would(op, view, answers)}",
                         step=False)
             return "stop", (op == "DONE" and finished >= 0.5, "dry run")
+        # Enter in a search box with its suggestions open submits the search:
+        # closing the list first undid it (bing.com, live 27 Sept).
+        if op == "PRESS_ENTER":
+            intrusive = [name for name in intrusive if name not in view.state["popups"]]
         if any(self.dismiss(view, name) for name in intrusive):
             return "again", None
 
@@ -1528,6 +1532,18 @@ class Run:
         if op == "DONE":
             waiting = sorted(set(view.layers) & self.raised)
             if waiting:
+                refused = sum(1 for h in self.history if h["action"] == "DONE"
+                              and waiting[0] in (h.get("result") or ""))
+                if refused >= 2:
+                    # Jev keeps seeing it done: the layer is the page's own (bing's
+                    # "Quick Search" after a suggestion; a live run refused DONE 53
+                    # times). Closed with Escape, and no longer waited on.
+                    self.raised.discard(waiting[0])
+                    self.page.key("Escape")
+                    self.page.settle()
+                    self.record("PRESS_ESCAPE", waiting[0],
+                                result="closed it: DONE was refused over it twice", step=False)
+                    return "again", None
                 self.record("DONE", result=f"not accepted: '{waiting[0]}', which the agent's own "
                                            f"click opened, is still waiting for an answer", step=False)
                 return "again", None
