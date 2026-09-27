@@ -26,6 +26,7 @@ JAPAN = plan_of(step("app", "Open Edge at bing.com and search for 'population of
 def nothing_opened(monkeypatch):
     """An `app` step's opening is left to the stood-in engine: no test starts Edge."""
     monkeypatch.setattr(planner, "open_first", lambda text, log=print: (None, text))
+    monkeypatch.setattr(planner.surface, "open_apps", lambda: {})     # nor what this PC has open
 
 
 @pytest.fixture
@@ -37,6 +38,8 @@ def models(monkeypatch):
     state = {"replies": [], "calls": []}
 
     def ask(who, prompt, schema, label, num_predict=300, local=False, hard=False):
+        if prompt.startswith("A text was read off a screen"):     # read_value's second look
+            return json.dumps({"gives_it": state.get("is_it", True)})
         state["calls"].append({"prompt": prompt, "hard": hard})
         reply = state["replies"].pop(0)
         advisor._answered("deepseek:deepseek-flash" if hard else "ollama:qwen3:4b")
@@ -111,7 +114,7 @@ def test_qwen_first_then_qwen_told_its_problems_then_deepseek(models):
     models["replies"] = [bad, bad, JAPAN]
     found = planner.draft("Find out the population of Japan?", log=lambda *_: None)
     assert found["by"] == "deepseek:deepseek-flash" and len(found["steps"]) == 2
-    assert [c["hard"] for c in models["calls"]] == [False, False, True]
+    assert [c["hard"] for c in models["calls"]] == [False, False, True]     # its first passed
     assert "problems" not in models["calls"][0]["prompt"]
     assert "the answer uses {population}" in models["calls"][1]["prompt"]     # qwen told what was wrong
 
@@ -284,7 +287,9 @@ def test_an_open_step_is_opened_in_code_and_a_search_goes_to_its_results(monkeyp
     assert planner.open_first("Open Edge at example.com and click 'More'", say) == ("win", "click 'More'")
     assert opened[-1] == ("Edge", "https://example.com")
     assert planner.open_first("Open Notepad and type 'hi'", say) == ("win", "type 'hi'")
-    assert planner.open_first("In Calculator, calculate 5 * 3", say) == (None, "In Calculator, calculate 5 * 3")
+    monkeypatch.setattr(surface, "window_of", lambda app: None)          # nothing open
+    assert planner.open_first("In Calculator, calculate 5 * 3", say) == (None, "Open Calculator and calculate 5 * 3")
+    assert planner.open_first("In Edge, open the repository page", say) == (None, "open the repository page")
     assert planner.open_first("Open Paint and draw", say) == (None, "Open Paint and draw")
 
 
@@ -325,3 +330,73 @@ def test_a_value_is_kept_as_the_page_writes_it():
     assert planner.as_shown('bin/bash -c "$( curl -fsSL https://x.ai/install.sh )"', text) \
         == '/bin/bash -c "$(curl -fsSL https://x.ai/install.sh)"'
     assert planner.as_shown("122.66 million", text) == "122.66 million"      # a long line is not taken
+
+
+def test_a_question_asked_again_after_the_answer_is_not_put(models):
+    again = plan_of(question="Which repo: cuse or cua?", options=["cuse", "cua"])
+    models["replies"] = [plan_of(question="Which document?", options=["a", "b"]), again,
+                         plan_of(step("app", "Open Word and rename a.docx to final"))]
+    asked = []
+    found = planner.plan("Rename the document to final", ask=lambda r: asked.append(r) or "a",
+                         log=lambda *_: None)
+    assert len(asked) == 1 and found["steps"]
+    assert "already answered" in models["calls"][2]["prompt"]
+
+
+def test_qwen_asking_about_a_clear_goal_goes_to_deepseek(models):
+    models["replies"] = [plan_of(question="Which github repo: for cuse or for cua?", options=["cuse", "cua"])] * 2 \
+        + [plan_of(step("app", "Open Edge at bing.com and search for 'cua github'"),
+                   step("read", "the repository link", "link"), answer="{link}")]
+    found = planner.draft("Can you find the github repo link for cua - computer use?", log=lambda *_: None)
+    assert found["by"] == "deepseek:deepseek-flash" and not found["question"]
+
+
+def test_a_value_read_and_never_used_is_caught():
+    found = planner.tidy(plan_of(step("app", "Switch to Notepad"), step("read", "the text", "text"),
+                                 step("answer", "What are the questions?", "answers"), answer="{answers}"))
+    assert any("keeps {text}, and no later step" in p for p in planner.problems(found, "answer the questions"))
+
+
+def test_a_goal_about_an_open_file_switches_to_it_and_changes_nothing():
+    goal = "Find the answer to the questions listed in the currently open notepadfile and list them out."
+    web = planner.tidy(plan_of(step("app", "Open Edge at bing.com and search for 'questions'"),
+                               step("read", "the questions", "q"), answer="{q}"))
+    assert any("already open" in p for p in planner.problems(web, goal))
+    typed = planner.tidy(plan_of(step("app", "Switch to Notepad"), step("read", "the questions", "q"),
+                                 step("answer", "Answer: {q}", "a"), step("app", "Switch to Notepad and type '{a}'")))
+    assert any("asks to change nothing" in p for p in planner.problems(typed, goal))
+    good = planner.tidy(plan_of(step("app", "Switch to Notepad"), step("read", "the questions", "q"),
+                                step("answer", "Answer each: {q}", "a"), answer="{a}"))
+    assert planner.problems(good, goal) == []
+
+
+def test_a_list_read_with_literal_line_breaks(models):
+    models["replies"] = [{"value": "1. Whats php?\n2. whats cloudy skies called?"}]
+    text = "prompt.txt - Notepad\n1. Whats php?\r2. whats cloudy skies called?"
+    assert planner.read_value("the questions", [text], "g") == "1. Whats php?\n2. whats cloudy skies called?"
+
+
+def test_search_steps_and_switch_steps_are_read():
+    assert planner.SEARCH_STEP.match("search bing.com for 'cua repo'")["site"] == "bing.com"
+    assert planner.SWITCH_STEP.match("Switch to Notepad and read it")["app"] == "Notepad"
+    assert planner.READING.match("read the questions")
+
+
+def test_an_answer_step_says_not_sure_as_nothing(models):
+    models["replies"] = [{"answer": "Not sure."}, {"answer": "Overcast."}]
+    assert planner.answer_from_model("whats cloudy skies called?", "g") is None
+    assert planner.answer_from_model("whats cloudy skies called?", "g") == "Overcast."
+
+
+def test_one_value_asked_for_drops_its_heading(models):
+    models["replies"] = [{"value": "macOS / Linux\n/bin/bash -c install.sh"},
+                         {"value": "1. Whats php?\n2. whats cloudy skies called?"}]
+    text = "macOS / Linux\n/bin/bash -c install.sh\n1. Whats php?\n2. whats cloudy skies called?"
+    assert planner.read_value("the installation command", [text], "g") == "/bin/bash -c install.sh"
+    assert planner.read_value("the questions listed", [text], "g").count("\n") == 1
+
+
+def test_a_value_on_the_page_that_is_not_the_thing_is_not_kept(models):
+    models["replies"] = [{"value": "chore(main): release cua-driver-rs 0.30.1"}]
+    models["is_it"] = False
+    assert planner.read_value("the installation command", ["chore(main): release cua-driver-rs 0.30.1"], "g") is None

@@ -28,7 +28,7 @@ these; what is missing is a run on the real screen.
 
 ## Passed live (27 Sept)
 
-Planned goals (`planner.run`): Japan's population (122.66 million, ~10 s); USD to
+Planned goals (`planner.run`), final pass: the github links for cua and jev-ultrafast; the questions in an open Notepad file answered (PHP, overcast); Japan's population (122.66 million, ~10 s); USD to
 INR in Calculator (50000 / 86.448 = 578.38, typed in code); cua's installation
 command copied and saved to the Desktop (DeepSeek planned it after qwen failed
 the checks twice).

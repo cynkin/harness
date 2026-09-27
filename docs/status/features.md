@@ -45,6 +45,9 @@ model) picks each move from a numbered list of what the screen offers.
 - An `app` step that starts "Open <app> [at <site>]" is opened in code, and "search for 'x'" on bing, google, github, youtube or wikipedia goes straight to the results page: no Jev decisions for it.
 - "calculate 50000 / {rate}" in Calculator is typed as keys in code; a value read for a sum is kept as its number ("95.81" from "1 US Dollar = 95.81 Indian Rupee"); a value read is kept as the page writes it (the shortest line holding it).
 - A plan must read what the goal says to copy ("copy the installation command").
+- The planner is told which apps are open; "Switch to Notepad" goes to one (opens it if it is not); a goal about what is already open must switch to it first, and change nothing it does not ask to. An `answer` step answers from a model's own knowledge (DeepSeek when there is a key), said as such.
+- A question is not asked again once answered; qwen asking about a goal code finds clear goes to DeepSeek. A value read and never used, or a website the goal does not name, fails the checks. DeepSeek gets one retry with its problems too.
+- A read goes page by page (the screen, then the pages the run read), gives the page's address too, takes a list's lines, and is looked at again by DeepSeek ("is this the installation command?": 16/16 against qwen3:4b's 12/16); the engine's own answer is the last source.
 - `scripts/demo.py` plans goals with several parts or a question (`--plan`, `--no-plan`; `--dry` shows the plan only).
 
 ## Deciding and checking

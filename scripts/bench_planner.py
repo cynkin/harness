@@ -44,6 +44,10 @@ CASES = {
                      ["app", "read", "save"], [r"london", r"weather\.txt"], False),
     "poem-file": ("Write a short poem about rain in a new Notepad file and save the file",
                   ["app"], [r"notepad", r"rain"], False),
+    "repo-link": ("Can you find the github repo link for cua - computer use?",
+                  ["app", "read"], [r"\bcua\b", r"github"], False),
+    "open-notepad-qa": ("Find the answer to the questions listed in the currently open notepadfile "
+                        "and list them out.", ["app", "read", "answer"], [r"switch to notepad"], False),
     "send-him":("Send the file to him", [], [], True),
     "restaurant": ("Book a table for two at the restaurant tomorrow", [], [], True),
     "rename-doc": ("Rename the document to final", [], [], True),

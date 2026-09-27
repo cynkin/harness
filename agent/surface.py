@@ -547,6 +547,38 @@ def _extension_open(name, url):
         return None
 
 
+# Programs whose windows are not the person's work: the shell, and the
+# terminals and the Claude app a run is started from.
+NOT_WORK = {"explorer.exe", "windowsterminal.exe", "cmd.exe", "powershell.exe", "pwsh.exe",
+            "conhost.exe", "claude.exe", "textinputhost.exe", "shellexperiencehost.exe",
+            "searchhost.exe", "startmenuexperiencehost.exe", "applicationframehost.exe"}
+
+
+def open_apps():
+    """The apps with a window open now, by program, in front-to-back order:
+    {"Notepad": pid, ...}. Names only: the windows' titles can be private."""
+    found = {}
+    for hwnd in _top_windows():
+        if not _title(hwnd):
+            continue
+        pid = _pid(hwnd)
+        exe = (process_name(pid) or "").lower()
+        if exe and exe not in NOT_WORK:
+            name = re.sub(r"\d+$", "", Path(exe).stem.split(".")[0]).replace("msedge", "Edge")
+            found.setdefault(name.title(), (pid, hwnd))
+    return found
+
+
+def window_of(app):
+    """A window already open of the app named `app` ("Notepad", "notepad
+    file"), as a surface, or None."""
+    words = set(_words(app))
+    for name, (pid, hwnd) in open_apps().items():
+        if set(_words(name)) & words:
+            return Window(pid, anchor=hwnd)
+    return None
+
+
 def _top_windows():
     found = []
     each = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
