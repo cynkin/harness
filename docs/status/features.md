@@ -61,7 +61,8 @@ model) picks each move from a numbered list of what the screen offers.
 ## Safety
 
 - `policy.toml`: allowed/blocked sites, apps asked before opening, local-only apps, words that need a yes, run limits, operation allow/deny, per-control rules.
-- Opening a browser is a yes after 10 s unanswered; other listed apps need a typed yes.
+- Apps open unasked, browsers included; only the risky list in `policy.toml` needs a typed yes: WhatsApp, File Explorer, coding IDEs, Settings, and admin tools (Registry Editor, Task Manager, Services, Device Manager...).
+- A cross-origin frame that does not answer in 3 s is left out of the page (bing.com's adverts crashed a live run).
 - Terminal: deleting, overwriting and admin commands always asked; moves, copies and saves to a path asked unless the goal spells the command out; a password or a new host key handed to the person.
 - Passwords typed only when the goal says to sign in, log in or enter a password (the owner's rule, 26 Sept): from the goal (taken out before any model reads it) or typed hidden at the terminal; every model, log and record sees `<your password>`. Otherwise the sign-in is handed over. Card numbers and one-time codes are never typed; bot checks are handed over.
 - Injection guard (Jev judges page lines) before the advisor reads them; page text is data.

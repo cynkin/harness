@@ -13,6 +13,10 @@ from pathlib import Path
 
 from .cdp import CDPError
 
+# A cross-origin frame (an advert) that takes longer than this is left out of
+# the page, not waited on: bing.com's froze a live run for 15 s, then crashed it.
+FRAME_TIMEOUT = 3
+
 OBSERVE = Path(__file__).with_name("observe.js").read_text(encoding="utf-8")
 
 # The mutation counter settle() watches, installed on a document observe.js has
@@ -418,8 +422,8 @@ class Page(Dom):
         for frame in children:
             try:
                 inner, (ox, oy) = self._frame_run(frame, "observe"), self._frame_origin(frame)
-            except (CDPError, PageChanged, KeyError, TypeError):
-                continue
+            except (CDPError, PageChanged, KeyError, TypeError, TimeoutError):
+                continue            # a frame that does not answer (bing.com's ads, live 27 Sept)
             if not inner:
                 continue
             for c in inner["controls"]:
@@ -433,13 +437,13 @@ class Page(Dom):
 
     def _frame_session(self, frame):
         if frame not in self.frames:
-            self.frames[frame] = self.cdp.call("Target.attachToTarget", targetId=frame,
-                                               flatten=True)["sessionId"]
+            self.frames[frame] = self.cdp.call("Target.attachToTarget", targetId=frame, flatten=True,
+                                               timeout=FRAME_TIMEOUT)["sessionId"]
         return self.frames[frame]
 
     def _frame_run(self, frame, fn, arg=None):
         """SCRIPTS[fn](arg) in a cross-origin frame's own document."""
-        r = self.cdp.call("Runtime.evaluate", session=self._frame_session(frame),
+        r = self.cdp.call("Runtime.evaluate", session=self._frame_session(frame), timeout=FRAME_TIMEOUT,
                           expression=f"({SCRIPTS[fn]})({json.dumps(arg)})", returnByValue=True)
         if r.get("exceptionDetails"):
             raise PageChanged("the frame threw")

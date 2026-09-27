@@ -670,12 +670,13 @@ def test_the_chat_notes_bench_task_expects_what_the_chat_replies():
 
 
 def test_the_apps_asked_about_are_the_ones_on_the_list():
-    assert surface.ask_before_opening("Microsoft Teams")
-    assert surface.ask_before_opening("Claude")
-    assert surface.ask_before_opening("Visual Studio Code")
-    assert surface.ask_before_opening("Notepad") is None
-    assert surface.ask_before_opening("Calculator") is None
-    assert surface.ask_before_opening("Gmail Notifier") is None      # 'mail' as a word only
+    # Only the risky ones (27 Sept): WhatsApp, File Explorer, IDEs, Settings, admin tools.
+    for risky in ("WhatsApp", "File Explorer", "Visual Studio Code", "PyCharm", "Settings",
+                  "Registry Editor", "Task Manager"):
+        assert surface.ask_before_opening(risky), risky
+    for plain in ("Microsoft Edge", "Google Chrome", "Firefox", "Notepad", "Calculator",
+                  "Microsoft Teams", "Barcode Reader"):           # 'code' as a word only
+        assert surface.ask_before_opening(plain) is None, plain
 
 
 def test_a_risky_button_the_goal_asks_for_needs_no_yes():
@@ -809,7 +810,7 @@ def test_a_goal_that_comes_back_to_edge_reopens_it_at_the_next_site(monkeypatch)
         assert engine_graph.open_app({"goal": goal}, cfg)["move"] == "again"
     assert opened == [("Microsoft Edge", "https://chatgpt.com"), ("Notepad", None),
                       ("Microsoft Edge", "https://gmail.com")]
-    assert asked == ["Microsoft Edge"]                  # one yes for Edge, for the whole run
+    assert asked == []                                  # a browser opens unasked (27 Sept)
     assert set(run.apps) == {"Microsoft Edge", "Notepad"}
 
 

@@ -14,15 +14,16 @@ allowed = []
 blocked = []
 
 [apps]
-# Opened only after the person's yes, even when the goal names them: each is
-# signed in as them, reaches other people, or can run commands or change the
-# machine. Whole words of the app's name.
+# The risky apps: opened only after the person's yes, even when the goal names
+# them. Every other app, browsers included, opens unasked (the owner, 27 Sept).
+# WhatsApp, File Explorer, coding IDEs, Settings, and apps that run elevated or
+# change the machine. Whole words of the app's name.
 ask_before_opening = [
-    "claude", "teams", "outlook", "mail", "slack", "discord", "whatsapp", "telegram",
-    "signal", "zoom", "skype", "messenger",
-    "chrome", "edge", "firefox", "brave", "opera",
-    "terminal", "powershell", "command prompt", "cmd", "visual studio", "code", "cursor",
+    "whatsapp",
+    "file explorer",
+    "visual studio", "code", "cursor", "pycharm", "intellij", "android studio", "windsurf",
     "settings", "control panel", "registry editor", "task manager", "services",
+    "device manager", "disk management", "computer management", "group policy",
 ]
 # Apps whose windows are never read into a request to a hosted model: the run
 # stops rather than send them. Process names, without .exe.

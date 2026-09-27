@@ -19,12 +19,13 @@ from pathlib import Path
 DEFAULTS = {
     "sites": {"allowed": [], "blocked": []},
     "apps": {
+        # The risky apps only (the owner, 27 Sept): browsers open unasked.
         "ask_before_opening": [
-            "claude", "teams", "outlook", "mail", "slack", "discord", "whatsapp", "telegram",
-            "signal", "zoom", "skype", "messenger",
-            "chrome", "edge", "firefox", "brave", "opera",
-            "terminal", "powershell", "command prompt", "cmd", "visual studio", "code", "cursor",
-            "settings", "control panel", "registry editor", "task manager", "services"],
+            "whatsapp",
+            "file explorer",
+            "visual studio", "code", "cursor", "pycharm", "intellij", "android studio", "windsurf",
+            "settings", "control panel", "registry editor", "task manager", "services",
+            "device manager", "disk management", "computer management", "group policy"],
         "local_only": ["keepass", "keepassxc", "bitwarden", "1password", "lastpass", "dashlane",
                        "enpass", "credentialuibroker"]},
     "words": {
