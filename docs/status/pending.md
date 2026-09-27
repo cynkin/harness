@@ -1,6 +1,6 @@
 # Features not built yet
 
-Last updated 26 Sept 2026.
+Last updated 27 Sept 2026.
 
 Value: **H** next, **M** when a run shows the need, **L** only if a use comes
 up, **—** not for cuse.
@@ -15,6 +15,7 @@ up, **—** not for cuse.
 | Cross-origin frames through the extension | browser-use | M | built over CDP only |
 | Clickable `<li>`/`<div>`s with only a click handler offered | browser-use's clickable detection | M | issue 39 |
 | Background input for every desktop app | cua-driver | M | issue 36; Win32/WinForms done, XAML and others still front the app |
+| Replanning when a plan's step fails (today the run stops and names the step) | LangChain plan-and-execute's replanner | M | `docs/designs/planning.md` |
 | Press an off-screen control through UIA | typesafe `press_offscreen` | L | |
 | A cursor overlay showing the next move | agent-desktop | L | |
 | Offline replay of a Jev step from its saved state | typesafe `replay` | L | |

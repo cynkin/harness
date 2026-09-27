@@ -39,8 +39,11 @@ def allowed(goal):
 
 def take(goal):
     """The goal with the password it gives replaced by PLACEHOLDER; the
-    password kept for this run. A new run forgets the last one's."""
+    password kept for this run. A new run forgets the last one's; a goal
+    already taken (a plan's step, agent/planner.py) keeps it."""
     global _password
+    if PLACEHOLDER in (goal or ""):
+        return goal
     _password = None
     m = GIVEN.search(goal or "")
     if m:

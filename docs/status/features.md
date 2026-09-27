@@ -1,6 +1,6 @@
 # What cuse does today
 
-Last updated 26 Sept 2026 (commit 751db0b).
+Last updated 27 Sept 2026.
 
 cuse carries out a goal typed in plain words on the person's own Windows PC:
 in their everyday browser and in desktop apps. Jev (TypeSafe's decision
@@ -36,6 +36,13 @@ model) picks each move from a numbered list of what the screen offers.
 - "Without clicking" / "with the keyboard": no clicks offered, only Tab, Shift+Tab, Enter and Space; Jev sees which control has the focus.
 - A click moves the pointer there first, as a person's does.
 
+## Planning
+
+- A goal in plain words made into a plan (`agent/planner.py`, `docs/designs/planning.md`): steps that each use one tool, `app` (the engine works one app or site), `read` (a value off the screen, kept only if the page shows it word for word), `copy` or `save` (a text file on the Desktop or in Documents). Values pass between steps as `{name}`; the answer is shown in the terminal.
+- qwen3:4b plans; its plan is checked in code (values used before they are read, the goal's numbers, sites and files kept, a copy or save the goal asks for, a real site address, an unnamed thing asked about). If a check fails, qwen gets its problems back once, then DeepSeek. `runs/plan.md` ticks the steps.
+- An unclear goal ("send the file to him") is asked about before anything is done: options with the best guess first, or a typed answer, then planned again. Nobody there: the best guess, logged; no guess: stopped.
+- `scripts/demo.py` plans goals with several parts or a question (`--plan`, `--no-plan`; `--dry` shows the plan only).
+
 ## Deciding and checking
 
 - One Jev request a step; DONE only when Jev sees the page show it.
@@ -65,4 +72,6 @@ model) picks each move from a numbered list of what the screen offers.
 
 Bench: 43/43, 0 false claims, median 2.2 s (26 Sept, with the 8 mouse tasks;
 those 8 also pass 8/8 through the extension, median 3.0 s). With Jev unreachable
-and DeepSeek standing in: 35/35, median 5.1 s. 779 unit tests.
+and DeepSeek standing in: 35/35, median 5.1 s. 779 unit tests, and 26 for the planner.
+Planner bench (`scripts/bench_planner.py`, 27 Sept): 22/22 plans right, all by
+qwen3:4b, median 1.3 s.

@@ -1,0 +1,245 @@
+"""agent/planner.py: a goal made into a plan, checked in code, asked about when
+unclear, and carried out step by step. The models and the engine are stood in."""
+import json
+
+import pytest
+
+from agent import advisor, config, engine_graph, passwords, planner
+
+
+def step(tool, do, keep=None, file=None):
+    return {"tool": tool, "do": do, "keep": keep, "file": file}
+
+
+def plan_of(*steps, answer=None, question=None, options=()):
+    return {"question": question, "options": list(options), "steps": list(steps), "answer": answer}
+
+
+JAPAN = plan_of(step("app", "Open Edge at bing.com and search for 'population of Japan'"),
+                step("read", "the population of Japan, as a number only", "population"),
+                answer="Japan has {population} people.")
+
+
+@pytest.fixture
+def models(monkeypatch):
+    """The planner's models, stood in: `replies` is what each call returns, in
+    order; `calls` what each was asked, with whether it went to DeepSeek."""
+    monkeypatch.setenv("CUSE_ADVISOR", "on")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test")
+    state = {"replies": [], "calls": []}
+
+    def ask(who, prompt, schema, label, num_predict=300, local=False, hard=False):
+        state["calls"].append({"prompt": prompt, "hard": hard})
+        reply = state["replies"].pop(0)
+        advisor._answered("deepseek:deepseek-flash" if hard else "ollama:qwen3:4b")
+        return json.dumps(reply)
+    monkeypatch.setattr(advisor, "_ask", ask)
+    return state
+
+
+# ------------------------------------------------------------------ checks
+
+def test_a_good_plan_has_no_problems():
+    assert planner.problems(planner.tidy(JAPAN), "Find out the population of Japan?") == []
+
+
+@pytest.mark.parametrize("found, goal, wrong", [
+    (plan_of(step("app", "Open Calculator and type '50000 / {rate}'")),
+     "open Calculator and work out 50000 in USD", "uses {rate} before a read step keeps it"),
+    (plan_of(step("app", "Open Edge at bing.com and search for 'population of Japan'"),
+             answer="Japan has {population} people."),
+     "Find out the population of Japan?", "the answer uses {population}"),
+    (plan_of(step("app", "Open Edge at bing.com and search for 'cua'"), step("read", "the command", "command"),
+             step("save", "{command}", file="desktop\\cua.txt")),
+     "Find cua's install command, copy it, and save it to a text file on the desktop",
+     "says to copy, and no step does"),
+    (plan_of(step("app", "Open Edge at b:github.com and search for 'cua'")),
+     "Search github for cua", "is not a website's address"),
+    (plan_of(step("app", "Open Edge at bing.com and search for 'rate'"), step("read", "the rate", "rate"),
+             step("save", "{rate}", file="desktop\\rate.txt")),
+     "What is the USD to INR rate?", "the request asks for none"),
+    (plan_of(step("app", "Open Calculator and calculate 5000 / 83")),
+     "Open Calculator and work out ₹50,000 / 83", "leaves out '50,000'"),
+    (plan_of(step("app", "Open File Explorer and select the document to rename")),
+     "Rename the document to final", "does not say which document"),
+    (plan_of(step("read", "the rate", None)), "What is the rate?", "keeps it under no name"),
+])
+def test_what_a_small_model_gets_wrong_is_caught(found, goal, wrong):
+    assert any(wrong in p for p in planner.problems(planner.tidy(found), goal)), wrong
+
+
+def test_a_thing_the_goal_names_or_makes_is_not_asked_about():
+    assert planner.unnamed("Send the file to him") == "file"
+    assert planner.unnamed("Book a table at the restaurant tomorrow") == "restaurant"
+    assert planner.unnamed("Send it to him") == "person"
+    assert planner.unnamed("Rename the file 'notes.txt' to final") is None
+    assert planner.unnamed("Write a poem in a new Notepad file and save the file") is None
+    assert planner.unnamed("Find out the population of Japan") is None
+
+
+def test_after_an_answer_the_goal_is_not_asked_about_again():
+    found = planner.tidy(plan_of(step("app", "Open File Explorer and rename report.docx to final")))
+    assert planner.problems(found, "Rename the document to final", answered=True) == []
+
+
+def test_tidy_puts_the_reply_in_one_shape():
+    found = planner.tidy({"steps": [{"tool": "READ", "do": " the rate ", "keep": "The Rate!"}, "junk"],
+                          "options": ["a", "", None, "b"], "question": " ", "answer": None})
+    assert found == {"question": None, "options": ["a", "b"], "answer": None,
+                     "steps": [{"tool": "read", "do": "the rate", "keep": "therate", "file": None}]}
+
+
+def test_worth_planning():
+    assert planner.worth_planning("Find out the population of Japan?")
+    assert planner.worth_planning("open Notepad, then type 'hi'")
+    assert not planner.worth_planning("click Save")
+
+
+# ----------------------------------------------------------------- planning
+
+def test_qwen_first_then_qwen_told_its_problems_then_deepseek(models):
+    bad = plan_of(step("app", "Open Edge at bing.com and search for 'population of Japan'"),
+                  answer="Japan has {population} people.")
+    models["replies"] = [bad, bad, JAPAN]
+    found = planner.draft("Find out the population of Japan?", log=lambda *_: None)
+    assert found["by"] == "deepseek:deepseek-flash" and len(found["steps"]) == 2
+    assert [c["hard"] for c in models["calls"]] == [False, False, True]
+    assert "problems" not in models["calls"][0]["prompt"]
+    assert "the answer uses {population}" in models["calls"][1]["prompt"]     # qwen told what was wrong
+
+
+def test_qwen_good_enough_means_no_deepseek(models):
+    models["replies"] = [JAPAN]
+    assert planner.draft("Find out the population of Japan?")["by"] == "ollama:qwen3:4b"
+    assert len(models["calls"]) == 1
+
+
+def test_no_deepseek_key_means_qwen_twice_then_no_plan(models, monkeypatch):
+    monkeypatch.delenv("DEEPSEEK_API_KEY")
+    bad = plan_of(step("app", "Open Calculator and type '{rate}'"))
+    models["replies"] = [bad, bad]
+    assert planner.draft("open Calculator", log=lambda *_: None) is None
+    assert [c["hard"] for c in models["calls"]] == [False, False]
+
+
+def test_no_model_no_plan():
+    assert planner.plan("Find out the population of Japan?") is None       # conftest: advisor off
+
+
+def test_an_unclear_goal_is_asked_about_then_planned_with_the_answer(models):
+    models["replies"] = [
+        plan_of(question="Which document?", options=["The newest in Documents", "Tell cuse"]),
+        plan_of(step("app", "Open File Explorer and rename the newest document in Documents to final"))]
+    asked = []
+
+    def ask(request):
+        asked.append(request)
+        return request["options"][0]
+    found = planner.plan("Rename the document to final", ask=ask, log=lambda *_: None)
+    assert asked[0]["kind"] == "choice" and asked[0]["options"][-1] == "Something else (type it)"
+    assert "They answered: The newest in Documents" in models["calls"][1]["prompt"]
+    assert found["steps"] and not found["question"]
+
+
+def test_something_else_is_typed(models):
+    models["replies"] = [plan_of(question="Which document?", options=["a", "b"]),
+                         plan_of(step("app", "Open Word and rename plan.docx to final"))]
+    replies = iter(["Something else (type it)", "plan.docx"])
+    planner.plan("Rename the document to final", ask=lambda r: next(replies), log=lambda *_: None)
+    assert "They answered: plan.docx" in models["calls"][1]["prompt"]
+
+
+def test_nobody_there_takes_the_best_guess_and_says_so(models):
+    models["replies"] = [plan_of(question="Which document?", options=["The newest", "Tell cuse"]),
+                         plan_of(step("app", "Open File Explorer and rename the newest document to final"))]
+    said = []
+    found = planner.plan("Rename the document to final", ask=None, log=said.append)
+    assert found["steps"] and "taking 'The newest'" in said[0]
+
+
+# --------------------------------------------------------------- carrying out
+
+class FakePage:
+    def __init__(self, text):
+        self.text = text
+
+    def observe(self):
+        return {"text": self.text, "fingerprint": "f"}
+
+
+class FakeRun:
+    def __init__(self, page, read=(), carried=None):
+        self.page, self.read, self.carried = page, list(read), carried
+
+
+def test_read_keeps_only_what_the_pages_show(models):
+    models["replies"] = [{"value": "123,294,513"}, {"value": "124 million"}]
+    pages = ["Japan population 2026: 123,294,513 people"]
+    assert planner.read_value("the population of Japan", pages, "goal") == "123,294,513"
+    assert planner.read_value("the population of Japan", pages, "goal") is None
+
+
+def test_fill_and_where(monkeypatch, tmp_path):
+    assert planner.fill("50000 / {rate} = {usd}", {"rate": "83.2"}) == "50000 / 83.2 = {usd}"
+    monkeypatch.setattr(config, "WRITE_DIR", tmp_path)
+    monkeypatch.setattr(planner, "desktop", lambda: tmp_path / "Desktop")
+    assert planner.where("desktop\\cua.txt") == tmp_path / "Desktop" / "cua.txt"
+    assert planner.where("C:\\Windows\\System32\\x.txt") == tmp_path / "x.txt"     # no folder made up
+    assert planner.where("documents/notes.md") == tmp_path / "notes.md"
+    assert planner.where("desktop\\run.bat") is None and planner.where(None) is None
+
+
+def test_the_plan_is_carried_out_step_by_step(models, monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "RUNS_DIR", tmp_path)
+    monkeypatch.setattr(planner, "desktop", lambda: tmp_path / "Desktop")
+    copied = []
+    monkeypatch.setattr(planner.clipboard, "write", lambda text: copied.append(text) or True)
+    page = FakePage("Install: pip install cua-agent")
+    runs = []
+
+    def engine_run(goal, max_steps=20, page=None, carried=None, learn=True, dry=False):
+        runs.append(goal)
+        return True, "done", FakeRun(FakePage("Install: pip install cua-agent"),
+                                     read=["Install: pip install cua-agent"])
+    monkeypatch.setattr(engine_graph, "run", engine_run)
+    models["replies"] = [
+        plan_of(step("app", "Open Edge at github.com and search for 'cua'"),
+                step("read", "the installation command for cua", "command"),
+                step("copy", "{command}"),
+                step("save", "{command}", file="desktop\\cua-install.txt"),
+                answer="Saved: {command}"),
+        {"value": "pip install cua-agent"}]
+    said = []
+    claimed, why, values = planner.run("Find cua's repository, copy the installation command, "
+                                       "and save it to a text file on the desktop", ask=None,
+                                       log=said.append)
+    assert claimed, why
+    assert runs == ["Open Edge at github.com and search for 'cua'"]
+    assert values == {"command": "pip install cua-agent"} and copied == ["pip install cua-agent"]
+    assert (tmp_path / "Desktop" / "cua-install.txt").read_text(encoding="utf-8") == "pip install cua-agent\n"
+    assert "ANSWER: Saved: pip install cua-agent" in [line.strip() for line in said]
+    assert (tmp_path / "plan.md").read_text(encoding="utf-8").count("[x]") == 4
+
+
+def test_a_step_not_done_stops_the_plan(models, monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "RUNS_DIR", tmp_path)
+    monkeypatch.setattr(engine_graph, "run", lambda goal, **k: (False, "out of steps", FakeRun(None)))
+    models["replies"] = [JAPAN]
+    claimed, why, _ = planner.run("Find out the population of Japan?", ask=None, log=lambda *_: None)
+    assert not claimed and why.startswith("step 1") and "out of steps" in why
+
+
+def test_an_unclear_goal_nobody_answers_is_not_guessed(models, monkeypatch):
+    models["replies"] = [plan_of(question="Who is 'him'?")]            # no options to guess from
+    monkeypatch.setattr(engine_graph, "run", lambda *a, **k: pytest.fail("worked an unclear goal"))
+    claimed, why, _ = planner.run("Send it to him", ask=lambda r: "", log=lambda *_: None)
+    assert not claimed and "unclear" in why
+
+
+def test_a_password_in_the_goal_is_kept_for_the_plans_steps():
+    goal = passwords.take("log in to example.com with password 'hunter2', then open settings")
+    assert "hunter2" not in goal and passwords._password == "hunter2"
+    assert passwords.take("log in to example.com with password '<your password>'").endswith("'")
+    assert passwords._password == "hunter2"                 # a step of the plan: already taken
+    passwords.take("a new goal")
+    assert passwords._password is None

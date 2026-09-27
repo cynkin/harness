@@ -396,12 +396,13 @@ def _handover(request):
 
 
 def run(goal, max_steps=20, page=None, app=None, thread_id=None, log=print, learn=True, dry=False,
-        shape=None):
+        shape=None, carried=None):
     """Work `goal` in what is in front (or `page`). Returns (claimed, why, engine.Run).
 
     `dry`: decide once and say what it would do, sending no input at all.
     `shape`: a JSON schema for one row of what the run should return (browser-use's
     output_model_schema); the rows are in `engine.Run.data`.
+    `carried`: text an earlier run copied, to paste here (a plan's step, agent/planner.py).
 
     Answering interrupts is the only part that assumes a terminal: a web UI
     would replace this function and nothing else.
@@ -413,6 +414,7 @@ def run(goal, max_steps=20, page=None, app=None, thread_id=None, log=print, lear
     goal = passwords.take(goal)
     work = engine.Run(page, goal, max_steps=max_steps, log=log)
     work.dry = dry                  # one decision, said and not done
+    work.carried = carried
     # A question about one named page is read, not worked: nothing opens.
     if page is None and not dry and (read := reader.read(goal)):
         return read_off(work, *read, shape=shape, started=started)
