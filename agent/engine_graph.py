@@ -79,6 +79,10 @@ def attach(state, config):
     # dropped for good, moved to Edge, and had nowhere to paste the answer.
     run.apps = {**surface.apps_named(state["goal"]), **surface.apps_mentioned(state["goal"]),
                 **surface.paths_named(state["goal"])}
+    # A browser the Start menu list missed is still started by its program.
+    for name, program in surface.browsers_named(state["goal"]).items():
+        if not any(surface.browser_exe(n) == program for n in run.apps):
+            run.apps[name] = program
     if run.apps:
         print(f"apps the goal names: {', '.join(run.apps)}")
     return {"working_in": [what]}

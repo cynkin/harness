@@ -251,6 +251,15 @@ def _is_browser(hwnd):
     return name.value.startswith(marks._BROWSER_CLASSES)
 
 
+def _on_desktop(element):
+    """Is `element` an icon on the Windows desktop (Progman / WorkerW)?"""
+    try:
+        top = element.GetTopLevelControl()
+        return bool(top) and (top.ClassName or "") in ("Progman", "WorkerW")
+    except Exception:
+        return False
+
+
 def _in_browser(element):
     """Is `element` in a browser's window (Chrome, Edge, Firefox, an Electron app)?"""
     try:
@@ -1086,6 +1095,17 @@ class Window:
             if expand is not None and expand.ExpandCollapseState == auto.ExpandCollapseState.Collapsed:
                 expand.Expand()
                 return True, {}
+        if role == "listitem" and _on_desktop(element):
+            # A desktop icon opens on a double-click; a click only selects it
+            # (a live run clicked "Google Chrome" on the desktop twice, 27 Sept).
+            invoke = _pattern(element, auto.PatternId.InvokePattern)
+            if invoke is not None:
+                invoke.Invoke()
+                return True, {}
+            self._rung = "real"
+            self._front()
+            primitives.pyautogui.doubleClick(*_centre(element))
+            return True, {}
         if role in ("radio", "listitem", "tab", "treeitem"):
             selection = _pattern(element, auto.PatternId.SelectionItemPattern)
             if selection is not None:

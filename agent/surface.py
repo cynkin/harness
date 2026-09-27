@@ -198,10 +198,23 @@ def apps_named(goal, installed=None):
         said = _said(name)
         started = rf"\b(?:launch|start|run)\s+(?:the\s+)?{said}"
         opened = (rf"\bopen\s+(?:the\s+)?{said}(?:\s+(?:app|application))?"
-                  rf"\s*(?:$|[,.;]|\band\b|\bthen\b)")
+                  rf"\s*(?:$|[,.;]|\band\b|\bthen\b|\bat\b)")
         if re.search(started, lowered) or re.search(opened, lowered):
             named[name] = app_id
     return named
+
+
+def browsers_named(goal):
+    """Browsers the goal says to open or work in, found by their program
+    (App Paths) rather than the Start menu: {name: program}. open_app starts a
+    browser by its program, so Edge opens even when the Start menu names it
+    otherwise, instead of the run hunting for an icon on the desktop."""
+    found = {}
+    for word in BROWSER_EXE:
+        if re.search(rf"\b(?:open|launch|start|in|on|using|with)\s+(?:microsoft\s+|google\s+|mozilla\s+)?"
+                     rf"{word}\b(?!\.)", goal, re.I) and (program := browser_exe(word)):
+            found[word.title()] = program
+    return found
 
 
 # Words around an app's name that say the goal goes on in it without saying to

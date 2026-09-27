@@ -243,3 +243,21 @@ def test_a_password_in_the_goal_is_kept_for_the_plans_steps():
     assert passwords._password == "hunter2"                 # a step of the plan: already taken
     passwords.take("a new goal")
     assert passwords._password is None
+
+
+# ------------------------------------------- opening the browser a step names
+
+def test_open_edge_at_a_site_names_edge():
+    from agent import surface
+    installed = {"Microsoft Edge": "MSEdge", "Google Chrome": "Chrome"}
+    goal = "Open Edge at bing.com and search for 'population of japan'"
+    assert surface.apps_named(goal, installed) == {"Microsoft Edge": "MSEdge"}
+
+
+def test_a_browser_is_started_by_its_program_when_the_start_menu_misses_it(monkeypatch):
+    from agent import surface
+    monkeypatch.setattr(surface, "browser_exe", lambda name: rf"C:{name}.exe" if "edge" in name.lower() else None)
+    assert surface.browsers_named("Open Edge at bing.com") == {"Edge": r"C:edge.exe"}
+    assert surface.browsers_named("search in Microsoft Edge") == {"Edge": r"C:edge.exe"}
+    assert surface.browsers_named("go to edge.com") == {}
+    assert surface.browsers_named("open Chrome") == {}            # not installed here

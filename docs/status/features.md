@@ -41,6 +41,7 @@ model) picks each move from a numbered list of what the screen offers.
 - A goal in plain words made into a plan (`agent/planner.py`, `docs/designs/planning.md`): steps that each use one tool, `app` (the engine works one app or site), `read` (a value off the screen, kept only if the page shows it word for word), `copy` or `save` (a text file on the Desktop or in Documents). Values pass between steps as `{name}`; the answer is shown in the terminal.
 - qwen3:4b plans; its plan is checked in code (values used before they are read, the goal's numbers, sites and files kept, a copy or save the goal asks for, a real site address, an unnamed thing asked about). If a check fails, qwen gets its problems back once, then DeepSeek. `runs/plan.md` ticks the steps.
 - An unclear goal ("send the file to him") is asked about before anything is done: options with the best guess first, or a typed answer, then planned again. Nobody there: the best guess, logged; no guess: stopped.
+- "Open Edge at bing.com" offers Edge to open; a browser the goal names is started by its program even when the Start menu list misses it. A desktop icon is opened (Invoke, else a double-click), not just selected.
 - `scripts/demo.py` plans goals with several parts or a question (`--plan`, `--no-plan`; `--dry` shows the plan only).
 
 ## Deciding and checking
