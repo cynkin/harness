@@ -43,7 +43,7 @@ from pathlib import Path
 
 from . import advisor, clipboard, config, engine, guard, passwords, surface, timing
 
-TOOLS = ("app", "read", "search", "copy", "save")
+TOOLS = ("app", "read", "search", "write", "copy", "save")
 MAX_SEARCHES = 8            # a search step looks up this many items at most
 # A search step's, in order: Google's answer box, then ChatGPT's page (the
 # owner, 27 Sept: "use chatgpt.com if google.com doesn't work"). A web page,
@@ -84,7 +84,12 @@ Each step uses one tool:
           it, one lower-case word, for later steps to use as {{name}}.
   "search" look up each item of a list on the web, one search each, and read the
           answer off each results page: "do" is the list, usually "{{questions}}";
-          "keep" names the answers. For answers to several questions.
+          "keep" names the answers: each question with its answer below it.
+          For answers to several questions.
+  "write" replace the whole text of the app the last step switched to (Notepad,
+          an editor) with "do", usually "{{answers}}". Only when the request says
+          to paste or write into it; "paste the answer below each question" is
+          "{{answers}}", which has each answer below its question.
   "copy"  put a text on the clipboard. "do" is the text, usually "{{name}}".
   "save"  write a text file. "do" is the text, usually "{{name}}"; "file" is where:
           "desktop\\name.txt" or "documents\\name.txt".
@@ -265,6 +270,8 @@ def problems(found, goal, answered=False):
                        f"bing.com for it instead")
         if s["tool"] == "save" and not TEXT_FILE.search(s["file"] or ""):
             out.append(f"step {n} saves to no text file (.txt, .md, .csv ...)")
+        if s["tool"] == "write" and not CHANGES.search(goal):
+            out.append(f"step {n} writes into an app, and the request asks to change nothing")
         if s["tool"] == "save" and not WRITES.search(goal):
             out.append(f"step {n} saves a file, and the request asks for none")
     for name in NAME.findall(found["answer"] or ""):
@@ -285,7 +292,7 @@ def problems(found, goal, answered=False):
         out.append(f"the request says to copy the {thing}, and no read step reads the {thing}")
     # A copy or a save the goal asks for, left out (qwen3:4b, cua-repo in bench_planner).
     for verb, tool, said_by in (("copy", "copy", engine.COPYING), ("save", "save", engine.SAVING)):
-        if said_by.search(goal) and not any(s["tool"] == tool or (s["tool"] == "app" and said_by.search(s["do"]))
+        if said_by.search(goal) and not any(s["tool"] in (tool, "write") or (s["tool"] == "app" and said_by.search(s["do"]))
                                             for s in steps):
             out.append(f"the request says to {verb}, and no step does")
     if ALREADY_OPEN.search(goal) and not (steps[0]["tool"] == "app" and SWITCH_STEP.match(steps[0]["do"])):
@@ -545,35 +552,65 @@ def read_reply(what, page, goal):
 
 
 def search_each(text, goal, log):
-    """A `search` step: each item of `text` searched on Google, then asked on ChatGPT, in Edge, and its
-    answer read off the results page, checked as any read is. The owner, 27
-    Sept: answers come from the web, never from a model's own memory."""
+    """A `search` step: each item of `text` looked up on the web, and its answer
+    read off the page, checked as any read is: Google (its AI Overview first),
+    then ChatGPT's page, then a result the engine opens from Google's page. The
+    owner, 27 Sept: answers come from the web, never from the models on this PC.
+
+    Returns each question with its answer below it, numbered as a list."""
     from urllib.parse import quote_plus
     program = surface.browser_exe("edge") or surface.browser_exe("chrome")
     if not program:
         return None
     found = []
-    for item in items_of(text)[:MAX_SEARCHES]:
+    for n, item in enumerate(items_of(text)[:MAX_SEARCHES], 1):
         what = f"the answer to the question '{item}', in a sentence as the page gives it"
-        answer = page = None
-        # Google's answer box first, then Bing's results (the owner, 27 Sept:
-        # Bing's page had no answer to "whats cloudy skies called?").
-        for engine_site in SEARCH_ENGINES:
-            page = surface.open_app(program, name="Edge",
-                                    url=SEARCH_URL[engine_site].format(quote_plus(item)))
-            answer = read_reply(what, page, goal) if engine_site == "chatgpt.com"                 else read_value(what, [screen_text(page)], goal) if page is not None else None
+        answer = results = None
+        for site in SEARCH_ENGINES:
+            page = surface.open_app(program, name="Edge", url=SEARCH_URL[site].format(quote_plus(item)))
+            if page is None:
+                continue
+            if site == "chatgpt.com":
+                answer = read_reply(what, page, goal)
+            else:
+                results = results or page
+                answer = read_value(what, overview_first(google_text(page)), goal)
             if answer:
                 break
-        if answer is None and page is not None:
-            # Not on the results page: the engine opens a result, as a person would.
+        if answer is None and results is not None:
+            # On no page as it came: the engine opens a result from Google's, as a person would.
             from . import engine_graph
-            _, _, work = engine_graph.run(f"find {what}", page=page, learn=False)
-            answer = read_value(what, [screen_text(work.page or page)] + list(reversed(work.read))
+            _, _, work = engine_graph.run(f"find {what}", page=results, learn=False)
+            answer = read_value(what, [screen_text(work.page or results)] + list(reversed(work.read))
                                 + ([work.found] if work.found else []), goal)
-        log(f"  searched {item!r}" + (f" on {engine_site}" if answer else "")
-            + f": {answer or 'no answer on the results page'}")
-        found.append(f"{item} - {answer or 'not found on the web'}")
-    return "\n".join(found) or None
+        log(f"  searched {item!r}" + (f" on {site}" if answer else "")
+            + f": {answer or 'not found on the web'}")
+        found.append(f"{n}. {item}\n{answer or 'Not found on the web.'}")
+    return "\n\n".join(found) or None
+
+
+def google_text(page, wait=10):
+    """A Google results page's text once its AI Overview, written in after the
+    results, has stopped growing; without one after `wait` seconds, as it is.
+    Read at once, the overview was not there yet and a result's snippet was
+    taken instead, cut off mid-sentence (live, 28 Sept)."""
+    import time
+    end, last = time.time() + wait, None
+    while True:
+        text = screen_text(page)
+        if ("AI Overview" in text and text == last) or time.time() > end:
+            return text
+        last = text
+        time.sleep(2)
+
+
+def overview_first(text):
+    """A Google results page, its AI Overview given on its own first: it answers
+    the question, where the first result's sentence may not (the owner, 27
+    Sept: "read the AI summary instead")."""
+    m = re.search(r"AI Overview\s*\n(.{40,2500}?)(?:\n\s*(?:Show more|Show all|AI responses may include"
+                  r"|People also ask)\b|$)", text, re.S)
+    return [m.group(1), text] if m else [text]
 
 
 def in_a_sum(name, later):
@@ -715,12 +752,11 @@ def typed_sum(app, window, rest, log):
     return True
 
 
-def calculate(window, keys):
-    """Type `keys` and = into Calculator, the window this run opened. True if
-    Calculator was in front to take them: keys typed anywhere else are not."""
+def in_front(window):
+    """`window`, one this run switched to or opened, brought in front. True if it
+    is there to take keys: keys typed anywhere else are not."""
     import ctypes
     import time
-    from . import primitives
     from .native import window as native
     if not hasattr(window, "show"):
         return False
@@ -735,10 +771,33 @@ def calculate(window, keys):
         user32.keybd_event(0x12, 0, 2, 0)
         user32.SetForegroundWindow(window.anchor)
         time.sleep(0.3)
-    if native._pid(user32.GetForegroundWindow()) != window.pid:
+    return native._pid(user32.GetForegroundWindow()) == window.pid
+
+
+def calculate(window, keys):
+    """Type `keys` and = into Calculator. True if it was in front to take them."""
+    import time
+    from . import primitives
+    if not in_front(window):
         return False
     primitives.pyautogui.press("esc")          # whatever an earlier sum left: cleared
     primitives.type_text(keys + "=")
+    time.sleep(0.5)
+    return True
+
+
+def write_into(window, text):
+    """A `write` step: the editor's whole text replaced by `text`, pasted as a
+    person would (Ctrl+A, Ctrl+V). Notepad's undo gets the old text back. True
+    if the editor was in front to take it."""
+    import time
+    from . import primitives
+    # Windows line ends: bare LFs pasted into Notepad showed no break (live, 28 Sept).
+    text = "\r\n".join(text.splitlines())
+    if not in_front(window) or not clipboard.write(text):
+        return False
+    primitives.pyautogui.hotkey("ctrl", "a")
+    primitives.pyautogui.hotkey("ctrl", "v")
     time.sleep(0.5)
     return True
 
@@ -788,13 +847,16 @@ def run(goal, max_steps=20, dry=False, log=print, ask=None, page=None):
 def carry_out(found, goal, page, max_steps, log):
     """The plan's steps, in order. Returns (claimed, why, values)."""
     from . import engine_graph
+    from .native.window import Window
     values, seen, carried = {}, [], None
+    editor = None       # the last desktop app switched to or opened: where a write goes
     for n, step in enumerate(found["steps"], 1):
         write_plan(found, n - 1)
         text = fill(step["do"], values)
         log(f"\n== step {n}/{len(found['steps'])}: {step['tool']} {text}")
         if step["tool"] == "app":
             opened, text = open_first(text, log)
+            editor = opened if isinstance(opened, Window) else editor
             page = opened or page
             if opened is not None and not text:
                 continue                            # opening it was the whole step
@@ -846,6 +908,13 @@ def carry_out(found, goal, page, max_steps, log):
                 return False, f"step {n}: nothing to search the web with", values
             values[step["keep"]] = value
             page = None                     # the searches' tabs: a later step starts afresh
+        elif step["tool"] == "write":
+            # Into the app the plan switched to, though searches came between
+            # (live, 28 Sept: the plan wrote with no second "Switch to Notepad").
+            target = page if isinstance(page, Window) else editor
+            if target is None or not write_into(target, text):
+                return False, f"step {n}: there is no editor in front to write into", values
+            log(f"  wrote {len(text)} characters into it (pasted over its text; Ctrl+Z brings it back)")
         elif step["tool"] == "copy":
             carried = text
             log(f"  copied {len(text)} characters" + ("" if clipboard.write(text) else

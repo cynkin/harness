@@ -389,13 +389,14 @@ def test_a_search_step_looks_each_question_up_on_the_web(models, monkeypatch):
     monkeypatch.setattr(planner, "screen_text", lambda page: {
         "https://www.google.com/search?q=whats+php%3F": "PHP is a general-purpose scripting language.",
         "https://www.google.com/search?q=whats+cloudy+skies+called%3F": "A cloudy sky is called overcast."}[page])
+    monkeypatch.setattr(planner, "google_text", lambda page: planner.screen_text(page))   # no overview wait
     models["replies"] = [{"value": "PHP is a general-purpose scripting language."},
                          {"value": "A cloudy sky is called overcast."}]
     said = []
     got = planner.search_each("1. whats php? 2. whats cloudy skies called?", "g", said.append)
     assert len(opened) == 2 and "google.com/search?q=whats+php" in opened[0]
-    assert got == ("whats php? - PHP is a general-purpose scripting language.\n"
-                   "whats cloudy skies called? - A cloudy sky is called overcast.")
+    assert got == ("1. whats php?\nPHP is a general-purpose scripting language.\n\n"
+                   "2. whats cloudy skies called?\nA cloudy sky is called overcast.")
 
 
 
@@ -418,3 +419,20 @@ def test_answers_found_are_not_searched_for_again():
                                  step("search", "{q}", "a"),
                                  step("app", "Open Edge at bing.com and search for '{a}'"), answer="{a}"))
     assert any("already found" in p for p in planner.problems(found, "answer the questions in the open notepad file"))
+
+
+def test_google_s_ai_overview_is_read_first():
+    page = ("Search instead for php\nAI Overview\nPHP is a server-side scripting language; yes, people "
+            "absolutely still use it.\nShow more\nReddit\nDoes PHP still hold any ground?")
+    first = planner.overview_first(page)
+    assert first[0].startswith("PHP is a server-side") and "Reddit" not in first[0] and first[1] == page
+    assert planner.overview_first("no overview here") == ["no overview here"]
+
+
+def test_a_write_step_needs_a_request_to_write():
+    steps = [step("app", "Switch to Notepad"), step("read", "the questions", "q"),
+             step("search", "{q}", "a"), step("write", "{a}")]
+    assert planner.problems(planner.tidy(plan_of(*steps)),
+                            "answer the questions in the open notepad file and paste each answer below it") == []
+    assert any("change nothing" in p for p in planner.problems(
+        planner.tidy(plan_of(*steps, answer="{a}")), "answer the questions in the open notepad file and list them"))
