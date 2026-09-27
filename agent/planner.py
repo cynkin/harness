@@ -229,6 +229,11 @@ def problems(found, goal, answered=False):
             out.append(f"the answer uses {{{name}}}, which no read step keeps")
     if advisor.ASKS.search(goal) and not kept and not found["answer"]:
         out.append("the request asks to be told something, and no step reads it")
+    # What the goal says to copy is what a step reads: "copy the installation
+    # command" was planned as reading the repository's URL (live, 27 Sept).
+    if (thing := copied_thing(goal)) and not any(
+            all(w in s["do"].lower() for w in thing.split()) for s in steps if s["tool"] == "read"):
+        out.append(f"the request says to copy the {thing}, and no read step reads the {thing}")
     # A copy or a save the goal asks for, left out (qwen3:4b, cua-repo in bench_planner).
     for verb, tool, said_by in (("copy", "copy", engine.COPYING), ("save", "save", engine.SAVING)):
         if said_by.search(goal) and not any(s["tool"] == tool or (s["tool"] == "app" and said_by.search(s["do"]))
@@ -261,6 +266,16 @@ def unnamed(goal):
     if m.group(1) and re.search(rf"\b(?:a|an|new)\s+(?:\w+\s+)?{m.group(1)}", goal, re.I):
         return None
     return m.group(1) or "person"
+
+
+COPIED = re.compile(r"\bcopy\s+(?:the|its|that|this)\s+([a-z][a-z -]*?)(?=\s*(?:,|\.|;|\band\b|\bthen\b|\binto\b|\bto\b|$))",
+                    re.I)
+
+
+def copied_thing(goal):
+    """What the goal says to copy, in its own words ("installation command"), or None."""
+    m = COPIED.search(goal)
+    return " ".join(m.group(1).lower().split()) if m else None
 
 
 def must_keep(goal):
@@ -341,7 +356,34 @@ def read_value(what, pages, goal):
     except Exception as e:
         print(f"  !! read: no model answered ({str(e)[:100]})")
         return None
-    return value[:500] if value and squash(value) in squash(text) else None
+    if not value or squash(value) not in squash(text):
+        return None
+    return as_shown(value, text)[:500]
+
+
+def as_shown(value, text):
+    """`value` as the page writes it: the shortest line that holds it and adds
+    at most a few characters. A model copying "/bin/bash -c "$(curl ...)""
+    dropped the "/", and the page's highlighted code reads with spaces between
+    its tokens while its code block has none (cua's README, live 27 Sept)."""
+    want = squash(value)
+    lines = [line.strip() for line in text.splitlines()
+             if want in squash(line) and len(squash(line)) <= len(want) + 3]
+    return min(lines, key=len) if lines else value
+
+
+def in_a_sum(name, later):
+    """Is {name} worked out with in a later step: next to + - * / x or = ?"""
+    near = rf"[-+*/x×÷=]\s*\{{{name}\}}|\{{{name}\}}\s*[-+*/x×÷=]"
+    return any(re.search(near, s["do"]) for s in later)
+
+
+def number_in(value):
+    """The one number in a value read for a sum: "95.81" from "95.81", or from
+    "1 US Dollar = 95.81 Indian Rupee" the one after the "="."""
+    after = value.split("=")[-1]
+    numbers = re.findall(r"\d[\d,]*(?:\.\d+)?", after) or re.findall(r"\d[\d,]*(?:\.\d+)?", value)
+    return numbers[0].replace(",", "") if numbers else value
 
 
 def fill(text, values):
@@ -374,9 +416,14 @@ def desktop():
 # "Open Edge at bing.com and search for 'x'": the opening is done in code, not
 # left to Jev. A live run began with the Claude app in front, and Jev clicked
 # about in it instead of opening Edge; another took 60 decisions to search Bing.
-OPEN_STEP = re.compile(r"^\s*(?:open|launch|start)\s+(?P<app>.+?)(?:\s+at\s+(?P<site>[\w.-]+\.[a-z]{2,}))?"
+OPEN_STEP = re.compile(r"^\s*(?:open|launch|start|in)\s+(?P<app>.+?)(?:\s+at\s+(?P<site>[\w.-]+\.[a-z]{2,}))?"
                        r"(?:\s*(?:,|\band\b|\bthen\b)\s*(?P<rest>.*))?\s*$", re.I)
 SEARCH_STEP = re.compile(r"^\s*(?:then\s+)?search(?:\s+it)?\s+for\s+['\"‘“](?P<q>.+?)['\"’”]\s*\.?\s*$", re.I)
+# "calculate 50000 / 83.2" in Calculator: typed as keys, which Calculator takes,
+# instead of Jev clicking its buttons digit by digit (a live run asked which of
+# "Seven", "Three" and "Clear" it meant).
+CALCULATE = re.compile(r"^\s*(?:calculate|compute|work out|type|enter)\s+['\"‘“]?(?P<sum>[\d.,\s+\-*/x×÷()%]+?)"
+                       r"['\"’”]?\s*=?\s*\.?\s*$", re.I)
 SEARCH_URL = {"bing.com": "https://www.bing.com/search?q={}",
               "google.com": "https://www.google.com/search?q={}",
               "github.com": "https://github.com/search?q={}&type=repositories",
@@ -410,8 +457,31 @@ def open_first(text, log=print):
         window = surface.open_app(app_id, name=name)
     if window is None:
         return None, text
+    if "calculator" in app.lower() and (calc := CALCULATE.match(rest)):
+        keys = re.sub(r"\s|,", "", calc["sum"]).replace("x", "*").replace("×", "*").replace("÷", "/")
+        if calculate(window, keys):
+            log(f"  opened {app} and typed {keys}= (in code, no decisions)")
+            return window, ""
     log(f"  opened {app}" + (f" at {url}" if program and url else "") + " (in code, no decisions)")
     return window, rest
+
+
+def calculate(window, keys):
+    """Type `keys` and = into Calculator, the window this run opened. True if
+    Calculator was in front to take them: keys typed anywhere else are not."""
+    import ctypes
+    import time
+    from . import primitives
+    from .native import window as native
+    if not hasattr(window, "_front"):
+        return False
+    window._front()
+    time.sleep(0.3)
+    if native._pid(ctypes.windll.user32.GetForegroundWindow()) != window.pid:
+        return False
+    primitives.type_text(keys + "=")
+    time.sleep(0.5)
+    return True
 
 
 def write_plan(found, done):
@@ -450,6 +520,15 @@ def run(goal, max_steps=20, dry=False, log=print, ask=None, page=None):
     if dry:
         log("DRY RUN: planned only, nothing done")
         return False, "planned only (dry run): nothing done", {}
+    claimed, why, values = carry_out(found, goal, page, max_steps, log)
+    if not claimed:
+        log(f"\nNOT DONE: {why}")
+    return claimed, why, values
+
+
+def carry_out(found, goal, page, max_steps, log):
+    """The plan's steps, in order. Returns (claimed, why, values)."""
+    from . import engine_graph
     values, seen, carried = {}, [], None
     for n, step in enumerate(found["steps"], 1):
         write_plan(found, n - 1)
@@ -470,6 +549,9 @@ def run(goal, max_steps=20, dry=False, log=print, ask=None, page=None):
             if page is None:
                 page, _ = surface.front()
             front = engine.page_text(page.observe()) if page is not None else ""
+            numeric = in_a_sum(step["keep"], found["steps"][n:])
+            if numeric:
+                text += ", as a number only: digits and a decimal point"
             value = read_value(text, [front] + seen, goal)
             if value is None and page is not None:
                 # Not on the screen as it is: the engine looks for it, once.
@@ -480,8 +562,8 @@ def run(goal, max_steps=20, dry=False, log=print, ask=None, page=None):
                 value = read_value(text, seen, goal)
             if value is None:
                 return False, f"step {n}: {text} was not found on the screen", values
-            values[step["keep"]] = value
-            log(f"  read: {{{step['keep']}}} = {value}")
+            values[step["keep"]] = number_in(value) if numeric else value
+            log(f"  read: {{{step['keep']}}} = {values[step['keep']]}")
         elif step["tool"] == "copy":
             carried = text
             log(f"  copied {len(text)} characters" + ("" if clipboard.write(text) else

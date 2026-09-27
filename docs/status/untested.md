@@ -7,7 +7,6 @@ these; what is missing is a run on the real screen.
 
 | Feature | Commit | What a live check needs |
 |---|---|---|
-| A planned goal, step by step (`planner.run`): USD to INR in Calculator; cua's install command to a Desktop file. Japan's population passed live 27 Sept (122.66 million, 0 Jev decisions, ~10 s) | (this round) | `python scripts/demo.py "<goal>"`; the plans are benched, the hand-offs between steps only with stand-ins |
 | Typing a password when the goal says to log in, on a real site | (this round) | a test site's login (e.g. the-internet.herokuapp.com/login) |
 | Terminal: a command that needs a yes (rm, sudo, mv) | d80d228 | a goal with such a command, answered at the prompt |
 | Terminal: a password prompt handed to the person | d80d228 | an ssh host without a key |
@@ -26,6 +25,13 @@ these; what is missing is a run on the real screen.
 | tickets (TechCrunch) | blocked | not yet looked into |
 | card (Stripe) | refused, as it should | card fields are never typed |
 | Excel outline | half | issue 41 |
+
+## Passed live (27 Sept)
+
+Planned goals (`planner.run`): Japan's population (122.66 million, ~10 s); USD to
+INR in Calculator (50000 / 86.448 = 578.38, typed in code); cua's installation
+command copied and saved to the Desktop (DeepSeek planned it after qwen failed
+the checks twice).
 
 ## Passed live (26 Sept)
 

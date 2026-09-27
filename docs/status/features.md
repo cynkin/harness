@@ -43,6 +43,8 @@ model) picks each move from a numbered list of what the screen offers.
 - An unclear goal ("send the file to him") is asked about before anything is done: options with the best guess first, or a typed answer, then planned again. Nobody there: the best guess, logged; no guess: stopped.
 - "Open Edge at bing.com" offers Edge to open; a browser the goal names is started by its program even when the Start menu list misses it. A desktop icon is opened (Invoke, else a double-click), not just selected.
 - An `app` step that starts "Open <app> [at <site>]" is opened in code, and "search for 'x'" on bing, google, github, youtube or wikipedia goes straight to the results page: no Jev decisions for it.
+- "calculate 50000 / {rate}" in Calculator is typed as keys in code; a value read for a sum is kept as its number ("95.81" from "1 US Dollar = 95.81 Indian Rupee"); a value read is kept as the page writes it (the shortest line holding it).
+- A plan must read what the goal says to copy ("copy the installation command").
 - `scripts/demo.py` plans goals with several parts or a question (`--plan`, `--no-plan`; `--dry` shows the plan only).
 
 ## Deciding and checking

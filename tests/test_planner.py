@@ -294,3 +294,34 @@ def test_no_terminal_to_answer_at_gives_the_default(monkeypatch):
     monkeypatch.setattr(engine_graph, "_notify", lambda: None)
     assert engine_graph._choose({"question": "q", "options": ["a", "b"], "default": "a"}) == "a"
     assert engine_graph._answer({"question": "q", "default": ""}) == ""
+
+
+def test_a_value_for_a_sum_is_its_number():
+    assert planner.in_a_sum("rate", [step("app", "Open Calculator and type '50000 / {rate}'")])
+    assert not planner.in_a_sum("rate", [step("app", "Open Notepad and type '{rate}'")])
+    assert planner.number_in("1 US Dollar = 95.81 Indian Rupee") == "95.81"
+    assert planner.number_in("86,448.5") == "86448.5"
+
+
+def test_a_calculator_step_is_typed_not_clicked():
+    m = planner.CALCULATE.match("type '50000 / 86.448'")
+    assert m and m["sum"] == "50000 / 86.448"
+    assert planner.CALCULATE.match("calculate how much 50,000 is in USD") is None
+    assert planner.OPEN_STEP.match("In Calculator, calculate 5 * 3")["app"] == "Calculator"
+
+
+def test_what_the_goal_says_to_copy_is_what_is_read():
+    goal = "Find the official repository for cua, copy the installation command, and save it to a text file"
+    assert planner.copied_thing(goal) == "installation command"
+    wrong = planner.tidy(plan_of(step("app", "Open Edge at bing.com and search for 'cua'"),
+                                 step("read", "the repository URL", "url"), step("copy", "{url}"),
+                                 step("save", "{url}", file="desktop\cua.txt")))
+    assert any("installation command" in p for p in planner.problems(wrong, goal))
+
+
+def test_a_value_is_kept_as_the_page_writes_it():
+    text = ('Linux\n/bin/bash -c " $( curl -fsSL https://x.ai/install.sh ) "\n'
+            '/bin/bash -c "$(curl -fsSL https://x.ai/install.sh)"\nJapan has 122.66 million people in 2024')
+    assert planner.as_shown('bin/bash -c "$( curl -fsSL https://x.ai/install.sh )"', text) \
+        == '/bin/bash -c "$(curl -fsSL https://x.ai/install.sh)"'
+    assert planner.as_shown("122.66 million", text) == "122.66 million"      # a long line is not taken
