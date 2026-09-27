@@ -353,7 +353,7 @@ def test_qwen_asking_about_a_clear_goal_goes_to_deepseek(models):
 
 def test_a_value_read_and_never_used_is_caught():
     found = planner.tidy(plan_of(step("app", "Switch to Notepad"), step("read", "the text", "text"),
-                                 step("answer", "What are the questions?", "answers"), answer="{answers}"))
+                                 step("search", "What are the questions?", "answers"), answer="{answers}"))
     assert any("keeps {text}, and no later step" in p for p in planner.problems(found, "answer the questions"))
 
 
@@ -363,10 +363,10 @@ def test_a_goal_about_an_open_file_switches_to_it_and_changes_nothing():
                                step("read", "the questions", "q"), answer="{q}"))
     assert any("already open" in p for p in planner.problems(web, goal))
     typed = planner.tidy(plan_of(step("app", "Switch to Notepad"), step("read", "the questions", "q"),
-                                 step("answer", "Answer: {q}", "a"), step("app", "Switch to Notepad and type '{a}'")))
+                                 step("search", "{q}", "a"), step("app", "Switch to Notepad and type '{a}'")))
     assert any("asks to change nothing" in p for p in planner.problems(typed, goal))
     good = planner.tidy(plan_of(step("app", "Switch to Notepad"), step("read", "the questions", "q"),
-                                step("answer", "Answer each: {q}", "a"), answer="{a}"))
+                                step("search", "{q}", "a"), answer="{a}"))
     assert planner.problems(good, goal) == []
 
 
@@ -382,10 +382,21 @@ def test_search_steps_and_switch_steps_are_read():
     assert planner.READING.match("read the questions")
 
 
-def test_an_answer_step_says_not_sure_as_nothing(models):
-    models["replies"] = [{"answer": "Not sure."}, {"answer": "Overcast."}]
-    assert planner.answer_from_model("whats cloudy skies called?", "g") is None
-    assert planner.answer_from_model("whats cloudy skies called?", "g") == "Overcast."
+def test_a_search_step_looks_each_question_up_on_the_web(models, monkeypatch):
+    opened = []
+    monkeypatch.setattr(planner.surface, "browser_exe", lambda name: "msedge.exe")
+    monkeypatch.setattr(planner.surface, "open_app", lambda app_id, name="", url=None: opened.append(url) or url)
+    monkeypatch.setattr(planner, "screen_text", lambda page: {
+        "https://www.google.com/search?q=whats+php%3F": "PHP is a general-purpose scripting language.",
+        "https://www.google.com/search?q=whats+cloudy+skies+called%3F": "A cloudy sky is called overcast."}[page])
+    models["replies"] = [{"value": "PHP is a general-purpose scripting language."},
+                         {"value": "A cloudy sky is called overcast."}]
+    said = []
+    got = planner.search_each("1. whats php? 2. whats cloudy skies called?", "g", said.append)
+    assert len(opened) == 2 and "google.com/search?q=whats+php" in opened[0]
+    assert got == ("whats php? - PHP is a general-purpose scripting language.\n"
+                   "whats cloudy skies called? - A cloudy sky is called overcast.")
+
 
 
 def test_one_value_asked_for_drops_its_heading(models):
@@ -400,3 +411,10 @@ def test_a_value_on_the_page_that_is_not_the_thing_is_not_kept(models):
     models["replies"] = [{"value": "chore(main): release cua-driver-rs 0.30.1"}]
     models["is_it"] = False
     assert planner.read_value("the installation command", ["chore(main): release cua-driver-rs 0.30.1"], "g") is None
+
+
+def test_answers_found_are_not_searched_for_again():
+    found = planner.tidy(plan_of(step("app", "Switch to Notepad"), step("read", "the questions", "q"),
+                                 step("search", "{q}", "a"),
+                                 step("app", "Open Edge at bing.com and search for '{a}'"), answer="{a}"))
+    assert any("already found" in p for p in planner.problems(found, "answer the questions in the open notepad file"))
