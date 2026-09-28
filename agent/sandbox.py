@@ -27,6 +27,14 @@ ROOT = config.RUNS_DIR / "sandbox"
 FOLDERS = ("Desktop", "Documents", "Downloads", "Pictures", "Music", "Videos")
 
 
+def keep_or_make(name="home", root=ROOT):
+    """The sandbox home at root/name as it is, made only when it is not there:
+    the person's own additions to it are kept (the owner's copies of notes.txt
+    were wiped by a demo that rebuilt it, 28 Sept). The bench makes fresh ones."""
+    home = Path(root) / name
+    return home if (home / "Downloads").is_dir() else make(name, root)
+
+
 def make(name="home", root=ROOT, now=None):
     """A fresh sandbox home at root/name, emptied first. Returns its path."""
     home = Path(root) / name

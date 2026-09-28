@@ -48,11 +48,13 @@ p.add_argument("--steps", type=int, default=20)
 p.add_argument("--plan", action=argparse.BooleanOptionalAction, default=None,
                help="plan the goal into steps first (default: when it has several parts or asks something)")
 p.add_argument("--shell", action="store_true", help="work the goal with commands only, no window")
-p.add_argument("--sandbox", action="store_true", help="in a made-up home folder under runs/sandbox/, "
-                                                      "not the person's own")
+p.add_argument("--sandbox", action="store_true", help="in a made-up home folder, runs/sandbox/home, "
+                                                      "not the person's own; kept as it is between runs")
+p.add_argument("--fresh-sandbox", action="store_true", help="rebuild runs/sandbox/home from the sample files first "
+                                                            "(anything added to it is lost)")
 args = p.parse_args()
 planning = planner.worth_planning(args.goal) if args.plan is None else args.plan
-home = sandbox.make() if args.sandbox else None
+home = sandbox.make() if args.fresh_sandbox else sandbox.keep_or_make() if args.sandbox else None
 
 if args.shell:
     shell.run(args.goal, home=home, ask=planner._terminal_ask)

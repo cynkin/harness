@@ -298,3 +298,11 @@ def test_a_shell_step_hears_the_persons_words(monkeypatch):
     claimed, _, values = planner.carry_out(found, "list my PDFs", None, 5, lambda _: None)
     assert claimed and values == {"moved": "a.pdf, b.pdf"}
     assert calls[0][1]["said"] == "list my PDFs"            # never the step's "move"
+
+
+def test_a_sandbox_the_person_added_to_is_kept(tmp_path):
+    home = sandbox.make("home", root=tmp_path)
+    (home / "Downloads" / "notes - Copy (2).txt").write_bytes((home / "Downloads" / "notes.txt").read_bytes())
+    assert sandbox.keep_or_make("home", root=tmp_path) == home
+    assert (home / "Downloads" / "notes - Copy (2).txt").exists()
+    assert (sandbox.keep_or_make("other", root=tmp_path) / "Downloads" / "notes.txt").exists()

@@ -59,7 +59,8 @@ model) picks each move from a numbered list of what the screen offers.
 - qwen3:14b on the host, with MAI-UI and qwen3:4b unloaded first; DeepSeek flash for the rest of a run when it is stuck (two failed turns, or half the turns gone).
 - A sandbox (`agent/sandbox.py`): a made-up home under runs/sandbox/ with a person's kind of files; commands start there with HOME in it; paths outside it refused; ssh still reaches wdesktop with the person's keys.
 - In a plan: a `shell` tool; a plan of shell steps alone is one step in the person's words; File Explorer or a terminal for a file job fails the plan's checks.
-- `scripts/demo.py --shell [--sandbox] "goal"`: terminal only, no countdown.
+- `scripts/demo.py --shell [--sandbox] "goal"`: terminal only, no countdown. `--sandbox` keeps runs/sandbox/home as it is (files the person adds stay); `--fresh-sandbox` rebuilds it.
+- Measured (`scripts/bench_shell.py`, 8 sandboxed goals, five runs on 28 Sept): qwen3:14b 7/8 in each of the last three runs (the owner's four examples all passed; each miss was a different case, the last the bench's own check), 5-25 s a goal, DeepSeek needed in 1-2 goals of 8 by the end. deepseek-r1:8b not measured: too slow (it thinks before every step) and stopped unfinished; qwen3:14b stays the local model.
 
 ## Deciding and checking
 
