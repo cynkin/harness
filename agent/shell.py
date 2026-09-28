@@ -101,6 +101,9 @@ RULES
   it again.
 - After an error, or output you did not expect, list the folder before you
   try again: find out what the last command really did.
+- A file of the same name already where you move or copy it: never overwrite
+  it and never skip it silently. Ask the person: keep both (the new one
+  renamed, "alpha2 (1).txt") or leave it where it is.
 - Stay in the folders the request names. Never send things somewhere else to
   get round an error.
 - Every path in full, never relative: a command starts in the home folder,
@@ -376,7 +379,7 @@ def run(goal, home=None, ask=None, log=print, max_turns=MAX_TURNS, said=None):
                 f"there simple, with no quotes inside quotes, and filter here: "
                 f"ssh {hosts[0]} tasklist /FO CSV /NH | Select-String -Pattern name\n") if hosts else "")
     turns, heard, written, by, warned = [], [], {}, [], set()
-    hard, stuck, changed, notes, failed = False, 0, False, [], False
+    hard, stuck, changed, notes, failed, broken = False, 0, False, [], False, 0
     make_room(log)
     log(f"SHELL: {goal}" + (f"\n  (sandbox: {home})" if in_sandbox else ""))
     for n in range(1, max_turns + 1):
@@ -397,8 +400,12 @@ def run(goal, home=None, ask=None, log=print, max_turns=MAX_TURNS, said=None):
         except Exception as e:
             log(f"  !! {'DeepSeek' if hard else MODEL} gave no step ({str(e)[:100]})")
             stuck += 1
-            if hard or not can_escalate():
+            broken += hard
+            # DeepSeek's JSON broke once, live, a step from done (a quote left
+            # unescaped): asked again, not given up on, up to twice.
+            if broken > 2 or not (hard or can_escalate()):
                 return {"done": False, "answer": f"no model gave a step: {str(e)[:100]}", "turns": turns, "by": by}
+            notes = ["your last reply was not valid JSON: one object, every quote inside a string escaped"]
             continue
         by.append(who)
         notes = problems(step, turns, goal, changed, warned)

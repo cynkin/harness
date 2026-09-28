@@ -337,3 +337,12 @@ def test_powershell_errors_between_output_are_text():
 def test_a_reply_with_a_raw_newline_in_a_string_is_read(monkeypatch):
     monkeypatch.setattr(shell, "local", lambda prompt: '{"do": "done", "thought": "t", "answer": "a\nb"}')
     assert shell.reply("x", False)[0]["answer"] == "a\nb"
+
+
+def test_deepseek_is_asked_again_when_its_json_breaks(monkeypatch, home):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test")
+    seen = []
+    stand_in(monkeypatch, [run("Get-Item ~/nothere.txt"), ValueError("Expecting ',' delimiter"),
+                           done("It is not there.")], seen)
+    result = shell.run("Is nothere.txt in my home folder?", home=home, log=lambda _: None)
+    assert result["done"] and "not valid JSON" in seen[2][0]
