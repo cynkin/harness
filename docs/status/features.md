@@ -3,8 +3,9 @@
 Last updated 28 Sept 2026.
 
 cuse carries out a goal typed in plain words on the person's own Windows PC:
-in their everyday browser and in desktop apps. Jev (TypeSafe's decision
-model) picks each move from a numbered list of what the screen offers.
+in their everyday browser and in desktop apps. qwen3:4b on the Ollama host
+picks each move from a numbered list of what the screen offers (DeepSeek flash
+when it cannot; Jev, TypeSafe's decision model, with CUSE_DECIDER=jev).
 
 ## Where it works
 
@@ -76,7 +77,7 @@ model) picks each move from a numbered list of what the screen offers.
 - Typed values read back, and put back when the field kept something else.
 - Stale or ambiguous desktop targets refused; the pointer read back before a real click.
 - The advisor when stuck: qwen3:4b on wdesktop first (free), DeepSeek only for the hard cases (qwen failed, had no move, or its advice did not help); the same for every text (values, answers, rows, commands). Plus a web search for how an app does it; MAI-UI looks at the screen when the tree has nothing.
-- DeepSeek stands in when Jev fails, for 60 s. qwen3:4b never makes Jev's decisions.
+- The decider (28 Sept, the owner's workflow): qwen3:4b on wdesktop makes each move (`agent/qwen_decide.py`, Jev's questions answered as JSON held to the options by a schema, about 0.5 s warm), DeepSeek flash for a decision qwen cannot make (no valid reply, the host down, a state too big for its 8k context). MAI-UI stays the vision model. Jev is `CUSE_DECIDER=jev`, with DeepSeek standing in for 60 s when it fails. The planner in config is now qwen3:4b (qwen3:8b was never installed).
 - A checklist of the goal's parts, ticked from the same Jev request (`runs/todo.md`).
 - Answers read off pages; rows extracted into a shape, `.csv` or `.json`.
 - A reader for read-only goals (no screen taken); YouTube, RSS, GitHub readers.

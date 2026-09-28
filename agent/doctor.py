@@ -31,13 +31,22 @@ def _ollama():
 
 
 def _decider():
-    chosen = (os.getenv("CUSE_DECIDER") or "jev").lower()
+    chosen = (os.getenv("CUSE_DECIDER") or "qwen").lower()
     if chosen == "laya":
         try:
             import laya  # noqa: F401
         except ImportError:
             return FAIL, "CUSE_DECIDER=laya, but laya is not installed", "pip install -e .[laya]"
         return OK, "laya, on this machine", ""
+    if chosen == "qwen":
+        from . import qwen
+        try:
+            have = [m["name"] for m in requests.get(f"{config.OLLAMA_URL}/api/tags", timeout=5).json()["models"]]
+        except (requests.RequestException, ValueError, KeyError) as e:
+            return FAIL, f"{config.HOST} does not answer ({type(e).__name__})", "start Ollama there"
+        if qwen.MODEL not in have:
+            return FAIL, f"not pulled: {qwen.MODEL}", f"on {config.HOST}: ollama pull {qwen.MODEL}"
+        return OK, f"{qwen.MODEL} decides on {config.HOST}; DeepSeek when it fails", ""
     from . import jev
     if not (os.getenv("TYPESAFE_API_KEY") or os.getenv("JEV_API_KEY")):
         return FAIL, "no TypeSafe key", "set TYPESAFE_API_KEY in .env"

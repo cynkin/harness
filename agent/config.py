@@ -25,7 +25,7 @@ OLLAMA_URL = f"http://{HOST}:11434"
 # The retired engine's planner (legacy/graph.py, legacy/loop_engine.py) only,
 # and no longer pulled on the host. The Jev engine's text jobs go to DeepSeek,
 # else to the vision model (advisor.py).
-PLANNER = "qwen3:8b"
+PLANNER = "qwen3:4b"           # qwen3:8b is not installed on wdesktop
 #VLM = "hf.co/mradermacher/MAI-UI-8B-GGUF:Q4_K_M"       # vision model: reads and grounds the screen
 # Q8_0 since 25 Sept (9.5 GB): with qwen3 gone from Jev runs it has the room.
 VLM = "hf.co/mradermacher/MAI-UI-8B-GGUF:Q8_0"

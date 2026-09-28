@@ -18,7 +18,7 @@ def test_deepseek_answers_in_jevs_shape():
 
 def test_jev_down_hands_decisions_to_deepseek_for_a_while(monkeypatch):
     monkeypatch.setenv("DEEPSEEK_API_KEY", "k")
-    monkeypatch.delenv("CUSE_DECIDER", raising=False)
+    monkeypatch.setenv("CUSE_DECIDER", "jev")
     monkeypatch.setattr(decide, "_stand_in_until", 0.0)
     calls = []
 
@@ -38,6 +38,7 @@ def test_jev_down_hands_decisions_to_deepseek_for_a_while(monkeypatch):
 
 def test_no_deepseek_key_leaves_jevs_failure_as_it_is(monkeypatch):
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.setenv("CUSE_DECIDER", "jev")
     monkeypatch.setattr(decide, "_stand_in_until", 0.0)
     monkeypatch.setattr(jev, "ask", lambda *a: (_ for _ in ()).throw(decide.DecisionError("down")))
     try:
@@ -45,3 +46,26 @@ def test_no_deepseek_key_leaves_jevs_failure_as_it_is(monkeypatch):
     except decide.DecisionError:
         return
     raise AssertionError("a failure with nobody to stand in must stand")
+
+
+def test_qwen_decides_first_and_deepseek_takes_a_decision_it_cannot_make(monkeypatch):
+    """The owner's workflow (28 Sept): qwen3:4b on the host, DeepSeek when it fails."""
+    from agent import decide, deepseek, qwen_decide
+    monkeypatch.setenv("CUSE_DECIDER", "qwen")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "k")
+    monkeypatch.setattr(qwen_decide, "ask", lambda s, q: ({"by": "qwen"}, {}))
+    monkeypatch.setattr(deepseek, "ask", lambda s, q: ({"by": "deepseek"}, {}))
+    assert decide.ask({}, {})[0] == {"by": "qwen"}
+
+    def fails(s, q):
+        raise decide.DecisionError("no JSON")
+    monkeypatch.setattr(qwen_decide, "ask", fails)
+    assert decide.ask({}, {})[0] == {"by": "deepseek"}
+
+
+def test_qwens_reply_is_held_to_the_options():
+    from agent import qwen_decide
+    from agent.decide import choice, noul
+    s = qwen_decide.schema({"a": choice("which?", {"1": "x", "2": "y"}), "b": noul("done?")})
+    a = s["properties"]["answers"]["properties"]
+    assert a["a"]["properties"]["choice"]["enum"] == ["1", "2"] and "yes" in a["b"]["properties"]

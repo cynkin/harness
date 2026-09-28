@@ -7,7 +7,8 @@ of these options) and Noul (yes or no) — and return a probability for every
 option, all questions in one pass, no text generated. Nothing else in the engine
 knows which one answered.
 
-Choose with CUSE_DECIDER=jev (the default) or CUSE_DECIDER=laya. The back end is
+Choose with CUSE_DECIDER=qwen (the default: qwen3:4b on the Ollama host,
+agent/qwen_decide.py, the owner's workflow of 28 Sept), jev or laya. The back end is
 imported the first time it is asked, so choosing Jev never pays for loading
 torch, and choosing Laya never needs a TypeSafe key.
 
@@ -19,7 +20,8 @@ import math
 import os
 import time
 
-BACKENDS = ("jev", "laya")
+BACKENDS = ("qwen", "jev", "laya")
+MODULES = {"qwen": "qwen_decide"}
 
 
 class DecisionError(RuntimeError):
@@ -62,7 +64,7 @@ def check(answers, questions):
 
 def name():
     """Which back end this run asks."""
-    chosen = (os.getenv("CUSE_DECIDER") or "jev").lower()
+    chosen = (os.getenv("CUSE_DECIDER") or "qwen").lower()
     if chosen not in BACKENDS:
         raise DecisionError(f"CUSE_DECIDER={chosen!r}: not one of {', '.join(BACKENDS)}")
     return chosen
@@ -70,7 +72,8 @@ def name():
 
 def backend(chosen=None):
     """The chosen back end module, imported on first use."""
-    return importlib.import_module(f".{chosen or name()}", __package__)
+    chosen = chosen or name()
+    return importlib.import_module(f".{MODULES.get(chosen, chosen)}", __package__)
 
 
 # When Jev fails (down, rate-limited past its retries, or out of contract),
@@ -93,6 +96,16 @@ def ask(state, questions):
     from . import deepseek, profile
     state, questions = profile.mask(state), profile.mask(questions)
     chosen = name()
+    if chosen == "qwen":
+        # qwen3:4b first; DeepSeek flash for a decision qwen could not make (the owner, 28 Sept).
+        try:
+            return backend(chosen).ask(state, questions)
+        except DecisionError as e:
+            if os.getenv("CUSE_STAND_IN", "1") == "0" or not deepseek.available():
+                raise
+            print(f"  .. qwen3:4b could not decide ({str(e)[:90]}); DeepSeek decides this one")
+            stood_in += 1
+            return deepseek.ask(state, questions)
     if chosen != "jev" or os.getenv("CUSE_STAND_IN", "1") == "0" or not deepseek.available():
         return backend(chosen).ask(state, questions)
     if time.monotonic() >= _stand_in_until:
@@ -101,7 +114,7 @@ def ask(state, questions):
         except DecisionError as e:
             _stand_in_until = time.monotonic() + STAND_IN_SECONDS
             print(f"  !! Jev failed ({str(e)[:100]}); DeepSeek decides for {STAND_IN_SECONDS} s")
-    # Only DeepSeek stands in for Jev (the owner, 26 Sept): qwen3:4b never
-    # makes Jev's decisions; it is the advisor's cheap first try (advisor._ask).
+    # Only DeepSeek stands in for Jev (the owner, 26 Sept); qwen3:4b decides
+    # only as the chosen back end (CUSE_DECIDER=qwen).
     stood_in += 1
     return deepseek.ask(state, questions)
