@@ -14,7 +14,7 @@ import time
 
 import requests
 
-from . import timing
+from . import timing, usage
 from .decide import DecisionError, check
 
 URL = os.getenv("TYPESAFE_URL", "https://api.typesafe.ai/v1/systemone")
@@ -58,5 +58,6 @@ def ask(state, questions):
     if not r.ok:
         raise DecisionError(f"TypeSafe answered HTTP {r.status_code}: {r.text[:200]}")
     data = r.json()
+    usage.add(f"jev:{data.get('model') or 'jev'}", data.get("usage"))
     return check(data.get("answers") or {}, questions), {
         "model": data.get("model"), "usage": data.get("usage", {}), "seconds": elapsed}

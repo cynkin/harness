@@ -7,6 +7,8 @@ these; what is missing is a run on the real screen.
 
 | Feature | Commit | What a live check needs |
 |---|---|---|
+| The cuse panel during a real run: questions answered there, Stop, the keyboard given back, `avoid` before a real click | (this round) | one `demo.py` run with a risky click and a plan; the window itself was checked (topmost, left out of captures, sized, moved, closed) and the page in a browser with `panel_demo.py --serve` |
+| `[approval]` set to allow or block, live | (this round) | a run with `risky_apps = "allow"` opening WhatsApp, and `purchase = "block"` on a shop page |
 | Typing a password when the goal says to log in, on a real site | (this round) | a test site's login (e.g. the-internet.herokuapp.com/login) |
 | Terminal: a command that needs a yes (rm, sudo, mv) | d80d228 | a goal with such a command, answered at the prompt |
 | Terminal: a password prompt handed to the person | d80d228 | an ssh host without a key |

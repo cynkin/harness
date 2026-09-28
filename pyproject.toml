@@ -17,6 +17,7 @@ dependencies = [
     "websockets",                               # the browser engine's CDP link, agent/web
     "winocr ; sys_platform == 'win32'",         # text UIA leaves unnamed, agent/native/ocr.py
     "pypdf",                                    # a PDF the goal names, read as data (agent/files.py)
+    "pywebview ; sys_platform == 'win32'",      # the cuse panel's window (agent/panel), WebView2
 ]
 
 [project.optional-dependencies]

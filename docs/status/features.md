@@ -83,10 +83,32 @@ model) picks each move from a numbered list of what the screen offers.
 - A judge for demo runs; dry runs; `python -m agent.doctor`.
 - How-to notes per app or site (`howto/`), and lessons a run learned.
 
+## The cuse panel (28 Sept)
+
+A window always on screen in place of the terminal and the beep (`agent/panel/`, `docs/designs/panel.md`):
+a 360x64 capsule in the bottom-right corner (state, the action now, a steps ring, the clock) that opens
+into a console: the goal, the step of the plan and the action now, three budgets (steps, time without the
+time spent waiting on the person, tokens with the hosted share), then tabs: Activity (the terminal's own
+lines, filtered: actions, safety, models), Plan (steps ticked as they finish), Approvals.
+
+- Every question is answered there: yes/no for a consequential action (tinted by risk, with "don't ask
+  again for ..."), a choice, a typed answer, a password (hidden, never logged), a handover; a browser's
+  auto-yes shows its countdown. `Y`/`N`/`1`-`9`/`Enter`. The terminal is still used when there is no panel
+  (`--no-panel`, no pywebview, a bench, the window closed).
+- A Stop button: the run ends at its next input (the same check as the corner stop), a plan before its next step, the shell before its next turn.
+- It stays out of the agent's way: left out of every screen capture (WDA_EXCLUDEFROMCAPTURE), skipped by
+  `surface.front()` and the open-apps list, not in Alt+Tab, moved to the other side before a real click
+  under it, and it gives the keyboard back to the person's window after an answer.
+- Its own process (`python -m agent.panel`), started by `scripts/demo.py` and kept between runs; a token
+  guards its local server, so a web page cannot answer for the person. `scripts/panel_demo.py` plays a
+  made-up run into it.
+- Tokens counted per model for every call (`agent/usage.py`: Ollama, DeepSeek, Jev, Laya); `[limits] tokens` stops a run when spent (0: counted only).
+
 ## Safety
 
-- `policy.toml`: allowed/blocked sites, apps asked before opening, local-only apps, words that need a yes, run limits, operation allow/deny, per-control rules.
-- Apps open unasked, browsers included; only the risky list in `policy.toml` needs a typed yes: WhatsApp, File Explorer, coding IDEs, Settings, and admin tools (Registry Editor, Task Manager, Services, Device Manager...).
+- `policy.toml`: allowed/blocked sites, apps asked before opening, local-only apps, run limits, operation allow/deny, per-control rules.
+- `[approval]` (28 Sept): per kind of consequential action (purchase, message, delete, account, risky_apps, apps, system, files) one of allow, goal (the goal's words are the yes), ask, block. The words needing a yes are made from it; a blocked kind is never offered; shell deletes follow `delete`, admin commands `system`, moves and new files `files`. Edited in the panel's Approvals tab too. Defaults are what cuse did before, plus "checkout" and "place order" as purchases.
+- Apps open unasked, browsers included; only the risky list in `policy.toml` needs a yes (`risky_apps = "allow"` turns that off): WhatsApp, File Explorer, coding IDEs, Settings, and admin tools (Registry Editor, Task Manager, Services, Device Manager...).
 - Enter in a search box submits with its suggestions open (they are not closed first); a DONE refused twice over a layer the agent opened closes it with Escape instead of looping.
 - A cross-origin frame that does not answer in 3 s is left out of the page (bing.com's adverts crashed a live run).
 - Terminal: deleting, overwriting and admin commands always asked; moves, copies and saves to a path asked unless the goal spells the command out; a password or a new host key handed to the person.

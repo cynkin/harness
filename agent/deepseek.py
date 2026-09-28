@@ -18,7 +18,7 @@ import time
 
 import requests
 
-from . import timing
+from . import timing, usage
 from .decide import DecisionError, check
 
 PROMPT = """You are the decision model of an agent that works a web page or an app for
@@ -63,6 +63,7 @@ def ask(state, questions):
                   "thinking": {"type": "disabled"}, "temperature": 0, "max_tokens": 2000},
             timeout=TIMEOUT)
         r.raise_for_status()
+        usage.add("deepseek", r.json().get("usage"))
         raw = json.loads(r.json()["choices"][0]["message"]["content"]).get("answers") or {}
     except (requests.RequestException, ValueError, KeyError, AttributeError) as e:
         raise DecisionError(f"DeepSeek could not stand in for Jev: {str(e)[:150]}") from None

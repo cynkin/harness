@@ -39,7 +39,7 @@ import re
 
 import requests
 
-from . import config, guard, ollama, qwen, timing
+from . import config, guard, ollama, qwen, timing, usage
 
 SCHEMA = {"type": "object",
           "properties": {"focus": {"type": ["string", "null"]},
@@ -209,6 +209,7 @@ def _deepseek(prompt):
               "temperature": 0, "max_tokens": 600},
         timeout=30)
     r.raise_for_status()
+    usage.add("deepseek", r.json().get("usage"))
     return r.json()["choices"][0]["message"]["content"]
 
 

@@ -20,6 +20,10 @@ import pytest
 
 SESSION_START = time.time()
 
+# A cuse panel open on this PC is the person's: no test puts a question to it
+# (tests/test_panel.py starts a panel server of its own).
+os.environ["CUSE_PANEL"] = "0"
+
 
 def _started(pid):
     """When process `pid` started, in time.time() seconds, or None."""

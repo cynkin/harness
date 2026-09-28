@@ -43,7 +43,7 @@ import os
 import re
 from pathlib import Path
 
-from . import advisor, clipboard, config, engine, guard, passwords, surface, timing
+from . import advisor, clipboard, config, engine, guard, panel, passwords, policy, surface, timing
 
 TOOLS = ("app", "read", "search", "write", "shell", "copy", "save")
 MAX_SEARCHES = 8            # a search step looks up this many items at most
@@ -904,7 +904,8 @@ def write_into(window, text):
 
 
 def write_plan(found, done):
-    """runs/plan.md: the plan with its steps ticked, for whoever watches."""
+    """runs/plan.md: the plan with its steps ticked, for whoever watches; and the cuse panel."""
+    panel.plan([f"{s['tool']}: {s['do']}" for s in found["steps"]], done)
     try:
         config.RUNS_DIR.mkdir(parents=True, exist_ok=True)
         (config.RUNS_DIR / "plan.md").write_text("\n".join(
@@ -915,6 +916,20 @@ def write_plan(found, done):
 
 
 def run(goal, max_steps=20, dry=False, log=print, ask=None, page=None, home=None):
+    """Plan `goal` and carry it out (see _run), shown in the cuse panel when there is one."""
+    goal = passwords.take(goal)          # a password the goal gives never reaches the panel either
+    outer = panel.begin(goal, "plan", max_steps=max_steps,
+                        max_seconds=config.RUN_SECONDS or 0,
+                        max_tokens=policy.POLICY["limits"].get("tokens") or 0)
+    result = (False, "stopped", {})
+    try:
+        result = _run(goal, max_steps, dry, log, ask, page, home)
+        return result
+    finally:
+        panel.end(outer, result[0], result[1])
+
+
+def _run(goal, max_steps=20, dry=False, log=print, ask=None, page=None, home=None):
     """Plan `goal`, then carry the plan out. Returns (claimed, why, values).
 
     `ask`: how to put a question to the person (engine_graph's terminal front
@@ -926,6 +941,7 @@ def run(goal, max_steps=20, dry=False, log=print, ask=None, page=None, home=None
     goal = passwords.take(goal)
     if ask is None:
         ask = _terminal_ask
+    panel.now("PLANNING", "Writing the plan")
     with timing.timed("planning"):
         found = plan(goal, ask=ask, log=log)
     if found is None:
@@ -954,6 +970,8 @@ def carry_out(found, goal, page, max_steps, log, ask=None, home=None):
     editor = None       # the last desktop app switched to or opened: where a write goes
     for n, step in enumerate(found["steps"], 1):
         write_plan(found, n - 1)
+        if panel.stopped():
+            return False, f"stopped from the cuse panel before step {n}", values
         text = fill(step["do"], values)
         log(f"\n== step {n}/{len(found['steps'])}: {step['tool']} {text}")
         if step["tool"] == "app":
@@ -1052,6 +1070,7 @@ def carry_out(found, goal, page, max_steps, log, ask=None, home=None):
         answer = None                          # a value the plan never found: not said
     if answer or values:
         log(f"\nANSWER: {answer or '; '.join(f'{k}: {v}' for k, v in values.items())}")
+        panel.answer(answer or "; ".join(f"{k}: {v}" for k, v in values.items()))
     return True, f"all {len(found['steps'])} steps of the plan done", values
 
 

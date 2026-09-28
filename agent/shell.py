@@ -38,7 +38,7 @@ from pathlib import Path
 
 import requests
 
-from . import commands, ollama, sandbox, timing, webtools
+from . import commands, ollama, panel, policy, sandbox, timing, usage, webtools
 from .style import paint
 
 MODEL = os.getenv("CUSE_SHELL_MODEL", "qwen3:14b")
@@ -305,6 +305,7 @@ def deepseek(prompt):
                   "temperature": 0, "max_tokens": 4000},
             timeout=60)
     r.raise_for_status()
+    usage.add("deepseek", r.json().get("usage"))
     return r.json()["choices"][0]["message"]["content"]
 
 
@@ -419,6 +420,20 @@ DONE_CHECKS = {"look": "files were changed and not looked at since: list the res
 
 
 def run(goal, home=None, ask=None, log=print, max_turns=MAX_TURNS, said=None):
+    """Do `goal` with shell commands, shown in the cuse panel when there is one:
+    see _run."""
+    outer = panel.begin(goal, "shell", max_steps=max_turns, max_tokens=policy.POLICY["limits"].get("tokens") or 0)
+    result = {"done": False, "answer": "stopped"}
+    try:
+        result = _run(goal, home, ask, log, max_turns, said)
+        if result.get("done"):
+            panel.answer(result.get("answer"))
+        return result
+    finally:
+        panel.end(outer, result.get("done"), result.get("answer"))
+
+
+def _run(goal, home=None, ask=None, log=print, max_turns=MAX_TURNS, said=None):
     """Do `goal` with shell commands. Returns {"done", "answer", "turns", "by"}.
 
     `home`: a sandbox home (sandbox.make()): commands start there, their HOME
@@ -450,7 +465,14 @@ def run(goal, home=None, ask=None, log=print, max_turns=MAX_TURNS, said=None):
     hard, stuck, changed, notes, failed, broken, refusals = False, 0, False, [], False, 0, []
     make_room(log)
     log(paint("goal", f"SHELL: {goal}") + (paint("note", f"\n  (sandbox: {home})") if in_sandbox else ""))
+    budget = policy.POLICY["limits"].get("tokens") or 0
     for n in range(1, max_turns + 1):
+        panel.stats(steps=n - 1, max_steps=max_turns, unit="turns")
+        if panel.stopped():
+            log(paint("refused", "  !! stopped from the cuse panel"))
+            return {"done": False, "answer": "stopped from the cuse panel", "turns": turns, "by": by}
+        if budget and usage.spent() > budget:
+            return {"done": False, "answer": f"the run's tokens ({budget}) are spent", "turns": turns, "by": by}
         # A command that failed, a reply not used twice, or half the turns gone.
         # The owner, 28 Sept: DeepSeek after the first error; qwen3:14b read
         # "cannot be a subdirectory of the source" as a path to go elsewhere
@@ -463,6 +485,7 @@ def run(goal, home=None, ask=None, log=print, max_turns=MAX_TURNS, said=None):
             history += "\n\nYOUR LAST REPLY WAS NOT USED:\n- " + "\n- ".join(notes)
         prompt = PROMPT.format(goal=goal, history=history, heard="".join(
             f"The person was asked: {q}\nThey answered: {a}\n" for q, a in heard), **context)
+        panel.now("THINKING", "Choosing the next command", "DeepSeek" if hard else MODEL)
         try:
             step, who = reply(prompt, hard)
         except Exception as e:
@@ -493,6 +516,8 @@ def run(goal, home=None, ask=None, log=print, max_turns=MAX_TURNS, said=None):
         refusals = []
         turn = Turn(step)
         log(f"  {n}. {_who(who)} " + paint("thought", step.get("thought", "").strip()))
+        panel.now(step["do"].upper(), step.get("command") or step.get("query") or step.get("url")
+                  or step.get("file") or step.get("question") or step.get("answer") or "", who)
         if step["do"] == "done":
             log(paint("done", "DONE: ") + step["answer"])
             return {"done": True, "answer": step["answer"].strip(), "turns": turns, "by": by}
@@ -717,8 +742,10 @@ def _allowed(command, goal, home, in_sandbox, ask, log):
     if verdict == "refuse":
         log(paint("refused", f"     refused: {why}"))
         return False, f"refused by the rules: {why}. It did not run"
+    kinds = commands.effective_kinds(command, home)
+    kind = next((commands.APPROVAL.get(k, "files") for k in commands.ALWAYS_ASKED if k in kinds), "files")
     picked = _put(ask, f"Run this? It {why.removeprefix('it ')}.\n     {command.splitlines()[0][:300]}",
-                  ["Yes, run it", "No"], default="No")
+                  ["Yes, run it", "No"], default="No", category=kind)
     if picked == "Yes, run it":
         log(paint("ok", "     the person said yes"))
         return True, ""
@@ -726,11 +753,12 @@ def _allowed(command, goal, home, in_sandbox, ask, log):
     return False, f"the person said no ({why}). It did not run"
 
 
-def _put(ask, question, options, default=None):
-    """The person's answer, or `default` when nobody is there to ask."""
+def _put(ask, question, options, default=None, category=None):
+    """The person's answer, or `default` when nobody is there to ask. `category`:
+    the [approval] kind a yes-or-no is about, for the panel's card."""
     if ask is None:
         return default
     if options:
-        return ask({"kind": "choice", "question": question, "options": options,
+        return ask({"kind": "choice", "question": question, "options": options, "category": category,
                     "default": default if default is not None else options[0]})
     return ask({"kind": "question", "question": question, "default": default or ""})

@@ -1,0 +1,194 @@
+"""agent/panel: the window always on screen, and policy.toml's [approval].
+
+The server runs headless here (no window): a run's events reach it, the person's
+answers come back, and nothing without the token gets in.
+"""
+import json
+import threading
+import time
+
+import pytest
+import requests
+
+from agent import commands, config, engine_graph, loop, panel, policy, surface, usage
+from agent.panel.server import Hub, serve
+
+
+@pytest.fixture
+def hub(tmp_path, monkeypatch):
+    """A panel server on a free port, and this process connected to it."""
+    h = Hub("t0ken")
+    server = serve(h)
+    info = tmp_path / "panel.json"
+    info.write_text(json.dumps({"url": f"http://127.0.0.1:{server.server_port}", "token": "t0ken"}))
+    monkeypatch.setattr(panel, "INFO", info)
+    monkeypatch.setattr(config, "UNATTENDED", False)
+    monkeypatch.setenv("CUSE_PANEL", "1")
+    assert panel.connect(start=False)
+    yield h
+    panel._gone()
+    panel._depth[0] = 0
+    server.shutdown()
+
+
+def kinds_seen(h, kind, seconds=3.0):
+    end = time.time() + seconds
+    while time.time() < end:
+        found = [e for e in h.since(0) if e["kind"] == kind]
+        if found:
+            return found
+        time.sleep(0.05)
+    return []
+
+
+def test_a_runs_events_reach_the_panel_and_only_the_outer_run_resets_it(hub):
+    assert panel.begin("find the weather", "plan", max_steps=20)
+    assert not panel.begin("a step of the plan", "screen")      # a plan's step: not a new run
+    panel.now("CLICK", '"Search"')
+    panel.plan(["app: open Edge", "read: the weather"], 1)
+    usage.add("deepseek", {"prompt_tokens": 100, "completion_tokens": 20})
+    panel.end(False, True, "step done")                         # the inner run: no end event
+    panel.answer("21 degrees")
+    panel.end(True, True, "all 2 steps of the plan done")
+    run = kinds_seen(hub, "run")
+    assert [r["goal"] for r in run] == ["find the weather"]
+    assert kinds_seen(hub, "now")[0]["action"] == "CLICK"
+    assert kinds_seen(hub, "plan")[0]["at"] == 1
+    assert kinds_seen(hub, "stats")[-1]["tokens"]["hosted"] == 120
+    ends = kinds_seen(hub, "end")
+    assert len(ends) == 1 and ends[0]["answer"] == "21 degrees" and ends[0]["claimed"]
+
+
+def test_a_question_is_answered_in_the_panel(hub):
+    def person():
+        asked = kinds_seen(hub, "ask")[0]
+        hub.reply(asked["id"], True, remember=True)
+    threading.Thread(target=person).start()
+    request = {"kind": "approval", "reason": "RISKY", "verb": "click", "arg": "Place order"}
+    assert panel.put(request) is True
+    asked = kinds_seen(hub, "ask")[0]["request"]
+    assert asked["category"] == "purchase" and asked["mode"] == "ask"
+    assert panel.remembers(request)                 # "don't ask again", for this run
+
+
+def test_no_answer_in_time_is_timed_out_and_no_panel_is_nobody(hub):
+    started = time.time()
+    got = panel.put({"kind": "approval", "reason": "LAUNCH", "verb": "launch", "arg": "Chrome"}, timeout=0.5)
+    assert got is panel.TIMED_OUT and time.time() - started < 3
+    assert kinds_seen(hub, "answered")[0]["auto"]
+    panel._gone()
+    panel.INFO.unlink()                             # the panel was closed
+    assert panel.put({"kind": "question", "question": "which?"}) is panel.NOBODY
+
+
+def test_a_typed_password_is_handed_over_once_and_never_shown(hub):
+    def person():
+        hub.reply(kinds_seen(hub, "ask")[0]["id"], "hunter2")
+    threading.Thread(target=person).start()
+    assert panel.put({"kind": "secret", "question": "password?"}) == "hunter2"
+    assert "hunter2" not in json.dumps(hub.since(0))
+    assert not hub.asks
+
+
+def test_the_stop_reaches_the_run(hub):
+    panel.begin("goal", "screen")
+    assert kinds_seen(hub, "run")                   # a new run clears the last one's Stop
+    hub.stop = True
+    end = time.time() + 3
+    while not panel.stopped() and time.time() < end:
+        time.sleep(0.05)
+    assert panel.stopped()                          # primitives.stop_asked() reads this (conftest stubs it)
+    panel.end(True, False, "stopped")
+
+
+def test_nothing_gets_in_without_the_token(hub):
+    url = json.loads(panel.INFO.read_text())["url"]
+    assert requests.post(url + "/reply", json={"id": "x", "answer": True}, timeout=2).status_code == 403
+    assert requests.get(url + "/snapshot", timeout=2).status_code == 403
+    assert requests.get(url + "/", timeout=2).status_code == 200          # the page itself is not secret
+
+
+def test_the_terminal_lines_go_to_the_log(hub, capsys):
+    tee = panel._Tee(__import__("sys").stdout)
+    tee.write("\x1b[32mDONE\x1b[0m: all done\npart")
+    assert [e["text"] for e in kinds_seen(hub, "log")] == ["DONE: all done"]
+
+
+def test_the_fronts_ask_the_panel_first(monkeypatch):
+    monkeypatch.setattr(config, "UNATTENDED", False)
+    asked = []
+    monkeypatch.setattr(panel, "put", lambda r, timeout=None: asked.append(r) or "report.pdf")
+    got = engine_graph._choose({"kind": "choice", "question": "which?", "options": ["report.pdf", "b"]})
+    assert got == "report.pdf" and asked
+    monkeypatch.setattr(panel, "put", lambda r, timeout=None: panel.TIMED_OUT)
+    assert engine_graph._approve({"kind": "approval", "reason": "LAUNCH", "verb": "launch", "arg": "Edge",
+                                  "yes_after": 1}) is True
+
+
+# ----------------------------------------------------------- [approval]
+
+def load(tmp_path, text):
+    f = tmp_path / "policy.toml"
+    f.write_text(text, encoding="utf-8")
+    return policy.load(f), f
+
+
+def test_a_kind_allowed_asks_nothing_and_one_blocked_is_never_offered(tmp_path, monkeypatch):
+    got, _ = load(tmp_path, '[approval]\npurchase = "allow"\ndelete = "block"\nmessage = "ask"\n')
+    assert "buy" not in got["words"]["ask"] and "send" in got["words"]["ask"]
+    assert "send" not in got["words"]["goal_can_allow"]                 # "ask": the goal is no yes
+    monkeypatch.setattr(policy, "POLICY", got)
+    rule = policy.rule_for({"kind": "click"}, "Delete account")
+    assert rule["action"] == "deny" and "block" in rule["why"]
+    assert policy.rule_for({"kind": "click"}, "Buy now") is None
+
+
+def test_every_kind_allowed_matches_no_word(tmp_path, monkeypatch):
+    got, _ = load(tmp_path, "[approval]\n" + "".join(f'{k} = "allow"\n' for k in policy.WORD_KINDS))
+    monkeypatch.setattr(policy, "POLICY", got)
+    assert got["words"]["ask"] == [] and not policy.words("ask").search("send delete buy anything")
+
+
+def test_the_panel_edits_the_file_and_keeps_its_comments(tmp_path, monkeypatch):
+    _, f = load(tmp_path, '# mine\n[approval]\npurchase = "ask"   # buy, pay\n\n[apps]\n'
+                          'ask_before_opening = [\n  "whatsapp",\n  "settings",\n]\n')
+    monkeypatch.setattr(policy, "POLICY", policy.load(f))
+    policy.set_mode("purchase", "block", f)
+    policy.set_mode("risky_apps", "allow", f)
+    policy.set_apps(["WhatsApp", "outlook", "outlook"], f)
+    text = f.read_text(encoding="utf-8")
+    assert '# mine' in text and 'purchase = "block"   # buy, pay' in text and 'risky_apps = "allow"' in text
+    assert 'ask_before_opening = ["whatsapp", "outlook"]' in text
+    again = policy.load(f)
+    assert again["approval"]["purchase"] == "block" and again["apps"]["ask_before_opening"] == ["whatsapp", "outlook"]
+    with pytest.raises(ValueError):
+        policy.set_mode("purchase", "maybe", f)
+
+
+def test_launching_apps_follows_the_approval_modes(monkeypatch):
+    monkeypatch.setitem(policy.POLICY, "approval", {**policy.POLICY["approval"], "risky_apps": "allow"})
+    assert surface.ask_before_opening("WhatsApp") is None                # "not risky today"
+    monkeypatch.setitem(policy.POLICY, "approval", {**policy.POLICY["approval"], "apps": "ask"})
+    assert surface.ask_before_opening("Notepad")
+    monkeypatch.setitem(policy.POLICY, "approval", {**policy.POLICY["approval"], "risky_apps": "block"})
+    assert surface.launch_blocked("WhatsApp") and not surface.launch_blocked("Notepad")
+
+
+@pytest.mark.parametrize("mode, goal, verdict", [
+    ("ask", "delete the old logs", "ask"),          # the default: asked, whatever the goal says
+    ("goal", "delete the old logs", "run"),
+    ("goal", "tidy the logs", "ask"),
+    ("allow", "tidy the logs", "run"),
+    ("block", "delete the old logs", "refuse"),
+])
+def test_shell_deletes_follow_the_delete_mode(monkeypatch, mode, goal, verdict):
+    monkeypatch.setitem(policy.POLICY, "approval", {**policy.POLICY["approval"], "delete": mode})
+    assert commands.gate("Remove-Item old.log", goal)[0] == verdict
+
+
+def test_the_defaults_ask_as_before():
+    assert commands.gate("Remove-Item old.log", "delete the old logs")[0] == "ask"
+    assert commands.gate("Move-Item a.txt Reports", "move a.txt into Reports")[0] == "run"
+    assert commands.gate("Move-Item a.txt Reports", "list my files")[0] == "ask"
+    assert loop.needs_approval("click", "Place order", goal="buy the book") == "RISKY"
+    assert loop.needs_approval("click", "Send", goal="type hi and send it") is None

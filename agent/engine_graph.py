@@ -35,7 +35,7 @@ from langgraph.types import Command, interrupt
 import json
 
 from . import config as settings  # nodes take LangGraph's `config`
-from . import advisor, engine, memory, notify, passwords, reader, surface, timing
+from . import advisor, engine, memory, notify, panel, passwords, policy, reader, surface, timing, usage
 
 
 class State(TypedDict, total=False):
@@ -98,6 +98,13 @@ def decide(state, config):
     if settings.RUN_SECONDS and run.ms() / 1000 > settings.RUN_SECONDS:
         run.pending = (False, f"the run's time ({settings.RUN_SECONDS} s) is spent")
         return {"move": "stop"}
+    if (budget := policy.POLICY["limits"].get("tokens")) and usage.spent() > budget:
+        run.pending = (False, f"the run's tokens ({budget}) are spent")
+        return {"move": "stop"}
+    if panel.stopped():
+        run.pending = (False, "stopped from the cuse panel")
+        return {"move": "stop"}
+    panel.now("DECIDING", "Choosing the next move")
     kind, value = run.next_move()
     run.pending = value
     return {"move": kind}
@@ -150,6 +157,10 @@ def open_app(state, config):
     # Only an app on the list is asked about (config.ASK_BEFORE_OPENING): Notepad
     # for "into a new Notepad file" opens unasked. A yes holds for the run: going
     # back to Edge for Gmail after Notepad is the same app the person allowed.
+    if name not in run.apps_opened and surface.launch_blocked(name):
+        run.record("OPEN_APP", name, result="refused: [approval] in policy.toml blocks opening it",
+                   step=False)
+        return {"move": "again"}
     reason = None if name in run.apps_opened else surface.ask_before_opening(name)
     # Nothing is changed before the question: resumed, LangGraph runs this node
     # again from the top.
@@ -303,6 +314,7 @@ def read_off(work, found, text, source, shape=None, started=None):
     why = f"read off the page by {source}, without opening it"
     print(f"DONE: {why}")
     print(f"ANSWER: {found}")
+    panel.answer(found)
     for row in work.data or ():
         print(f"  ROW: {json.dumps(row, ensure_ascii=False)}")
     if started is not None:
@@ -321,11 +333,30 @@ def _notify():
         engine.primitives.bring_back(window)
 
 
+def _in_panel(request, timeout=None):
+    """The person's answer in the cuse panel, or panel.NOBODY when there is no
+    panel (then the terminal asks). The terminal says where it was answered."""
+    got = panel.put(request, timeout=timeout)
+    if got is not panel.NOBODY and got is not panel.TIMED_OUT:
+        shown = "(typed)" if request["kind"] == "secret" else repr(got)
+        print(f"  (answered in the cuse panel: {shown})")
+    return got
+
+
 def _approve(request):
-    """A person's yes at the terminal. Replaceable, like graph._choose."""
-    _notify()
+    """A person's yes: in the cuse panel, else at the terminal. Replaceable, like graph._choose."""
     print(f"\n  !! {request.get('reason', 'RISKY')}: {request['verb']}: {request['arg']}")
-    if (seconds := request.get("yes_after")) is not None:
+    if panel.remembers(request):
+        print(f"  (allowed: you said not to ask again about {panel.category(request)} this run)")
+        return True
+    seconds = request.get("yes_after")
+    if not settings.UNATTENDED and (got := _in_panel(request, timeout=seconds)) is not panel.NOBODY:
+        if got is panel.TIMED_OUT:
+            print("  (allowed: no answer)")
+            return True
+        return bool(got)
+    _notify()
+    if seconds is not None:
         if settings.UNATTENDED:
             print("  (allowed: not risky, and nobody is here to say no)")
             return True
@@ -374,6 +405,11 @@ def _choose(request):
     """
     if settings.UNATTENDED and not settings.STAND_IN:
         return request.get("default")
+    if request.get("category") and panel.remembers(request):
+        print(f"  (yes: you said not to ask again about {request['category']} this run)")
+        return request["options"][0]
+    if (got := _in_panel(request)) is not panel.NOBODY:
+        return got
     _notify()
     print(f"\n  ?? {request['question']}")
     if request.get("note"):
@@ -394,6 +430,8 @@ def _answer(request):
     """A typed answer at the terminal. Nobody there: the default, usually nothing."""
     if settings.UNATTENDED and not settings.STAND_IN:
         return request.get("default", "")
+    if (got := _in_panel(request)) is not panel.NOBODY:
+        return got if got else request.get("default", "")
     _notify()
     typed = _input(f"\n  ?? {request['question']}\n  > ")
     return request.get("default", "") if typed is None else typed
@@ -404,16 +442,31 @@ def _handover(request):
 
     Replaceable: the bench stands in for the person here.
     """
-    _notify()
     print(f"\n  !! handing over: {request['why']}")
     if settings.UNATTENDED:
         print("  (nobody is here to take over)")
         return False
+    if (got := _in_panel(request)) is not panel.NOBODY:
+        return bool(got)
+    _notify()
     return _input("  press Enter when you have handed back > ") is not None
 
 
 def run(goal, max_steps=20, page=None, app=None, thread_id=None, log=print, learn=True, dry=False,
         shape=None, carried=None):
+    """Work `goal` (see _work), shown in the cuse panel when there is one."""
+    outer = panel.begin(goal, "screen", max_steps=max_steps, max_seconds=settings.RUN_SECONDS or 0,
+                        max_tokens=policy.POLICY["limits"].get("tokens") or 0)
+    result = (False, "stopped", None)
+    try:
+        result = _work(goal, max_steps, page, app, thread_id, log, learn, dry, shape, carried)
+        return result
+    finally:
+        panel.end(outer, result[0], result[1])
+
+
+def _work(goal, max_steps=20, page=None, app=None, thread_id=None, log=print, learn=True, dry=False,
+          shape=None, carried=None):
     """Work `goal` in what is in front (or `page`). Returns (claimed, why, engine.Run).
 
     `dry`: decide once and say what it would do, sending no input at all.
@@ -459,6 +512,8 @@ def run(goal, max_steps=20, page=None, app=None, thread_id=None, log=print, lear
           f"in {', '.join(state.get('working_in') or ['nothing'])})")
     if state.get("answer"):
         print(f"ANSWER: {state['answer']}")
+        panel.answer(state["answer"])
+    panel.answer(rows=state.get("data"))
     for row in state.get("data") or ():
         print(f"  ROW: {json.dumps(row, ensure_ascii=False)}")
     if state.get("unmet"):

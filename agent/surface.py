@@ -27,7 +27,7 @@ from ctypes import wintypes
 from functools import lru_cache
 from pathlib import Path
 
-from . import config
+from . import config, panel, policy
 from .native.window import Window, _pid, process_name
 from .web.cdp import CDP
 from .web.page import Page
@@ -92,6 +92,9 @@ def front():
     through UI Automation like any other app.
     """
     hwnd = user32.GetForegroundWindow()
+    if hwnd and panel.is_panel(hwnd):
+        # The person just clicked the cuse panel: the window under it is the one meant.
+        hwnd = next((h for h in _top_windows() if _title(h)), None)
     if not hwnd:
         return None, "no window is in front"
     pid = _pid(hwnd)
@@ -247,13 +250,26 @@ def apps_mentioned(goal, installed=None):
     return found
 
 
-def ask_before_opening(name):
-    """Why opening app `name` needs the person's yes, or None to open it unasked."""
+def on_risky_list(name):
+    """Is app `name` on policy.toml's ask_before_opening list?"""
     lowered = " ".join(name.lower().split())
-    for risky in config.ASK_BEFORE_OPENING:
-        if re.search(r"(?<![\w])" + re.escape(risky) + r"(?![\w])", lowered):
-            return f"LAUNCH: {name} is on the list of apps opened only with your yes"
-    return None
+    return any(re.search(r"(?<![\w])" + re.escape(risky) + r"(?![\w])", lowered)
+               for risky in config.ASK_BEFORE_OPENING)
+
+
+def ask_before_opening(name):
+    """Why opening app `name` needs the person's yes, or None to open it unasked:
+    [approval] risky_apps for an app on the list, apps for any other."""
+    risky = on_risky_list(name)
+    if policy.launch(risky) == "allow":
+        return None
+    return (f"LAUNCH: {name} is on the list of apps opened only with your yes" if risky
+            else f"LAUNCH: [approval] apps asks before opening any app")
+
+
+def launch_blocked(name):
+    """Is opening app `name` set to "block" in [approval]?"""
+    return policy.launch(on_risky_list(name)) == "block"
 
 
 # A browser started on its own opens its home page: Edge's is a feed of news and
@@ -584,7 +600,8 @@ def _top_windows():
     each = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
     def collect(hwnd, _):
-        if user32.IsWindowVisible(hwnd) and not user32.GetWindow(hwnd, 4):   # GW_OWNER: none
+        if user32.IsWindowVisible(hwnd) and not user32.GetWindow(hwnd, 4) \
+                and not panel.is_panel(hwnd):                               # GW_OWNER: none
             found.append(hwnd)
         return True
     user32.EnumWindows(each(collect), 0)

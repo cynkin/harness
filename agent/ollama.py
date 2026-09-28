@@ -1,6 +1,6 @@
 """The one place that talks HTTP to Ollama."""
 import base64, io, re, time, requests
-from . import config, timing
+from . import config, timing, usage
 
 # Ollama reports how long it spent loading the model for each call. A warm model
 # reports a few milliseconds; anything above this is a reload worth seeing.
@@ -87,6 +87,7 @@ def generate(model, prompt, image=None, num_predict=64, temperature=0.0,
     timing.add(kind, max(elapsed, 0.0))
     if "error" in data:
         raise RuntimeError(f"ollama ({model}): {data['error']}")
+    usage.add(f"ollama:{model}", data)
     reply = data.get("response") or ""
     if not reply.strip() and data.get("thinking"):
         # A thinking model can put its whole answer in `thinking` even when

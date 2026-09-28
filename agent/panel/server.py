@@ -1,0 +1,230 @@
+"""The panel's server: where a run's events go, and where its questions wait.
+
+It lives in the panel's own process (agent/panel/window.py) and outlives a run.
+A run posts its events and questions here; the page in the panel reads them
+over Server-Sent Events and posts the person's answers back.
+
+    POST /events   {"events": [...]}      from a run; answers {"stop": bool}
+    GET  /snapshot ?since=N               this run's events, for a page (re)loading
+    GET  /stream   ?since=N               the same, live (text/event-stream)
+    POST /ask      {"id", "request"}      a run's question
+    GET  /answer   ?id=..&wait=S          a run waiting for its answer (long-poll)
+    POST /cancel   {"id", "note"}         a run giving up waiting (a browser's auto-yes)
+    POST /reply    {"id", "answer", "remember"}   the person's answer, from the page
+    POST /stop                            the person's Stop, from the page
+    GET  /policy, POST /policy            policy.toml's [approval] and risky apps
+    POST /window   {"do": ...}            the page asking its window to resize, close...
+
+Everything but the page's own files needs the token (?token= or X-Cuse-Token):
+any web page in the person's browser can reach 127.0.0.1, and without it a page
+cuse is working on could answer "yes" to its own "Place order".
+"""
+import json
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+UI = Path(__file__).resolve().parent / "ui"
+KEEP = 3000                     # events kept for one run (a page reloading replays them)
+TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
+         ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml"}
+
+
+class Hub:
+    """The panel's state: this run's events, the open questions, the Stop."""
+
+    def __init__(self, token):
+        self.token = token
+        self.cond = threading.Condition()
+        self.events, self.seq = [], 0
+        self.asks = {}              # id -> {"request", "done", "answer", "remember"}
+        self.stop = False
+        self.on_ask = self.on_reply = self.on_window = None     # the window's hooks
+
+    def push(self, event):
+        with self.cond:
+            if event.get("kind") == "run":
+                self.events, self.stop = [], False
+                self.asks = {k: a for k, a in self.asks.items() if not a["done"]}
+            self.seq += 1
+            event = {**event, "seq": self.seq, "t": event.get("t") or time.time()}
+            self.events.append(event)
+            del self.events[:-KEEP]
+            self.cond.notify_all()
+        return event
+
+    def since(self, seq, wait=0.0):
+        """This run's events after `seq`, waiting up to `wait` s for one."""
+        with self.cond:
+            if wait:
+                self.cond.wait_for(lambda: self.seq > seq, wait)
+            return [e for e in self.events if e["seq"] > seq]
+
+    def ask(self, qid, request):
+        with self.cond:
+            self.asks[qid] = {"request": request, "done": False, "answer": None, "remember": False}
+        # A password is asked for, never shown back: the request has no answer in it.
+        self.push({"kind": "ask", "id": qid, "request": request})
+        if self.on_ask:
+            self.on_ask(request)
+
+    def reply(self, qid, answer, remember=False, auto=False):
+        with self.cond:
+            asked = self.asks.get(qid)
+            if asked is None or asked["done"]:
+                return False
+            asked.update(done=True, answer=answer, remember=bool(remember))
+            secret = asked["request"].get("kind") == "secret"
+        self.push({"kind": "answered", "id": qid, "auto": auto,
+                   "answer": ("(typed)" if answer else "(none)") if secret else answer})
+        if self.on_reply and not auto:
+            self.on_reply()
+        return True
+
+    def answer(self, qid, wait):
+        """{"answered": False} or {"answered": True, "answer", "remember"}; waits up to `wait` s."""
+        with self.cond:
+            self.cond.wait_for(lambda: qid not in self.asks or self.asks[qid]["done"], wait)
+            asked = self.asks.get(qid)
+            if asked is None:
+                return {"answered": False, "gone": True}
+            if not asked["done"]:
+                return {"answered": False}
+            del self.asks[qid]          # handed over once: a typed password is not kept
+            return {"answered": True, "answer": asked["answer"], "remember": asked["remember"]}
+
+
+def policy_view():
+    """What the Approvals tab shows, read from the file afresh."""
+    from .. import policy
+    now = policy.load()
+    return {"modes": {k: policy._mode(now, k) for k in policy.KINDS}, "kinds": policy.KINDS,
+            "words": now["approval_words"], "apps": now["apps"]["ask_before_opening"],
+            "file": str(policy.path())}
+
+
+def handler(hub):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass                                    # a quiet panel: no request log on stderr
+
+        # ------------------------------------------------------------ helpers
+        def _query(self):
+            return {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()}
+
+        def _authorised(self):
+            given = self.headers.get("X-Cuse-Token") or self._query().get("token")
+            if given == hub.token:
+                return True
+            self._json({"error": "no token"}, 403)
+            return False
+
+        def _body(self):
+            size = int(self.headers.get("Content-Length") or 0)
+            return json.loads(self.rfile.read(size) or b"{}") if size else {}
+
+        def _json(self, data, status=200):
+            raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        # ------------------------------------------------------------- routes
+        def do_GET(self):
+            route, q = urlparse(self.path).path, self._query()
+            if route in ("/", "/index.html") or (route.count("/") == 1 and Path(route).suffix in TYPES):
+                return self._static("index.html" if route == "/" else route.lstrip("/"))
+            if not self._authorised():
+                return
+            if route == "/ping":
+                return self._json({"ok": True})
+            if route == "/snapshot":
+                return self._json({"events": hub.since(int(q.get("since", 0)))})
+            if route == "/answer":
+                return self._json(hub.answer(q.get("id", ""), min(float(q.get("wait", 20)), 30)))
+            if route == "/policy":
+                return self._json(policy_view())
+            if route == "/stream":
+                return self._stream(int(q.get("since", 0)))
+            self._json({"error": "not found"}, 404)
+
+        def do_POST(self):
+            route = urlparse(self.path).path
+            if not self._authorised():
+                return
+            body = self._body()
+            if route == "/events":
+                for event in body.get("events", ()):
+                    hub.push(event)
+                return self._json({"stop": hub.stop})
+            if route == "/ask":
+                hub.ask(body["id"], body["request"])
+                return self._json({"ok": True})
+            if route == "/cancel":
+                return self._json({"ok": hub.reply(body["id"], body.get("note"), auto=True)})
+            if route == "/reply":
+                return self._json({"ok": hub.reply(body["id"], body.get("answer"), body.get("remember"))})
+            if route == "/stop":
+                hub.stop = True
+                hub.push({"kind": "stopping"})
+                return self._json({"ok": True})
+            if route == "/policy":
+                return self._set_policy(body)
+            if route == "/window":
+                return self._json({"ok": bool(hub.on_window and hub.on_window(body))})
+            self._json({"error": "not found"}, 404)
+
+        def _set_policy(self, body):
+            from .. import policy
+            try:
+                if "kind" in body:
+                    policy.set_mode(body["kind"], body["mode"])
+                if "apps" in body:
+                    policy.set_apps(body["apps"])
+            except (ValueError, OSError) as e:
+                return self._json({"error": str(e)}, 400)
+            self._json(policy_view())
+
+        def _static(self, name):
+            file = (UI / name).resolve()
+            if file.parent != UI or not file.is_file():
+                return self._json({"error": "not found"}, 404)
+            raw = file.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", TYPES.get(file.suffix, "application/octet-stream"))
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _stream(self, seq):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            try:
+                while True:
+                    events = hub.since(seq, wait=15)
+                    if not events:
+                        self.wfile.write(b": still here\n\n")        # keeps the connection open
+                    for e in events:
+                        seq = e["seq"]
+                        self.wfile.write(f"id: {seq}\ndata: {json.dumps(e, ensure_ascii=False)}\n\n"
+                                         .encode("utf-8"))
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionError, OSError):
+                pass                                    # the page went away
+    return Handler
+
+
+def serve(hub, port=0):
+    """Start the server on 127.0.0.1 in a thread; returns it (its port: server.server_port)."""
+    server = ThreadingHTTPServer(("127.0.0.1", port), handler(hub))
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True, name="cuse-panel-server").start()
+    return server

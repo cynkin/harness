@@ -90,8 +90,15 @@ GOAL_SAYS = {
     "create": re.compile(r"\b(create|make|new|save|write|script|log|record|export|note down"
                          r"|(?:a|an|into a|to a) (?:\w+ )?folder)\b", re.I),
     "start": re.compile(r"\b(start|launch|run it|keep (?:it )?running|in the background)\b", re.I),
+    # Asked always by default ([approval] delete and system = "ask"); these
+    # words are the yes only when the person sets that kind to "goal".
+    "delete": re.compile(r"\b(delete|remove|erase|get rid of|clean (?:it |them )?up)\b", re.I),
+    "overwrite": re.compile(r"\b(overwrite|replace)\b", re.I),
+    "kill": re.compile(r"\b(close|quit|kill|stop|end)\b", re.I),
 }
 ALWAYS_ASKED = ("admin", "kill", "delete", "overwrite")
+# Which [approval] kind in policy.toml says what happens to each kind of command.
+APPROVAL = {"admin": "system", "kill": "system", "delete": "delete", "overwrite": "delete"}
 # "Find duplicates ... without deleting anything": a delete is refused, not asked.
 NO_DELETING = re.compile(r"\b(without|no|never|not|don'?t|do not)\s+(deleting|delete|removing|remove)\b", re.I)
 NULL_DEVICE = re.compile(r"^(\$null|nul|/dev/null|NUL:?)$", re.I)
@@ -143,14 +150,19 @@ def gate(command, goal, cwd=None):
     a goal that says "without deleting" is refused. `cwd`: where a relative
     path in the command points, to tell a new file (> list.txt) from an
     existing one."""
+    from . import policy
     found = effective_kinds(command, cwd)
     if "delete" in found and NO_DELETING.search(goal):
         return "refuse", "it deletes, and the request says not to delete anything"
-    for kind in ALWAYS_ASKED:
-        if kind in found:
+    # policy.toml [approval]: block, ask, goal (the request's words are the yes) or allow.
+    modes = {kind: policy.mode(APPROVAL.get(kind, "files")) for kind in found}
+    for kind, mode in modes.items():
+        if mode == "block":
+            return "refuse", f"it {WHY[kind]}, and [approval] {APPROVAL.get(kind, 'files')} is set to block"
+    for kind in sorted(found, key=lambda k: k not in ALWAYS_ASKED):
+        if modes[kind] == "ask":
             return "ask", f"it {WHY[kind]}"
-    for kind in found:
-        if not GOAL_SAYS[kind].search(goal):
+        if modes[kind] == "goal" and not (kind in GOAL_SAYS and GOAL_SAYS[kind].search(goal)):
             return "ask", f"it {WHY[kind]}, and the request does not ask to"
     return "run", ""
 

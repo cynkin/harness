@@ -317,8 +317,8 @@ def screen_locked():
     return cls.value == "LockScreenBackstopFrame"
 
 
-STOPPED_WHY = ("stopped: the pointer was put in a corner of the screen, the emergency stop. "
-               "Nothing more was done.")
+STOPPED_WHY = ("stopped: the emergency stop (the pointer put in a corner of the screen, or Stop "
+               "in the cuse panel). Nothing more was done.")
 
 
 def stop_asked():
@@ -328,6 +328,9 @@ def stop_asked():
     corner (FAILSAFE). A click posted to a window, a UI Automation pattern, a
     CDP event or a message to a background app never asks it, so the engine
     asks this before every input it makes (typesafe's corner check)."""
+    from . import panel
+    if panel.stopped():
+        return True                     # Stop, pressed in the cuse panel
     at = ctypes.wintypes.POINT()
     if not ctypes.windll.user32.GetCursorPos(ctypes.byref(at)):
         return False                    # a secure screen: screen_locked says so
@@ -346,6 +349,8 @@ def reach(x, y, window=None):
     meant for the app (issue 33)."""
     if screen_locked():
         return {"why": "the screen is locked or a secure prompt is up"}
+    from . import panel
+    panel.avoid(x, y)                   # always on top: it would take the click
     try:
         pyautogui.moveTo(x, y)
     except pyautogui.FailSafeException:

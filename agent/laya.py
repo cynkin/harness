@@ -33,7 +33,7 @@ import time
 
 import requests
 
-from . import config, timing
+from . import config, timing, usage
 from .decide import DecisionError, check
 
 # Where Laya runs. The default is the box the rest of the project's models are
@@ -246,6 +246,7 @@ def _remotely(state, asked, questions):
             "seconds": elapsed, "device": data.get("device"),
             "server_ms": data.get("latency_ms"), "where": URL,
             **_fit_from_afar(data, asked)}
+    usage.add(info["model"], data.get("usage"))
     return check(restore(data.get("answers") or {}, questions), questions), info
 
 

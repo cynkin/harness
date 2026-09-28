@@ -35,7 +35,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from . import advisor, clipboard, commands, config, dates, decide, effects, files, keys, loop, ollama, passwords, policy, primitives, profile, vision, websearch
+from . import advisor, clipboard, commands, config, dates, decide, effects, files, keys, loop, ollama, panel, passwords, policy, primitives, profile, vision, websearch
 from .web.page import PageChanged
 
 OPERATIONS = {
@@ -1055,6 +1055,7 @@ class Run:
         self.trace.append({"type": "action", "ms": self.ms(), **entry})
         if step:
             self.steps += 1
+        panel.stats(steps=self.steps, max_steps=self.max_steps, decisions=self.decisions)
         self.log(f"  {self.ms():>6}ms  {action:<11} {control or '':<32.32} "
                  + (f"= {text!r} " if text else "") + (f"-> {result}" if result else ""))
 
@@ -2461,6 +2462,7 @@ class Run:
             # the next read ends the run.
             self.record(op, label, result="not done: the emergency stop", step=False)
             return
+        panel.now(op, f'"{label}"' if label else "", f"typing {preview(text, 80)!r}" if text else "")
         copies = clipboard.sequence()
         files_before = downloads() if op == "CLICK" else None
         typed = text

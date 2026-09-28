@@ -62,6 +62,11 @@ def password(goal, someone_there):
     if not allowed(goal):
         return None
     if _password is None and someone_there:
+        from . import panel
+        got = panel.put({"kind": "secret", "question": "The goal says to sign in: type the password"})
+        if got is not panel.NOBODY:
+            _password = got or None
+            return _password
         typed = getpass.getpass("\n  ?? the goal says to sign in: type the password (hidden), "
                                 "or leave it empty to sign in yourself > ")
         _password = typed or None

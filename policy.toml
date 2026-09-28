@@ -30,22 +30,32 @@ ask_before_opening = [
 local_only = ["keepass", "keepassxc", "bitwarden", "1password", "lastpass", "dashlane",
               "enpass", "credentialuibroker"]
 
-[words]
-# A control whose label has one of these needs the person's yes...
-ask = ["send", "submit", "delete", "remove", "confirm", "purchase", "buy", "pay", "publish",
-       "post", "disable", "turn off", "deactivate", "revoke", "reset", "overwrite", "format",
-       "rm", "2fa", "two.factor", "password", "sign out", "log out"]
-# ...unless the goal says it in its own words, for these only.
-goal_can_allow = ["send", "submit", "post", "publish", "confirm"]
-# On a tick box, only these ask: "Send me offers" is not a send.
-ask_on_a_tick = ["delete", "remove", "purchase", "buy", "pay", "disable", "turn off",
-                 "deactivate", "revoke", "reset", "overwrite", "format", "rm", "2fa",
-                 "two.factor", "password", "sign out", "log out"]
+[approval]
+# What cuse does before each kind of consequential action. One of:
+#   "allow"  go ahead unasked
+#   "goal"   go ahead when the goal says it in its own words ("send the email"); ask otherwise
+#   "ask"    always ask (in the cuse panel, or the terminal without one)
+#   "block"  never; the control is not even offered
+# The cuse panel's Approvals tab edits these lines. Whatever they say, no card
+# number or one-time code is typed and the person's own folders stay append-only.
+purchase = "ask"      # buy, pay, purchase, checkout, place order
+message = "goal"      # send, submit, post, publish, confirm
+delete = "ask"        # delete, remove, overwrite, format; shell deletes and overwrites
+account = "ask"       # passwords, 2FA, sign out, log out, reset, revoke, deactivate, disable
+risky_apps = "ask"    # opening an app on [apps] ask_before_opening
+apps = "allow"        # opening any other app, browsers included
+system = "ask"        # shell: as administrator, scheduled tasks, closing programs
+files = "goal"        # shell: move, rename, copy, new files, start a program
+
+# [approval_words]
+# The words on a control that make a click each kind; these are cuse's own.
+# purchase = ["purchase", "buy", "pay", "checkout", "place order"]
 
 [limits]
 navigate = 2        # addresses the advisor may write for one run
 advisor = 3         # times a run may ask the advisor for a move
 run_seconds = 600   # the most one run may take; 0: no limit beyond its steps
+tokens = 0          # the most model tokens one run may use; 0: no limit, only counted
 
 [operations]
 # "allow" or "deny" for each of the engine's operations (engine.OPERATIONS);

@@ -35,7 +35,12 @@ def sound():
 
 
 def alert(title, text):
-    """A sound, and a notification saying `title` and `text`. Never waits for it."""
+    """A sound, and a notification saying `title` and `text`. Never waits for it.
+    With the cuse panel open, the panel says it instead (docs/designs/panel.md)."""
+    from . import panel
+    if panel.connected():
+        panel.event("attention", title=title, text=text)
+        return
     sound()
     clean = lambda s: s.replace("&", "and").replace("<", "").replace(">", "").replace("'", "’")
     try:

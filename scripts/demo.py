@@ -17,6 +17,10 @@ fails its checks, and each step is carried out in turn. --plan plans any goal;
 
     python scripts/demo.py "Find out the population of Japan" --dry
 
+The cuse panel (agent/panel, docs/designs/panel.md) opens with the run: its
+log, what it is doing, its step, time and token budgets, and the questions and
+yeses it needs. --no-panel keeps all of that in this terminal.
+
 --shell works the goal with commands alone (agent/shell.py): files, folders,
 scripts, processes, and no window touched, so there is no countdown. A plan's
 "shell" steps do the same. --sandbox puts either in a made-up home folder
@@ -30,7 +34,7 @@ import argparse
 import sys
 import time
 
-from agent import engine_graph, planner, sandbox, shell
+from agent import engine_graph, panel, planner, sandbox, shell
 
 # A goal or an answer can hold ₹ or é; the Windows console codepage cannot.
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -50,9 +54,16 @@ p.add_argument("--plan", action=argparse.BooleanOptionalAction, default=None,
 p.add_argument("--shell", action="store_true", help="work the goal with commands only, no window")
 p.add_argument("--sandbox", action="store_true", help="in a made-up home folder, runs/sandbox/home, "
                                                       "not the person's own; kept as it is between runs")
+p.add_argument("--no-panel", action="store_true", help="no cuse panel: follow and answer the run here, "
+                                                       "in the terminal")
 p.add_argument("--fresh-sandbox", action="store_true", help="rebuild runs/sandbox/home from the sample files first "
                                                             "(anything added to it is lost)")
 args = p.parse_args()
+# The cuse panel (agent/panel): the run's log, what it does now, its budgets and
+# its questions, in a window always on screen. Started here if it is not open.
+if not args.no_panel and panel.connect():
+    panel.tee()
+    print("the cuse panel shows this run, and asks its questions")
 planning = planner.worth_planning(args.goal) if args.plan is None else args.plan
 home = sandbox.make() if args.fresh_sandbox else sandbox.keep_or_make() if args.sandbox else None
 
