@@ -153,6 +153,11 @@ class Edge:
                 log.write(f"{time.ctime()} the screen edges stopped:\n{traceback.format_exc()}\n")
 
     def _run(self):
+        # Real pixels: unaware, a 150% display was lit on its top-left two-thirds only (live, 28 Sept).
+        try:
+            user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))     # PER_MONITOR_AWARE_V2
+        except (AttributeError, OSError):
+            pass
         self._proc = WNDPROC(lambda h, m, w, l: user32.DefWindowProcW(h, m, w, l))
         cls = WNDCLASSEXW(ctypes.sizeof(WNDCLASSEXW), 0, self._proc, 0, 0, kernel32.GetModuleHandleW(None),
                           None, None, None, None, "CuseEdge", None)

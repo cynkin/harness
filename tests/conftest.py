@@ -101,3 +101,11 @@ def no_browser_opened_for_a_site(monkeypatch):
     (engine_graph._open_named_site): never from a test, whatever is in front here."""
     from agent import engine_graph
     monkeypatch.setattr(engine_graph, "OPEN_NAMED_SITES", False)
+
+
+@pytest.fixture(autouse=True)
+def fresh_decider(monkeypatch):
+    """qwen's misses (decide.outcome) are one run's: none carried from another test."""
+    from agent import decide
+    monkeypatch.setattr(decide, "_misses", [0])
+    monkeypatch.setattr(decide, "_hosted", [0])

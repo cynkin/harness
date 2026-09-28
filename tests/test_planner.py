@@ -436,3 +436,17 @@ def test_a_write_step_needs_a_request_to_write():
                             "answer the questions in the open notepad file and paste each answer below it") == []
     assert any("change nothing" in p for p in planner.problems(
         planner.tidy(plan_of(*steps, answer="{a}")), "answer the questions in the open notepad file and list them"))
+
+
+def test_a_yes_or_no_question_is_planned():
+    """Live, 28 Sept: "will it rain tomorrow?" was worked in the terminal in front."""
+    assert planner.worth_planning("will it rain tomorrow?")
+    assert planner.worth_planning("Is the store open")
+    assert not planner.worth_planning("click Save")
+
+
+def test_the_web_is_not_asked_what_only_here_knows_or_what_changes(monkeypatch):
+    from agent import webtools
+    monkeypatch.setattr(webtools, "search", lambda *a, **k: (_ for _ in ()).throw(AssertionError("searched")))
+    assert planner.read_off_the_web("the rain", "will it rain in my location?") is None
+    assert planner.read_off_the_web("the temperature", "temperature at noon tomorrow") is None

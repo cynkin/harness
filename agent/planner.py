@@ -149,10 +149,15 @@ PLAN as JSON:"""
 
 # ------------------------------------------------------------------ planning
 
+# A yes-or-no question asks to be told something too: "will it rain tomorrow?"
+# was worked in the terminal in front, unplanned (live, 28 Sept).
+YES_NO = re.compile(r"\?\s*$|^\s*(will|is|are|was|were|does|do|did|can|could|should|would|has|have)\b", re.I)
+
+
 def worth_planning(goal):
     """Does `goal` need a plan? One with several parts, or one that asks to be
     told something: there is somewhere to go first. "Click Save" does not."""
-    return len(engine.goal_parts(goal)) > 1 or bool(advisor.ASKS.search(goal))
+    return len(engine.goal_parts(goal)) > 1 or bool(advisor.ASKS.search(goal)) or bool(YES_NO.search(goal))
 
 
 def plan(goal, ask=None, log=print):
@@ -515,6 +520,43 @@ Answer as JSON: {{"value": "..." or null}}"""
 
 MAX_PAGES_READ = 4          # a read asks about this many pages at most, one at a time
 A_LIST = re.compile(r"\b(list|all|each|every|questions|items|rows|lines|names|steps|results)\b", re.I)
+
+
+# Where only the person's browser knows the answer: a search from here would
+# answer for somewhere else.
+ONLY_HERE = re.compile(r"\b(my (location|area|city|town|place)|near me|nearby|here|my account|my inbox|my)\b", re.I)
+WEB_PAGES = 3
+# A forecast or anything "now": pages rarely say "tomorrow" beside the number, so
+# the check refuses them and the lookup only costs time (7 s, tried 28 Sept).
+TIMELY = re.compile(r"\b(tomorrow|today|tonight|now|currently|this (week|weekend|morning|evening)|forecast|live)\b", re.I)
+
+
+def read_off_the_web(what, goal, log=print):
+    """`what` looked up without a window: a web search's snippets, then its first
+    pages, read as read_value reads a screen (word for word). None when none
+    holds it, the goal is about the person's own things, or the web is not there.
+
+    Live, 28 Sept: the noon temperature in Tiruchirapalli took 12 decisions,
+    two questions and 38 s of clicking around a weather site in Edge."""
+    from . import webtools
+    if ONLY_HERE.search(goal) or TIMELY.search(goal):
+        return None
+    with timing.timed("web lookups"):
+        try:
+            results = webtools.search(what.split(",")[0], results=6)
+        except Exception as e:
+            log(f"  read: no web search ({str(e)[:80]})")
+            return None
+        pages = ["\n".join(f"{t}: {s}" for t, _, s in results)]
+        for _, url, _ in results[:WEB_PAGES]:
+            try:
+                title, text, _ = webtools.page(url, timeout=10)
+                pages.append(f"{title}\n{url}\n{text}")
+            except Exception:
+                continue
+    value = read_value(what, pages, goal)
+    log(f"  read: looked up on the web ({len(pages) - 1} pages): " + (repr(value) if value else "not found"))
+    return value
 
 
 def read_value(what, pages, goal):
@@ -1007,6 +1049,8 @@ def carry_out(found, goal, page, max_steps, log, ask=None, home=None):
             value = read_value(text, [front] + seen, goal)
             if value is None and page is not None:
                 # Not on the screen as it is: the engine looks for it, once.
+                value = read_off_the_web(text, goal, log)
+            if value is None and page is not None:
                 log(f"  read: not on the screen; looking for {text}")
                 claimed, _, work = engine_graph.run(f"find {text}", max_steps=max_steps,
                                                     page=page, carried=carried, learn=False)

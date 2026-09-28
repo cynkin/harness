@@ -1,6 +1,6 @@
 # Open issues
 
-Last updated 26 Sept 2026. The full notes, runs and ideas for each are in
+Last updated 28 Sept 2026. The full notes, runs and ideas for each are in
 `docs/open-issues.md`; closed and retired ones are listed there too.
 
 | # | Issue | Since |
@@ -11,6 +11,7 @@ Last updated 26 Sept 2026. The full notes, runs and ideas for each are in
 | 37 | Two apps, one goal: the second text for Notepad is the first one again | 25 Sept |
 | 38 | Services: a list only OCR can read cannot be scrolled | 25 Sept |
 | 39 | Items that are plain `<li>` with a click handler are not offered (also the W3C mouse viewer's divs). **Likely fixed 26 Sept**: observe.js offers elements with an onclick or their own pointer; awaiting a live run on the W3C page | 25 Sept |
+| 45 | A page that takes keystrokes with no text box (monkeytype's typing test): nothing is offered to type into, and nothing reads what to type | 28 Sept |
 | 44 | Jev clicks "View" before the "sort" the goal asks for first, and the checklist ticks the sort anyway (bench sort-table-action) | 26 Sept |
 | 43 | DONE accepted while the page's status line still says "Waiting" (a click that changed something taken for the one that finished the goal) | 26 Sept |
 | 42 | A window with over 255 controls (Character Map) is refused by Jev ("too many choices"); DeepSeek stands in | 26 Sept |

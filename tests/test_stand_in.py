@@ -69,3 +69,20 @@ def test_qwens_reply_is_held_to_the_options():
     s = qwen_decide.schema({"a": choice("which?", {"1": "x", "2": "y"}), "b": noul("done?")})
     a = s["properties"]["answers"]["properties"]
     assert a["a"]["properties"]["choice"]["enum"] == ["1", "2"] and "yes" in a["b"]["properties"]
+
+
+def test_qwens_moves_that_do_not_work_hand_the_next_ones_to_deepseek(monkeypatch):
+    """Live, 28 Sept: qwen clicked a covered control nine times running."""
+    from agent import decide, deepseek, qwen_decide
+    monkeypatch.setenv("CUSE_DECIDER", "qwen")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "k")
+    monkeypatch.setattr(decide, "_misses", [0])
+    monkeypatch.setattr(decide, "_hosted", [0])
+    monkeypatch.setattr(qwen_decide, "ask", lambda s, q: ({"by": "qwen"}, {}))
+    monkeypatch.setattr(deepseek, "ask", lambda s, q: ({"by": "deepseek"}, {}))
+    decide.outcome("CLICK", "not done: covered by 'Privacy Promise'")
+    assert decide.ask({}, {})[0] == {"by": "qwen"}              # one miss: qwen again
+    decide.outcome("CLICK", "not done: covered by 'Privacy Promise'")
+    assert [decide.ask({}, {})[0]["by"] for _ in range(4)] == ["deepseek"] * 3 + ["qwen"]
+    decide.outcome("REFLECT", "it did the same move three times in a row")
+    assert decide.ask({}, {})[0] == {"by": "deepseek"}           # going round: at once

@@ -18,6 +18,7 @@ contract, not either model's business.
 import importlib
 import math
 import os
+import re
 import time
 
 BACKENDS = ("qwen", "jev", "laya")
@@ -84,6 +85,26 @@ _stand_in_until = 0.0
 stood_in = 0            # decisions DeepSeek answered in Jev's place, this process
 
 
+# qwen3:4b's moves that did not work: two in a row, or the engine seeing it go
+# round, and DeepSeek makes the next few (live, 28 Sept: qwen clicked a control
+# covered by a privacy notice nine times, and the terminal eight).
+ESCALATE_AFTER, HOSTED_TURNS = 2, 3
+MISSED = re.compile(r"^(not done|did nothing|refused)", re.I)
+_misses, _hosted = [0], [0]
+
+
+def outcome(action, result):
+    """The engine's word on the last move (engine.Run.record)."""
+    if name() != "qwen":
+        return
+    if action == "REFLECT" or MISSED.match(result or ""):
+        _misses[0] += 1
+        if action == "REFLECT" or _misses[0] >= ESCALATE_AFTER:
+            _hosted[0], _misses[0] = HOSTED_TURNS, 0
+    elif result and action not in ("ADVICE", "SEARCH", "ASKED"):
+        _misses[0] = 0
+
+
 def ask(state, questions):
     """Every question answered against `state`, in one request.
 
@@ -98,6 +119,12 @@ def ask(state, questions):
     chosen = name()
     if chosen == "qwen":
         # qwen3:4b first; DeepSeek flash for a decision qwen could not make (the owner, 28 Sept).
+        if _hosted[0] and deepseek.available() and os.getenv("CUSE_STAND_IN", "1") != "0":
+            if _hosted[0] == HOSTED_TURNS:
+                print(f"  .. qwen3:4b's moves are not working; DeepSeek makes the next {HOSTED_TURNS}")
+            _hosted[0] -= 1
+            stood_in += 1
+            return deepseek.ask(state, questions)
         try:
             return backend(chosen).ask(state, questions)
         except DecisionError as e:

@@ -1052,6 +1052,7 @@ class Run:
                                        found, after, result)
             entry.update({k: v for k, v in (("changes", found), ("next", hint)) if v})
         self.history.append(entry)
+        decide.outcome(action, result)
         self.trace.append({"type": "action", "ms": self.ms(), **entry})
         if step:
             self.steps += 1

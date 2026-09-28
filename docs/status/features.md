@@ -105,9 +105,13 @@ lines, filtered: actions, safety, models), Plan (steps ticked as they finish), A
   guards its local server, so a web page cannot answer for the person. `scripts/panel_demo.py` plays a
   made-up run into it.
 - Tokens counted per model for every call (`agent/usage.py`: Ollama, DeepSeek, Jev, Laya); `[limits] tokens` stops a run when spent (0: counted only). Checked against each server's own report (28 Sept): qwen3:4b's prompt_eval_count/eval_count, DeepSeek's prompt_tokens/completion_tokens, Jev's input_tokens/output_tokens; steady when Ollama reuses its cache.
-- The screen's edges glow while cuse works and pulse while it waits for the person (`agent/panel/edge.py`): click-through, left out of captures.
+- The screen's edges glow while cuse works and pulse while it waits for the person (`agent/panel/edge.py`): click-through, left out of captures, in real pixels (at 150% scaling they first lit only the top-left two-thirds).
 - Display settings: text size, console width and height, fixed in a corner or draggable, the edges and their colours.
 - The agent cannot see or use the panel: out of captures and window lists, moved before a real click, and a second token that only the panel's page holds answers questions (the shell agent can read runs/panel.json, and its token cannot say yes).
+- A yes-or-no question ("will it rain tomorrow?", a trailing "?") is planned like any question, not worked in the window in front.
+- A tab opened in the person's own browser is brought to the front, window and all (the terminal stayed over it).
+- A value a plan's read step does not find on the screen is looked up without a window first (a web search, then its first 3 pages, kept only word for word; Japan's population in 3.6 s), unless it is the person's own ("my location", "near me") or changes (tomorrow, today, now, a forecast): those go to the browser.
+- qwen3:4b's moves that do not work (two in a row, or the run going round) hand the next 3 decisions to DeepSeek.
 - A goal that names a website opens it in Edge when no browser is in front (live, 28 Sept: "open bing.com and search for weather in Bengaluru" was worked in the Claude app for 20 steps; after the fix, done in 8.3 s).
 
 ## Safety

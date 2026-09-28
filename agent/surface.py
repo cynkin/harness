@@ -551,7 +551,22 @@ def _everyday_open(name, url):
     except Exception:
         return None
     page.browser = "msedge" if exe == "msedge.exe" else "chrome"
+    # A tab opened over CDP is not brought forward on screen: the terminal the
+    # run was started from stayed in front of it (the owner, 28 Sept).
+    try:
+        page.show()
+    except Exception:
+        pass
+    raise_window_of(exe)
     return page
+
+
+def raise_window_of(exe):
+    """Bring the front-most window of program `exe` in front of the others."""
+    from . import primitives
+    hwnd = next((h for h in _top_windows() if _title(h) and (process_name(_pid(h)) or "").lower() == exe), None)
+    if hwnd:
+        primitives.bring_back(hwnd)
 
 
 def _extension_open(name, url):
