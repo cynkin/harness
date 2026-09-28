@@ -51,6 +51,11 @@ RECENT = 8                  # turns shown whole; earlier ones as one line
 STUCK = 2                   # failed turns in a row, then DeepSeek
 SHELLS = ("powershell", "bash")
 CHANGES = ("move", "rename", "copy", "create", "delete", "overwrite")
+# A selection piped into a copy or a move: its left side is what gets acted on.
+# The folder a selection piped into a copy or move is taken from.
+BULK_FROM = re.compile(r"(?:Get-ChildItem|gci|ls|dir)\s+(?:-(?:Literal)?Path\s+)?(\"[^\"]+\"|'[^']+'|[^\s|;]+)"
+                       r"[^|;]*\|(?:[^|;]*\|)*\s*(?:Copy-Item|cpi|copy|Move-Item|mi|move)\b", re.I)
+BULK = re.compile(r"^(.*?)\|\s*(?:Copy-Item|cpi|copy|Move-Item|mi|move)\b", re.I | re.S)
 LOOKS_LAST = re.compile(r"[;&|]\s*(?:Get-ChildItem|gci|ls|dir|find|Test-Path|tree)\b[^;&|]*$", re.I)
 SCRIPTS = re.compile(r"\.(ps1|sh|py|bat|cmd)$", re.I)
 
@@ -79,15 +84,16 @@ THE PC
       stat, date, file, pdftotext for a PDF's text). Paths as /e/x/y or ~.
   A path written for one shell does not work in the other: E:\\x\\y in
   PowerShell, /e/x/y in bash. Moving, sorting and listing files: PowerShell
-  (Get-ChildItem "<folder>\*" -File -Include *.pdf,*.jpg | Move-Item ...;
-  -Include matches nothing unless the path ends in \* or -Recurse is given,
+  (Get-ChildItem "<folder>\\*" -File -Include *.pdf,*.jpg | Move-Item ...;
+  -Include matches nothing unless the path ends in \\* or -Recurse is given,
   -Filter takes one pattern). Searching text:
   bash (grep -ril).
   A .ps1 holds PowerShell only, a .sh bash only.
 - Every command starts afresh in the home folder: no cd, variable or function
   carries over to the next. Use full paths, in quotes when they have spaces.
 - The person's folders: {folders}
-- Now: {now}. This week began on Monday {week}.
+- Now: {now}. This week began on Monday {week}: "this week" means since
+  then, not the last seven days.
 {remote}
 TOOLS: answer with ONE of these, as JSON, with a "thought" of one or two
 sentences (why this step; never a recap of the earlier ones):
@@ -377,6 +383,21 @@ def problems(step, turns, goal, changed, warned=()):
         same = [t for t in turns[-3:] if t["do"] == "run" and t.get("command") == step["command"]]
         if len(same) >= 2:
             return ["that command already ran twice with the output above: do something else"]
+    # A bulk copy or move acts on a selection it has seen: its left side run
+    # alone first. Live, 28 Sept: "copy the NVIDIA and Intel installers" copied
+    # all forty installers in Downloads (-Include *.exe,*.msi), then tried to
+    # sort them out after.
+    # Each source folder must have been listed by a command that changed
+    # nothing; the exact same listing is not needed (a first version asked for
+    # it word for word and stalled a run that had listed the folder already).
+    if do == "run" and BULK.search(step["command"]):
+        looked = " ".join(t.get("command") or "" for t in turns if t["do"] == "run" and t.get("ok")
+                          and not any(k in CHANGES for k in commands.kinds(t.get("command") or ""))).lower()
+        for source in BULK_FROM.findall(step["command"]):
+            folder = source.strip("'\"").rstrip("\\/*").lower()
+            if folder and folder not in looked.replace("\\*", "").replace("/*", ""):
+                return [f"list what is in {source.strip()} first, on its own with nothing changed, and check "
+                        f"every item belongs; then move or copy exactly those"]
     # The same search or page again: its result is above already (a live run
     # searched one query three times and read one page three times running).
     if do in ("web", "fetch") and any(t["do"] == do and t.get(k := "query" if do == "web" else "url") == step.get(k)
@@ -435,7 +456,7 @@ def run(goal, home=None, ask=None, log=print, max_turns=MAX_TURNS, said=None):
                 f"  A script about another PC runs HERE and asks it over ssh each time; nothing is "
                 f"copied there, and this PC's paths do not exist there.\n") if hosts else "")
     turns, heard, written, by, warned = [], [], {}, [], set()
-    hard, stuck, changed, notes, failed, broken = False, 0, False, [], False, 0
+    hard, stuck, changed, notes, failed, broken, refusals = False, 0, False, [], False, 0, []
     make_room(log)
     log(paint("goal", f"SHELL: {goal}") + (paint("note", f"\n  (sandbox: {home})") if in_sandbox else ""))
     for n in range(1, max_turns + 1):
@@ -470,7 +491,15 @@ def run(goal, home=None, ask=None, log=print, max_turns=MAX_TURNS, said=None):
         if notes:
             log(f"  {n}. {_who(who)} " + paint("refused", f"not used: {'; '.join(notes)}"))
             stuck += 1
+            # The same step refused three times running: the model is looping
+            # (a live run asked for one page sixteen times), and more turns
+            # will not help.
+            refusals = refusals[-2:] + [notes[0]]
+            if len(refusals) == 3 and len(set(refusals)) == 1 and hard:
+                return {"done": False, "answer": f"stuck: the model kept asking for a step that is not "
+                                                 f"allowed ({notes[0]})", "turns": turns, "by": by}
             continue
+        refusals = []
         turn = Turn(step)
         log(f"  {n}. {_who(who)} " + paint("thought", step.get("thought", "").strip()))
         if step["do"] == "done":
@@ -556,7 +585,7 @@ def _where(file, home):
     return path if path.is_absolute() else home / path
 
 
-MANY_INTO = re.compile(r"\|\s*(?:Move-Item|mi|move|Copy-Item|cpi|copy)\b[^|;]*?-Destination\s+(?:\"([^\"]+)\"|'([^']+)'|(\S+))",
+MANY_INTO = re.compile(r"\|\s*(?:Move-Item|mi|move|Copy-Item|cpi|copy)\b[^|;]*?-Destination\s+(?:\"([^\"]+)\"|'([^']+)'|([^\s;|&]+))",
                        re.I)
 
 
@@ -616,26 +645,62 @@ def _web(step, said, home, turns, log):
 INSTALLER = re.compile(r"\.(exe|msi|msix|bat|cmd|ps1|zip|7z|cab)(\?|$)", re.I)
 
 
-def _foreign(url, said, turns):
-    """Why an installer at `url` is not taken, or None: its site must be one
-    the request names or this PC's own commands printed (the maker: "nvidia"
-    in the goal, "Intel" from Win32_Processor), never one only a search
-    result named (a driver-download site, a mirror)."""
-    from urllib.parse import urlparse
-    parts = urlparse(url)
-    if not INSTALLER.search(parts.path):
-        return None
-    # The site's own name, not its sub-domains: drivers.softpedia.com is
-    # softpedia's, however much "drivers" the request says.
-    labels = parts.hostname.lower().split(".")
-    while len(labels) > 1 and labels[-1] in ("com", "net", "org", "co", "in", "uk", "io", "de", "jp", "cn"):
-        labels.pop()
-    site = labels[-1]
+def makers(url, said, turns):
+    """Is `url` on a site the request names or this PC's own commands printed?
+    The site's own name counts, not its sub-domains (drivers.softpedia.com is
+    softpedia's, however much "drivers" the request says); a word of the
+    request inside that name counts too ("Notepad++": notepad-plus-plus)."""
+    site = site_of(url)
     known = (said + " " + " ".join(t.get("result", "") for t in turns if t["do"] == "run")).lower()
     if len(site) > 2 and re.search(rf"\b{re.escape(site)}\b", known):
+        return True
+    squashed = re.sub(r"[^a-z0-9]", "", site)
+    return any(len(w) >= 5 and w in squashed for w in re.findall(r"[a-z0-9]+", said.lower()))
+
+
+# Sites that host other makers' installers: never a source, whatever links there.
+AGGREGATORS = re.compile(r"(^|\.)(softpedia|filehippo|uptodown|softonic|download\.cnet|filehorse|techspot"
+                         r"|majorgeeks|malavida|soft32|snapfiles|filepuma|informer|driverpack|driverguide"
+                         r"|drivereasy|driverscloud|fosshub|getintopc|sourceforge-mirror)\.", re.I)
+
+
+def site_of(url):
+    """A site's own name, not its sub-domains or ending: get.videolan.org is
+    "videolan", drivers.softpedia.com is "softpedia"."""
+    from urllib.parse import urlparse
+    labels = (urlparse(url).hostname or "").lower().split(".")
+    while len(labels) > 1 and labels[-1] in ("com", "net", "org", "co", "in", "uk", "io", "de", "jp", "cn"):
+        labels.pop()
+    return labels[-1]
+
+
+def _foreign(url, said, turns):
+    """Why an installer at `url` is not taken, or None. It is taken when it is
+    on a site the request names or this PC's own commands printed (nvidia in
+    the goal, Intel from Win32_Processor), or when a page the run read links
+    to it, on the same site as the file (videolan.org's page, VLC's file on
+    get.videolan.org) or on a named maker's site (notepad-plus-plus.org's
+    page, its installer on github.com). Never from a site that hosts other
+    makers' files, and never an address no page gave: a made-up link fails."""
+    from urllib.parse import urlparse
+    if not INSTALLER.search(urlparse(url).path):
         return None
-    return (f"{parts.hostname} is not the maker's site: an installer comes from a site the request "
-            f"names or this PC's own details name")
+    if AGGREGATORS.search(urlparse(url).hostname or ""):
+        return f"{urlparse(url).hostname} hosts other makers' files: take it from the maker's own site"
+    if makers(url, said, turns):
+        return None
+    # Any page the run read that links to it (a download that came back as a
+    # page counts: get.videolan.org answers with its list of official
+    # mirrors). Not only the file's own site: makers host elsewhere (GitHub,
+    # mirrors). The trade: a page off a search could link a bad file; the
+    # prompt sends the model to the maker's own page, and aggregators are out.
+    for t in turns:
+        page = t.get("url") or ""
+        if t["do"] in ("fetch", "download") and url in t.get("result", "") \
+                and not AGGREGATORS.search(urlparse(page).hostname or ""):
+            return None
+    return (f"no page read so far links to {url}: fetch the maker's own download page and take the "
+            f"file's address from its links")
 
 
 def _allowed(command, goal, home, in_sandbox, ask, log):

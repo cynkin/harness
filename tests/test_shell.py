@@ -423,3 +423,44 @@ def test_a_download_never_overwrites_and_refuses_a_page(monkeypatch, tmp_path):
 def test_a_download_to_a_named_file_is_a_write():
     assert commands.effective_kinds("curl.exe -L -o C:/nothere/a.exe https://x/a.exe", "C:/") == ["create"]
     assert commands.effective_kinds("curl -O https://x/a.exe", "C:/") == ["overwrite"]
+
+
+def test_a_bulk_copy_is_listed_on_its_own_first(monkeypatch, home):
+    pick = "Get-ChildItem '~/Downloads/*' -File -Include *.pdf"
+    seen = []
+    stand_in(monkeypatch, [run(f"{pick} | Copy-Item -Destination ~/Documents"), run(pick),
+                           run(f"{pick} | Copy-Item -Destination ~/Documents; Get-ChildItem ~/Documents"),
+                           done("Copied 4 PDFs.")], seen)
+    result = shell.run("copy my PDFs into Documents", home=home, log=lambda _: None)
+    assert "first, on its own with nothing changed" in seen[1][0]
+    assert len(list((home / "Documents").glob("*.pdf"))) == 4 and result["done"]
+
+
+def test_a_makers_page_vouches_for_the_file_it_links():
+    goal = "Download the latest 64-bit Notepad++ installer"
+    exe = "https://github.com/notepad-plus-plus/notepad-plus-plus/releases/download/v8.9/npp.8.9.Installer.x64.exe"
+    assert shell.makers("https://notepad-plus-plus.org/downloads/", goal, [])      # "notepad" in its name
+    assert shell._foreign(exe, goal, [])                                            # github: not by itself
+    page = shell.Turn(do="fetch", url="https://notepad-plus-plus.org/downloads/v8.9/", ok=True,
+                      result=f"PAGE: v8.9\nLINKS (files first):\n- x64 installer: {exe}")
+    assert shell._foreign(exe, goal, [page]) is None
+    aggregator = shell.Turn(do="fetch", url="https://www.softpedia.com/get/npp", ok=True, result=f"- {exe}")
+    assert shell._foreign(exe, goal, [aggregator])                              # an aggregator vouches for nothing
+
+
+def test_the_same_refused_step_three_times_ends_the_run(monkeypatch, home):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test")
+    bad = {"do": "fetch", "url": "https://example.com/a", "thought": "t"}
+    monkeypatch.setattr(shell.webtools, "page", lambda url: ("A", "text " * 200, []))
+    stand_in(monkeypatch, [run("Get-Item ~/nothere"), bad, bad, bad, bad, done("x")])
+    result = shell.run("read example.com", home=home, log=lambda _: None)
+    assert not result["done"] and result["answer"].startswith("stuck")
+
+
+def test_a_file_on_the_pages_own_site_is_taken_and_a_made_up_one_is_not():
+    exe = "https://get.videolan.org/vlc/3.0.21/win64/vlc-3.0.21-win64.exe"
+    assert "no page read" in shell._foreign(exe, "Download the latest VLC installer", [])
+    page = shell.Turn(do="fetch", url="https://www.videolan.org/vlc/download-windows.html", ok=True,
+                      result=f"- Download VLC: {exe}")
+    assert shell._foreign(exe, "Download the latest VLC installer", [page]) is None
+    assert "other makers" in shell._foreign("https://www.softpedia.com/dl/nvidia.exe", "nvidia drivers", [])

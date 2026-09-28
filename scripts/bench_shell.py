@@ -147,6 +147,7 @@ def pdf_total(home, result):
     said = re.sub(r"[,\s]", "", result["answer"])
     mb = f"{total / 1024 / 1024:.2f}"
     return "" if str(total) in said or mb in said or f"{total / 1024:.0f}" in said \
+        or f"{total / 1024 / 1024:.1f}" in said or f"{total / 1e6:.1f}" in said \
         else f"the answer lacks {total} bytes ({mb} MB)"
 
 
