@@ -99,6 +99,13 @@ RULES
   too: list the processes (tasklist | findstr /i name) and match the exact name.
 - "exit 0" means the command worked, even when it printed nothing: do not do
   it again.
+- After an error, or output you did not expect, list the folder before you
+  try again: find out what the last command really did.
+- Every path in full, never relative: a command starts in the home folder,
+  not the folder the last one worked in.
+- Moving by a name pattern: match files only (Get-ChildItem -File, find
+  -type f). The folder you move them into may match the pattern too
+  ("Project Alpha" matches 'alpha').
 - File names have spaces and brackets ("beach (1).jpg"): never split lines on
   spaces (awk '{{print $2}}', cut -d' '). Quote every path. For work per file,
   PowerShell's objects keep names whole (Get-FileHash | Group-Object Hash).
