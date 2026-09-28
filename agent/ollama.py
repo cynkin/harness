@@ -67,6 +67,9 @@ def generate(model, prompt, image=None, num_predict=64, temperature=0.0,
         payload["images"] = [_encode(image)]
 
     kind = label or ("planner calls" if model == config.PLANNER else "vision calls")
+    if model != _last[0]:
+        ensure(model, options.get("num_ctx"))
+        _last[0] = model
     started = time.perf_counter()
     try:
         r = _HTTP.post(f"{config.OLLAMA_URL}/api/generate",
@@ -110,6 +113,34 @@ def unload(model):
     """Ollama lets go of `model` now, freeing its GPU memory for another."""
     _HTTP.post(f"{config.OLLAMA_URL}/api/generate", json={"model": model, "keep_alive": 0},
                timeout=60).raise_for_status()
+
+
+# Models that fill the host's GPU alone: loaded, everything else is let go
+# first; needed by another model, they are let go. MAI-UI and qwen3:4b fit
+# together. Left to Ollama, a screen step after a shell step squeezed MAI-UI
+# in beside qwen3:14b, part of it on the CPU, every call slow.
+ALONE = {"qwen3:14b"}
+_last = [None]                  # the model the last call used: checked only on a change
+
+
+def ensure(model, num_ctx=None, log=print):
+    """`model` loaded before it is used, with room made for it. Anything that
+    goes wrong here is left to the call itself, which loads the model anyway."""
+    try:
+        loaded = running()
+        if model in loaded:
+            return
+        going = [m for m in loaded if model in ALONE or m in ALONE]
+        for m in going:
+            unload(m)
+        log(f"  .. loading {model}" + (f" (let go of {', '.join(going)})" if going else ""))
+        started = time.perf_counter()
+        _HTTP.post(f"{config.OLLAMA_URL}/api/generate",
+                   json={"model": model, "options": {"num_ctx": num_ctx} if num_ctx else {}},
+                   timeout=config.REQUEST_TIMEOUT).raise_for_status()
+        timing.add("loading a model", time.perf_counter() - started)
+    except Exception as e:
+        log(f"  .. could not load {model} ahead of its call ({str(e)[:80]})")
 
 
 def installed_models():

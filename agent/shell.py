@@ -281,17 +281,8 @@ def cut(text, n=OUTPUT_CHARS):
 
 def make_room(log=print):
     """The shell model loaded alone: MAI-UI and qwen3:4b let go first, as the
-    host's 16 GB holds qwen3:14b or MAI-UI, not both."""
-    try:
-        loaded = ollama.running()
-        if MODEL in loaded:
-            return
-        for m in loaded:
-            ollama.unload(m)
-        if loaded:
-            log(paint("note", f"  unloaded {', '.join(loaded)} to make room for {MODEL}"))
-    except Exception as e:
-        log(paint("error", f"  !! could not ask Ollama what is loaded ({str(e)[:80]})"))
+    host's 16 GB holds qwen3:14b or MAI-UI, not both (ollama.ensure)."""
+    ollama.ensure(MODEL, CTX, log=lambda m: log(paint("note", m)))
 
 
 def local(prompt):
