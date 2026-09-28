@@ -14,7 +14,6 @@ these; what is missing is a run on the real screen.
 | An app over its debugging port (Obsidian) | 83d385f | Obsidian installed |
 | The command-line agent on the person's own folders (not the sandbox), and its yes asked at the terminal | (this round) | `demo.py --shell` with a goal that moves or deletes; the bench runs sandboxed and unattended only |
 | `demo.py --sandbox` through the planner (planner -> shell step) | (this round) | one run; the benches stay off (GPU load, the owner 28 Sept) |
-| A plan mixing screen steps and a shell step (MAI-UI unloaded for qwen3:14b, then loaded again) | (this round) | a goal such as "read the file name in Notepad, then find that file in Downloads" |
 | The real-click rung in a desktop app | 94b2e50 | an app that ignores a posted click |
 
 ## Failing at the last live run (`runs/demos/`)

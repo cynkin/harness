@@ -751,6 +751,8 @@ def desktop():
 # about in it instead of opening Edge; another took 60 decisions to search Bing.
 OPEN_STEP = re.compile(r"^\s*(?P<verb>open|launch|start|in)\s+(?P<app>.+?)(?:\s+at\s+(?P<site>[\w.-]+\.[a-z]{2,}))?"
                        r"(?:\s*(?:,|\band\b|\bthen\b)\s*(?P<rest>.*))?\s*$", re.I)
+GO_TO = re.compile(r"^\s*(?:go to|open|visit|navigate to)\s+(?P<what>.+?)\s*\.?\s*$", re.I)
+ADDRESS = re.compile(r"(?:https?://)?(?:[\w-]+\.)+[a-z]{2,}(?:/[^\s,'\"]*)?", re.I)
 READING = re.compile(r"^\s*(?:read|look at|view|see|check)\b", re.I)
 SWITCH_STEP = re.compile(r"^\s*(?:switch|go back|go)\s+to\s+(?:the\s+)?(?P<app>.+?)(?:\s+(?:window|app))?"
                          r"(?:\s*(?:,|\band\b|\bthen\b)\s*(?P<rest>.*))?\s*$", re.I)
@@ -807,6 +809,13 @@ def open_first(text, log=print):
         site = site or (search["site"] or "bing.com" if search else "").lower()
         if search and site.removeprefix("www.") in SEARCH_URL:
             url, rest = SEARCH_URL[site.removeprefix("www.")].format(quote_plus(search["q"])), ""
+        elif not url and (page := GO_TO.match(rest)):
+            # "Open Edge and go to the ollama releases page": a blank tab has
+            # nothing to use, and two live runs (28 Sept) ended there. An
+            # address in the step is opened; a page only named is searched for.
+            address = ADDRESS.search(page["what"])
+            url = ("https://" + address[0].removeprefix("https://").removeprefix("http://")) if address \
+                else SEARCH_URL["bing.com"].format(quote_plus(page["what"]))
         window = surface.open_app(program, name=app, url=url or surface.BLANK)
     else:
         named = surface.apps_named(f"open {app}")
@@ -1012,6 +1021,11 @@ def carry_out(found, goal, page, max_steps, log, ask=None, home=None):
             from . import shell
             # The gate hears the person's own words, never the plan's: a
             # planner that wrote "move" into a step would say the yes itself.
+            if step["keep"]:
+                # Its answer is typed into later steps: a live run searched Bing
+                # for the shell's whole three-line report (28 Sept).
+                text += (f"\nFinish with an answer that is only the {step['keep'].replace('_', ' ')} itself "
+                         f"(a name, number or path), no sentence around it.")
             result = shell.run(text, home=home, ask=ask, log=log, said=goal)
             if not result["done"]:
                 return False, f"step {n} ({text}) was not done: {result['answer']}", values
