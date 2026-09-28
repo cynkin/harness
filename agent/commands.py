@@ -54,6 +54,10 @@ MOVES = [
 # (gate(), agent/shell.py): the same patterns, sorted by what the person is asked.
 _REDIRECT = IRREVERSIBLE[2][0]
 _WRITES_TO = re.compile(r"\b(?:Set-Content|Out-File|sc)\s+(?:-(?:File)?Path\s+)?(['\"]?)([^\s'\"|;]+)\1", re.I)
+# A download to a named file writes it as > does: curl -o, wget -O, -OutFile.
+# -o and -O are case-sensitive: curl -O keeps the server's name, a file not known here.
+_DOWNLOADS_TO = re.compile(r"(?:(?i:-OutFile)|\b(?i:curl)(?:\.exe)?\b[^|;\n]*?\s-o|\b(?i:wget)\b[^|;\n]*?\s-O)"
+                           r"\s+(['\"]?)([^\s'\"|;]+)\1")
 KINDS = [
     ("admin", [p for p, _ in ADMIN] + [
         _CMD(r"schtasks(\.exe)?\s+/(create|change|delete)|Register-ScheduledTask|Unregister-ScheduledTask"
@@ -62,7 +66,8 @@ KINDS = [
     ("delete", [IRREVERSIBLE[0][0], IRREVERSIBLE[1][0],
                 re.compile(r"\s-delete\b|\bos\.(remove|unlink|rmdir|removedirs)\(|\bshutil\.rmtree\("
                            r"|\.unlink\(|\[(System\.)?IO\.(File|Directory)\]::Delete\b", re.I)]),
-    ("overwrite", [_REDIRECT, IRREVERSIBLE[3][0], IRREVERSIBLE[4][0],
+    ("overwrite", [_REDIRECT, IRREVERSIBLE[3][0], IRREVERSIBLE[4][0], _DOWNLOADS_TO,
+                   re.compile(r"\bcurl(?:\.exe)?\b[^|;\n]*\s-O\b|\bStart-BitsTransfer\b", re.I),
                    re.compile(r"\[(System\.)?IO\.File\]::Write(AllText|AllLines|AllBytes)\b", re.I)]),
     ("move", [_CMD(r"mv|move|Move-Item|mi"), re.compile(r"\brobocopy\b[^\n]*\s/mov", re.I),
               re.compile(r"\bshutil\.move\(|\bos\.(rename|replace)\(|\[(System\.)?IO\.(File|Directory)\]::Move\b", re.I)]),
@@ -106,6 +111,7 @@ def _writes(command, cwd):
     from pathlib import Path
     targets = [m.group(0).lstrip(">").strip().strip("'\"") for m in _REDIRECT.finditer(command)]
     targets += [m.group(2) for m in _WRITES_TO.finditer(command)]
+    targets += [m.group(2) for m in _DOWNLOADS_TO.finditer(command)]
     files = [t for t in targets if not NULL_DEVICE.match(t)]
     if targets and not files:
         return "nothing"
@@ -118,6 +124,15 @@ def _writes(command, cwd):
     return "new"
 
 
+def effective_kinds(command, cwd=None):
+    """kinds(), with a write to a file not there yet (> new.txt, curl -o
+    new.zip) a "create", and one to the null device nothing."""
+    found = kinds(command)
+    if "overwrite" in found and (writes := _writes(command, cwd)) != "old":
+        found = [k for k in found if k != "overwrite"] + (["create"] if writes == "new" else [])
+    return found
+
+
 def gate(command, goal, cwd=None):
     """("run" | "ask" | "refuse", why) for the command-line agent's `command`.
 
@@ -128,9 +143,7 @@ def gate(command, goal, cwd=None):
     a goal that says "without deleting" is refused. `cwd`: where a relative
     path in the command points, to tell a new file (> list.txt) from an
     existing one."""
-    found = kinds(command)
-    if "overwrite" in found and (writes := _writes(command, cwd)) != "old":
-        found = [k for k in found if k != "overwrite"] + (["create"] if writes == "new" else [])
+    found = effective_kinds(command, cwd)
     if "delete" in found and NO_DELETING.search(goal):
         return "refuse", "it deletes, and the request says not to delete anything"
     for kind in ALWAYS_ASKED:

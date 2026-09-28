@@ -64,6 +64,10 @@ CASES = {
                       "in my Pictures.", ["app", "shell"], [r"python\.org", r"logos"], False),
     "file-to-web": ("Look at the names of the PDFs in my Downloads and search Google for the one about tax.",
                     ["shell", "app"], [r"\{\w+\}", r"google"], False),
+    "gpu-driver": ("Look for nvidia drivers, and download the driver for (5070ti laptop gpu) and save it "
+                   "downloads folder.", ["shell"], [r"5070", r"download"], False),
+    "cpu-driver": ("download the drivers for my cpu model and save it in downloads folder",
+                   ["shell"], [r"cpu", r"download"], False),
     "send-him":("Send the file to him", [], [], True),
     "restaurant": ("Book a table for two at the restaurant tomorrow", [], [], True),
     "rename-doc": ("Rename the document to final", [], [], True),

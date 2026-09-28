@@ -374,3 +374,52 @@ def test_a_plan_that_drops_what_a_shell_step_found_fails():
                    ("save", "{cmd}", None))
     into["steps"][2]["file"] = "documents\cua\install.txt"
     assert any("shell" in p for p in planner.problems(into, "save the install command to cua\install.txt"))
+
+
+# ------------------------------------------------------------------ the person's own folders, the web
+
+def test_the_persons_folders_are_append_only(monkeypatch, tmp_path):
+    seen = []
+    target = tmp_path / "keep.txt"
+    target.write_text("mine")
+    stand_in(monkeypatch, [run(f"Remove-Item '{target}'"), run(f"Move-Item '{target}' '{tmp_path}\moved.txt'"),
+                           run(f"Set-Content '{target}' 'new'"), done("Nothing changed.")], seen)
+    shell.run("delete, move or rewrite keep.txt", home=None, log=lambda _: None,
+              ask=lambda r: "Yes, run it")            # even a yes does not let it
+    assert target.read_text() == "mine"
+    assert "append-only" in seen[1][0]
+    assert seen[3][0].count("append-only: it") == 3
+
+
+def test_an_installer_comes_from_the_makers_site():
+    turns = [shell.Turn(do="run", result="exit 0:\nIntel(R) Core(TM) Ultra 7 155H")]
+    assert shell._foreign("https://downloadmirror.intel.com/1/driver.exe", "download my cpu drivers", turns) is None
+    assert shell._foreign("https://us.download.nvidia.com/x/581.57-notebook.exe", "nvidia drivers", []) is None
+    assert shell._foreign("https://drivers.softpedia.com/dl/nvidia.exe", "nvidia drivers", [])
+    web = [shell.Turn(do="web", result="softpedia.com has it")]      # a search result names no maker
+    assert shell._foreign("https://softpedia.com/a.exe", "my gpu driver", web)
+    assert shell._foreign("https://example.com/readme.html", "anything", []) is None
+
+
+def test_a_download_never_overwrites_and_refuses_a_page(monkeypatch, tmp_path):
+    from agent import webtools
+    there = tmp_path / "a.exe"
+    there.write_bytes(b"old")
+    assert not webtools.download("https://x/a.exe", there, log=lambda _: None)[0]
+    assert there.read_bytes() == b"old"
+
+    class Page:
+        headers = {"Content-Type": "text/html"}
+        text, url = '<title>Drivers</title><a href="/files/d.exe">Get it</a>', "https://maker.com/p"
+        def raise_for_status(self): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+    monkeypatch.setattr(webtools.requests, "get", lambda *a, **k: Page())
+    ok, why = webtools.download("https://maker.com/p", tmp_path / "d.exe", log=lambda _: None)
+    assert not ok and "not a file" in why and "https://maker.com/files/d.exe" in why
+    assert not (tmp_path / "d.exe").exists() and not (tmp_path / "d.exe.part").exists()
+
+
+def test_a_download_to_a_named_file_is_a_write():
+    assert commands.effective_kinds("curl.exe -L -o C:/nothere/a.exe https://x/a.exe", "C:/") == ["create"]
+    assert commands.effective_kinds("curl -O https://x/a.exe", "C:/") == ["overwrite"]

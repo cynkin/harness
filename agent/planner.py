@@ -95,7 +95,8 @@ Each step uses one tool:
   "shell" a job done with commands, no window: find, list, move, rename, copy or
           delete files and folders; search in them and read what they hold;
           write and run a script; check or start a program, on this PC or
-          another over ssh. "do" is the job in the request's words; "keep"
+          another over ssh; find this PC's hardware; look up and download a
+          file from the web (a driver, an installer) into Downloads. "do" is the job in the request's words; "keep"
           names what it finds, or null.
   "copy"  put a text on the clipboard. "do" is the text, usually "{{name}}".
   "save"  write a text file. "do" is the text, usually "{{name}}"; "file" is where:
@@ -198,7 +199,7 @@ def draft(goal, heard=(), log=print):
         except Exception as e:
             log(f"  plan: {'DeepSeek' if hard else advisor.qwen.MODEL} wrote none ({str(e)[:100]})")
             continue
-        found = one_shell(tidy(reply), goal)
+        found = named_engine(one_shell(tidy(reply), goal), goal)
         found["by"] = advisor.answered_by
         trouble = asked_wrongly(found, goal, heard, hard)
         if found["question"] and not trouble:
@@ -208,6 +209,18 @@ def draft(goal, heard=(), log=print):
             return found
         log(f"  plan by {found['by']} fails its checks: " + "; ".join(trouble))
     return None
+
+
+def named_engine(found, goal):
+    """The search engine the request names, put in place of the one a model
+    chose: "search Google" was planned on bing.com again and again (bench
+    file-to-web), and the change is one word, not worth a replan."""
+    for name, other in (("google", "bing"), ("bing", "google")):
+        if re.search(rf"\b{name}\b", goal, re.I) and not re.search(rf"\b{other}\b", goal, re.I):
+            for s in found["steps"]:
+                if s["tool"] == "app":
+                    s["do"] = re.sub(rf"\b{other}\.com\b", f"{name}.com", s["do"], flags=re.I)
+    return found
 
 
 def one_shell(found, goal):
@@ -344,7 +357,8 @@ def problems(found, goal, answered=False):
         # nothing comes after it that could need it.
         needed = s["tool"] != "shell" or any(t["tool"] != "shell" for t in steps[n:])
         if s["keep"] and needed and "{" + s["keep"] + "}" not in later.lower():
-            out.append(f"step {n} keeps {{{s['keep']}}}, and no later step or the answer uses it")
+            out.append(f"step {n} keeps {{{s['keep']}}}, and no later step or the answer uses it: the step "
+                       f"that needs it says {{{s['keep']}}} (\"search for the one in {{{s['keep']}}} about tax\")")
     # "search Google for ...": the engine the request names, not the default.
     for engine_name, other in (("google", "bing"), ("bing", "google")):
         if re.search(rf"\b{engine_name}\b", goal, re.I) and not re.search(rf"\b{other}\b", goal, re.I):
