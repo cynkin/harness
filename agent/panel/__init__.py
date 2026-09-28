@@ -180,8 +180,9 @@ def begin(goal, mode, **limits):
     _depth[0] += 1
     if _depth[0] > 1:
         return False
-    from .. import usage
+    from .. import ledger, usage
     usage.reset()
+    ledger.start(goal, mode, **limits)
     _stop.clear()
     _remember.clear()
     _stats.clear()
@@ -193,6 +194,8 @@ def begin(goal, mode, **limits):
 def end(outer, claimed, why):
     _depth[0] = max(_depth[0] - 1, 0)
     if outer:
+        from .. import ledger
+        ledger.finish(claimed, why, _result.get("answer"))
         event("end", claimed=bool(claimed), why=why, **_result)
         flush()
 
@@ -212,6 +215,8 @@ def now(action, target="", detail=""):
 
 def plan(steps, at):
     """The plan's steps as text, and how many are done."""
+    from .. import ledger
+    ledger.plan(steps, at)
     event("plan", steps=steps, at=at)
 
 

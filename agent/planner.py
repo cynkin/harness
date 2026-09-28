@@ -43,7 +43,7 @@ import os
 import re
 from pathlib import Path
 
-from . import advisor, clipboard, config, engine, guard, panel, passwords, policy, surface, timing
+from . import advisor, clipboard, config, engine, guard, ledger, panel, passwords, policy, surface, timing
 
 TOOLS = ("app", "read", "search", "write", "shell", "copy", "save")
 MAX_SEARCHES = 8            # a search step looks up this many items at most
@@ -149,15 +149,56 @@ PLAN as JSON:"""
 
 # ------------------------------------------------------------------ planning
 
-# A yes-or-no question asks to be told something too: "will it rain tomorrow?"
-# was worked in the terminal in front, unplanned (live, 28 Sept).
-YES_NO = re.compile(r"\?\s*$|^\s*(will|is|are|was|were|does|do|did|can|could|should|would|has|have)\b", re.I)
+# What kind of request a goal is, judged by the lightweight text model (qwen3:4b,
+# DeepSeek when it fails), not by lists of words: "will it rain tomorrow?" asks to
+# be told something, and its answer changes by the day, whatever words it uses.
+# The owner, 28 Sept: no hard-coded questions; browser-use and Agent-S leave
+# this to the model too.
+SORT_PROMPT = """Sort a request a person gave an agent that works their computer.
+
+asks: true when the person wants to be told something (a fact, a value, a yes or
+no, a list); false when they only want something done.
+answer_from: where the answer is found.
+  "anywhere": any web search gives the same answer (a population, a definition,
+              a price list, a date in history).
+  "person":   it depends on who or where the person is (their location, their
+              account, their files, their inbox, what is on their screen).
+  "now":      it changes by the hour or the day (weather, a forecast, live
+              scores, today's news, a price right now).
+  Use "anywhere" when asks is false.
+
+REQUEST: {goal}
+JSON:"""
+SORT_SCHEMA = {"type": "object",
+               "properties": {"asks": {"type": "boolean"},
+                              "answer_from": {"enum": ["anywhere", "person", "now"]}},
+               "required": ["asks", "answer_from"]}
+_sorted = {}
+
+
+def sort_goal(goal):
+    """{"asks": bool, "answer_from": "anywhere"|"person"|"now"} for `goal`,
+    asked once per goal. With no text model there, or none answering: the
+    advisor's word list says whether it asks, and the web may be tried."""
+    if goal in _sorted:
+        return _sorted[goal]
+    found = {"asks": bool(advisor.ASKS.search(goal)), "answer_from": "anywhere"}
+    if advisor.name() is not None:
+        try:
+            reply = json.loads(advisor._ask(advisor.name(), SORT_PROMPT.format(goal=goal),
+                                            SORT_SCHEMA, "goal sorting", num_predict=60))
+            if isinstance(reply.get("asks"), bool) and reply.get("answer_from") in ("anywhere", "person", "now"):
+                found = {"asks": reply["asks"], "answer_from": reply["answer_from"]}
+        except Exception as e:
+            print(f"  .. the goal was not sorted ({str(e)[:80]}); by its words instead")
+    _sorted[goal] = found
+    return found
 
 
 def worth_planning(goal):
     """Does `goal` need a plan? One with several parts, or one that asks to be
     told something: there is somewhere to go first. "Click Save" does not."""
-    return len(engine.goal_parts(goal)) > 1 or bool(advisor.ASKS.search(goal)) or bool(YES_NO.search(goal))
+    return len(engine.goal_parts(goal)) > 1 or sort_goal(goal)["asks"]
 
 
 def plan(goal, ask=None, log=print):
@@ -213,6 +254,8 @@ def draft(goal, heard=(), log=print):
         if not trouble:
             return found
         log(f"  plan by {found['by']} fails its checks: " + "; ".join(trouble))
+        if not hard:
+            ledger.qwen_failed("planner calls", "plan fails its checks: " + "; ".join(trouble))
     return None
 
 
@@ -522,24 +565,21 @@ MAX_PAGES_READ = 4          # a read asks about this many pages at most, one at 
 A_LIST = re.compile(r"\b(list|all|each|every|questions|items|rows|lines|names|steps|results)\b", re.I)
 
 
-# Where only the person's browser knows the answer: a search from here would
-# answer for somewhere else.
-ONLY_HERE = re.compile(r"\b(my (location|area|city|town|place)|near me|nearby|here|my account|my inbox|my)\b", re.I)
 WEB_PAGES = 3
-# A forecast or anything "now": pages rarely say "tomorrow" beside the number, so
-# the check refuses them and the lookup only costs time (7 s, tried 28 Sept).
-TIMELY = re.compile(r"\b(tomorrow|today|tonight|now|currently|this (week|weekend|morning|evening)|forecast|live)\b", re.I)
 
 
 def read_off_the_web(what, goal, log=print):
     """`what` looked up without a window: a web search's snippets, then its first
     pages, read as read_value reads a screen (word for word). None when none
-    holds it, the goal is about the person's own things, or the web is not there.
+    holds it, the web is not there, or the answer is the person's own (a search
+    from here answers for somewhere else) or changes by the day (pages rarely
+    say "tomorrow" beside the number, so the check refuses them: 7 s lost,
+    tried 28 Sept). Which it is, sort_goal's model says.
 
     Live, 28 Sept: the noon temperature in Tiruchirapalli took 12 decisions,
     two questions and 38 s of clicking around a weather site in Edge."""
     from . import webtools
-    if ONLY_HERE.search(goal) or TIMELY.search(goal):
+    if sort_goal(goal)["answer_from"] != "anywhere":
         return None
     with timing.timed("web lookups"):
         try:
@@ -580,7 +620,7 @@ def read_value(what, pages, goal):
                 " If the text gives several (one for each system, say), give the first."
             reply = advisor._ask(advisor.name(), READ_PROMPT.format(goal=goal, what=what, text=text, one=one),
                                  {"type": "object", "properties": {"value": {"type": ["string", "null"]}},
-                                  "required": ["value"]}, "planner calls")
+                                  "required": ["value"]}, "value reads")
             value = str(json.loads(reply).get("value") or "").strip()
         except Exception as e:
             print(f"  !! read: no model answered ({str(e)[:100]})")
@@ -623,7 +663,7 @@ def is_it(value, what):
     try:
         reply = advisor._ask(advisor.name(), IS_IT_PROMPT.format(what=what, value=value[:600]),
                              {"type": "object", "properties": {"gives_it": {"type": "boolean"}},
-                              "required": ["gives_it"]}, "planner calls", hard=True)
+                              "required": ["gives_it"]}, "value checks", hard=True)
         return bool(json.loads(reply).get("gives_it", True))
     except Exception:
         return True
@@ -1009,6 +1049,7 @@ def carry_out(found, goal, page, max_steps, log, ask=None, home=None):
     from . import engine_graph
     from .native.window import Window
     values, seen, carried = {}, [], None
+    said = [None]       # an engine's answer kept whole: said as it is, not in the plan's words
     editor = None       # the last desktop app switched to or opened: where a write goes
     for n, step in enumerate(found["steps"], 1):
         write_plan(found, n - 1)
@@ -1056,12 +1097,18 @@ def carry_out(found, goal, page, max_steps, log, ask=None, home=None):
                                                     page=page, carried=carried, learn=False)
                 page = work.page or page
                 seen = [screen_text(page)] + list(reversed(work.read)) + seen
-                value = read_value(text, seen, goal)
-                if value is None and work.found:
+                if claimed and work.found:
                     # The engine's own answer, already checked against the
-                    # pages it read, holds it: cua's command, when no one page
-                    # given to the reader did (live, 27 Sept).
+                    # pages it read, comes first: live, 28 Sept, it found "a 32%
+                    # chance of rain" and the reader then refused the 32%, and
+                    # on another run read 31° off a page where the engine had
+                    # found 33° at noon. Its words whole when no part of them
+                    # reads as the value, and then they are the answer too.
                     value = read_value(text, [work.found], goal)
+                    if value is None:
+                        value, said[0] = work.found, work.found
+                else:
+                    value = read_value(text, seen, goal)
             if value is None:
                 return False, f"step {n}: {text} was not found on the screen", values
             values[step["keep"]] = number_in(value) if numeric else value
@@ -1110,6 +1157,10 @@ def carry_out(found, goal, page, max_steps, log, ask=None, home=None):
             log(f"  saved {len(text)} characters to {target}")
     write_plan(found, len(found["steps"]))
     answer = fill(found["answer"], values) if found["answer"] else None
+    if said[0]:
+        # The plan's sentence was written before anything was read ("It will
+        # rain tomorrow: {forecast}", live 28 Sept, with 24°C in it).
+        answer = said[0]
     if answer and NAME.search(answer):
         answer = None                          # a value the plan never found: not said
     if answer or values:

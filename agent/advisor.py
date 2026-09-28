@@ -39,7 +39,7 @@ import re
 
 import requests
 
-from . import config, guard, ollama, qwen, timing, usage
+from . import config, guard, ledger, ollama, qwen, timing, usage
 
 SCHEMA = {"type": "object",
           "properties": {"focus": {"type": ["string", "null"]},
@@ -118,15 +118,22 @@ def _ask(who, prompt, schema, label, num_predict=300, local=False, hard=False):
                 text = qwen.text(prompt, schema, label, num_predict)
             json.loads(text)
             _answered(f"ollama:{qwen.MODEL}")
+            ledger.text_task(label, answered_by)
             return text
         except Exception as e:
+            ledger.qwen_failed(label, e)
             if not os.getenv("DEEPSEEK_API_KEY"):
                 raise
             print(f"  .. {qwen.MODEL} gave nothing ({str(e)[:80]}); DeepSeek")
-    with timing.timed(label):
-        text = _deepseek(prompt)
-    json.loads(text)
+    try:
+        with timing.timed(label):
+            text = _deepseek(prompt)
+        json.loads(text)
+    except Exception as e:
+        ledger.deepseek_failed(label, e)
+        raise
     _answered(f"deepseek:{os.getenv('CUSE_ADVISOR_MODEL', 'deepseek-flash')}")
+    ledger.text_task(label, answered_by)
     return text
 
 
@@ -135,6 +142,7 @@ def _local(prompt, schema, label, num_predict=300):
     text = ollama.generate(config.VLM, prompt, num_predict=num_predict, schema=schema, label=label)
     json.loads(text)
     _answered(f"ollama:{config.VLM}")
+    ledger.text_task(label, answered_by)
     return text
 
 
@@ -161,12 +169,15 @@ def advise(state, why, how_to=""):
     # Hard: qwen's last advice for this goal did not get the run moving (the
     # engine asks again only when stuck again), so DeepSeek this time.
     hard = _qwen_advised == goal and bool(os.getenv("DEEPSEEK_API_KEY"))
+    if hard:
+        ledger.qwen_failed("advisor calls", "its last advice did not get the run moving")
     try:
         reply = json.loads(_ask(who, prompt, SCHEMA, "advisor calls", hard=hard))
         # qwen had no move: nothing, or a control's name without a verb ("Save",
         # live 26 Sept; open issue 40), which is not a move.
         if answered_by.startswith("ollama:") and os.getenv("DEEPSEEK_API_KEY") \
                 and not reply.get("question") and not MOVE.match(str(reply.get("focus") or "")):
+            ledger.qwen_failed("advisor calls", f"no move: {reply.get('focus')!r}")
             reply = json.loads(_ask(who, prompt, SCHEMA, "advisor calls", hard=True))
     except Exception as e:
         print(f"  !! the advisor ({who}) gave no answer: {str(e)[:120]}")

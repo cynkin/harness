@@ -87,7 +87,7 @@ def test_an_answer_out_of_contract_is_refused_whoever_gave_it():
 
 def test_the_back_end_is_chosen_by_the_environment(monkeypatch):
     monkeypatch.delenv("CUSE_DECIDER", raising=False)
-    assert decide.name() == "qwen"          # the owner's workflow, 28 Sept
+    assert decide.name() == "jev"           # the only decider (the owner, 28 Sept)
     monkeypatch.setenv("CUSE_DECIDER", "laya")
     assert decide.name() == "laya"
     monkeypatch.setenv("CUSE_DECIDER", "gpt")

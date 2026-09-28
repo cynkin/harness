@@ -7,7 +7,7 @@ these; what is missing is a run on the real screen.
 
 | Feature | Commit | What a live check needs |
 |---|---|---|
-| qwen3:4b as the decider in a whole run | (this round) | a page small enough for it: on bing.com (28 Sept, live) every state was 28-42k characters and DeepSeek made all 3 decisions; the bench's 43 tasks with qwen (Jev's 43/43 was with Jev) |
+| The edges' flowing light, and a second monitor or a changed scaling | (this round) | checked on the one 3200x2000 150% screen (strips edge to edge, 1% CPU); a second monitor, or a scaling changed while the panel is open |
 | The lit screen edges during a real run, and the Display settings in the real window | (this round) | checked in code (4 windows shown, click-through, out of captures, hidden at the end) and the look once with capture allowed; not yet watched through a live run |
 | The cuse panel during a real run: questions answered there, Stop, the keyboard given back, `avoid` before a real click | (this round) | one `demo.py` run with a risky click and a plan; the window itself was checked (topmost, left out of captures, sized, moved, closed) and the page in a browser with `panel_demo.py --serve` |
 | `[approval]` set to allow or block, live | (this round) | a run with `risky_apps = "allow"` opening WhatsApp, and `purchase = "block"` on a shop page |

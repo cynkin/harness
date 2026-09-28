@@ -21,6 +21,7 @@ SWAPPING_SECONDS = 5.0
 _seconds = defaultdict(float)
 _count = defaultdict(int)
 _waited = [0.0]      # time spent waiting on the person, kept out of the run
+waited_in_all = [0.0]    # the same across a plan's engine runs (each resets _waited): the ledger's
 
 
 def reset():
@@ -37,6 +38,7 @@ def waiting():
         yield
     finally:
         _waited[0] += time.perf_counter() - t0
+        waited_in_all[0] += time.perf_counter() - t0
 
 
 def waited():

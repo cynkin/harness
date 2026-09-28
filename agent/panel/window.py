@@ -135,7 +135,7 @@ def main():
         if do == "size":
             return set_size(float(body["w"]), float(body["h"]), corner=body.get("corner"))
         if do == "edge":
-            edge.configure(**{k: body[k] for k in ("edge", "working", "waiting") if k in body})
+            edge.configure(**{k: body[k] for k in ("edge", "motion", "working", "waiting") if k in body})
             return True
         if do == "close":
             window.destroy()

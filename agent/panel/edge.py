@@ -1,6 +1,6 @@
 """The screen's edges lit while cuse works: one colour while it has the mouse and
 keyboard, another while it waits for the person (Claude's computer use does the
-same). Four thin windows along the screen's edges, each a soft gradient.
+same). Four thin windows along each screen's edges, each a soft gradient.
 
 They are overlay only:
 - click-through (WS_EX_TRANSPARENT on a layered window): the person's and the
@@ -9,9 +9,19 @@ They are overlay only:
   never see them, and titled "cuse edge", which surface skips;
 - never activated, not in Alt+Tab.
 
-They belong to one thread of the panel's process, which owns them, draws them
-with UpdateLayeredWindow (per-pixel alpha) and animates their brightness: a slow
-breath while working, a quicker pulse while waiting.
+Every screen, at its own scaling: the monitors are read in real pixels (the
+thread is per-monitor DPI aware) and read again each second, so a monitor
+plugged in, a resolution or a scaling changed, or the laptop docked, is lit
+edge to edge within a second (live, 28 Sept: a 150% display, measured unaware,
+was lit on its top-left two-thirds only). A strip is 22 px at 100%, thicker
+with the scaling.
+
+Motion ("flow", the default): a light runs clockwise round each screen, as a
+brighter, thicker, paler band. Cheap by construction: each strip's bitmap holds
+the edge plus one period of the band, drawn once; a frame only tells
+UpdateLayeredWindow to show it from a different offset (pptSrc), so no pixel is
+computed per frame, 30 times a second. While waiting it also pulses. "pulse":
+the older even glow that breathes.
 """
 import ctypes
 import math
@@ -21,16 +31,24 @@ import time
 from ctypes import wintypes
 
 TITLE = "cuse edge"
-DEFAULTS = {"edge": True, "working": "#5EE6C0", "waiting": "#FFB547"}
+DEFAULTS = {"edge": True, "motion": "flow", "working": "#5EE6C0", "waiting": "#FFB547"}
+THICK = 22                  # px at 100%
+FPS = 30
+LEVELS = 24                 # the band's brightness, in steps: one gradient drawn per step
+LOOK_EVERY = 1.0            # s between readings of the monitors
 
 user32, gdi32, kernel32 = ctypes.windll.user32, ctypes.windll.gdi32, ctypes.windll.kernel32
 WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+MONITORENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HMONITOR, wintypes.HDC,
+                                     ctypes.POINTER(wintypes.RECT), wintypes.LPARAM)
 user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 user32.DefWindowProcW.restype = ctypes.c_ssize_t
 user32.CreateWindowExW.restype = wintypes.HWND
 user32.CreateWindowExW.argtypes = [wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
                                    ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
                                    wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID]
+user32.DestroyWindow.argtypes = [wintypes.HWND]
+user32.EnumDisplayMonitors.argtypes = [wintypes.HDC, ctypes.c_void_p, MONITORENUMPROC, wintypes.LPARAM]
 # Every handle typed: a 64-bit handle passed as a C int overflows (and did).
 gdi32.CreateDIBSection.restype = wintypes.HBITMAP
 gdi32.CreateDIBSection.argtypes = [wintypes.HDC, ctypes.c_void_p, wintypes.UINT, ctypes.POINTER(ctypes.c_void_p),
@@ -67,9 +85,15 @@ class BLENDFUNCTION(ctypes.Structure):
                 ("SourceConstantAlpha", ctypes.c_ubyte), ("AlphaFormat", ctypes.c_byte)]
 
 
+class MONITORINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT),
+                ("dwFlags", wintypes.DWORD)]
+
+
 user32.UpdateLayeredWindow.argtypes = [wintypes.HWND, wintypes.HDC, ctypes.POINTER(wintypes.POINT),
                                        ctypes.POINTER(wintypes.SIZE), wintypes.HDC, ctypes.POINTER(wintypes.POINT),
                                        wintypes.COLORREF, ctypes.POINTER(BLENDFUNCTION), wintypes.DWORD]
+user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(MONITORINFO)]
 
 EX = 0x80000 | 0x20 | 0x8 | 0x80 | 0x8000000     # LAYERED, TRANSPARENT, TOPMOST, TOOLWINDOW, NOACTIVATE
 WS_POPUP = 0x80000000
@@ -80,56 +104,121 @@ def rgb(hexcolor):
     return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4)) if len(h) == 6 else (94, 230, 192)
 
 
-def glow(width, height, side, color):
-    """BGRA bytes, premultiplied, of one edge: brightest at the screen's edge,
-    fading inward (a crisp line, then a soft falloff)."""
-    r, g, b = color
-    depth = height if side in ("top", "bottom") else width
-    ramp = []
-    for d in range(depth):              # d: distance from the screen's edge
-        f = 1 - d / depth
-        a = int(255 * (0.95 if d < 2 else 0.78 * f ** 2))
-        ramp.append(bytes((b * a // 255, g * a // 255, r * a // 255, a)))
-    if side in ("top", "bottom"):
-        rows = ramp if side == "top" else ramp[::-1]
-        return b"".join(px * width for px in rows)
-    row = b"".join(ramp if side == "left" else ramp[::-1])
-    return row * height
+def screens():
+    """[(x, y, w, h, scale)] of every monitor, in real pixels."""
+    found = []
+
+    def one(hmon, hdc, rect, data):
+        info = MONITORINFO(ctypes.sizeof(MONITORINFO))
+        user32.GetMonitorInfoW(hmon, ctypes.byref(info))
+        r = info.rcMonitor
+        dpi_x, dpi_y = wintypes.UINT(96), wintypes.UINT(96)
+        try:
+            ctypes.windll.shcore.GetDpiForMonitor(hmon, 0, ctypes.byref(dpi_x), ctypes.byref(dpi_y))
+        except (AttributeError, OSError):
+            pass
+        found.append((r.left, r.top, r.right - r.left, r.bottom - r.top, dpi_x.value / 96))
+        return True
+    user32.EnumDisplayMonitors(None, None, MONITORENUMPROC(one), 0)
+    return found or [(0, 0, user32.GetSystemMetrics(0), user32.GetSystemMetrics(1), 1.0)]
+
+
+def band(s, period):
+    """The running light's strength at `s` px along the perimeter: 0..1, one
+    soft band per period."""
+    return (0.5 + 0.5 * math.cos(2 * math.pi * s / period)) ** 3
+
+
+def column(color, depth, amount):
+    """BGRA premultiplied pixels of one line across an edge, the screen's edge
+    first: a crisp line, then a soft falloff that reaches further, brighter and
+    paler where the band is (`amount` 0..1)."""
+    r, g, b = (int(c + (255 - c) * 0.35 * amount) for c in color)
+    reach = depth * (0.6 + 0.4 * amount)
+    out = []
+    for d in range(depth):
+        f = max(0.0, 1 - d / reach)
+        a = int(255 * (0.95 if d < 2 else (0.55 + 0.45 * amount) * 0.85 * f ** 2))
+        out.append(bytes((b * a // 255, g * a // 255, r * a // 255, a)))
+    return out
+
+
+def glow(length, depth, side, color, strength):
+    """The strip's bitmap: `length` px along the edge by `depth` across, the
+    screen's edge on `side`; strength(u) says the band's strength at u."""
+    cols = [column(color, depth, i / (LEVELS - 1)) for i in range(LEVELS)]
+    at = [cols[min(LEVELS - 1, int(strength(u) * (LEVELS - 1) + 0.5))] for u in range(length)]
+    if side in ("top", "bottom"):          # rows run across the edge
+        order = range(depth) if side == "top" else range(depth - 1, -1, -1)
+        return b"".join(b"".join(c[d] for c in at) for d in order)
+    return b"".join(b"".join(c if side == "left" else c[::-1]) for c in at)
 
 
 class Strip:
-    """One edge's window and its bitmap."""
+    """One edge's window and its bitmap. `base` and `way`: where it sits on the
+    screen's perimeter, going clockwise (top left to right, right down, bottom
+    right to left, left up), so the band runs on round the corners."""
 
-    def __init__(self, side, rect, cls):
-        self.side, (self.x, self.y, self.w, self.h) = side, rect
+    def __init__(self, side, rect, depth, base, way, cls):
+        self.side, (self.x, self.y, self.w, self.h), self.depth = side, rect, depth
+        self.base, self.way = base, way
+        self.length = self.w if side in ("top", "bottom") else self.h
         self.hwnd = user32.CreateWindowExW(EX, cls, TITLE, WS_POPUP, self.x, self.y, self.w, self.h,
                                            None, None, kernel32.GetModuleHandleW(None), None)
         user32.SetWindowDisplayAffinity(self.hwnd, 0x11)          # WDA_EXCLUDEFROMCAPTURE
         self.dc = gdi32.CreateCompatibleDC(None)
         self.bitmap = None
 
-    def paint(self, color):
-        info = BITMAPINFOHEADER(ctypes.sizeof(BITMAPINFOHEADER), self.w, -self.h, 1, 32, 0, 0, 0, 0, 0, 0)
+    def paint(self, color, period, flowing):
+        """Drawn once per colour: the edge and one period more, to slide along."""
+        extra = math.ceil(period) + 1 if flowing else 0
+        strength = (lambda u: band(self.way * u, period)) if flowing else (lambda u: 0.55)
+        across, along = self.depth, self.length + extra
+        w, h = (along, across) if self.side in ("top", "bottom") else (across, along)
+        info = BITMAPINFOHEADER(ctypes.sizeof(BITMAPINFOHEADER), w, -h, 1, 32, 0, 0, 0, 0, 0, 0)
         bits = ctypes.c_void_p()
         bitmap = gdi32.CreateDIBSection(self.dc, ctypes.byref(info), 0, ctypes.byref(bits), None, 0)
-        data = glow(self.w, self.h, self.side, color)
+        data = glow(along, across, self.side, color, strength)
         ctypes.memmove(bits, data, len(data))
         gdi32.SelectObject(self.dc, bitmap)
         if self.bitmap:
             gdi32.DeleteObject(self.bitmap)
         self.bitmap = bitmap
 
-    def show(self, alpha):
+    def show(self, alpha, travelled, period):
+        """On screen at `alpha`, the band `travelled` px along the perimeter."""
+        off = int((self.way * (self.base - travelled)) % period) if period else 0
+        src = wintypes.POINT(off, 0) if self.side in ("top", "bottom") else wintypes.POINT(0, off)
         screen = user32.GetDC(None)
         blend = BLENDFUNCTION(0, 0, max(0, min(255, int(alpha * 255))), 1)     # AC_SRC_ALPHA
         user32.UpdateLayeredWindow(self.hwnd, screen, ctypes.byref(wintypes.POINT(self.x, self.y)),
                                    ctypes.byref(wintypes.SIZE(self.w, self.h)), self.dc,
-                                   ctypes.byref(wintypes.POINT(0, 0)), 0, ctypes.byref(blend), 2)
+                                   ctypes.byref(src), 0, ctypes.byref(blend), 2)
         user32.ReleaseDC(None, screen)
+
+    def close(self):
+        user32.DestroyWindow(self.hwnd)
+        if self.bitmap:
+            gdi32.DeleteObject(self.bitmap)
+        gdi32.DeleteDC(self.dc)
+
+
+def strips_for(screen, cls):
+    """The four strips of one monitor, and its band's period in px."""
+    x, y, w, h, scale = screen
+    t = max(8, int(THICK * scale))
+    # A whole number of bands round the screen, so the light has no seam where
+    # the perimeter closes (the top-left corner).
+    perimeter = 2 * (w + h)
+    period = perimeter / max(1, round(perimeter / max(200, max(w, h) * 0.45)))
+    return [Strip("top", (x, y, w, t), t, 0, 1, cls),
+            Strip("right", (x + w - t, y, t, h), t, w, 1, cls),
+            Strip("bottom", (x, y + h - t, w, t), t, 2 * w + h, -1, cls),
+            Strip("left", (x, y, t, h), t, 2 * w + 2 * h, -1, cls)], period
 
 
 class Edge:
-    """The four edges, on their own thread. set_state("working" | "waiting" | None)."""
+    """The edges of every screen, on their own thread. set_state("working" | "waiting" | None)."""
 
     def __init__(self, settings=None):
         self.settings = {**DEFAULTS, **(settings or {})}
@@ -153,7 +242,6 @@ class Edge:
                 log.write(f"{time.ctime()} the screen edges stopped:\n{traceback.format_exc()}\n")
 
     def _run(self):
-        # Real pixels: unaware, a 150% display was lit on its top-left two-thirds only (live, 28 Sept).
         try:
             user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))     # PER_MONITOR_AWARE_V2
         except (AttributeError, OSError):
@@ -162,15 +250,9 @@ class Edge:
         cls = WNDCLASSEXW(ctypes.sizeof(WNDCLASSEXW), 0, self._proc, 0, 0, kernel32.GetModuleHandleW(None),
                           None, None, None, None, "CuseEdge", None)
         user32.RegisterClassExW(ctypes.byref(cls))
-        sw, sh = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
-        try:
-            scale = user32.GetDpiForSystem() / 96
-        except (AttributeError, OSError):
-            scale = 1.0
-        t = int(22 * scale)
-        strips = [Strip("top", (0, 0, sw, t), "CuseEdge"), Strip("bottom", (0, sh - t, sw, t), "CuseEdge"),
-                  Strip("left", (0, 0, t, sh), "CuseEdge"), Strip("right", (sw - t, 0, t, sh), "CuseEdge")]
+        layout, sets, looked = None, [], 0.0         # sets: [(strips, period)] per screen
         painted, level, shown, started = None, 0.0, False, time.monotonic()
+        travelled, last = 0.0, time.monotonic()
         msg = wintypes.MSG()
         while True:
             while user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):      # PM_REMOVE
@@ -185,28 +267,50 @@ class Edge:
                         self.settings.update(value)
             except queue.Empty:
                 pass
+            now = time.monotonic()
+            if now - looked >= LOOK_EVERY:           # a screen added, resized or rescaled
+                looked = now
+                found = screens()
+                if found != layout:
+                    for strips, _ in sets:
+                        for s in strips:
+                            s.close()
+                    layout, sets = found, [strips_for(sc, "CuseEdge") for sc in found]
+                    painted, shown = None, False
             on = self.state if self.settings.get("edge") else None
-            target = 1.0 if on else 0.0
-            level += (target - level) * 0.2                 # a quick fade in and out
-            if on and painted != (on, self.settings[on]):
-                for s in strips:
-                    s.paint(rgb(self.settings[on]))
-                painted = (on, self.settings[on])
-            if level > 0.01 and painted:
-                period = 1.3 if painted[0] == "waiting" else 2.6
-                beat = math.sin(math.pi * (time.monotonic() - started) / period) ** 2
-                low = 0.35 if painted[0] == "waiting" else 0.7
-                for s in strips:
-                    s.show(level * (low + (1 - low) * beat))
-                if not shown:
+            flowing = self.settings.get("motion", "flow") == "flow"
+            level += ((1.0 if on else 0.0) - level) * 0.2                # a quick fade in and out
+            if on and painted != (on, self.settings[on], flowing):
+                for strips, period in sets:
                     for s in strips:
-                        user32.ShowWindow(s.hwnd, 4)                          # SW_SHOWNOACTIVATE
+                        s.paint(rgb(self.settings[on]), period, flowing)
+                painted = (on, self.settings[on], flowing)
+            dt, last = now - last, now
+            if level > 0.01 and painted:
+                waiting = painted[0] == "waiting"
+                if flowing:
+                    # Working: the light runs round (a screen's width in about 2.5 s);
+                    # waiting: it slows, and the whole edge pulses.
+                    travelled += dt * (0.4 if waiting else 1.0) * max(sc[2] for sc in layout) / 2.5
+                    beat = math.sin(math.pi * (now - started) / 1.3) ** 2 if waiting else 1.0
+                    low = 0.45
+                else:
+                    beat = math.sin(math.pi * (now - started) / (1.3 if waiting else 2.6)) ** 2
+                    low = 0.35 if waiting else 0.7
+                for strips, period in sets:
+                    for s in strips:
+                        s.show(level * (low + (1 - low) * beat), travelled, period if flowing else 0)
+                if not shown:
+                    for strips, _ in sets:
+                        for s in strips:
+                            user32.ShowWindow(s.hwnd, 4)                  # SW_SHOWNOACTIVATE
                     shown = True
             elif shown:
-                for s in strips:
-                    user32.ShowWindow(s.hwnd, 0)
+                for strips, _ in sets:
+                    for s in strips:
+                        user32.ShowWindow(s.hwnd, 0)
                 shown = False
-            time.sleep(1 / 30 if shown or on else 0.1)
+            time.sleep(1 / FPS if shown or on else 0.1)
 
 
 def state_of(event, current, running):

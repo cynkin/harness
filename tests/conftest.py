@@ -57,6 +57,7 @@ def opened_by_tests(hwnd=None):
 @pytest.fixture(autouse=True)
 def no_advisor(monkeypatch):
     monkeypatch.setenv("CUSE_ADVISOR", "off")
+    monkeypatch.setenv("CUSE_LEDGER", "0")      # no test writes the run ledger
     monkeypatch.setenv("CUSE_WEBSEARCH", "off")
     monkeypatch.setenv("CUSE_GUARD", "0")           # its tests turn it on
     # Nor the vision model's look at a stuck screen: a test that turns the
@@ -102,10 +103,3 @@ def no_browser_opened_for_a_site(monkeypatch):
     from agent import engine_graph
     monkeypatch.setattr(engine_graph, "OPEN_NAMED_SITES", False)
 
-
-@pytest.fixture(autouse=True)
-def fresh_decider(monkeypatch):
-    """qwen's misses (decide.outcome) are one run's: none carried from another test."""
-    from agent import decide
-    monkeypatch.setattr(decide, "_misses", [0])
-    monkeypatch.setattr(decide, "_hosted", [0])

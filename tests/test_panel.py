@@ -217,3 +217,35 @@ def test_the_defaults_ask_as_before():
     assert commands.gate("Move-Item a.txt Reports", "list my files")[0] == "ask"
     assert loop.needs_approval("click", "Place order", goal="buy the book") == "RISKY"
     assert loop.needs_approval("click", "Send", goal="type hi and send it") is None
+
+
+def test_the_edge_light_runs_on_round_each_corner_on_any_screen(monkeypatch):
+    """The owner, 28 Sept: fit any screen and scaling; a light that flows."""
+    from agent.panel import edge
+    monkeypatch.setattr(edge.Strip, "__init__", lambda self, side, rect, depth, base, way, cls: self.__dict__.update(
+        side=side, x=rect[0], y=rect[1], w=rect[2], h=rect[3], depth=depth, base=base, way=way,
+        length=rect[2] if side in ("top", "bottom") else rect[3]))
+    for screen in [(0, 0, 1920, 1080, 1.0), (1920, -200, 3200, 2000, 1.5), (0, 0, 2560, 1600, 2.0)]:
+        x, y, w, h, scale = screen
+        strips, period = edge.strips_for(screen, "c")
+        top, right, bottom, left = strips
+        assert top.depth == int(22 * scale) and (top.x, top.y, top.w) == (x, y, w)
+        assert (right.x + right.w, right.h) == (x + w, h) and bottom.y + bottom.h == y + h
+        t = 1234.5
+
+        def seen(s, u):                    # the band's strength at pixel u of strip s, after t px
+            off = int((s.way * (s.base - t)) % period)
+            return edge.band(s.way * (u + off), period)
+        # Where one strip ends the next begins: the band is the same on both sides of a corner.
+        assert abs(seen(top, w - 1) - seen(right, 0)) < 0.05
+        assert abs(seen(right, h - 1) - seen(bottom, w - 1)) < 0.05
+        assert abs(seen(bottom, 0) - seen(left, h - 1)) < 0.05
+        assert abs(seen(left, 0) - seen(top, 0)) < 0.05
+
+
+def test_an_edge_bitmap_is_the_size_its_window_shows(monkeypatch):
+    from agent.panel import edge
+    data = edge.glow(500, 33, "left", (94, 230, 192), lambda u: edge.band(u, 200))
+    assert len(data) == 500 * 33 * 4
+    data = edge.glow(500, 33, "top", (94, 230, 192), lambda u: 0.5)
+    assert len(data) == 500 * 33 * 4 and data[3] > data[-1]        # brightest at the screen's edge

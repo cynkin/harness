@@ -7,7 +7,7 @@ const TOKEN = new URLSearchParams(location.search).get("token") || "";
 const PILL = [360, 64];
 // The panel's own look, in its storage (Display tab): per viewer, nothing a run needs.
 const DEFAULT_SETTINGS = { zoom: 1, width: 384, height: 664, fixed: true, corner: "br",
-  edge: true, working: "#5EE6C0", waiting: "#FFB547" };
+  edge: true, motion: "flow", working: "#5EE6C0", waiting: "#FFB547" };
 let SET = { ...DEFAULT_SETTINGS };
 try { SET = { ...DEFAULT_SETTINGS, ...JSON.parse(localStorage.getItem("cuse.settings") || "{}") }; } catch (e) { /* none */ }
 const $ = (id) => document.getElementById(id);
@@ -102,6 +102,7 @@ function applySettings(resize = true) {
   document.documentElement.style.setProperty("--zoom", SET.zoom);
   $("bar").classList.toggle("pywebview-drag-region", !SET.fixed);
   $("cornerSetting").hidden = !SET.fixed;
+  $("motionSeg").hidden = !SET.edge;
   document.querySelectorAll("#pane-display .seg").forEach((seg) => {
     const key = seg.dataset.set, buttons = [...seg.querySelectorAll("button")];
     const at = Math.max(buttons.findIndex((b) => b.dataset.v === String(SET[key])), 0);
@@ -109,7 +110,7 @@ function applySettings(resize = true) {
     seg.querySelector(".thumb").style.transform = `translateX(${at * 100}%)`;
   });
   document.querySelectorAll("#pane-display input[type=color]").forEach((i) => (i.value = SET[i.dataset.set]));
-  post("/window", { do: "edge", edge: SET.edge, working: SET.working, waiting: SET.waiting });
+  post("/window", { do: "edge", edge: SET.edge, motion: SET.motion, working: SET.working, waiting: SET.waiting });
   if (resize) {
     const [w, h] = windowSize(S.open);
     post("/window", { do: "size", w, h, corner: SET.fixed ? SET.corner : null });

@@ -91,6 +91,19 @@ layered windows in the panel's process (`agent/panel/edge.py`), per-pixel
 alpha, click-through, left out of captures, driven by the same events: a run
 starts or goes on (working), a question or a notice (waiting), the end (off).
 
+Every monitor gets its four, sized in real pixels at its own scaling (22 px at
+100%), and the monitors are read again each second, so a docked laptop, a new
+monitor or a changed scaling is lit edge to edge within a second.
+
+Motion: a brighter, paler, thicker band runs clockwise round each screen,
+continuous across the corners (a whole number of bands fits the perimeter, so
+there is no seam). It is cheap by construction: each strip's bitmap is the
+edge plus one band's length more, drawn once per colour; a frame only asks
+`UpdateLayeredWindow` to show the bitmap from a new offset (`pptSrc`). Nothing
+is computed per pixel per frame: about 1% of one core at 30 frames a second on
+a 3200x2000 screen. While waiting the band slows and the whole edge pulses.
+"Even glow" keeps the older breathing edge.
+
 ## Display settings (28 Sept)
 
 The Display tab: text size (the whole panel zooms, and its window with it),

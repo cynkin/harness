@@ -4,9 +4,9 @@ Every text the advisor is asked for (advice, a value, an answer, rows, the
 goal's terminal commands) goes to qwen3:4b first, and to DeepSeek only when
 qwen fails, has nothing, or its advice did not get the run moving
 (advisor._ask): DeepSeek's credits are kept for the hard cases (the owner,
-26 Sept). qwen3:4b never makes Jev's decisions; only DeepSeek stands in for
-Jev (decide.ask). Since 28 Sept it is also the default decider
-(agent/qwen_decide.py), with DeepSeek when it fails.
+26 Sept). qwen3:4b never makes Jev's decisions, and nothing else does either:
+Jev is the only decider (the owner, 28 Sept). qwen is the lightweight text
+model; DeepSeek the heavyweight one for what qwen cannot do.
 
 No key, no per-call cost, and nothing leaves the machines.
 """

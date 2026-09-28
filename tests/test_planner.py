@@ -438,15 +438,55 @@ def test_a_write_step_needs_a_request_to_write():
         planner.tidy(plan_of(*steps, answer="{a}")), "answer the questions in the open notepad file and list them"))
 
 
-def test_a_yes_or_no_question_is_planned():
-    """Live, 28 Sept: "will it rain tomorrow?" was worked in the terminal in front."""
+def sorted_by(monkeypatch, replies):
+    """A text model that sorts goals as `replies` says, keyed by goal."""
+    monkeypatch.setattr(planner, "_sorted", {})
+    monkeypatch.setattr(advisor, "name", lambda: "qwen3:4b")
+    monkeypatch.setattr(advisor, "_ask", lambda who, prompt, *a, **k: json.dumps(
+        next(v for g, v in replies.items() if g in prompt)))
+
+
+def test_the_model_says_whether_a_goal_asks_to_be_told_something(monkeypatch):
+    """Live, 28 Sept: "will it rain tomorrow?" was worked in the terminal in front.
+    No list of question words: the text model sorts the goal."""
+    sorted_by(monkeypatch, {"will it rain tomorrow?": {"asks": True, "answer_from": "now"},
+                            "click Save": {"asks": False, "answer_from": "anywhere"}})
     assert planner.worth_planning("will it rain tomorrow?")
-    assert planner.worth_planning("Is the store open")
+    assert not planner.worth_planning("click Save")
+
+
+def test_with_no_model_the_words_decide(monkeypatch):
+    monkeypatch.setattr(planner, "_sorted", {})
+    assert planner.sort_goal("find the population of Japan") == {"asks": True, "answer_from": "anywhere"}
     assert not planner.worth_planning("click Save")
 
 
 def test_the_web_is_not_asked_what_only_here_knows_or_what_changes(monkeypatch):
     from agent import webtools
     monkeypatch.setattr(webtools, "search", lambda *a, **k: (_ for _ in ()).throw(AssertionError("searched")))
+    sorted_by(monkeypatch, {"my location": {"asks": True, "answer_from": "person"},
+                            "noon tomorrow": {"asks": True, "answer_from": "now"}})
     assert planner.read_off_the_web("the rain", "will it rain in my location?") is None
     assert planner.read_off_the_web("the temperature", "temperature at noon tomorrow") is None
+
+
+def test_the_engines_checked_answer_beats_the_plans_sentence(models, monkeypatch, tmp_path):
+    """Live, 28 Sept: the engine found "a 32% chance of rain", then the reader
+    refused the 32%, and the plan said "It will rain tomorrow: 24°C"."""
+    monkeypatch.setattr(config, "RUNS_DIR", tmp_path)
+    monkeypatch.setattr(planner, "_sorted", {"will it rain tomorrow?": {"asks": True, "answer_from": "now"}})
+    sentence = "Tomorrow in Bengaluru shows a 32% chance of rain."
+
+    def engine_run(goal, max_steps=20, page=None, carried=None, learn=True, dry=False):
+        run = FakeRun(FakePage("Bing: weather"), read=["Bing: weather 29°"])
+        run.found = sentence if goal.startswith("find") else None
+        return True, "done", run
+    monkeypatch.setattr(engine_graph, "run", engine_run)
+    models["replies"] = [plan_of(step("app", "Open Edge at bing.com and search for 'will it rain tomorrow'"),
+                                 step("read", "the rain forecast for tomorrow", "rain"),
+                                 answer="It will {rain} tomorrow."),
+                         {"value": None}, {"value": None}]
+    said = []
+    claimed, why, values = planner.run("will it rain tomorrow?", ask=None, log=said.append)
+    assert claimed, why
+    assert values == {"rain": sentence} and f"ANSWER: {sentence}" in [s.strip() for s in said]

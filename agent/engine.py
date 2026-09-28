@@ -35,7 +35,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from . import advisor, clipboard, commands, config, dates, decide, effects, files, keys, loop, ollama, panel, passwords, policy, primitives, profile, vision, websearch
+from . import advisor, clipboard, commands, config, dates, decide, effects, files, keys, ledger, loop, ollama, panel, passwords, policy, primitives, profile, vision, websearch
 from .web.page import PageChanged
 
 OPERATIONS = {
@@ -1052,8 +1052,8 @@ class Run:
                                        found, after, result)
             entry.update({k: v for k, v in (("changes", found), ("next", hint)) if v})
         self.history.append(entry)
-        decide.outcome(action, result)
         self.trace.append({"type": "action", "ms": self.ms(), **entry})
+        ledger.move(action, control, result)
         if step:
             self.steps += 1
         panel.stats(steps=self.steps, max_steps=self.max_steps, decisions=self.decisions)
