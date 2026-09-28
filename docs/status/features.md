@@ -56,7 +56,7 @@ model) picks each move from a numbered list of what the screen offers.
 - Finds, lists, moves, renames, copies, creates; searches file names and contents, PDFs included; reads what files hold.
 - The gate (`commands.gate`) reads each command's words: reading runs; a move, rename, copy, new folder or started program runs when the person's words ask for that kind; a delete, overwrite, closed program, scheduled task or anything as administrator is asked, always; a delete in a goal that says "without deleting" is refused. A script's content is gated when it runs. In a plan the gate hears the person's words, never the step's.
 - Checks on the model: the same command thrice, "done" before looking at a change, numbers no command printed; each check on "done" said once.
-- qwen3:14b on the host, with MAI-UI and qwen3:4b unloaded first; DeepSeek flash for the rest of a run when it is stuck (two failed turns, or half the turns gone).
+- qwen3:14b on the host, with MAI-UI and qwen3:4b unloaded first; DeepSeek flash for the rest of a run after the first failed command (or two unusable replies, or half the turns gone). A pipeline moving several items into a folder that is not there is refused.
 - A sandbox (`agent/sandbox.py`): a made-up home under runs/sandbox/ with a person's kind of files; commands start there with HOME in it; paths outside it refused; ssh still reaches wdesktop with the person's keys.
 - In a plan: a `shell` tool; a plan of shell steps alone is one step in the person's words; File Explorer or a terminal for a file job fails the plan's checks.
 - `scripts/demo.py --shell [--sandbox] "goal"`: terminal only, no countdown. `--sandbox` keeps runs/sandbox/home as it is (files the person adds stay); `--fresh-sandbox` rebuilds it.

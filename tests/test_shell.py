@@ -306,3 +306,34 @@ def test_a_sandbox_the_person_added_to_is_kept(tmp_path):
     assert sandbox.keep_or_make("home", root=tmp_path) == home
     assert (home / "Downloads" / "notes - Copy (2).txt").exists()
     assert (sandbox.keep_or_make("other", root=tmp_path) / "Downloads" / "notes.txt").exists()
+
+
+def test_moving_many_into_a_folder_that_is_not_there_is_refused(monkeypatch, home):
+    # Live, 28 Sept: Move-Item into a missing path renamed the first item to it.
+    many = "Get-ChildItem ~/Downloads -File -Filter *beach* | Move-Item -Destination"
+    assert shell.into_nothing(f'{many} "{home}\Documents\Beach"', home) == f"{home}\Documents\Beach"
+    assert shell.into_nothing(f"{many} '~/Downloads'", home) is None
+    assert shell.into_nothing("Move-Item a.txt b.txt", home) is None          # one item: a rename
+    stand_in(monkeypatch, [run(f'{many} "{home}\Beach"'), done("Not moved.")])
+    shell.run("move the beach photos into a folder called Beach", home=home, log=lambda _: None)
+    assert (home / "Downloads" / "beach.jpg").exists() and not (home / "Beach").exists()
+
+
+def test_deepseek_takes_over_after_the_first_error(monkeypatch, home):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test")
+    seen = []
+    stand_in(monkeypatch, [run("Get-Item ~/nothere.txt"), run("(Get-ChildItem ~/Desktop).Name"),
+                           done("shopping.txt")], seen)
+    shell.run("What is on my Desktop?", home=home, log=lambda _: None)
+    assert [hard for _, hard in seen] == [False, True, True]
+
+
+def test_powershell_errors_between_output_are_text():
+    raw = ('#< CLIXML\nName\n----\nx\n<Objs Version="1.1.0.1" xmlns="x"><S S="Error">Get-Item : '
+           'Cannot find path_x000D__x000A_</S></Objs>')
+    assert shell._clean(raw) == "Name\n----\nx\nGet-Item : Cannot find path"
+
+
+def test_a_reply_with_a_raw_newline_in_a_string_is_read(monkeypatch):
+    monkeypatch.setattr(shell, "local", lambda prompt: '{"do": "done", "thought": "t", "answer": "a\nb"}')
+    assert shell.reply("x", False)[0]["answer"] == "a\nb"

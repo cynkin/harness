@@ -101,6 +101,8 @@ RULES
   it again.
 - After an error, or output you did not expect, list the folder before you
   try again: find out what the last command really did.
+- Stay in the folders the request names. Never send things somewhere else to
+  get round an error.
 - Every path in full, never relative: a command starts in the home folder,
   not the folder the last one worked in.
 - Moving by a name pattern: match files only (Get-ChildItem -File, find
@@ -217,8 +219,10 @@ def execute(shell, command, cwd, env=None, timeout=TIMEOUT):
 
 def _clean(text):
     # PowerShell's error records, as CLIXML when stderr is a pipe: the messages only.
-    text = re.sub(r"#< CLIXML\s*(<Objs.*?</Objs>)", lambda m: "".join(
-        re.findall(r'<S S="Error">(.*?)</S>', m.group(1))).replace("_x000D__x000A_", "\n"), text, flags=re.S)
+    # The marker and the block can be apart, with stdout printed between them.
+    text = re.sub(r"#< CLIXML\r?\n?", "", text)
+    text = re.sub(r"<Objs .*?</Objs>", lambda m: "".join(
+        re.findall(r'<S S="Error">(.*?)</S>', m.group(0))).replace("_x000D__x000A_", "\n"), text, flags=re.S)
     return re.sub(r"\r*\n", "\n", text).strip()
 
 
@@ -274,7 +278,8 @@ def reply(prompt, hard):
     """(the next step as a dict, which model wrote it). `hard`: DeepSeek."""
     text = deepseek(prompt) if hard else local(prompt)
     # The first object: DeepSeek once wrote a second after it ("Extra data").
-    step, _ = json.JSONDecoder().raw_decode(text.strip())
+    # strict=False: a raw tab or newline inside a string (DeepSeek's scripts).
+    step, _ = json.JSONDecoder(strict=False).raw_decode(text.strip())
     if not isinstance(step, dict):
         raise ValueError("the reply is not a JSON object")
     return step, "deepseek" if hard else MODEL
@@ -371,13 +376,15 @@ def run(goal, home=None, ask=None, log=print, max_turns=MAX_TURNS, said=None):
                 f"there simple, with no quotes inside quotes, and filter here: "
                 f"ssh {hosts[0]} tasklist /FO CSV /NH | Select-String -Pattern name\n") if hosts else "")
     turns, heard, written, by, warned = [], [], {}, [], set()
-    hard, stuck, changed, notes = False, 0, False, []
+    hard, stuck, changed, notes, failed = False, 0, False, [], False
     make_room(log)
     log(f"SHELL: {goal}" + (f"\n  (sandbox: {home})" if in_sandbox else ""))
     for n in range(1, max_turns + 1):
-        # Stuck, or half the turns gone: qwen3:14b once ran sixteen commands
-        # that all worked and never got to the list.
-        if not hard and can_escalate() and (stuck >= STUCK or n > max_turns // 2):
+        # A command that failed, a reply not used twice, or half the turns gone.
+        # The owner, 28 Sept: DeepSeek after the first error; qwen3:14b read
+        # "cannot be a subdirectory of the source" as a path to go elsewhere
+        # and moved the folder into Documents.
+        if not hard and can_escalate() and (failed or stuck >= STUCK or n > max_turns // 2):
             hard = True
             log(f"  .. {MODEL} is stuck; DeepSeek takes over")
         history = "\n".join(t.line(i, i > len(turns) - RECENT) for i, t in enumerate(turns, 1)) or "nothing yet"
@@ -449,6 +456,7 @@ def run(goal, home=None, ask=None, log=print, max_turns=MAX_TURNS, said=None):
         turn.update(result=f"{result}:\n{cut(output) or '(printed nothing)'}", ok=code == 0)
         log("     " + cut(f"{result} ({seconds:.1f} s): {output or '(nothing)'}", 600).replace("\n", "\n     "))
         stuck = 0 if code == 0 else stuck + 1
+        failed = failed or code != 0
         if code == 0:
             changed = any(k in CHANGES for k in commands.kinds(command + "\n" + scripts))
         turns.append(turn)
@@ -464,6 +472,24 @@ def _where(file, home):
     return path if path.is_absolute() else home / path
 
 
+MANY_INTO = re.compile(r"\|\s*(?:Move-Item|mi|move|Copy-Item|cpi|copy)\b[^|;]*?-Destination\s+(?:\"([^\"]+)\"|'([^']+)'|(\S+))",
+                       re.I)
+
+
+def into_nothing(command, home):
+    """The destination of a move or copy of several items (a pipeline into
+    Move-Item) that is not a folder, or None. Move-Item into a path that is
+    not there renames the first item to it: a live run moved the person's
+    Project Alpha folder, files and all, to Documents\\Project Alpha, and
+    made alpha2.txt a file called Project Alpha (28 Sept)."""
+    for m in MANY_INTO.finditer(command):
+        dest = next(g for g in m.groups() if g)
+        dest = re.sub(r"^(~|\$HOME|\$env:USERPROFILE)(?=[\\/]|$)", lambda _: str(home), dest, flags=re.I)
+        if "$" not in dest and not (Path(home) / dest).is_dir():
+            return dest
+    return None
+
+
 def _allowed(command, goal, home, in_sandbox, ask, log):
     """(True, "") when `command` may run: inside the sandbox, and let by the
     gate or by the person's yes. Else (False, why), said to the model."""
@@ -471,6 +497,10 @@ def _allowed(command, goal, home, in_sandbox, ask, log):
         log(f"     refused: outside the sandbox ({', '.join(away[:3])})")
         return False, (f"refused: it reaches outside the folders you may use ({', '.join(away[:3])}); "
                        f"use the person's folders listed above")
+    if (missing := into_nothing(command, home)):
+        log(f"     refused: {missing} is not a folder")
+        return False, (f"refused: {missing} is not a folder that exists. Moving several items there would "
+                       f"rename the first one to it. Make the folder first, or check where it is")
     verdict, why = commands.gate(command, goal, cwd=home)
     if verdict == "run":
         return True, ""

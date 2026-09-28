@@ -67,6 +67,11 @@ delete, overwrite, move, rename, copy, create, start. Reading is no kind.
 
 - A `>` to a file not there yet creates; to one that is, overwrites; `> $null` is nothing.
 - A script's content is gated when it is run: `bash wipe.sh` with `rm -rf` in it is a delete.
+- A move or copy of several items (a pipeline into Move-Item) into a path
+  that is not a folder is refused (`shell.into_nothing`): Move-Item renames the
+  first item to it. Live, 28 Sept: qwen3:14b moved the person's Project Alpha
+  folder whole to Documents, and alpha2.txt became a file named Project Alpha.
+  Nothing was lost; both were put back by hand.
 - A script the run itself wrote may be rewritten: its own draft, not an overwrite.
 - In a plan, the gate hears the person's words, not the step's (`said`): a
   planner that wrote "move" into a step would otherwise say the yes itself.
@@ -98,8 +103,8 @@ after, two levels deep, and fails if anything changed.
 qwen3:14b (`CUSE_SHELL_MODEL`) on the host, 8k context. The host's 16 GB
 holds it or MAI-UI Q8 (11.1 GB), not both, so `make_room` unloads whatever is
 loaded first; the next screen step loads MAI-UI again (a cold load, seconds).
-DeepSeek flash takes the rest of the run when the local model is stuck: two
-failed turns in a row, or half the turns gone.
+DeepSeek flash takes the rest of the run after the first command that fails
+(the owner, 28 Sept), two replies it could not use, or half the turns gone.
 
 qwen3:14b against deepseek-r1:8b on the bench: see the table in
 `docs/status/features.md`.
