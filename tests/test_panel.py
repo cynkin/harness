@@ -76,6 +76,10 @@ def test_no_answer_in_time_is_timed_out_and_no_panel_is_nobody(hub):
     got = panel.put({"kind": "approval", "reason": "LAUNCH", "verb": "launch", "arg": "Chrome"}, timeout=0.5)
     assert got is panel.TIMED_OUT and time.time() - started < 3
     assert kinds_seen(hub, "answered")[0]["auto"]
+    edge = __import__("agent.panel.edge", fromlist=["state_of"])
+    assert edge.state_of({"kind": "ask"}, "working", True) == ("waiting", True)
+    assert edge.state_of({"kind": "answered"}, "waiting", True) == ("working", True)
+    assert edge.state_of({"kind": "end"}, "working", True) == (None, False)
     panel._gone()
     panel.INFO.unlink()                             # the panel was closed
     assert panel.put({"kind": "question", "question": "which?"}) is panel.NOBODY
@@ -99,6 +103,27 @@ def test_the_stop_reaches_the_run(hub):
         time.sleep(0.05)
     assert panel.stopped()                          # primitives.stop_asked() reads this (conftest stubs it)
     panel.end(True, False, "stopped")
+
+
+def test_the_runs_token_cannot_answer_for_the_person(tmp_path):
+    """A shell command can read runs/panel.json; with its token it still cannot say yes."""
+    h = Hub("run-token", page_token="page-token")
+    server = serve(h)
+    url = f"http://127.0.0.1:{server.server_port}"
+    try:
+        h.ask("q1", {"kind": "approval", "verb": "click", "arg": "Place order"})
+        say = lambda token, route, body: requests.post(url + route, json=body, timeout=2,
+                                                       headers={"X-Cuse-Token": token}).status_code
+        assert say("run-token", "/reply", {"id": "q1", "answer": True}) == 403
+        assert say("run-token", "/stop", {}) == 403
+        assert say("run-token", "/policy", {"kind": "purchase", "mode": "allow"}) == 403
+        assert say("run-token", "/cancel", {"id": "q1", "note": "yes"}) == 200
+        assert h.answer("q1", 0) == {"answered": True, "answer": None, "remember": False, "auto": True}
+        h.ask("q2", {"kind": "approval"})
+        assert say("page-token", "/reply", {"id": "q2", "answer": True}) == 200
+        assert h.answer("q2", 0)["answer"] is True
+    finally:
+        server.shutdown()
 
 
 def test_nothing_gets_in_without_the_token(hub):

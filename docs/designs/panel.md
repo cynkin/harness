@@ -58,9 +58,45 @@ constraints before any looks:
 - **The log is the terminal's own lines** (stdout teed), so nothing printed is
   lost and no second logging path can drift. Structured events add what a line
   cannot: the current action, the plan's steps, the budgets.
-- **A token guards every endpoint.** Any web page in the person's browser can
-  send a request to 127.0.0.1; without the token, a page cuse visits could
-  answer "yes" to its own purchase.
+- **Two tokens guard the endpoints.** Any web page in the person's browser can
+  send a request to 127.0.0.1, and the command-line agent can read
+  `runs/panel.json`. So the run's token (in that file) can post events and
+  questions and wait for answers, but only the page's token (given to the
+  window alone, never written down) can answer, press Stop or edit the policy.
+  A run giving up on a question (a browser's auto-yes) gets no answer from it,
+  only its own time-out default.
+
+## Can the agent see or use the panel? No, on purpose (28 Sept)
+
+The panel is where the person says yes. If the agent could read it, a page's
+text or a model's slip could steer it to its own Allow button, and the one
+check that is the person's would be the agent's. So:
+
+| Way in | Closed by |
+|---|---|
+| a screenshot (MAI-UI, OCR) | WDA_EXCLUDEFROMCAPTURE on the panel and the lit edges |
+| the window in front, the open apps | `surface.front()` and `_top_windows()` skip "cuse panel" and "cuse edge" |
+| a real click on it | `primitives.reach` moves it first (`panel.avoid`); the edges are click-through |
+| the keyboard | it never takes the focus unasked, and gives it back after an answer |
+| the shell agent over HTTP | the run's token cannot answer; the page's is never on disk |
+
+The cost: the vision model never sees what the panel covers from the person,
+so a real click under it moves it first rather than trusting the picture.
+
+## Lit screen edges (28 Sept)
+
+Like Claude's computer use, the screen's four edges glow while cuse works
+(mint by default) and pulse while it waits for the person (amber). Four thin
+layered windows in the panel's process (`agent/panel/edge.py`), per-pixel
+alpha, click-through, left out of captures, driven by the same events: a run
+starts or goes on (working), a question or a notice (waiting), the end (off).
+
+## Display settings (28 Sept)
+
+The Display tab: text size (the whole panel zooms, and its window with it),
+console width and height, fixed in a chosen corner or draggable by its top
+bar, the edges on or off and their two colours. Kept in the panel's own
+storage (`runs/panel-webview`): they are the viewer's, not a run's.
 
 ## Approvals: what is risky, in one place
 

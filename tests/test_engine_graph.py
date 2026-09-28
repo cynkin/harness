@@ -1499,3 +1499,22 @@ def test_without_clicking_offers_only_keys(open_page):
     ops = view.operations()
     assert "CLICK" not in ops and "PRESS_KEY" in ops
     assert {"tab", "enter", "space"} <= set(view.keys)
+
+
+def test_a_named_site_opens_in_edge_when_no_browser_is_in_front(monkeypatch):
+    """Live, 28 Sept: 'open bing.com and search ...' with the Claude app in front spent its steps there."""
+    monkeypatch.setattr(engine_graph, "OPEN_NAMED_SITES", True)
+    real = engine_graph._open_named_site
+    opened = []
+    monkeypatch.setattr(surface, "front_is_browser", lambda: False)
+    monkeypatch.setattr(surface, "browser_exe", lambda name: "msedge.exe" if "edge" in name.lower() else None)
+    monkeypatch.setattr(surface, "open_app", lambda program, **k: opened.append(k["url"]) or "page")
+
+    class Run:
+        dry, sites_opened, apps_opened = False, [], set()
+    assert real("open bing.com and search for weather", Run())[0] == "page"
+    assert opened == ["https://bing.com"]
+    monkeypatch.setattr(surface, "front_is_browser", lambda: True)
+    assert real("open bing.com and search for weather", Run()) is None      # a browser is in front
+    monkeypatch.setattr(surface, "front_is_browser", lambda: False)
+    assert real("open Notepad and type hi", Run()) is None                   # no site named

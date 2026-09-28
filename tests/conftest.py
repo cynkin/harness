@@ -93,3 +93,11 @@ def unlocked(monkeypatch):
     from agent import primitives
     monkeypatch.setattr(primitives, "screen_locked", lambda: False)
     monkeypatch.setattr(primitives, "stop_asked", lambda: False)     # nor where the pointer is
+
+
+@pytest.fixture(autouse=True)
+def no_browser_opened_for_a_site(monkeypatch):
+    """A goal naming a website opens Edge when no browser is in front
+    (engine_graph._open_named_site): never from a test, whatever is in front here."""
+    from agent import engine_graph
+    monkeypatch.setattr(engine_graph, "OPEN_NAMED_SITES", False)

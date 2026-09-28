@@ -15,9 +15,13 @@ over Server-Sent Events and posts the person's answers back.
     GET  /policy, POST /policy            policy.toml's [approval] and risky apps
     POST /window   {"do": ...}            the page asking its window to resize, close...
 
-Everything but the page's own files needs the token (?token= or X-Cuse-Token):
-any web page in the person's browser can reach 127.0.0.1, and without it a page
-cuse is working on could answer "yes" to its own "Place order".
+Two tokens (?token= or X-Cuse-Token), and everything but the page's own files
+needs one:
+- the run's, in runs/panel.json: events, questions, waiting for answers;
+- the page's, given to the panel's window alone and never written to a file:
+  answers, Stop, [approval] edits, the window.
+Any web page in the person's browser can reach 127.0.0.1, and a run's shell
+commands can read runs/panel.json: neither can answer "yes" for the person.
 """
 import json
 import threading
@@ -35,13 +39,13 @@ TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
 class Hub:
     """The panel's state: this run's events, the open questions, the Stop."""
 
-    def __init__(self, token):
-        self.token = token
+    def __init__(self, token, page_token=None):
+        self.token, self.page_token = token, page_token or token
         self.cond = threading.Condition()
         self.events, self.seq = [], 0
         self.asks = {}              # id -> {"request", "done", "answer", "remember"}
         self.stop = False
-        self.on_ask = self.on_reply = self.on_window = None     # the window's hooks
+        self.on_ask = self.on_reply = self.on_window = self.on_event = None     # the window's hooks
 
     def push(self, event):
         with self.cond:
@@ -53,6 +57,8 @@ class Hub:
             self.events.append(event)
             del self.events[:-KEEP]
             self.cond.notify_all()
+        if self.on_event:
+            self.on_event(event)
         return event
 
     def since(self, seq, wait=0.0):
@@ -75,10 +81,12 @@ class Hub:
             asked = self.asks.get(qid)
             if asked is None or asked["done"]:
                 return False
-            asked.update(done=True, answer=answer, remember=bool(remember))
+            # A run giving up waiting gives no answer, whatever its note says.
+            asked.update(done=True, answer=None if auto else answer, remember=bool(remember) and not auto, auto=auto)
             secret = asked["request"].get("kind") == "secret"
         self.push({"kind": "answered", "id": qid, "auto": auto,
                    "answer": ("(typed)" if answer else "(none)") if secret else answer})
+        # (the note of a cancel is shown in the log only; the run gets no answer from it)
         if self.on_reply and not auto:
             self.on_reply()
         return True
@@ -93,7 +101,8 @@ class Hub:
             if not asked["done"]:
                 return {"answered": False}
             del self.asks[qid]          # handed over once: a typed password is not kept
-            return {"answered": True, "answer": asked["answer"], "remember": asked["remember"]}
+            return {"answered": True, "answer": asked["answer"], "remember": asked["remember"],
+                    "auto": asked.get("auto", False)}
 
 
 def policy_view():
@@ -114,9 +123,11 @@ def handler(hub):
         def _query(self):
             return {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()}
 
-        def _authorised(self):
+        def _authorised(self, who="any"):
+            """`who`: "run" (the run's token), "page" (the panel page's), "any"."""
             given = self.headers.get("X-Cuse-Token") or self._query().get("token")
-            if given == hub.token:
+            if given and ((who in ("run", "any") and given == hub.token)
+                          or (who in ("page", "any") and given == hub.page_token)):
                 return True
             self._json({"error": "no token"}, 403)
             return False
@@ -139,7 +150,7 @@ def handler(hub):
             route, q = urlparse(self.path).path, self._query()
             if route in ("/", "/index.html") or (route.count("/") == 1 and Path(route).suffix in TYPES):
                 return self._static("index.html" if route == "/" else route.lstrip("/"))
-            if not self._authorised():
+            if not self._authorised("run" if route == "/answer" else "any"):
                 return
             if route == "/ping":
                 return self._json({"ok": True})
@@ -155,7 +166,7 @@ def handler(hub):
 
         def do_POST(self):
             route = urlparse(self.path).path
-            if not self._authorised():
+            if not self._authorised("run" if route in ("/events", "/ask", "/cancel") else "page"):
                 return
             body = self._body()
             if route == "/events":

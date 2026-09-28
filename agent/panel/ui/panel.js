@@ -4,7 +4,12 @@
 "use strict";
 
 const TOKEN = new URLSearchParams(location.search).get("token") || "";
-const PILL = [360, 64], OPEN = [384, 664];
+const PILL = [360, 64];
+// The panel's own look, in its storage (Display tab): per viewer, nothing a run needs.
+const DEFAULT_SETTINGS = { zoom: 1, width: 384, height: 664, fixed: true, corner: "br",
+  edge: true, working: "#5EE6C0", waiting: "#FFB547" };
+let SET = { ...DEFAULT_SETTINGS };
+try { SET = { ...DEFAULT_SETTINGS, ...JSON.parse(localStorage.getItem("cuse.settings") || "{}") }; } catch (e) { /* none */ }
 const $ = (id) => document.getElementById(id);
 const body = document.body;
 
@@ -74,9 +79,10 @@ function setSize(open, fromAsk = false) {
   if (open === S.open) return;
   S.open = open;
   if (!fromAsk) { try { localStorage.setItem("cuse.open", open ? "1" : "0"); } catch (e) { /* no storage */ } }
-  const [w, h] = open ? OPEN : PILL;
+  const [w, h] = windowSize(open);
+  const corner = SET.fixed ? SET.corner : null;
   if (open) {
-    post("/window", { do: "size", w, h }).then(() => {
+    post("/window", { do: "size", w, h, corner }).then(() => {
       body.classList.replace("size-pill", "size-open");
       placeInk();
       const log = $("log");
@@ -84,10 +90,43 @@ function setSize(open, fromAsk = false) {
     });
   } else {
     body.classList.replace("size-open", "size-pill");
-    post("/window", { do: "size", w, h });
+    post("/window", { do: "size", w, h, corner });
   }
   $("btnSize").title = open ? "Fold the panel (E)" : "Open the panel (E)";
 }
+
+const windowSize = (open) => (open ? [SET.width, SET.height] : PILL).map((n) => Math.round(n * SET.zoom));
+
+function applySettings(resize = true) {
+  document.documentElement.style.zoom = SET.zoom;
+  document.documentElement.style.setProperty("--zoom", SET.zoom);
+  $("bar").classList.toggle("pywebview-drag-region", !SET.fixed);
+  $("cornerSetting").hidden = !SET.fixed;
+  document.querySelectorAll("#pane-display .seg").forEach((seg) => {
+    const key = seg.dataset.set, buttons = [...seg.querySelectorAll("button")];
+    const at = Math.max(buttons.findIndex((b) => b.dataset.v === String(SET[key])), 0);
+    buttons.forEach((b, i) => b.classList.toggle("on", i === at));
+    seg.querySelector(".thumb").style.transform = `translateX(${at * 100}%)`;
+  });
+  document.querySelectorAll("#pane-display input[type=color]").forEach((i) => (i.value = SET[i.dataset.set]));
+  post("/window", { do: "edge", edge: SET.edge, working: SET.working, waiting: SET.waiting });
+  if (resize) {
+    const [w, h] = windowSize(S.open);
+    post("/window", { do: "size", w, h, corner: SET.fixed ? SET.corner : null });
+  }
+}
+
+function setSetting(key, value) {
+  SET[key] = value;
+  try { localStorage.setItem("cuse.settings", JSON.stringify(SET)); } catch (e) { /* no storage */ }
+  applySettings();
+}
+document.querySelectorAll("#pane-display .seg button").forEach((b) => (b.onclick = () => {
+  const v = b.dataset.v;
+  setSetting(b.closest(".seg").dataset.set, v === "true" ? true : v === "false" ? false : isNaN(v) ? v : Number(v));
+}));
+document.querySelectorAll("#pane-display input[type=color]").forEach((i) => (i.oninput = () => setSetting(i.dataset.set, i.value)));
+$("btnReset").onclick = () => { SET = { ...DEFAULT_SETTINGS }; setSetting("zoom", 1); };
 
 // ----------------------------------------------------------------- events
 
@@ -372,7 +411,7 @@ function openAsk(e, bulk) {
   if (canRemember) $("rememberText").textContent = `Don’t ask again for ${KIND[r.category].name} (sets it to Allow)`;
 
   countdown(r.deadline);
-  if (body.classList.contains("pane-rules")) document.querySelector('.tab[data-pane="activity"]').click();
+  if (body.classList.contains("pane-rules") || body.classList.contains("pane-display")) document.querySelector('.tab[data-pane="activity"]').click();
   // Replayed on a reload, a question already answered moves no window; start() opens
   // the console for one still waiting.
   if (!S.open && !bulk) { S.openedForAsk = true; setSize(true, true); }
@@ -522,6 +561,7 @@ document.querySelectorAll(".tab").forEach((tab) => (tab.onclick = () => {
   document.querySelectorAll(".pane").forEach((p) => p.classList.toggle("on", p.id === `pane-${tab.dataset.pane}`));
   // Settings get the whole console; the capsule above still says what the run is doing.
   body.classList.toggle("pane-rules", tab.dataset.pane === "rules");
+  body.classList.toggle("pane-display", tab.dataset.pane === "display");
   placeInk();
   if (tab.dataset.pane === "rules") loadPolicy();
   if (tab.dataset.pane === "activity") { const log = $("log"); log.scrollTop = log.scrollHeight; }
@@ -550,6 +590,7 @@ document.addEventListener("keydown", (ev) => {
 // --------------------------------------------------------------- connect
 
 async function start() {
+  applySettings(false);
   const got = await call("/snapshot?since=0");
   (got.events || []).forEach((e) => apply(e, true));
   budgets();

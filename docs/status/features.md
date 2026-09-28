@@ -5,7 +5,8 @@ Last updated 28 Sept 2026.
 cuse carries out a goal typed in plain words on the person's own Windows PC:
 in their everyday browser and in desktop apps. qwen3:4b on the Ollama host
 picks each move from a numbered list of what the screen offers (DeepSeek flash
-when it cannot; Jev, TypeSafe's decision model, with CUSE_DECIDER=jev).
+when it cannot: a state over about 27,000 characters does not fit its 8k context,
+which is every decision on a big page like bing.com's; Jev, TypeSafe's decision model, with CUSE_DECIDER=jev).
 
 ## Where it works
 
@@ -103,7 +104,11 @@ lines, filtered: actions, safety, models), Plan (steps ticked as they finish), A
 - Its own process (`python -m agent.panel`), started by `scripts/demo.py` and kept between runs; a token
   guards its local server, so a web page cannot answer for the person. `scripts/panel_demo.py` plays a
   made-up run into it.
-- Tokens counted per model for every call (`agent/usage.py`: Ollama, DeepSeek, Jev, Laya); `[limits] tokens` stops a run when spent (0: counted only).
+- Tokens counted per model for every call (`agent/usage.py`: Ollama, DeepSeek, Jev, Laya); `[limits] tokens` stops a run when spent (0: counted only). Checked against each server's own report (28 Sept): qwen3:4b's prompt_eval_count/eval_count, DeepSeek's prompt_tokens/completion_tokens, Jev's input_tokens/output_tokens; steady when Ollama reuses its cache.
+- The screen's edges glow while cuse works and pulse while it waits for the person (`agent/panel/edge.py`): click-through, left out of captures.
+- Display settings: text size, console width and height, fixed in a corner or draggable, the edges and their colours.
+- The agent cannot see or use the panel: out of captures and window lists, moved before a real click, and a second token that only the panel's page holds answers questions (the shell agent can read runs/panel.json, and its token cannot say yes).
+- A goal that names a website opens it in Edge when no browser is in front (live, 28 Sept: "open bing.com and search for weather in Bengaluru" was worked in the Claude app for 20 steps; after the fix, done in 8.3 s).
 
 ## Safety
 

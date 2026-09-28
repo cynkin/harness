@@ -84,6 +84,15 @@ def _extension_tab(hwnd, name):
 EXTENSION_BROWSERS = {"chrome.exe": "chrome", "msedge.exe": "edge"}
 
 
+BROWSER_PROCESSES = ("msedge.exe", "chrome.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe")
+
+
+def front_is_browser():
+    """Is the window in front a web browser's?"""
+    hwnd = user32.GetForegroundWindow()
+    return bool(hwnd) and (process_name(_pid(hwnd)) or "").lower() in BROWSER_PROCESSES
+
+
 def front():
     """The surface in front of the person: (surface, what it is), or (None, why not).
 

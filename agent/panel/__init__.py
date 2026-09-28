@@ -291,6 +291,9 @@ def put(request, timeout=None):
         while True:
             wait = 20 if end is None else max(min(end - time.time(), 20), 0)
             got = _call("GET", "/answer", timeout=wait + 5, params={"id": qid, "wait": wait})
+            if got.get("answered") and got.get("auto"):
+                # Given up on: the time-out's own default, never a yes for a question without one.
+                return TIMED_OUT if timeout is not None else None
             if got.get("answered"):
                 if got.get("remember") and request["category"]:
                     _remember.add(request["category"])
@@ -322,10 +325,11 @@ def window():
 
 
 def is_panel(hwnd):
+    """Is `hwnd` the panel, or one of its lit screen edges? Never a window to work in."""
     try:
         buf = ctypes.create_unicode_buffer(64)
         ctypes.windll.user32.GetWindowTextW(hwnd, buf, 64)
-        return buf.value == TITLE
+        return buf.value in (TITLE, "cuse edge")
     except (AttributeError, OSError):
         return False
 

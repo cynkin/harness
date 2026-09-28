@@ -19,7 +19,11 @@ from .deepseek import PROMPT, shaped
 
 # A state longer than this does not fit qwen's context with its answer: it
 # would be cut silently, so DeepSeek decides instead (a big page, a crowded app).
-MAX_PROMPT_CHARS = (qwen.CTX - 700) * 3
+# Measured on a bing.com state (28 Sept): 3.84 characters a token as compact
+# JSON (3.37 with spaces); 3.6 leaves a margin. qwen's context stays 8k: MAI-UI
+# (11.1 GB) and qwen at 8k (3.9 GB) just fit wdesktop's 16 GB together.
+MAX_PROMPT_CHARS = int((qwen.CTX - 600) * 3.6)
+COMPACT = {"ensure_ascii": False, "separators": (",", ":")}
 
 
 def schema(questions):
@@ -38,8 +42,7 @@ def schema(questions):
 
 def ask(state, questions):
     """Every question answered against `state`, in one request, in Jev's shape."""
-    prompt = PROMPT.format(state=json.dumps(state, ensure_ascii=False),
-                           questions=json.dumps(questions, ensure_ascii=False))
+    prompt = PROMPT.format(state=json.dumps(state, **COMPACT), questions=json.dumps(questions, **COMPACT))
     if len(prompt) > MAX_PROMPT_CHARS:
         raise DecisionError(f"the state is too big for {qwen.MODEL} ({len(prompt)} characters)")
     started = time.perf_counter()

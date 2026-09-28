@@ -23,6 +23,7 @@ from ctypes import wintypes
 
 from .. import config
 from . import INFO, TITLE, _alive, _read_info
+from .edge import Edge, state_of
 from .server import Hub, serve
 
 user32, dwmapi = ctypes.windll.user32, ctypes.windll.dwmapi
@@ -54,9 +55,10 @@ def _work_area():
     return area
 
 
-def set_size(width, height, corner=True):
-    """Resize, keeping the window's bottom-right corner where it is (or put it
-    in the work area's bottom-right corner), and inside the work area."""
+def set_size(width, height, corner="br"):
+    """Resize inside the work area. `corner` ("br", "bl", "tr", "tl"): put it in
+    that corner of the work area; None: keep its own bottom-right corner where
+    it is (a window the person dragged)."""
     hwnd = _hwnd()
     if not hwnd:
         return False
@@ -64,10 +66,14 @@ def set_size(width, height, corner=True):
     user32.GetWindowRect(hwnd, ctypes.byref(r))
     w = int(width * s)
     h = min(int(height * s), area.bottom - area.top - 2 * MARGIN)
-    right, bottom = (area.right - int(MARGIN * s), area.bottom - int(MARGIN * s)) if corner \
-        else (r.right, r.bottom)
-    left = min(max(right - w, area.left + MARGIN), area.right - w - MARGIN)
-    top = min(max(bottom - h, area.top + MARGIN), area.bottom - h - MARGIN)
+    m = int(MARGIN * s)
+    if corner:
+        left = area.left + m if "l" in corner else area.right - m - w
+        top = area.top + m if "t" in corner else area.bottom - m - h
+    else:
+        left, top = r.right - w, r.bottom - h
+    left = min(max(left, area.left + m), area.right - w - m)
+    top = min(max(top, area.top + m), area.bottom - h - m)
     user32.SetWindowPos(hwnd, HWND_TOPMOST, left, top, w, h, 0x0010)        # NOACTIVATE
     return True
 
@@ -107,23 +113,30 @@ def main():
     if (info := _read_info()) and _alive(info):
         print(f"the cuse panel is already open ({info['url']})")
         return
-    hub = Hub(secrets.token_hex(16))
+    hub = Hub(secrets.token_hex(16), page_token=secrets.token_hex(16))
     server = serve(hub)
     url = f"http://127.0.0.1:{server.server_port}"
     config.RUNS_DIR.mkdir(parents=True, exist_ok=True)
     INFO.write_text(json.dumps({"url": url, "token": hub.token, "pid": os.getpid()}), encoding="utf-8")
     keyboard = Keyboard()
     hub.on_ask, hub.on_reply = keyboard.asked, keyboard.answered
-    window = webview.create_window(TITLE, f"{url}/?token={hub.token}", width=PILL[0], height=PILL[1],
+    edge, lit = Edge(), {"state": None, "running": False}
+
+    def on_event(event):
+        lit["state"], lit["running"] = state_of(event, lit["state"], lit["running"])
+        edge.set_state(lit["state"])
+    hub.on_event = on_event
+    window = webview.create_window(TITLE, f"{url}/?token={hub.page_token}", width=PILL[0], height=PILL[1],
                                    frameless=True, on_top=True, resizable=False, easy_drag=False,
                                    background_color="#0E1014", shadow=True, min_size=(200, 40))
 
     def on_window(body):
         do = body.get("do")
         if do == "size":
-            return set_size(float(body["w"]), float(body["h"]), corner=False)
-        if do == "corner":
-            return set_size(float(body["w"]), float(body["h"]), corner=True)
+            return set_size(float(body["w"]), float(body["h"]), corner=body.get("corner"))
+        if do == "edge":
+            edge.configure(**{k: body[k] for k in ("edge", "working", "waiting") if k in body})
+            return True
         if do == "close":
             window.destroy()
             return True

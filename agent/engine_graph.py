@@ -58,7 +58,9 @@ def _run(cfg):
 def attach(state, config):
     """Work in what is in front of the person, unless the caller gave a surface."""
     run = _run(config)
-    if run.page is None:
+    if run.page is None and (opened := _open_named_site(state["goal"], run)):
+        run.page, what = opened
+    elif run.page is None:
         page, what = surface.front()
         if page is None:
             return {"move": "stop", "why": what, "claimed": False}
@@ -86,6 +88,31 @@ def attach(state, config):
     if run.apps:
         print(f"apps the goal names: {', '.join(run.apps)}")
     return {"working_in": [what]}
+
+
+OPEN_NAMED_SITES = True        # off in the tests (conftest): nothing is opened from them
+
+
+def _open_named_site(goal, run):
+    """(the page, what it is) when the goal names a website and no browser is in
+    front: the site opened in Edge first, in code. None to work in what is in front.
+
+    A live run (28 Sept) was started with the Claude app in front for "open
+    bing.com and search for weather in Bengaluru", and spent its 20 steps there.
+    A browser the goal names is left to the engine (it opens that one); opening
+    an app that [approval] asks about is left to it too, so the person is asked."""
+    site = next_site(goal, [])
+    if not OPEN_NAMED_SITES or getattr(run, "dry", False) or not site or surface.browsers_named(goal) or surface.front_is_browser():
+        return None
+    if policy.launch(False) != "allow" or not (program := surface.browser_exe("edge")):
+        return None
+    page = surface.open_app(program, name="Edge", url=f"https://{site}")
+    if page is None:
+        return None
+    run.sites_opened.append(site)
+    run.apps_opened.add("Edge")
+    print(f"  opened {site} in Edge (the goal names it; no browser was in front)")
+    return page, f"Edge at {site}, opened for the goal"
 
 
 def decide(state, config):
