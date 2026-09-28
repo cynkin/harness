@@ -217,7 +217,21 @@ def one_shell(found, goal):
     "check if 'valo' is running", then "start 'valo'", for a script that
     checks wdesktop every minute)."""
     steps = found["steps"]
-    if not steps or any(s["tool"] != "shell" for s in steps):
+    if not steps:
+        return found
+    # A goal that also needs the web keeps its steps: "search Google for the
+    # one about tax" given to the shell agent whole has no browser to do it.
+    if any(s["tool"] != "shell" for s in steps) or ON_THE_WEB.search(goal):
+        # Shell steps side by side, one job: "curl ...", "mkdir ...", "mv ..."
+        # (qwen3:4b, bench download-sort) given to the shell agent as one.
+        merged = []
+        for s in steps:
+            if merged and s["tool"] == "shell" == merged[-1]["tool"]:
+                merged[-1] = dict(merged[-1], do=merged[-1]["do"] + "; then " + s["do"],
+                                  keep=s["keep"] or merged[-1]["keep"])
+            else:
+                merged.append(s)
+        found["steps"] = merged
         return found
     names = [n.lower() for n in NAME.findall(found["answer"] or "")]
     keep = next((s["keep"] for s in reversed(steps) if s["keep"]), None) or (names[0] if names else None)
@@ -292,6 +306,19 @@ def problems(found, goal, answered=False):
                 and not BY_HAND.search(goal):
             out.append(f"step {n} works files or commands in a window: a \"shell\" step does it "
                        f"with commands, faster")
+        # "save" writes on the Desktop or in Documents by name alone: a folder
+        # in its path was dropped (bench web-to-folder: documents\cua\install.txt).
+        if s["tool"] == "save" and len([p for p in re.split(r"[\\/]", s["file"] or "") if p.strip()]) > 2:
+            out.append(f"step {n} saves into a folder inside Desktop or Documents: a \"shell\" step "
+                       f"does that (\"save {{name}} to install.txt in the cua folder under Documents\")")
+        # A look at files that a later step needs, kept under no name: qwen3:4b
+        # listed the PDFs, then searched Bing for words of its own (bench file-to-web).
+        if s["tool"] == "shell" and ON_THE_WEB.search(s["do"]):
+            out.append(f"step {n} does web work in a shell step: searching and reading the web is "
+                       f"an \"app\" step (the browser); the shell step does the files")
+        if s["tool"] == "shell" and not s["keep"] and n < len(steps) and LOOKS_UP.search(s["do"]):
+            out.append(f"step {n} finds something a later step needs: \"keep\" names it, and the "
+                       f"later step says {{name}}")
         at = AT_SITE.search(s["do"]) if s["tool"] == "app" else None
         site = at.group(1).rstrip(".,;").lower().removeprefix("www.") if at else ""
         if at and not engine.loop.SITE_IN_GOAL.fullmatch(site):
@@ -313,9 +340,17 @@ def problems(found, goal, answered=False):
     # model "what are the questions in the file?" without it (live, 27 Sept).
     for n, s in enumerate(steps, 1):
         later = " ".join(t["do"] + " " + (t["file"] or "") for t in steps[n:]) + " " + (found["answer"] or "")
-        # A shell step says what it found anyway; its name may go unused.
-        if s["keep"] and s["tool"] != "shell" and "{" + s["keep"] + "}" not in later.lower():
+        # A shell step says what it found anyway; its name may go unused when
+        # nothing comes after it that could need it.
+        needed = s["tool"] != "shell" or any(t["tool"] != "shell" for t in steps[n:])
+        if s["keep"] and needed and "{" + s["keep"] + "}" not in later.lower():
             out.append(f"step {n} keeps {{{s['keep']}}}, and no later step or the answer uses it")
+    # "search Google for ...": the engine the request names, not the default.
+    for engine_name, other in (("google", "bing"), ("bing", "google")):
+        if re.search(rf"\b{engine_name}\b", goal, re.I) and not re.search(rf"\b{other}\b", goal, re.I):
+            for n, s in enumerate(steps, 1):
+                if s["tool"] == "app" and re.search(rf"\b{other}\.com\b", s["do"], re.I):
+                    out.append(f"step {n} searches {other}.com; the request names {engine_name.title()}")
     if advisor.ASKS.search(goal) and not kept and not found["answer"]:
         out.append("the request asks to be told something, and no step reads it")
     # What the goal says to copy is what a step reads: "copy the installation
@@ -325,7 +360,7 @@ def problems(found, goal, answered=False):
         out.append(f"the request says to copy the {thing}, and no read step reads the {thing}")
     # A copy or a save the goal asks for, left out (qwen3:4b, cua-repo in bench_planner).
     for verb, tool, said_by in (("copy", "copy", engine.COPYING), ("save", "save", engine.SAVING)):
-        if said_by.search(goal) and not any(s["tool"] in (tool, "write") or (s["tool"] == "app" and said_by.search(s["do"]))
+        if said_by.search(goal) and not any(s["tool"] in (tool, "write") or (s["tool"] in ("app", "shell") and said_by.search(s["do"]))
                                             for s in steps):
             out.append(f"the request says to {verb}, and no step does")
     if ALREADY_OPEN.search(goal) and not (steps[0]["tool"] == "app" and SWITCH_STEP.match(steps[0]["do"])):
@@ -357,6 +392,10 @@ def problems(found, goal, answered=False):
 # by hand; the request naming one of them keeps it.
 FILE_JOB = re.compile(r"\b(files?|folders?|downloads|documents|pdfs?|images|photos|duplicates?|scripts?"
                       r"|process(es)?|is running|running on)\b", re.I)
+# Web work a shell has no browser for; a download by its address ({url}) is not it.
+ON_THE_WEB = re.compile(r"\b(google|bing|chatgpt|youtube|website|web page|browser|edge|chrome)\b"
+                        r"|\bsearch (?:the web|online)\b", re.I)
+LOOKS_UP = re.compile(r"\b(ls|dir|list|find|look|which|names?|get-childitem|search|read)\b", re.I)
 BY_HAND = re.compile(r"\b(file explorer|explorer|terminal|powershell|command prompt|cmd|notepad|"
                      r"visual studio code|vs ?code)\b", re.I)
 ALREADY_OPEN = re.compile(r"\b(?:currently|already|now)\s+open\b|\bopen(?:ed)?\s+(?:in\s+)?\w*\s*(?:file|window|document)\b"

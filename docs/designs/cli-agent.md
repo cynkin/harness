@@ -118,6 +118,17 @@ goal into "check if 'valo' is running", then "start 'valo'". A step that opens
 File Explorer, a terminal or Notepad for a file job fails the plan's checks
 unless the request names that app.
 
+## Browser and files together
+
+The owner, 28 Sept: files were built so that browser-and-file workflows work.
+A plan's browser steps (`app`, `read`) find a value; a later `shell` step gets
+it filled in as {name} and does the file work. Checks in code: a shell step
+doing web work (Google, a website) fails, since the shell has no browser; a
+shell lookup a later step needs must keep its result; shell steps side by side
+are merged into one job; a search engine the request names is the one used.
+A download lands in the person's real Downloads, not a sandbox's: a mixed plan
+is tried on the real folders, with the gate asking before every delete.
+
 ## Running it
 
     python scripts/demo.py --shell --sandbox "Find duplicate files in Downloads and list them"

@@ -346,3 +346,31 @@ def test_deepseek_is_asked_again_when_its_json_breaks(monkeypatch, home):
                            done("It is not there.")], seen)
     result = shell.run("Is nothere.txt in my home folder?", home=home, log=lambda _: None)
     assert result["done"] and "not valid JSON" in seen[2][0]
+
+
+def test_a_change_listed_in_the_same_command_needs_no_look_of_its_own(monkeypatch, home):
+    seen = []
+    stand_in(monkeypatch, [run("Rename-Item ~/Desktop/shopping.txt groceries.txt; Get-ChildItem ~/Desktop"),
+                           done("Renamed.")], seen)
+    result = shell.run("Rename shopping.txt on my Desktop to groceries.txt", home=home, log=lambda _: None)
+    assert result["done"] and len(seen) == 2
+
+
+def test_shell_steps_side_by_side_are_one_job():
+    found = planner.one_shell(plan_of(("app", "Open Edge at python.org", None),
+                                      ("read", "the logo's address", "url"),
+                                      ("shell", "curl -o logo.png {url}", None), ("shell", "mkdir Logos", "done")),
+                              "Download the Python logo into a Logos folder")
+    assert [s["tool"] for s in found["steps"]] == ["app", "read", "shell"]
+    assert found["steps"][2]["do"] == "curl -o logo.png {url}; then mkdir Logos"
+
+
+def test_a_plan_that_drops_what_a_shell_step_found_fails():
+    goal = "Look at the names of the PDFs in my Downloads and search Google for the one about tax"
+    lost = plan_of(("shell", "list the PDFs in Downloads", None),
+                   ("app", "Open Edge at google.com and search for 'tax pdf'", None))
+    assert any("keep" in p for p in planner.problems(lost, goal))
+    into = plan_of(("app", "Open Edge at github.com", None), ("read", "the install command", "cmd"),
+                   ("save", "{cmd}", None))
+    into["steps"][2]["file"] = "documents\cua\install.txt"
+    assert any("shell" in p for p in planner.problems(into, "save the install command to cua\install.txt"))

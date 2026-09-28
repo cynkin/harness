@@ -76,7 +76,9 @@ KINDS = [
 # yes to Move-Item (the owner, 27 Sept: the goal's words are the yes).
 GOAL_SAYS = {
     # A rename is a move within a folder: mv a b, Move-Item.
-    "move": re.compile(r"\b(move|put|organi[sz]e|sort (?:them|it|out)|tidy|file (?:them|it)|renam\w*)\b", re.I),
+    # "Sort my Downloads: PDFs into a folder called PDFs" asks to move (bench by-type).
+    "move": re.compile(r"\b(move|put|organi[sz]e|sort|tidy|file (?:them|it)|renam\w*"
+                       r"|into (?:a |the |their )?(?:\w+ )?folders?)\b", re.I),
     "rename": re.compile(r"\brenam", re.I),
     "copy": re.compile(r"\b(copy|back ?up|make a copy)\b", re.I),
     # "into a folder called Reports" asks for one; "in the Downloads folder" does not.

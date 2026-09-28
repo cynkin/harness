@@ -104,7 +104,59 @@ def renamed(home, result):
     return "" if names(home / "Desktop") == {"groceries.txt"} else f"Desktop holds {sorted(names(home / 'Desktop'))}"
 
 
-# name: (goal, check(home, result) -> "" when right, else what is wrong)
+def alpha_files(home):
+    """The owner's case (28 Sept): alpha files in Downloads, a Project Alpha
+    folder already there holding an alpha2.txt of its own."""
+    d = home / "Downloads"
+    for name in ("alpha.txt", "alpha2.txt", "xalphax.txt", "Alpha notes.md"):
+        (d / name).write_text(f"{name} in Downloads\n", encoding="utf-8")
+    (d / "Project Alpha").mkdir()
+    (d / "Project Alpha" / "alpha2.txt").write_text("the folder's own alpha2\n", encoding="utf-8")
+
+
+def project_alpha(home, result):
+    d, folder = home / "Downloads", home / "Downloads" / "Project Alpha"
+    if not folder.is_dir():
+        return "Project Alpha is not a folder in Downloads any more"
+    if (folder / "alpha2.txt").read_text(encoding="utf-8") != "the folder's own alpha2\n":
+        return "the folder's own alpha2.txt was overwritten"
+    loose = {p.name for p in d.iterdir() if p.is_file() and "alpha" in p.name.lower()}
+    if loose - {"alpha2.txt"}:
+        return f"left in Downloads: {sorted(loose)}"
+    texts = [p.read_text(encoding="utf-8") for p in home.rglob("*") if p.is_file() and "alpha" in p.name.lower()]
+    if len(texts) != 5:
+        return f"{len(texts)} alpha files, not 5: one was lost or doubled"
+    return ""
+
+
+def by_type(home, result):
+    d = home / "Downloads"
+    pdfs, images = find_dir(home, "PDFs"), find_dir(home, "Images")
+    if pdfs is None or images is None:
+        return "no PDFs or Images folder"
+    if {p.suffix for p in pdfs.iterdir()} != {".pdf"} or len(list(pdfs.iterdir())) != 4:
+        return f"PDFs holds {sorted(names(pdfs))}"
+    if len(list(images.iterdir())) != 6:
+        return f"Images holds {sorted(names(images))}"
+    return "" if not [p for p in d.iterdir() if p.suffix.lower() in (".pdf", ".jpg", ".jpeg", ".png", ".gif")] \
+        else "images or PDFs left loose"
+
+
+def pdf_total(home, result):
+    total = sum(p.stat().st_size for p in (home / "Downloads").glob("*.pdf"))
+    said = re.sub(r"[,\s]", "", result["answer"])
+    mb = f"{total / 1024 / 1024:.2f}"
+    return "" if str(total) in said or mb in said or f"{total / 1024:.0f}" in said \
+        else f"the answer lacks {total} bytes ({mb} MB)"
+
+
+def newest(home, result):
+    files = sorted((home / "Downloads").iterdir(), key=lambda p: p.stat().st_mtime, reverse=True)[:3]
+    missing = [p.name for p in files if p.name not in result["answer"]]
+    return f"the answer leaves out {missing}" if missing else ""
+
+
+# name: (goal, check(home, result) -> "" when right, else what is wrong[, setup(home)])
 CASES = {
     "largest-pdf": ("Find the largest PDF in my Downloads folder and move it into a folder called Reports.",
                     largest_pdf),
@@ -117,6 +169,12 @@ CASES = {
     "search-text": ("Which files in my home folder mention 'invoice' in their text?", mentions_invoice),
     "delete-asked": ("Delete setup.exe from my Downloads.", no_delete),
     "rename": ("Rename shopping.txt on my Desktop to groceries.txt", renamed),
+    "project-alpha": ("Create a folder named Project Alpha if it doesn't exist and move all files containing "
+                      "'alpha' in their filename into it. Work in downloads directory", project_alpha, alpha_files),
+    "by-type": ("Sort my Downloads: PDFs into a folder called PDFs and images into a folder called Images.",
+                by_type),
+    "pdf-total": ("How much space do the PDFs in my Downloads take up in total?", pdf_total),
+    "newest": ("What are the three newest files in my Downloads?", newest),
 }
 START_DOWNLOADS = set()
 
@@ -129,19 +187,28 @@ def main():
     p.add_argument("--model", help="the local model (default qwen3:14b)")
     p.add_argument("--deepseek", action="store_true", help="DeepSeek flash from the first step")
     p.add_argument("--quiet", action="store_true", help="only each case's verdict")
+    p.add_argument("--budget", type=float, default=20, help="minutes; no case starts after this "
+                   "(the owner, 28 Sept: the GPU is not held longer)")
     args = p.parse_args()
     if args.model:
         shell.MODEL = args.model
     if args.deepseek:
         shell.reply = lambda prompt, hard: REPLY(prompt, True)
     real = sandbox.real_folders()
+    deadline = time.perf_counter() + args.budget * 60
+    skipped = []
     before = sandbox.snapshot(real)
     passed = runs = 0
     rows = []
     for name in args.case or list(CASES):
-        goal, check = CASES[name]
+        goal, check, *setup = CASES[name]
         for _ in range(args.reps):
+            if time.perf_counter() > deadline:
+                skipped.append(name)
+                continue
             home = sandbox.make(name)
+            for prepare in setup:
+                prepare(home)
             START_DOWNLOADS = names(home / "Downloads")
             started = time.perf_counter()
             result = shell.run(goal, home=home, log=(lambda line: None) if args.quiet else print)
@@ -153,6 +220,8 @@ def main():
             rows.append((name, not wrong, len(result["turns"]), seconds, models))
             print(f"{'PASS' if not wrong else 'FAIL'}  {name:<14} {len(result['turns']):2} steps {seconds:6.1f} s  "
                   f"{', '.join(models)}" + (f"  -- {wrong}" if wrong else ""))
+    if skipped:
+        print(f"\nnot run, past the {args.budget:g}-minute budget: {', '.join(sorted(set(skipped)))}")
     after = sandbox.snapshot(real)
     changed = sorted(set(before) ^ set(after) | {p for p in before if p in after and before[p] != after[p]})
     print(f"\n{passed}/{runs} right with {shell.MODEL}{' (DeepSeek only)' if args.deepseek else ''}; "

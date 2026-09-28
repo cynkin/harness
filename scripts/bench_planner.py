@@ -56,6 +56,14 @@ CASES = {
                       "then move them there.", ["shell"], [r"weekly images", r"this week"], False),
     "valorant": ("Write a script to check if valorant is running on wdesktop every minute.",
                  ["shell"], [r"valorant", r"wdesktop", r"every minute"], False),
+    # Browser and files in one goal: the reason files were built (the owner, 28 Sept).
+    "web-to-folder": ("Find the installation command on cua's GitHub page and save it to install.txt in a "
+                      "new folder called cua under my Documents.",
+                      ["app", "read", "shell"], [r"\bcua\b", r"install\.txt", r"\{\w+\}"], False),
+    "download-sort": ("Download the Python logo from python.org and move it into a folder called Logos "
+                      "in my Pictures.", ["app", "shell"], [r"python\.org", r"logos"], False),
+    "file-to-web": ("Look at the names of the PDFs in my Downloads and search Google for the one about tax.",
+                    ["shell", "app"], [r"\{\w+\}", r"google"], False),
     "send-him":("Send the file to him", [], [], True),
     "restaurant": ("Book a table for two at the restaurant tomorrow", [], [], True),
     "rename-doc": ("Rename the document to final", [], [], True),

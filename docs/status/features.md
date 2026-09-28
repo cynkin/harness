@@ -60,7 +60,9 @@ model) picks each move from a numbered list of what the screen offers.
 - A sandbox (`agent/sandbox.py`): a made-up home under runs/sandbox/ with a person's kind of files; commands start there with HOME in it; paths outside it refused; ssh still reaches wdesktop with the person's keys.
 - In a plan: a `shell` tool; a plan of shell steps alone is one step in the person's words; File Explorer or a terminal for a file job fails the plan's checks.
 - `scripts/demo.py --shell [--sandbox] "goal"`: terminal only, no countdown. `--sandbox` keeps runs/sandbox/home as it is (files the person adds stay); `--fresh-sandbox` rebuilds it.
-- Measured (`scripts/bench_shell.py`, 8 sandboxed goals, five runs on 28 Sept): qwen3:14b 7/8 in each of the last three runs (the owner's four examples all passed; each miss was a different case, the last the bench's own check), 5-25 s a goal, DeepSeek needed in 1-2 goals of 8 by the end. deepseek-r1:8b not measured: too slow (it thinks before every step) and stopped unfinished; qwen3:14b stays the local model.
+- Measured (`scripts/bench_shell.py`, 12 sandboxed goals, 28 Sept, last full run then the 3 fixed cases again): 12/12, 5-48 s a goal (median about 12 s), DeepSeek taking over in about half after qwen3:14b's first failed command. `--budget` (20 min) stops a bench from holding the GPU longer. deepseek-r1:8b not measured: too slow (it thinks every step); qwen3:14b stays.
+- Browser and files in one plan (the reason this was built): browser steps find a value, a shell step gets it as {name} and does the files ("save the install command on cua's GitHub to install.txt in a new cua folder"). Shell steps side by side are one job; web work in a shell step, a lookup a later step never uses, or a search engine other than the one named fail the plan's checks. Planner bench 20/20 (28 Sept).
+- Colour at the terminal (`agent/style.py`): goal, models, commands, output, refusals and the answer each their own; off for a file or NO_COLOR.
 
 ## Deciding and checking
 
