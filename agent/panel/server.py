@@ -4,7 +4,7 @@ It lives in the panel's own process (agent/panel/window.py) and outlives a run.
 A run posts its events and questions here; the page in the panel reads them
 over Server-Sent Events and posts the person's answers back.
 
-    POST /events   {"events": [...]}      from a run; answers {"stop": bool}
+    POST /events   {"events": [...]}      from a run; answers {"stop", "held", "notes"}
     GET  /snapshot ?since=N               this run's events, for a page (re)loading
     GET  /stream   ?since=N               the same, live (text/event-stream)
     POST /ask      {"id", "request"}      a run's question
@@ -12,6 +12,8 @@ over Server-Sent Events and posts the person's answers back.
     POST /cancel   {"id", "note"}         a run giving up waiting (a browser's auto-yes)
     POST /reply    {"id", "answer", "remember"}   the person's answer, from the page
     POST /stop                            the person's Stop, from the page
+    POST /hold     {"held": bool}          the person taking over, and handing back
+    POST /steer    {"text"}               a note from the person for the run as it works
     GET  /policy, POST /policy            policy.toml's [approval] and risky apps
     POST /window   {"do": ...}            the page asking its window to resize, close...
 
@@ -45,12 +47,19 @@ class Hub:
         self.events, self.seq = [], 0
         self.asks = {}              # id -> {"request", "done", "answer", "remember"}
         self.stop = False
+        self.held = False           # the person has taken over: the run waits
+        self.notes = []             # the person's notes for this run, in order (a run reads them all)
         self.on_ask = self.on_reply = self.on_window = self.on_event = None     # the window's hooks
 
     def push(self, event):
+        if event.get("kind") == "target":
+            # Where the run acts, for the screen's corners: shown, never kept.
+            if self.on_event:
+                self.on_event(event)
+            return event
         with self.cond:
             if event.get("kind") == "run":
-                self.events, self.stop = [], False
+                self.events, self.stop, self.held, self.notes = [], False, False, []
                 self.asks = {k: a for k, a in self.asks.items() if not a["done"]}
             self.seq += 1
             event = {**event, "seq": self.seq, "t": event.get("t") or time.time()}
@@ -172,7 +181,7 @@ def handler(hub):
             if route == "/events":
                 for event in body.get("events", ()):
                     hub.push(event)
-                return self._json({"stop": hub.stop})
+                return self._json({"stop": hub.stop, "held": hub.held, "notes": hub.notes})
             if route == "/ask":
                 hub.ask(body["id"], body["request"])
                 return self._json({"ok": True})
@@ -183,6 +192,17 @@ def handler(hub):
             if route == "/stop":
                 hub.stop = True
                 hub.push({"kind": "stopping"})
+                return self._json({"ok": True})
+            if route == "/hold":
+                hub.held = bool(body.get("held"))
+                hub.push({"kind": "held" if hub.held else "released"})
+                return self._json({"ok": True})
+            if route == "/steer":
+                text = str(body.get("text") or "").strip()[:500]
+                if not text:
+                    return self._json({"ok": False})
+                hub.notes.append(text)
+                hub.push({"kind": "note", "text": text})
                 return self._json({"ok": True})
             if route == "/policy":
                 return self._set_policy(body)

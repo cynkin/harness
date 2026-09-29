@@ -456,7 +456,7 @@
   };
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   const range = document.createRange();
-  let node, length = 0, lastBlock = null;
+  let node, length = 0, lastBlock = null, lastRect = null, lastRaw = '';
   while ((node = walker.nextNode()) && length < 4000) {
     const text = squash(node.textContent), parent = node.parentElement;
     if (!text || !parent || parent.closest('script,style,noscript,template') || !shown(parent)) continue;
@@ -465,8 +465,16 @@
     const r = range.getBoundingClientRect();
     if (r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight) {
       const block = blockOf(node);
-      if (block === lastBlock && words.length) words[words.length - 1] += ' ' + text;
+      // Text that touches the text before it on its line is one word: a typing
+      // test draws each letter as its own element (monkeytype, open issue 45),
+      // and "h e l l o" was no word to type. A space, or a margin, keeps a gap.
+      const raw = node.textContent;
+      const touches = lastRect && Math.abs(r.top - lastRect.top) < 2 && Math.abs(r.left - lastRect.right) < 0.5 &&
+        !/^\s/.test(raw) && !/\s$/.test(lastRaw);
+      if (block === lastBlock && words.length) words[words.length - 1] += (touches ? '' : ' ') + text;
       else words.push(text);
+      lastRect = r;
+      lastRaw = raw;
       offerBlock(block);
       for (let a = block && block.parentElement && block.parentElement.closest(CONTAINERS); a;
            a = a.parentElement && a.parentElement.closest(CONTAINERS)) offerBlock(a);

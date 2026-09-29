@@ -90,6 +90,36 @@ def viewport_on_screen(panes, client, css, dpr):
     return client[0], client[3] - want_h, dpr
 
 
+def browser_window(title):
+    """The browser window whose title starts with `title` (a window's title is
+    its tab in front's), or None."""
+    if not title:
+        return None
+    best = None
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def visit(hwnd, _):
+        nonlocal best
+        if _class(hwnd) == "Chrome_WidgetWin_1" and user32.IsWindowVisible(hwnd):
+            if primitives.window_title(hwnd).startswith(title):
+                best = hwnd
+                return False
+        return True
+    user32.EnumWindows(visit, 0)
+    return best
+
+
+def css_on_screen(hwnd, iw, ih, dpr):
+    """(left, top, pixels per CSS pixel) of the page's viewport in window `hwnd`."""
+    c = wintypes.RECT()
+    if not user32.GetClientRect(hwnd, ctypes.byref(c)) or not iw:
+        return None
+    origin = wintypes.POINT(0, 0)
+    user32.ClientToScreen(hwnd, ctypes.byref(origin))
+    client = (origin.x, origin.y, origin.x + c.right, origin.y + c.bottom)
+    return viewport_on_screen(_render_widgets(hwnd), client, (iw, ih), dpr)
+
+
 class Tab(Dom):
     os_input = True
 
@@ -168,19 +198,8 @@ class Tab(Dom):
         row = self._row()
         if row is None:
             return None
-        title, best = row["title"] or row["url"], None
-
-        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-        def visit(hwnd, _):
-            nonlocal best
-            if _class(hwnd) == "Chrome_WidgetWin_1" and user32.IsWindowVisible(hwnd):
-                if primitives.window_title(hwnd).startswith(title):
-                    best = hwnd
-                    return False
-            return True
-        user32.EnumWindows(visit, 0)
-        self.hwnd = best
-        return best
+        self.hwnd = browser_window(row["title"] or row["url"])
+        return self.hwnd
 
     def _front(self):
         """This tab, in its window, in front: every real input needs both."""
@@ -195,13 +214,10 @@ class Tab(Dom):
         hwnd = self._window()
         if not hwnd:
             return None
-        iw, ih, dpr = self.run("viewport")
-        c = wintypes.RECT()
-        user32.GetClientRect(hwnd, ctypes.byref(c))
-        origin = wintypes.POINT(0, 0)
-        user32.ClientToScreen(hwnd, ctypes.byref(origin))
-        client = (origin.x, origin.y, origin.x + c.right, origin.y + c.bottom)
-        left, top, scale = viewport_on_screen(_render_widgets(hwnd), client, (iw, ih), dpr)
+        at = css_on_screen(hwnd, *self.run("viewport"))
+        if at is None:
+            return None
+        left, top, scale = at
         return round(left + x * scale), round(top + y * scale)
 
     # ------------------------------------------------------------ input
@@ -253,6 +269,11 @@ class Tab(Dom):
             name = primitives.window_title(top) if top else "the screen's edge"
             return None, {"why": "covered", "by": name or "another window"}
         return point, None
+
+    def type_keys(self, text, interval=0.05):
+        """`text` as real key presses to the tab, in front (TYPE_ON_PAGE)."""
+        self._front()
+        primitives.type_text(text, interval=interval)
 
     def gesture(self, control, how, to=None):
         """A double-click, a hover or a drag, as Page.gesture checks them, made

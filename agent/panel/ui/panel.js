@@ -1,13 +1,14 @@
 // The cuse panel's page. It reads a run's events (agent/panel/server.py) and
 // shows them; the only things it sends back are the person's answers, the
-// Stop, the window's size and edits to policy.toml's [approval].
+// Stop, Take over and Hand back, notes that steer the run, the window's size
+// and edits to policy.toml's [approval].
 "use strict";
 
 const TOKEN = new URLSearchParams(location.search).get("token") || "";
 const PILL = [360, 64];
 // The panel's own look, in its storage (Display tab): per viewer, nothing a run needs.
 const DEFAULT_SETTINGS = { zoom: 1, width: 384, height: 664, fixed: true, corner: "br",
-  edge: true, motion: "flow", working: "#5EE6C0", waiting: "#FFB547" };
+  edge: true, motion: "flow", working: "#5EE6C0", waiting: "#FFB547", outline: true };
 let SET = { ...DEFAULT_SETTINGS };
 try { SET = { ...DEFAULT_SETTINGS, ...JSON.parse(localStorage.getItem("cuse.settings") || "{}") }; } catch (e) { /* none */ }
 const $ = (id) => document.getElementById(id);
@@ -22,7 +23,7 @@ function call(path, opts = {}) {
 const post = (path, data) => call(path, { method: "POST", body: JSON.stringify(data || {}) });
 
 const S = {
-  seq: 0, run: null, stats: {}, plan: null, ask: null, waited: 0, ended: null,
+  seq: 0, run: null, stats: {}, plan: null, ask: null, waited: 0, ended: null, held: null,
   open: false, openedForAsk: false, stick: true, where: "", bannerTimer: null, policy: null,
 };
 
@@ -53,7 +54,8 @@ const MODES = [["allow", "Allow"], ["goal", "If in goal"], ["ask", "Ask"], ["blo
 
 // ------------------------------------------------------------------- state
 
-const WORD = { idle: "Idle", working: "Working", ask: "Needs you", done: "Done", failed: "Not done", stopping: "Stopping" };
+const WORD = { idle: "Idle", working: "Working", ask: "Needs you", held: "Paused",
+  done: "Done", failed: "Not done", stopping: "Stopping" };
 function setState(name) {
   body.classList.remove(...Object.keys(WORD).map((k) => `state-${k}`));
   body.classList.add(`state-${name}`);
@@ -110,7 +112,8 @@ function applySettings(resize = true) {
     seg.querySelector(".thumb").style.transform = `translateX(${at * 100}%)`;
   });
   document.querySelectorAll("#pane-display input[type=color]").forEach((i) => (i.value = SET[i.dataset.set]));
-  post("/window", { do: "edge", edge: SET.edge, motion: SET.motion, working: SET.working, waiting: SET.waiting });
+  post("/window", { do: "edge", edge: SET.edge, motion: SET.motion, working: SET.working, waiting: SET.waiting,
+    outline: SET.outline });
   if (resize) {
     const [w, h] = windowSize(S.open);
     post("/window", { do: "size", w, h, corner: SET.fixed ? SET.corner : null });
@@ -143,13 +146,16 @@ function apply(e, bulk) {
     case "ask": return openAsk(e, bulk);
     case "answered": return closeAsk(e);
     case "attention": return banner(e);
+    case "held": return onHeld(e, bulk);
+    case "released": return onReleased(e, bulk);
+    case "note": return addLog(e.text, e.t, bulk, "note");
     case "stopping": if (!S.ended) { setState("stopping"); setTicker("", "Stopping at its next move…", bulk); } return;
     case "end": return onEnd(e, bulk);
   }
 }
 
 function onRun(e, bulk) {
-  Object.assign(S, { run: e, stats: {}, plan: null, ask: null, waited: 0, ended: null, where: "" });
+  Object.assign(S, { run: e, stats: {}, plan: null, ask: null, waited: 0, ended: null, held: null, where: "" });
   body.classList.remove("asking");
   setState("working");
   $("goal").textContent = e.goal;
@@ -177,7 +183,7 @@ function showNow(verb, target, quiet) {
 
 const THINKING = /^(DECIDING|THINKING|PLANNING|READING|CHECKING|LOADING)$/;
 function onNow(e, bulk) {
-  if (S.ended) return;
+  if (S.ended || S.held) return;
   if (!$("banner").hidden && !S.ask) hideBanner();
   if (!S.ask && body.classList.contains("state-ask")) setState("working");
   $("nowCard").classList.toggle("is-thinking", THINKING.test(e.action));
@@ -196,7 +202,35 @@ function subtask(detail) {
   $("nowSub").textContent = [sub, extra].filter(Boolean).join(" · ") || "Working";
 }
 
+// Take over: the run waits while the person uses the machine, and reads the
+// screen afresh once they hand back. Time with them is not the run's.
+function onHeld(e, bulk) {
+  if (S.ended) return;
+  S.held = { t: e.t };
+  setState("held");
+  $("btnTake").querySelector("span").textContent = "Hand back";
+  $("btnTake").title = "Hand back to cuse: it reads the screen again and goes on (H)";
+  showNow("PAUSED", "You have control. Hand back when you are done", bulk);
+  setTicker("", "You have control", true);          // the capsule has room for this much
+  $("nowSub").textContent = "cuse is waiting for you";
+  budgets();
+}
+
+function onReleased(e, bulk) {
+  if (!S.held) return;
+  S.waited += Math.max((e.t || now()) - S.held.t, 0);
+  S.held = null;
+  $("btnTake").querySelector("span").textContent = "Take over";
+  $("btnTake").title = "Take over: cuse waits while you use the computer, then you hand back (H)";
+  if (!S.ended) {
+    setState(S.ask ? "ask" : "working");
+    showNow("RESUMING", "Reading the screen again", bulk);
+  }
+  budgets();
+}
+
 function onEnd(e, bulk) {
+  if (S.held) { onReleased({ t: e.t }, true); post("/hold", { held: false }); }
   S.ended = e;
   closeAsk({ id: S.ask && S.ask.id, t: e.t });
   setState(e.claimed ? "done" : "failed");
@@ -226,7 +260,7 @@ function meter(id, value, max) {
 function elapsed() {
   if (!S.run) return 0;
   const end = S.ended ? S.ended.t : now();
-  const waiting = S.ask ? end - S.ask.t : 0;
+  const waiting = (S.ask ? end - S.ask.t : 0) + (S.held ? end - S.held.t : 0);
   return end - S.run.started - S.waited - waiting;
 }
 
@@ -260,7 +294,7 @@ function tick() {
   $("timeMax").textContent = max ? ` / ${tfmt(max)}` : "";
   $("clock").textContent = tfmt(t);
   meter("mTime", t, max);
-  const waited = S.waited + (S.ask ? now() - S.ask.t : 0);
+  const waited = S.waited + (S.ask ? now() - S.ask.t : 0) + (S.held ? now() - S.held.t : 0);
   $("timeSub").textContent = waited >= 1 ? `+ ${tfmt(waited)} waiting on you` : "waiting on you not counted";
 }
 setInterval(() => { if (S.run && !S.ended) tick(); }, 500);
@@ -287,10 +321,11 @@ function classify(text) {
   return { cls: "", html: esc(text.trim()) };
 }
 
-function addLog(text, t, bulk) {
+function addLog(text, t, bulk, kind) {
   const where = /^working in (.+)$/.exec(text);
   if (where) { S.where = where[1].replace(/\s*\(.*\)$/, ""); subtask(); }
-  const log = $("log"), row = document.createElement("li"), c = classify(text);
+  const log = $("log"), row = document.createElement("li");
+  const c = kind === "note" ? { cls: "note", html: esc(text) } : classify(text);
   row.className = c.cls + (bulk ? " bulk" : "");
   row.innerHTML = `<span class="ts">${clockOf(t || now())}</span><span class="tx">${c.html}</span>`;
   log.appendChild(row);
@@ -571,6 +606,16 @@ document.querySelectorAll(".tab").forEach((tab) => (tab.onclick = () => {
 $("btnSize").onclick = () => { S.openedForAsk = false; setSize(!S.open); };
 $("btnClose").onclick = () => post("/window", { do: "close" });
 $("btnStop").onclick = () => { post("/stop"); };
+$("btnTake").onclick = () => { if (S.run && !S.ended) post("/hold", { held: !S.held }); };
+$("steer").onsubmit = (ev) => {
+  ev.preventDefault();
+  const text = $("steerInput").value.trim();
+  if (!text || !S.run || S.ended) return;
+  post("/steer", { text });
+  $("steerInput").value = "";
+  const form = $("steer");
+  form.classList.remove("sent"); void form.offsetWidth; form.classList.add("sent");
+};
 $("btnCopy").onclick = () => navigator.clipboard && navigator.clipboard.writeText($("answerText").textContent);
 $("bar").addEventListener("dblclick", (ev) => { if (!ev.target.closest("button")) $("btnSize").click(); });
 
@@ -585,6 +630,12 @@ document.addEventListener("keydown", (ev) => {
     return;
   }
   if (key === "e") $("btnSize").click();
+  if (key === "h" && S.run && !S.ended) $("btnTake").click();
+  if (key === "t" && S.run && !S.ended) {
+    ev.preventDefault();
+    const focusSteer = () => { document.querySelector('.tab[data-pane="activity"]').click(); $("steerInput").focus(); };
+    if (S.open) focusSteer(); else { setSize(true); setTimeout(focusSteer, 420); }
+  }
   if (key === "s" && (body.classList.contains("state-working"))) $("btnStop").click();
 });
 

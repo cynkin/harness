@@ -117,6 +117,12 @@ SCRIPTS = {
     # A double-click, a hover or a drag: checked like ACT, the drop target too.
     "gesture": GESTURE,
     "value": VALUE,
+    # Where a control is, for the corners on screen (agent/panel/edge.py):
+    # scrolled to the middle first, as ACT then finds it.
+    "box": """(id => { const c = window.__cuse, e = c && c.nodes.get(id);
+      if (!e || !e.isConnected || !c.shown(e)) return null;
+      e.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
+      const r = c.rectOf(e); return [r.x, r.y, r.width, r.height]; })""",
     "uploaded": """(id => { const e = window.__cuse && window.__cuse.nodes.get(id);
       return e ? [...e.files].map(f => f.name) : null; })""",
     "scroll": "(d => { scrollBy(0, (d === 'down' ? 1 : -1) * innerHeight * 0.8); return true; })",
@@ -296,6 +302,31 @@ class Dom:
             except PageChanged:
                 pass
             time.sleep(0.03)
+
+    def screen_box(self, control):
+        """(left, top, right, bottom) of `control` on screen, or None."""
+        if control.get("frame"):
+            return None                     # in a cross-origin frame's own document
+        r = self.run("box", control["id"])
+        if not r:
+            return None
+        from .tab import css_on_screen
+        hwnd = self._window()
+        at = css_on_screen(hwnd, *self.run("viewport")) if hwnd else None
+        if at is None:
+            return None
+        left, top, scale = at
+        x, y, w, h = r
+        return (round(left + x * scale), round(top + y * scale),
+                round(left + (x + w) * scale), round(top + (y + h) * scale))
+
+    def _window(self):
+        """The browser window showing this page, found by its title."""
+        from .tab import browser_window, user32
+        hwnd = getattr(self, "_hwnd", None)
+        if not (hwnd and user32.IsWindow(hwnd)):
+            hwnd = self._hwnd = browser_window(self.run("title") or "")
+        return hwnd
 
     def title(self):
         return self.run("title")
@@ -634,6 +665,22 @@ class Page(Dom):
         if held != [Path(p).name for p in paths]:
             return False, {"why": f"the input holds {held!r}"}
         return True, {"files": held}
+
+    def type_keys(self, text, interval=0.05):
+        """`text` typed onto the page as key presses, one character at a time,
+        to whatever the page listens with (TYPE_ON_PAGE): a typing test reads
+        each keydown, and a pasted or inserted text is not typing."""
+        for ch in text:
+            # A letter, a digit or the space bar has its key code; other
+            # characters go as their text alone (a code of 44 is Print Screen).
+            vk = ord(ch.upper()) if ch.isascii() and (ch.isalnum() or ch == " ") else 0
+            code = "Space" if ch == " " else f"Key{ch.upper()}" if ch.isascii() and ch.isalpha() \
+                else f"Digit{ch}" if ch.isascii() and ch.isdigit() else ""
+            self.call("Input.dispatchKeyEvent", type="keyDown", key=ch, code=code, text=ch,
+                      unmodifiedText=ch, windowsVirtualKeyCode=vk)
+            self.call("Input.dispatchKeyEvent", type="keyUp", key=ch, code=code, windowsVirtualKeyCode=vk)
+            if interval:
+                time.sleep(interval)
 
     def key(self, name):
         key, code, text = KEYS[name]

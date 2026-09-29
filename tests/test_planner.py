@@ -535,3 +535,28 @@ def test_a_value_in_the_pages_list_is_picked_by_row_and_field_and_taken_in_code(
     monkeypatch.setattr(planner, "right_field", lambda *a: True)
     assert planner.read_value("the subject of the top 2 mails", [text], "g") == "What's new?\n7 Ways Python"
     assert planner.from_list(text, [9], "b") is None
+
+
+def test_a_note_rewrites_the_steps_still_to_do(monkeypatch):
+    """Steering a plan (the owner, 29 Sept): the text model rewrites what is left."""
+    from agent import advisor, steer
+    steps = [{"tool": "app", "do": "Open Notepad and type '{summary}'", "keep": None, "file": None},
+             {"tool": "save", "do": "Save it as report.txt in Documents", "keep": None, "file": "report.txt"}]
+    seen = []
+
+    def model(who, prompt, schema, label, **kw):
+        seen.append(prompt)
+        return json.dumps({"goal": "summarise the page into report.txt in Downloads", "steps": [
+            steps[0], {**steps[1], "do": "Save it as report.txt in Downloads"}]})
+    monkeypatch.setattr(advisor, "_ask", model)
+    goal, new = steer.plan("summarise the page into report.txt in Documents", steps,
+                           ["use the Downloads folder instead"])
+    assert "Downloads" in goal and new[1]["do"].endswith("in Downloads") and new[0]["do"] == steps[0]["do"]
+    assert "{summary}" in seen[0] and "use the Downloads folder instead" in seen[0]
+
+    def down(*a, **k):
+        raise RuntimeError("no model answers")
+    monkeypatch.setattr(advisor, "_ask", down)
+    goal, same = steer.plan("the goal", steps, ["use Downloads"])
+    assert same == steps and goal == "the goal (The person has since said: use Downloads)"
+    assert steer.goal("the goal", ["a", "b"]) == "the goal (The person has since said: a; b)"

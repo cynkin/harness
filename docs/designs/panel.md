@@ -190,8 +190,33 @@ number (tabular). Labels are 10.5px caps with tracking.
 it has focus; Stop always one click away (it ends the run at its next input,
 the same check as the corner stop).
 
+## Where it acts, taking over, and steering (29 Sept)
+
+**The corners.** Before each input the run sends the control's box on screen
+(`engine.box_on_screen`: a web page's by where its viewport sits, a desktop
+app's by UI Automation). The panel closes four corner brackets in on it, from
+10 px out to 3 px out in 0.18 s, holds them 1.1 s and fades them: browser-use's
+interaction highlight, which does the same inside the page. Here they are
+windows like the edges (click-through, out of captures), so they work over any
+app, and on web pages over CDP, where no pointer moves and nothing else shows
+where a click went. A bright mint L over a dark halo reads on a white page and
+a dark app alike. Four bitmaps drawn once per size; a frame moves them.
+
+**Take over.** browser-use's pause and resume, with the person as the reason:
+the hand button in the capsule (`H`). The run checks before every read and
+every input, so nothing more is typed or clicked; it waits, not counting the
+time, until Hand back, then reads the screen as new (what failed before is
+tried again). The capsule turns violet, "Paused · You have control", with one
+thing to press. The panel is felt within half a second (its events go at
+least twice a second).
+
+**Steering.** browser-use's add_new_task: a note joins the task and the agent
+goes on. A box under the log. The run folds the note in at its next move: the
+text model writes the goal again (a plan: its steps still to do), and Jev
+decides from there. The note is the person's words; it never picks a move.
+
 ## Out of scope
 
-Pause and resume, a history of past runs, a light theme, answering from a
+A history of past runs, a light theme, answering from a
 phone. Terminal typing (`commands.needs_yes`, the Windows Terminal route)
 keeps its own always-ask rules.

@@ -1,12 +1,16 @@
 # Built, but not yet run live
 
-Last updated 28 Sept 2026. Unit tests and the headless bench cover all of
+Last updated 29 Sept 2026. Unit tests and the headless bench cover all of
 these; what is missing is a run on the real screen.
 
 ## Never run live
 
 | Feature | Commit | What a live check needs |
 |---|---|---|
+| The corners round the control cuse acts on | (this round) | checked as drawn (a light and a dark app, 150%) and in unit tests; not yet watched in a live run, on a second monitor, or on a native app's control |
+| Take over and Hand back during a real run | (this round) | a run that meets a sign-in: Take over, sign in, Hand back; the panel page was checked in a browser against its real server |
+| Steering a live run | (this round) | a plan that saves to one folder, told "use the Downloads folder instead" mid-run |
+| TYPE_ON_PAGE on monkeytype.com (issue 45) | (this round) | "open monkeytype.com and complete the typing test": passes on the typing fixture (36/36); monkeytype's own timer, its hidden input and whether it accepts CDP key events are unchecked |
 | The edges' flowing light, and a second monitor or a changed scaling | (this round) | checked on the one 3200x2000 150% screen (strips edge to edge, 1% CPU); a second monitor, or a scaling changed while the panel is open |
 | The lit screen edges during a real run, and the Display settings in the real window | (this round) | checked in code (4 windows shown, click-through, out of captures, hidden at the end) and the look once with capture allowed; not yet watched through a live run |
 | The cuse panel during a real run: questions answered there, Stop, the keyboard given back, `avoid` before a real click | (this round) | one `demo.py` run with a risky click and a plan; the window itself was checked (topmost, left out of captures, sized, moved, closed) and the page in a browser with `panel_demo.py --serve` |

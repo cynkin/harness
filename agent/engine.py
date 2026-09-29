@@ -35,7 +35,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from . import advisor, clipboard, commands, config, dates, decide, effects, files, keys, ledger, loop, ollama, panel, passwords, policy, primitives, profile, vision, websearch
+from . import advisor, clipboard, commands, config, dates, decide, effects, files, keys, ledger, loop, ollama, panel, passwords, policy, primitives, profile, steer, vision, websearch
 from .web.page import PageChanged
 
 OPERATIONS = {
@@ -85,6 +85,8 @@ OPERATIONS = {
                   "goal gives, without any app. The file is then saved; no page will show it.",
     "UPLOAD_FILE":"Give the file the goal names to the page's file upload, as picking it "
                    "in the file dialog would.",
+    "TYPE_ON_PAGE": "Type the text the page shows to be typed straight onto the page, with "
+                    "the keyboard: a typing test, or a page that takes keys with no text box.",
     "DONE": "The page shows every part of the goal finished.",
     "BLOCKED": "No offered operation can move the goal forward.",
 }
@@ -205,6 +207,23 @@ COPYING = re.compile(r"\b(cop(y|ies|ied)|paste[sd]?|clipboard)\b", re.I)
 # press; cuse's only way to save was the File menu, and in Windows 11's Notepad
 # a live run's clicks on File did nothing it could see.
 SAVING = re.compile(r"\bsav(e|ed|ing)\b", re.I)
+TYPING = re.compile(r"\btyp(e|es|ing)\b", re.I)
+TO_TYPE_SCHEMA = {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}
+TO_TYPE_PROMPT = """A web page shows text for the person to type on the keyboard: a typing test,
+or a page that takes typed keys. Give the next words to type, exactly as the page shows
+them, in order, at most {most} words, joined by single spaces.
+
+Already typed, most recent last: {typed!r}
+The page may still show those; start right after them. Leave out everything else on the
+page: menus, buttons, settings, scores. Give "" when nothing is left to type, or the page
+now shows a result instead of text to type.
+
+Goal: {goal}
+The page's text:
+{page}
+
+Answer as JSON: {{"text": "the next words"}}"""
+TYPING_SECONDS = 150         # the longest one TYPE_ON_PAGE types for
 SHOW_LESS = re.compile(r"\s*(show|see|view)\s+(fewer|less)\b", re.I)
 # A file the goal names by its full path: only a file named so is ever given to a
 # page (UPLOAD_FILE), as browser-use's available_file_paths allows only listed ones.
@@ -570,6 +589,10 @@ class View:
         self.carried = carried
         # A consent box the person said yes to is as good as named in the goal.
         gate = loop.control_gate(" ".join([goal, *consented]))
+        # A web page to type onto: monkeytype's test is words in <div>s and a
+        # hidden input, so no field is offered (open issue 45).
+        self.keys_to_page = bool(state.get("url") and TYPING.search(goal)
+                                 and "op:TYPE_ON_PAGE" not in stale)
         self.consent_ask = {}   # control id -> what the profile says about it
         text, cut = loop.strip_addressed(state["text"] or "", rest=False)
         for part in cut:
@@ -813,6 +836,8 @@ class View:
             ops.append("UPLOAD_FILE")
         if self.to_write:
             ops.append("WRITE_FILE")
+        if self.keys_to_page and "fill" not in kinds:
+            ops.append("TYPE_ON_PAGE")
         if self.state.get("can_go_back"):
             ops.append("GO_BACK")
         if self.state.get("can_navigate"):
@@ -977,6 +1002,20 @@ def hand_over(page, why):
     return True
 
 
+def box_on_screen(page, control):
+    """(left, top, right, bottom) of `control` in screen pixels, or None: a web
+    page's by its viewport's place on screen, a desktop app's by UI Automation."""
+    if hasattr(page, "screen_box"):
+        return page.screen_box(control)
+    element = getattr(page, "elements", {}).get(control.get("id"))
+    if isinstance(element, dict):                   # seen by OCR or the vision model
+        return element.get("box")
+    if element is not None:
+        r = element.BoundingRectangle
+        return (r.left, r.top, r.right, r.bottom) if r.right > r.left else None
+    return None
+
+
 class Run:
     def __init__(self, page, goal, max_steps=20, max_decisions=None, log=print,
                  handover=hand_over, apps=None):
@@ -1051,6 +1090,9 @@ class Run:
         self.screens = []       # the screen after each input, for reflect()
         self.reflection = None  # why the last moves did not work, for the advisor
         self.found = None       # what the goal asked to know, when it asked (advisor.answer)
+        # The person's notes from the panel already folded into the goal (a
+        # plan folds in the ones said before this step: agent/steer.py).
+        self.noted = len(panel.notes())
 
     # ------------------------------------------------------------- recording
 
@@ -1394,6 +1436,31 @@ class Run:
         """The person has just typed an answer at the terminal: that input was not a use."""
         self.acted_at = time.time()
 
+    def steered(self):
+        """The person's new notes from the panel, folded into the goal: the text
+        model writes it again (agent/steer.py) and Jev decides on from there."""
+        heard = panel.notes()[self.noted:]
+        if not heard:
+            return
+        self.noted += len(heard)
+        before, self.goal = self.goal, steer.goal(self.goal, heard)
+        parts = goal_parts(self.goal) if self.checklist else []
+        self.checklist = [{"part": part, "done": False} for part in parts] if len(parts) > 1 else []
+        self.log(f"  steered by you: {steer.said(heard)!r}\n  the goal is now: {self.goal!r}")
+        self.record("STEERED", result=f"the goal was {preview(before, 80)!r}", step=False)
+
+    def show_where(self, control):
+        """The corners round the control about to be used (agent/panel/edge.py):
+        over CDP no pointer moves, and nothing else says where the click went."""
+        if not panel.connected() or not control:
+            return
+        try:
+            box = box_on_screen(self.page, control)
+        except Exception:
+            return
+        if box:
+            panel.target(box)
+
     # -------------------------------------------------------- asking the person
 
     def _ask(self, request, then):
@@ -1423,6 +1490,18 @@ class Run:
         """
         if primitives.stop_asked():
             return "stop", (False, primitives.STOPPED_WHY)
+        if panel.held():
+            # Take over, in the panel: the person has the machine (a sign-in,
+            # a captcha, a choice they would rather make) until they hand back.
+            # Nothing is read or pressed meanwhile; after, the page is read
+            # afresh, and what did not work before may work now.
+            took = panel.wait_while_held(self.log)
+            self.acted_at = time.time()
+            self.stale.clear()
+            self.record("HANDED_OVER", result=f"the person took over for {took:.0f} s and handed back",
+                        step=False)
+            return "again", None
+        self.steered()
         if getattr(self.page, "os_input", True) and primitives.screen_locked():
             # Real input cannot reach an app behind the lock screen. Only the
             # person can unlock it; trying anyway refuses every click as covered.
@@ -1679,6 +1758,9 @@ class Run:
             return "again", None
         if op == "UPLOAD_FILE":
             self.upload(view)
+            return "again", None
+        if op == "TYPE_ON_PAGE":
+            self.type_on_page(state)
             return "again", None
         if op == "WRITE_FILE":
             if self.write_file(view, state) and saving_ends(self.goal, view.to_write.name):
@@ -2079,6 +2161,46 @@ class Run:
                                              f"; {path.name} already existed, so not overwritten"),
                     done=True)
         return True
+
+    def type_on_page(self, state, most=25):
+        """TYPE_ON_PAGE: a page that takes keys with no text box (monkeytype's
+        typing test, open issue 45). What to type is on the page, and moves on as
+        it is typed: the text model reads the next words off it (a light text
+        task: qwen, DeepSeek if qwen fails), they go to the page as keys, and the
+        page is read again, until it shows nothing more to type. One long
+        action: the stop and a take over are checked between each batch."""
+        typed, batches, start = "", 0, time.monotonic()
+        panel.now("TYPE_ON_PAGE", "the text the page shows")
+        while time.monotonic() - start < TYPING_SECONDS and batches < 60:
+            if primitives.stop_asked() or panel.held():
+                break
+            try:
+                reply = json.loads(advisor._ask(advisor.name(), TO_TYPE_PROMPT.format(
+                    most=most, typed=typed[-120:], goal=self.goal, page=page_text(state)[:6000]),
+                    TO_TYPE_SCHEMA, "reading what to type", num_predict=200))
+                words = " ".join((reply.get("text") or "").split())
+            except Exception as e:
+                self.log(f"  .. nothing read to type: {str(e)[:100]}")
+                break
+            if not words or (typed and words in typed[-len(words) - 1:]):
+                break                               # nothing left, or the same words again
+            self.page.type_keys(words + " ")
+            typed += words + " "
+            batches += 1
+            self.acted_at = time.time()
+            try:
+                self.page.settle(quiet=0.1, cap=0.6)
+                state = self.page.observe()
+            except PageChanged:
+                break
+        if not typed:
+            self.stale["op:TYPE_ON_PAGE"] = "the page shows nothing to type"
+            self.record("TYPE_ON_PAGE", result="did nothing: the page shows nothing to type")
+            return
+        self.stale["op:TYPE_ON_PAGE"] = "typed what the page showed, until it showed no more"
+        self.record("TYPE_ON_PAGE", None, preview(typed, 60),
+                    result=f"done: typed {len(typed.split())} words in {batches} batches, "
+                           f"{time.monotonic() - start:.0f} s", done=True)
 
     def upload(self, view):
         """Give the goal's files to the page's first file input not given one yet."""
@@ -2482,7 +2604,13 @@ class Run:
             # the next read ends the run.
             self.record(op, label, result="not done: the emergency stop", step=False)
             return
+        if panel.held():
+            # Taken over while this was decided: not made; the next read waits
+            # for the person to hand back, then decides again on what they left.
+            self.record(op, label, result="not done: you took over", step=False)
+            return
         panel.now(op, f'"{label}"' if label else "", f"typing {preview(text, 80)!r}" if text else "")
+        self.show_where(control)
         copies = clipboard.sequence()
         files_before = downloads() if op == "CLICK" else None
         typed = text

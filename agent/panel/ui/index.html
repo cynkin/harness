@@ -55,6 +55,7 @@
       <div class="clock mono" id="clock">0:00</div>
     </div>
     <div class="bar-actions">
+      <button class="take" id="btnTake" title="Take over: cuse waits while you use the computer, then you hand back (H)"><svg><use href="#i-hand"/></svg><span>Take over</span></button>
       <button class="icon-btn stop" id="btnStop" title="Stop the run at its next move (S)"><svg><use href="#i-stop"/></svg></button>
       <button class="icon-btn" id="btnSize" title="Open the panel (E)"><svg class="chev"><use href="#i-expand"/></svg></button>
       <button class="icon-btn" id="btnClose" title="Close the panel"><svg><use href="#i-close"/></svg></button>
@@ -117,6 +118,11 @@
         </div>
         <ol class="log mono" id="log"></ol>
         <button class="jump" id="jump" hidden><svg><use href="#i-down"/></svg>latest</button>
+        <!-- Steering: a note for the run while it works (agent/steer.py). -->
+        <form class="steer" id="steer" autocomplete="off">
+          <input id="steerInput" maxlength="500" spellcheck="false" placeholder="Steer cuse, e.g. use the Downloads folder instead">
+          <button type="submit" class="icon-btn" id="btnSteer" title="Send to the run (Enter)"><svg><use href="#i-send"/></svg></button>
+        </form>
       </section>
 
       <section class="pane" id="pane-plan">
@@ -170,6 +176,11 @@
             <label class="swatch"><input type="color" data-set="working"><span>While cuse works</span></label>
             <label class="swatch"><input type="color" data-set="waiting"><span>While it waits for you</span></label>
           </div>
+        </div>
+        <div class="setting">
+          <div class="set-name">Where cuse acts <span class="hint">corners close in on what it is about to click or type in</span></div>
+          <div class="seg" style="--n:2" data-set="outline"><span class="thumb"></span>
+            <button data-v="true">Show</button><button data-v="false">Hide</button></div>
         </div>
         <button class="link reset" id="btnReset">Back to the defaults</button>
       </section>

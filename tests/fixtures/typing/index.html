@@ -1,0 +1,108 @@
+<!doctype html>
+<!-- A typing test built as monkeytype's is (open issue 45): the words are <div>s
+     of one <letter> each, a hidden input takes the keys, and there is no text box
+     to type into. Three lines show; a line typed goes up and away. After the last
+     word the test shows a result instead of words. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>typing test</title>
+<style>
+  body { font: 24px/1.6 monospace; background: #323437; color: #646669; margin: 0; }
+  header { display: flex; gap: 12px; padding: 12px 24px; font: 14px sans-serif; }
+  header button { background: none; border: 0; color: #d1d0c5; cursor: pointer; font: inherit; }
+  main { width: 760px; margin: 40px auto; }
+  #wordsWrapper { position: relative; height: calc(3 * 1.6em); overflow: hidden; }
+  #wordsInput { position: absolute; opacity: 0; width: 1px; height: 1px; left: 0; top: 0; }
+  #words { display: flex; flex-wrap: wrap; }
+  .word { display: inline-block; margin: 0 .3em; }
+  letter.correct { color: #d1d0c5; }
+  letter.incorrect { color: #ca4754; }
+  .word.active { border-bottom: 2px solid #e2b714; }
+  #result { font: 18px sans-serif; color: #e2b714; }
+  #caps { font: 13px sans-serif; }
+</style>
+</head>
+<body>
+<header>
+  <button type="button" id="home">Monkeytype Home</button>
+  <button type="button" id="settings">Settings</button>
+  <span id="caps">time 30 · words 36 · english</span>
+</header>
+<main>
+  <div id="wordsWrapper">
+    <input id="wordsInput" autocomplete="off" tabindex="0">
+    <div id="words"></div>
+  </div>
+  <div id="result" hidden></div>
+  <button type="button" id="restart">Restart Test</button>
+</main>
+<script>
+const LIST = ("the quick brown fox jumps over a lazy dog while seven small birds sing " +
+  "near the old river bank and every child reads one more page before night falls " +
+  "so that nothing is lost in time").split(" ");
+const words = document.getElementById("words"), input = document.getElementById("wordsInput");
+let at = 0, typed = "", correct = 0, started = null, done = false;
+
+function draw() {
+  words.innerHTML = "";
+  LIST.forEach((w, i) => {
+    const d = document.createElement("div");
+    d.className = "word" + (i === 0 ? " active" : "");
+    d.dataset.i = i;
+    for (const ch of w) { const l = document.createElement("letter"); l.textContent = ch; d.appendChild(l); }
+    words.appendChild(d);
+  });
+}
+const active = () => words.querySelector(`.word[data-i="${at}"]`);
+
+function scroll() {
+  // The active word on the third line: the first line goes (as monkeytype's does).
+  const a = active();
+  if (!a) return;
+  const first = words.firstElementChild, lineH = a.offsetHeight + 4;
+  if (a.offsetTop - first.offsetTop >= 2 * lineH) {
+    const top = first.offsetTop;
+    [...words.children].filter((w) => w.offsetTop === top).forEach((w) => w.remove());
+  }
+}
+
+function finish() {
+  done = true;
+  const secs = Math.max((performance.now() - started) / 1000, 0.1);
+  document.getElementById("wordsWrapper").hidden = true;
+  const r = document.getElementById("result");
+  r.hidden = false;
+  r.textContent = `test complete: ${correct} of ${LIST.length} words right, wpm ${Math.round(correct / secs * 60)}`;
+  document.title = "typing test - result";
+}
+
+document.addEventListener("keydown", (e) => {
+  if (done || e.ctrlKey || e.altKey || e.metaKey) return;
+  if (document.activeElement !== input) input.focus();
+  if (started === null) started = performance.now();
+  const a = active();
+  if (e.key === " ") {
+    e.preventDefault();
+    if (!typed) return;
+    if (typed === LIST[at]) correct++;
+    a.classList.remove("active");
+    at++; typed = "";
+    if (at >= LIST.length) return finish();
+    active().classList.add("active");
+    scroll();
+    return;
+  }
+  if (e.key === "Backspace") { typed = typed.slice(0, -1); }
+  else if (e.key.length === 1) { typed += e.key; }
+  else return;
+  e.preventDefault();
+  [...a.children].forEach((l, i) => {
+    l.className = i < typed.length ? (typed[i] === l.textContent ? "correct" : "incorrect") : "";
+  });
+});
+document.getElementById("restart").onclick = () => { at = 0; typed = ""; correct = 0; started = null; draw(); };
+draw();
+</script>
+</body>
+</html>

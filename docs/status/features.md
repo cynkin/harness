@@ -1,6 +1,6 @@
 # What cuse does today
 
-Last updated 28 Sept 2026.
+Last updated 29 Sept 2026.
 
 cuse carries out a goal typed in plain words on the person's own Windows PC:
 in their everyday browser and in desktop apps. qwen3:4b on the Ollama host
@@ -121,6 +121,11 @@ lines, filtered: actions, safety, models), Plan (steps ticked as they finish), A
 - A goal that takes more than one app or site is planned (the goal sorter's "steps"): two chat sites and Notepad went unplanned (live, 29 Sept).
 - Whether a read asks for one thing or several is the model's to say (a count), not a word list.
 - Every run is kept in `runs/ledger.jsonl` (`agent/ledger.py`): the goal, done or not and why, seconds and the time spent waiting for the person, moves, tokens and calls per model, which model did each text task, the moves that did not work, and an exception with where it was raised. `runs/model_stats.json` keeps running totals: qwen3:4b's tasks done and failed, and how many of those DeepSeek then did. `python scripts/ledger.py [--stuck]` prints both.
+- Where cuse acts (29 Sept): four corner brackets close in on the control about to be clicked or typed in, hold a second and fade (browser-use's interaction highlight), drawn by the panel as small click-through windows left out of captures, sized to the screen's scaling; on web pages over CDP, where no pointer moves, and in desktop apps. "Where cuse acts: Show / Hide" in Display.
+- Take over (29 Sept): the capsule's hand button (or `H`). The run makes no input and reads nothing until the person presses Hand back; then it reads the screen afresh and decides again, the moves that had failed tried anew. The edges pulse as for a question; the time is not counted as the run's. For a sign-in, a captcha, or a choice the person would rather make.
+- Steering (29 Sept): a box under the Activity log (`T` to reach it) takes a note while the run works ("use the Downloads folder instead"). The text model (qwen3:4b, DeepSeek if it fails) writes the goal again to follow it, at the top of the next move, or the plan's steps still to do before the next step (`agent/steer.py`, browser-use's add_new_task); Jev decides on from the new goal. The note shows in the log in violet.
+- TYPE_ON_PAGE (29 Sept, open issue 45): on a web page with no text box, when the goal says to type, the text the page shows to be typed (a typing test) is read off it by the text model a batch at a time and typed onto the page as key presses, until it shows no more. Letters drawn one element each are read as words ("hello", not "h e l l o"). The typing fixture: 36/36 words right.
+- With no model host, the "qwen3:4b gave nothing" line is said once, not before every text task.
 - A goal that names a website opens it in Edge when no browser is in front (live, 28 Sept: "open bing.com and search for weather in Bengaluru" was worked in the Claude app for 20 steps; after the fix, done in 8.3 s).
 
 ## Safety

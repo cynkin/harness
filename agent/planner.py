@@ -44,7 +44,7 @@ import re
 import time
 from pathlib import Path
 
-from . import advisor, clipboard, config, engine, guard, ledger, panel, passwords, policy, surface, timing
+from . import advisor, clipboard, config, engine, guard, ledger, panel, passwords, policy, steer, surface, timing
 
 TOOLS = ("app", "read", "search", "write", "shell", "copy", "save")
 MAX_SEARCHES = 8            # a search step looks up this many items at most
@@ -1238,10 +1238,23 @@ def carry_out(found, goal, page, max_steps, log, ask=None, home=None):
     said = [None]       # an engine's answer kept whole: said as it is, not in the plan's words
     said_by_step = None     # the last app step's own answer, for a read right after it
     editor = None       # the last desktop app switched to or opened: where a write goes
+    noted = len(panel.notes())      # the person's notes already folded into the plan
     for n, step in enumerate(found["steps"], 1):
-        write_plan(found, n - 1)
         if panel.stopped():
             return False, f"stopped from the cuse panel before step {n}", values
+        panel.wait_while_held(log)
+        if (heard := panel.notes()[noted:]):
+            # Steering: the steps still to do written again to follow what the
+            # person said (a step under way had its own goal rewritten).
+            noted += len(heard)
+            goal, found["steps"][n - 1:] = steer.plan(goal, found["steps"][n - 1:], heard)
+            log(f"  steered by you: {steer.said(heard)!r}; the steps still to do are now:")
+            for m, s in enumerate(found["steps"][n - 1:], n):
+                log(f"  {m}. {s['tool']:<5} {s['do']}" + (f"  -> {{{s['keep']}}}" if s.get("keep") else ""))
+            if len(found["steps"]) < n:
+                break
+            step = found["steps"][n - 1]
+        write_plan(found, n - 1)
         text = fill(step["do"], values)
         log(f"\n== step {n}/{len(found['steps'])}: {step['tool']} {text}")
         if step["tool"] == "app":

@@ -12,6 +12,9 @@ a bench, the window closed) every question goes to the terminal as before.
     now, plan, stats what it is doing, the plan's steps, the budgets
     put(request)     a question answered in the panel, or NOBODY
     stopped()        the person pressed Stop
+    target(box)      where the next input goes, for the corners on screen
+    held()           the person pressed Take over, and has not handed back
+    notes()          what the person has told the run while it works (steering)
     avoid(x, y)      move the window if a real click is about to land on it
 """
 import ctypes
@@ -40,6 +43,8 @@ _link = None                    # {"url", "token"} while connected
 _http = requests.Session()
 _out = queue.Queue()
 _stop = threading.Event()
+_held = threading.Event()       # the person took over (Take over in the panel)
+_notes = []                     # the person's notes to this run, in order
 _remember = set()               # approval kinds the person said not to ask about again, this run
 _stats, _dirty = {}, threading.Event()
 _depth = [0]                    # begin() nesting: a plan's steps are runs inside a run
@@ -150,13 +155,17 @@ def _send_loop():
             batch.append({"kind": "stats", "t": time.time(), **_stats})
         if not _link:
             continue
-        if not batch and time.time() - _send_loop.last < 1.0:
+        # Twice a second at least: a Take over is felt within half a second.
+        if not batch and time.time() - _send_loop.last < 0.5:
             continue
         try:
             reply = _call("POST", "/events", json={"events": batch})
             _send_loop.last, _failures[0] = time.time(), 0
             if reply.get("stop"):
                 _stop.set()
+            (_held.set if reply.get("held") else _held.clear)()
+            if len(reply.get("notes") or ()) > len(_notes):
+                _notes[:] = reply["notes"]
         except requests.RequestException:
             _failures[0] += 1
             if _failures[0] >= 3:
@@ -184,6 +193,8 @@ def begin(goal, mode, **limits):
     usage.reset()
     ledger.start(goal, mode, **limits)
     _stop.clear()
+    _held.clear()
+    _notes.clear()
     _remember.clear()
     _stats.clear()
     _result.clear()
@@ -211,6 +222,12 @@ def answer(text=None, rows=None):
 def now(action, target="", detail=""):
     """What the run is doing this moment: "CLICK", '"Search"'."""
     event("now", action=action, target=str(target or "")[:300], detail=str(detail or "")[:300])
+
+
+def target(box):
+    """Where the next input goes, (left, top, right, bottom) in screen pixels:
+    the panel closes four corners in on it (agent/panel/edge.py)."""
+    event("target", box=[int(v) for v in box])
 
 
 def plan(steps, at):
@@ -316,6 +333,32 @@ def put(request, timeout=None):
 def stopped():
     """The person pressed Stop in the panel."""
     return _stop.is_set()
+
+
+def held():
+    """The person pressed Take over in the panel and has not handed back."""
+    return _held.is_set()
+
+
+def wait_while_held(log=print):
+    """While the person has the machine: no input, no reading, until they hand
+    back (or Stop). Seconds waited, not counted as the run's; 0 if not held."""
+    if not _held.is_set():
+        return 0.0
+    from .. import timing
+    log("  .. you have taken over: cuse waits until you hand back in the panel")
+    start = time.monotonic()
+    with timing.waiting():
+        while _held.is_set() and not _stop.is_set() and _link:
+            time.sleep(0.2)
+    took = time.monotonic() - start
+    log(f"  .. handed back after {took:.0f} s: reading the screen again")
+    return took
+
+
+def notes():
+    """What the person has told this run while it works, oldest first."""
+    return list(_notes)
 
 
 # ----------------------------------------------------------- the window

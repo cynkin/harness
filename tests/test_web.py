@@ -1106,3 +1106,82 @@ def test_an_inboxs_rows_are_its_main_list_and_each_can_be_opened(open_page):
     assert rows and len(rows[0]["label"]) <= 120
     page.act(rows[0])
     assert page.run("title") == "Mail: Your order has shipped"
+
+
+# ------------------------------------------------ typing onto the page (issue 45)
+
+def test_a_typing_test_with_no_text_box_is_typed_onto_the_page(open_page, monkeypatch):
+    """monkeytype's test: words drawn a letter per element, a hidden input, no field.
+    The reader sees words (not "t h e"), TYPE_ON_PAGE is offered, and what the page
+    shows is typed onto it batch by batch until it shows a result."""
+    page = open_page("typing")
+    state = page.observe()
+    assert "quick" in state["text"].split("\n") and "q u i c k" not in state["text"]
+    goal = "open monkeytype.com and complete the typing test"
+    view = engine.View(state, goal, {}, {}, [])
+    assert "TYPE_ON_PAGE" in view.operations() and "TYPE_TEXT" not in view.operations()
+    assert "TYPE_ON_PAGE" not in engine.View(state, "open monkeytype.com", {}, {}, []).operations()
+    words = "the quick brown fox jumps over a lazy dog while seven small birds sing near the old " \
+            "river bank and every child reads one more page before night falls so that nothing " \
+            "is lost in time".split()
+    asked = []
+
+    def reader(who, prompt, schema, label, **kw):
+        # A stand-in for the text model: the test's own words, 10 at a time.
+        # Only the last words typed are in the prompt, as for the model: found in the list.
+        tail = re.search(r"Already typed, most recent last: '(.*)'", prompt)[1].split()[-3:]
+        done = next((i + len(tail) for i in range(len(words)) if words[i:i + len(tail)] == tail), 0)
+        asked.append(done)
+        return json.dumps({"text": " ".join(words[done:done + 10]) if "test complete" not in prompt else ""})
+    monkeypatch.setattr(engine.advisor, "_ask", reader)
+    monkeypatch.setattr(page, "type_keys", lambda text, interval=0.0: Page.type_keys(page, text, 0.0))
+    claimed, why, r, title = run(page, goal, scripted([("TYPE_ON_PAGE", None, None), ("DONE", None, None)]),
+                                 monkeypatch)
+    assert claimed and title == "typing test - result"
+    assert "test complete: 36 of 36 words right" in page.observe()["text"]
+    assert asked[:4] == [0, 10, 20, 30]                  # read again after each batch
+    assert any(h["action"] == "TYPE_ON_PAGE" and h["done"] for h in r.history)
+
+
+# ---------------------------------------------- the person, while the run works
+
+def test_a_note_from_the_person_rewrites_the_goal_and_jev_decides_on(open_page, monkeypatch):
+    """Steering (the owner, 29 Sept): "use the Downloads folder instead" while it works."""
+    from agent import panel, steer
+    notes = []
+    monkeypatch.setattr(panel, "notes", lambda: list(notes))
+    monkeypatch.setattr(steer, "goal", lambda goal, heard: goal.replace("'Ana'", "'Bea'"))
+    calls = []
+    decider = scripted([("TYPE_TEXT", "Name", "Bea"), ("DONE", None, None)], calls)
+
+    def ask(state, questions):
+        notes[:] = ["the name is Bea, not Ana"]         # said before the first decision
+        return decider(state, questions)
+    page = open_page("form")
+    monkeypatch.setattr(decide, "ask", ask)
+    r = engine.Run(page, "fill the name as 'Ana'", log=lambda *_: None)
+    r.run()
+    assert r.goal == "fill the name as 'Bea'"
+    assert any(h["action"] == "STEERED" for h in r.history)
+    assert r.noted == 1                                 # folded in once
+
+
+def test_taking_over_stops_the_next_input_and_the_run_reads_again(open_page, monkeypatch):
+    from agent import panel
+    held = [False]
+    monkeypatch.setattr(panel, "held", lambda: held[0])
+    waited = []
+    monkeypatch.setattr(panel, "wait_while_held", lambda log=print: (waited.append(1), held.__setitem__(0, False), 3.0)[2])
+    steps = iter([("TYPE_TEXT", "Name", "Ana"), ("TYPE_TEXT", "Name", "Ana"), ("DONE", None, None)])
+
+    def ask(state, questions):
+        op, label, value = next(steps)
+        if not waited and not held[0] and op == "TYPE_TEXT":
+            held[0] = True                              # the person pressed Take over as Jev chose
+        return _answer(questions, op, label, value, finished=op == "DONE"), {"seconds": 0.0}
+    page = open_page("form")
+    claimed, why, r, _ = run(page, "fill the name as 'Ana'", ask, monkeypatch)
+    results = [(h["action"], h["result"]) for h in r.history]
+    assert ("TYPE_TEXT", "not done: you took over") in results
+    assert any(a == "HANDED_OVER" for a, _ in results) and waited == [1]
+    assert claimed

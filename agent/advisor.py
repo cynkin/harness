@@ -124,7 +124,8 @@ def _ask(who, prompt, schema, label, num_predict=300, local=False, hard=False):
             ledger.qwen_failed(label, e)
             if not os.getenv("DEEPSEEK_API_KEY"):
                 raise
-            print(f"  .. {qwen.MODEL} gave nothing ({str(e)[:80]}); DeepSeek")
+            if not isinstance(e, ollama.HostDown):      # no host: said once, at the start
+                print(f"  .. {qwen.MODEL} gave nothing ({str(e)[:80]}); DeepSeek")
     try:
         with timing.timed(label):
             text = _deepseek(prompt)

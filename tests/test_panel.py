@@ -249,3 +249,72 @@ def test_an_edge_bitmap_is_the_size_its_window_shows(monkeypatch):
     assert len(data) == 500 * 33 * 4
     data = edge.glow(500, 33, "top", (94, 230, 192), lambda u: 0.5)
     assert len(data) == 500 * 33 * 4 and data[3] > data[-1]        # brightest at the screen's edge
+
+
+def test_take_over_holds_the_run_until_handed_back(hub):
+    """The owner, 29 Sept: take over for a sign-in, then hand back."""
+    panel.begin("goal", "screen")
+    assert kinds_seen(hub, "run")
+    hub.held = True
+    end = time.time() + 3
+    while not panel.held() and time.time() < end:
+        time.sleep(0.05)
+    assert panel.held()
+    threading.Timer(0.6, lambda: setattr(hub, "held", False)).start()
+    started = time.time()
+    took = panel.wait_while_held(log=lambda *_: None)
+    assert 0.4 < took < 4 and not panel.held() and time.time() - started >= 0.4
+    assert panel.wait_while_held(log=lambda *_: None) == 0.0        # not held: no wait
+    panel.end(True, True, "done")
+
+
+def test_a_note_steers_the_run_and_a_new_run_starts_without_them(hub):
+    panel.begin("save the report in Documents", "screen")
+    assert kinds_seen(hub, "run")
+    r = requests.post(f"http://127.0.0.1:{hub_port(hub)}/steer", headers={"X-Cuse-Token": "t0ken"},
+                      json={"text": "use the Downloads folder instead"})
+    assert r.json()["ok"]
+    end = time.time() + 3
+    while not panel.notes() and time.time() < end:
+        time.sleep(0.05)
+    assert panel.notes() == ["use the Downloads folder instead"]
+    assert kinds_seen(hub, "note")[0]["text"] == "use the Downloads folder instead"
+    panel.end(True, True, "done")
+    hub.push({"kind": "run", "goal": "another"})
+    assert hub.notes == [] and not hub.held
+
+
+def hub_port(h):
+    return json.loads(panel.INFO.read_text())["url"].rsplit(":", 1)[1]
+
+
+def test_where_the_run_acts_goes_to_the_corners_and_is_never_kept(hub):
+    shown = []
+    hub.on_event = shown.append
+    panel.target((10.4, 20, 110, 60))
+    end = time.time() + 3
+    while not shown and time.time() < end:
+        time.sleep(0.05)
+    assert shown and shown[0]["box"] == [10, 20, 110, 60]
+    assert not [e for e in hub.since(0) if e["kind"] == "target"]      # not replayed to the page
+
+
+def test_the_corners_close_in_on_the_box_at_any_scale():
+    from agent.panel import edge
+    for scale in (1.0, 1.5, 2.0):
+        arm, thick, halo = round(20 * scale), round(3 * scale), round(3 * scale)
+        data, size = edge.bracket(arm, thick, halo, (94, 230, 192))
+        assert len(data) == size * size * 4
+        c = halo + thick / 2
+        at = lambda x, y: data[(y * size + x) * 4 + 3]            # alpha
+        assert at(int(c), int(c)) == 255 and at(int(c) + arm - 2, int(c)) == 255   # on the L
+        assert at(size - 1, size - 1) == 0                        # inside the corner: nothing
+        box = (100, 200, 300, 260)
+        spots = edge.corners_at(box, 3 * scale, size, c)
+        # Each bracket's corner sits 3 px (at 100%) outside the box's own corner.
+        assert spots[(False, False)] == (100 - 3 * scale - c, 200 - 3 * scale - c)
+        right, top = spots[(True, False)]
+        assert right + (size - c) == 300 + 3 * scale and top == 200 - 3 * scale - c
+    assert edge.state_of({"kind": "held"}, "working", True) == ("waiting", True)
+    assert edge.state_of({"kind": "released"}, "waiting", True) == ("working", True)
+    assert edge.scale_at([(0, 0, 1920, 1080, 1.0), (1920, 0, 2560, 1440, 1.5)], (2000, 10, 2100, 50)) == 1.5

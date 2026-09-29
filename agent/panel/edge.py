@@ -22,6 +22,13 @@ the edge plus one period of the band, drawn once; a frame only tells
 UpdateLayeredWindow to show it from a different offset (pptSrc), so no pixel is
 computed per frame, 30 times a second. While waiting it also pulses. "pulse":
 the older even glow that breathes.
+
+Where it acts (the "outline" setting): four corner brackets close in on the
+control the agent is about to use, hold for a second and fade (browser-use's
+interaction highlight, 1 s, corners sliding in). Over CDP no pointer moves, so
+without them nothing on screen says where a click went. Drawn once per size as
+four small windows of the same kind as the edges (click-through, left out of
+captures); a frame only moves them and sets their alpha.
 """
 import ctypes
 import math
@@ -31,9 +38,10 @@ import time
 from ctypes import wintypes
 
 TITLE = "cuse edge"
-DEFAULTS = {"edge": True, "motion": "flow", "working": "#5EE6C0", "waiting": "#FFB547"}
+DEFAULTS = {"edge": True, "motion": "flow", "working": "#5EE6C0", "waiting": "#FFB547", "outline": True}
 THICK = 22                  # px at 100%
 FPS = 30
+SLIDE, HOLD, FADE = 0.18, 1.1, 0.3      # s: the corners close in, stay, and go
 LEVELS = 24                 # the band's brightness, in steps: one gradient drawn per step
 LOOK_EVERY = 1.0            # s between readings of the monitors
 
@@ -229,6 +237,10 @@ class Edge:
     def set_state(self, state):
         self.jobs.put(("state", state))
 
+    def target(self, box):
+        """The corners round `box` (left, top, right, bottom, in screen pixels)."""
+        self.jobs.put(("target", tuple(box)))
+
     def configure(self, **settings):
         self.jobs.put(("settings", settings))
 
@@ -253,6 +265,7 @@ class Edge:
         layout, sets, looked = None, [], 0.0         # sets: [(strips, period)] per screen
         painted, level, shown, started = None, 0.0, False, time.monotonic()
         travelled, last = 0.0, time.monotonic()
+        focus, aiming = Focus("CuseEdge"), False
         msg = wintypes.MSG()
         while True:
             while user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):      # PM_REMOVE
@@ -263,11 +276,16 @@ class Edge:
                     kind, value = self.jobs.get_nowait()
                     if kind == "state":
                         self.state = value
+                    elif kind == "target":
+                        if self.settings.get("outline", True) and layout:
+                            focus.aim(value, scale_at(layout, value), rgb(self.settings["working"]),
+                                      time.monotonic())
                     else:
                         self.settings.update(value)
             except queue.Empty:
                 pass
             now = time.monotonic()
+            aiming = focus.frame(now)
             if now - looked >= LOOK_EVERY:           # a screen added, resized or rescaled
                 looked = now
                 found = screens()
@@ -310,7 +328,129 @@ class Edge:
                     for s in strips:
                         user32.ShowWindow(s.hwnd, 0)
                 shown = False
-            time.sleep(1 / FPS if shown or on else 0.1)
+            # The corners' slide is 0.18 s: at 60 frames it is smooth, and only then.
+            time.sleep(1 / 60 if aiming else 1 / FPS if shown or on else 0.1)
+
+
+def bracket(arm, thick, halo, color, flip_x=False, flip_y=False):
+    """BGRA premultiplied pixels of one corner bracket, and its size: a bright
+    L, `arm` px each way, over a dark halo, so it reads on a white page and a
+    dark app alike. Unflipped it is the top-left one, its corner at (c, c)."""
+    c = halo + thick / 2
+    size = int(math.ceil(arm + 2 * c))
+    r, g, b = color
+    out = bytearray(size * size * 4)
+    for y in range(size):
+        py = (size - 1 - y if flip_y else y) + 0.5
+        for x in range(size):
+            px = (size - 1 - x if flip_x else x) + 0.5
+            # Distance to the L: two arms from the corner (c, c), along and down.
+            d = min(math.hypot(px - min(max(px, c), c + arm), py - c),
+                    math.hypot(px - c, py - min(max(py, c), c + arm)))
+            line = min(1.0, max(0.0, thick / 2 + 0.5 - d))
+            shade = 0.5 * max(0.0, 1 - (d - thick / 2) / halo) ** 2 if d > thick / 2 else 0.5
+            a = line + shade * (1 - line)
+            i = (y * size + x) * 4
+            out[i:i + 4] = bytes((int(b * line), int(g * line), int(r * line), int(255 * a)))
+    return bytes(out), size
+
+
+class Sprite:
+    """One small click-through window showing one bitmap, moved and faded per frame."""
+
+    def __init__(self, cls):
+        self.hwnd = user32.CreateWindowExW(EX, cls, TITLE, WS_POPUP, 0, 0, 1, 1,
+                                           None, None, kernel32.GetModuleHandleW(None), None)
+        user32.SetWindowDisplayAffinity(self.hwnd, 0x11)          # WDA_EXCLUDEFROMCAPTURE
+        self.dc = gdi32.CreateCompatibleDC(None)
+        self.bitmap, self.size, self.shown = None, 0, False
+
+    def paint(self, data, size):
+        info = BITMAPINFOHEADER(ctypes.sizeof(BITMAPINFOHEADER), size, -size, 1, 32, 0, 0, 0, 0, 0, 0)
+        bits = ctypes.c_void_p()
+        bitmap = gdi32.CreateDIBSection(self.dc, ctypes.byref(info), 0, ctypes.byref(bits), None, 0)
+        ctypes.memmove(bits, data, len(data))
+        gdi32.SelectObject(self.dc, bitmap)
+        if self.bitmap:
+            gdi32.DeleteObject(self.bitmap)
+        self.bitmap, self.size = bitmap, size
+
+    def show(self, x, y, alpha):
+        screen = user32.GetDC(None)
+        blend = BLENDFUNCTION(0, 0, max(0, min(255, int(alpha * 255))), 1)
+        user32.UpdateLayeredWindow(self.hwnd, screen, ctypes.byref(wintypes.POINT(int(x), int(y))),
+                                   ctypes.byref(wintypes.SIZE(self.size, self.size)), self.dc,
+                                   ctypes.byref(wintypes.POINT(0, 0)), 0, ctypes.byref(blend), 2)
+        user32.ReleaseDC(None, screen)
+        if not self.shown:
+            user32.ShowWindow(self.hwnd, 4)                          # SW_SHOWNOACTIVATE
+            self.shown = True
+
+    def hide(self):
+        if self.shown:
+            user32.ShowWindow(self.hwnd, 0)
+            self.shown = False
+
+
+def corners_at(box, off, size, c):
+    """Where each corner's window goes: its bracket's corner `off` px outside
+    the box's. (flip_x, flip_y) -> (left, top)."""
+    left, top, right, bottom = box
+    near, far = -off - c, off - (size - c)
+    return {(False, False): (left + near, top + near), (True, False): (right + far, top + near),
+            (False, True): (left + near, bottom + far), (True, True): (right + far, bottom + far)}
+
+
+class Focus:
+    """The four corner brackets round the control being used."""
+    FLIPS = ((False, False), (True, False), (False, True), (True, True))
+
+    def __init__(self, cls):
+        self.sprites = {f: Sprite(cls) for f in self.FLIPS}
+        self.box, self.at, self.scale, self.painted = None, 0.0, 1.0, None
+
+    def aim(self, box, scale, color, now):
+        left, top, right, bottom = box
+        if right - left < 2 or bottom - top < 2:
+            return
+        self.box, self.at, self.scale = box, now, scale
+        arm = max(8 * scale, min(20 * scale, min(right - left, bottom - top) * 0.35))
+        thick, halo = max(2, round(3 * scale)), max(2, round(3 * scale))
+        look = (round(arm), thick, halo, color)
+        if look != self.painted:
+            for (fx, fy), sprite in self.sprites.items():
+                sprite.paint(*bracket(round(arm), thick, halo, color, fx, fy))
+            self.painted, self.c = look, halo + thick / 2
+
+    def frame(self, now):
+        """Moved and faded for this moment; False once it has gone."""
+        if self.box is None:
+            return False
+        age = now - self.at
+        if age > SLIDE + HOLD + FADE:
+            for sprite in self.sprites.values():
+                sprite.hide()
+            self.box = None
+            return False
+        k = min(1.0, age / SLIDE)
+        ease = 1 - (1 - k) ** 3
+        off = (10 * (1 - ease) + 3 * ease) * self.scale        # from 10 px out to 3
+        alpha = min(1.0, age / 0.08) if age < SLIDE + HOLD else 1 - (age - SLIDE - HOLD) / FADE
+        size = next(iter(self.sprites.values())).size
+        for flip, (x, y) in corners_at(self.box, off, size, self.c).items():
+            self.sprites[flip].show(x, y, alpha)
+        return True
+
+    def close(self):
+        for sprite in self.sprites.values():
+            user32.DestroyWindow(sprite.hwnd)
+
+
+def scale_at(layout, box):
+    """The scaling of the screen the box's middle is on."""
+    x, y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+    return next((s for sx, sy, w, h, s in layout if sx <= x < sx + w and sy <= y < sy + h),
+                layout[0][4] if layout else 1.0)
 
 
 def state_of(event, current, running):
@@ -318,9 +458,9 @@ def state_of(event, current, running):
     kind = event.get("kind")
     if kind == "run":
         return "working", True
-    if kind in ("ask", "attention"):
+    if kind in ("ask", "attention", "held"):         # held: the person took over
         return "waiting", running
-    if kind in ("answered", "now") and running:
+    if kind in ("answered", "now", "released") and running:
         return "working", running
     if kind == "end":
         return None, False
