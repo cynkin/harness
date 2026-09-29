@@ -315,6 +315,8 @@ def open_app(app_id, timeout=20, name="", url=None, cdp=False):
     """
     if url and (tab := _everyday_open(name, url) or _extension_open(name, url)) is not None:
         return tab
+    if url and (tab := _start_then_open(name, url)) is not None:
+        return tab
     if cdp and (exe := chromium_exe(name)) and not running(exe):
         if (page := open_over_cdp(exe, timeout)) is not None:
             return page
@@ -563,6 +565,28 @@ def _everyday_open(name, url):
         pass
     raise_window_of(exe)
     return page
+
+
+def _start_then_open(name, url, wait=12):
+    """The person's browser `name` not running: started, and once its debugging
+    port is up (the person ticked it once, and it stays), `url` opened in it as
+    a tab read over CDP. Live, 29 Sept: Edge closed, gmail.com was started as a
+    window read through UI Automation, and the page's list was never read.
+    None when it is running already, is not a browser, or no port comes up."""
+    exe, browser = _browser_named(name)
+    if not browser or running(exe):
+        return None
+    from .web import everyday
+    program = browser_exe(name)
+    if not program:
+        return None
+    subprocess.Popen([program])
+    deadline = time.monotonic() + wait
+    while time.monotonic() < deadline:
+        if everyday.endpoint(browser) is not None:
+            return _everyday_open(name, url)
+        time.sleep(0.5)
+    return None
 
 
 def raise_window_of(exe):

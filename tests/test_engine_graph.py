@@ -746,6 +746,7 @@ def test_a_browser_opens_at_the_goals_address_not_its_home_page(monkeypatch):
     # extension is open on the machine running the tests.
     monkeypatch.setattr(surface, "_everyday_open", lambda name, url: None)
     monkeypatch.setattr(surface, "_extension_open", lambda name, url: None)
+    monkeypatch.setattr(surface, "_start_then_open", lambda name, url: None)
     monkeypatch.setattr(surface, "_top_windows", lambda: [])
     monkeypatch.setattr(surface.user32, "GetForegroundWindow", lambda: 0)
     surface.open_app("edge-id", timeout=0, name="Microsoft Edge", url="https://chatgpt.com")

@@ -186,6 +186,9 @@ SORT_PROMPT = """Sort a request a person gave an agent that works their computer
 
 asks: true when the person wants to be told something (a fact, a value, a yes or
 no, a list); false when they only want something done.
+steps: true when it takes more than one app or website, or carries something
+from one to another (ask two chat sites, then paste their answers in Notepad);
+false for one thing in one place.
 answer_from: where the answer is found.
   "anywhere": any web search gives the same answer (a population, a definition,
               a price list, a date in history).
@@ -198,9 +201,9 @@ answer_from: where the answer is found.
 REQUEST: {goal}
 JSON:"""
 SORT_SCHEMA = {"type": "object",
-               "properties": {"asks": {"type": "boolean"},
+               "properties": {"asks": {"type": "boolean"}, "steps": {"type": "boolean"},
                               "answer_from": {"enum": ["anywhere", "person", "now"]}},
-               "required": ["asks", "answer_from"]}
+               "required": ["asks", "steps", "answer_from"]}
 _sorted = {}
 
 
@@ -210,13 +213,14 @@ def sort_goal(goal):
     advisor's word list says whether it asks, and the web may be tried."""
     if goal in _sorted:
         return _sorted[goal]
-    found = {"asks": bool(advisor.ASKS.search(goal)), "answer_from": "anywhere"}
+    found = {"asks": bool(advisor.ASKS.search(goal)), "steps": False, "answer_from": "anywhere"}
     if advisor.name() is not None:
         try:
             reply = json.loads(advisor._ask(advisor.name(), SORT_PROMPT.format(goal=goal),
                                             SORT_SCHEMA, "goal sorting", num_predict=60))
             if isinstance(reply.get("asks"), bool) and reply.get("answer_from") in ("anywhere", "person", "now"):
-                found = {"asks": reply["asks"], "answer_from": reply["answer_from"]}
+                found = {"asks": reply["asks"], "steps": reply.get("steps") is True,
+                         "answer_from": reply["answer_from"]}
         except Exception as e:
             print(f"  .. the goal was not sorted ({str(e)[:80]}); by its words instead")
     _sorted[goal] = found
@@ -226,7 +230,10 @@ def sort_goal(goal):
 def worth_planning(goal):
     """Does `goal` need a plan? One with several parts, or one that asks to be
     told something: there is somewhere to go first. "Click Save" does not."""
-    return len(engine.goal_parts(goal)) > 1 or sort_goal(goal)["asks"]
+    # Two sites and Notepad in one goal went unplanned, "asks" being false and
+    # its parts not split by "then" (live, 29 Sept): the model says it has steps.
+    found = sort_goal(goal)
+    return len(engine.goal_parts(goal)) > 1 or found["asks"] or found.get("steps", False)
 
 
 def plan(goal, ask=None, log=print):
