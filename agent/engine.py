@@ -1568,7 +1568,10 @@ class Run:
                 return "again", None
             # A page with nothing left to use can be the goal finished: live
             # runs clicked Start, saw "Hello World!", and ended NOT DONE.
-            answers, _ = decide.ask(view.model_state, view.questions(self.goal))
+            try:
+                answers, _ = decide.ask(view.model_state, view.questions(self.goal))
+            except decide.DecisionError as e:
+                return "stop", (False, f"Jev could not be reached ({str(e)[:120]})")
             self.decisions += 1
             if answers["finished"]["noul"] >= 0.5:
                 return "stop", (True, "done")
@@ -1587,7 +1590,12 @@ class Run:
                 return "stop", (False, f"going round: {why}")
 
         questions = view.questions(self.goal)
-        answers, info = decide.ask(view.model_state, questions)
+        try:
+            answers, info = decide.ask(view.model_state, questions)
+        except decide.DecisionError as e:
+            # Jev down after its retries: the run ends, said plainly, and a
+            # plan stops at this step; nothing is done without a decision.
+            return "stop", (False, f"Jev could not be reached ({str(e)[:120]})")
         if primitives.stop_asked():         # the corner, while Jev was deciding
             return "stop", (False, primitives.STOPPED_WHY)
         self.tick(answers)

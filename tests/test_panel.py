@@ -318,3 +318,34 @@ def test_the_corners_close_in_on_the_box_at_any_scale():
     assert edge.state_of({"kind": "held"}, "working", True) == ("waiting", True)
     assert edge.state_of({"kind": "released"}, "waiting", True) == ("working", True)
     assert edge.scale_at([(0, 0, 1920, 1080, 1.0), (1920, 0, 2560, 1440, 1.5)], (2000, 10, 2100, 50)) == 1.5
+
+
+def test_a_panel_older_than_its_code_is_retired_and_started_again(hub, monkeypatch):
+    closed = []
+    hub.on_window = lambda body: closed.append(body) or True
+    info = json.loads(panel.INFO.read_text())
+    panel._gone()
+    panel.INFO.write_text(json.dumps({**info, "code": 1}))       # started before the code changed
+    started = []
+    monkeypatch.setattr(panel, "_start_panel", lambda: started.append(1))
+    monkeypatch.setattr(panel, "_alive", lambda i: not closed)
+    monkeypatch.setattr(panel, "available", lambda: True)
+    panel.connect(wait=0.3)
+    assert closed == [{"do": "close"}] and started == [1]
+
+
+def test_jev_is_tried_again_after_a_dropped_connection(monkeypatch):
+    from agent import jev
+    calls = []
+
+    class Reply:
+        ok, status_code, headers = True, 200, {}
+    def post(*a, **k):
+        calls.append(1)
+        raise requests.ConnectionError("reset") if len(calls) < 3 else RuntimeError("answered")
+    monkeypatch.setattr(jev._HTTP, "post", post)
+    monkeypatch.setattr(jev.time, "sleep", lambda s: None)
+    monkeypatch.setenv("TYPESAFE_API_KEY", "k")
+    with pytest.raises(RuntimeError):                  # the third try got through
+        jev.ask({}, {})
+    assert len(calls) == 3

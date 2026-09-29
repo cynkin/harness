@@ -47,6 +47,11 @@ def ask(state, questions):
             r = _HTTP.post(URL, json=body, timeout=TIMEOUT,
                            headers={"Authorization": f"Bearer {api_key()}"})
         except requests.RequestException as e:
+            # A dropped connection is tried again, twice: one reset ended a
+            # live run with a traceback (29 Sept).
+            if attempt < 2:
+                time.sleep(0.5 * 2 ** attempt)
+                continue
             timing.add("decision calls", time.perf_counter() - started)
             raise DecisionError(f"could not reach TypeSafe: {e}") from None
         if r.status_code in (429, 503, 529) and attempt < 2:

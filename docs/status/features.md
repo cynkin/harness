@@ -126,6 +126,10 @@ lines, filtered: actions, safety, models), Plan (steps ticked as they finish), A
 - Steering (29 Sept): a box under the Activity log (`T` to reach it) takes a note while the run works ("use the Downloads folder instead"). The text model (qwen3:4b, DeepSeek if it fails) writes the goal again to follow it, at the top of the next move, or the plan's steps still to do before the next step (`agent/steer.py`, browser-use's add_new_task); Jev decides on from the new goal. The note shows in the log in violet.
 - TYPE_ON_PAGE (29 Sept, open issue 45): on a web page with no text box, when the goal says to type, the text the page shows to be typed (a typing test) is read off it by the text model a batch at a time and typed onto the page as key presses, until it shows no more. Letters drawn one element each are read as words ("hello", not "h e l l o"). The typing fixture: 36/36 words right.
 - With no model host, the "qwen3:4b gave nothing" line is said once, not before every text task.
+- Input to the cuse panel (a note, Take over, an answer) no longer counts as the person using the machine (live, 29 Sept: a note typed there held a run 24 s and it missed its step).
+- A panel started before its code changed is closed and started again by the next run (live, 29 Sept: Take over and steering reached an old panel and did nothing).
+- A goal done on the web that names no site ("find any image of Iron Man and download it") opens google.com in Edge when no browser is in front; the goal sorter (qwen, DeepSeek if it fails) says whether it is a web goal. Live, 29 Sept, it began on the desktop.
+- Jev's connection dropping is tried again twice; still down, the run ends "Jev could not be reached" instead of a traceback.
 - A goal that names a website opens it in Edge when no browser is in front (live, 28 Sept: "open bing.com and search for weather in Bengaluru" was worked in the Claude app for 20 steps; after the fix, done in 8.3 s).
 
 ## Safety

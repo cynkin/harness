@@ -447,12 +447,31 @@ def _start_watch():
     user32.CallNextHookEx.restype = LRESULT
     kernel32.GetModuleHandleW.restype = ctypes.c_void_p
 
+    user32.GetForegroundWindow.restype = ctypes.c_void_p
+    user32.WindowFromPoint.restype = ctypes.c_void_p
+    user32.WindowFromPoint.argtypes = (ctypes.wintypes.POINT,)
+    user32.GetAncestor.restype = ctypes.c_void_p
+    user32.GetAncestor.argtypes = (ctypes.c_void_p, ctypes.c_uint)
+    user32.GetWindowTextW.argtypes = (ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int)
+    title = ctypes.create_unicode_buffer(16)
+
+    def on_panel(hwnd):
+        """Input to the cuse panel is the person talking to the run (a note, Take
+        over, an answer), not using the machine: it holds nothing up (live, 29 Sept:
+        a note typed there made the run wait 24 s, and it missed its step)."""
+        root = user32.GetAncestor(hwnd, 2) if hwnd else None          # GA_ROOT
+        return bool(root) and user32.GetWindowTextW(root, title, 16) and title.value == "cuse panel"
+
     def hook(struct, injected):
         def proc(code, message, data):
             # Kept to a flag and a clock: every key and click on the machine waits on it.
             if code == 0 and message in _WM_PRESSES:
-                if not ctypes.cast(data, ctypes.POINTER(struct)).contents.flags & injected:
-                    _watch["at"] = time.time()
+                event = ctypes.cast(data, ctypes.POINTER(struct)).contents
+                if not event.flags & injected:
+                    where = (user32.WindowFromPoint(ctypes.wintypes.POINT(event.x, event.y))
+                             if struct is _MouseHook else user32.GetForegroundWindow())
+                    if not on_panel(where):
+                        _watch["at"] = time.time()
             return user32.CallNextHookEx(None, code, message, data)
         return HOOKPROC(proc)
 

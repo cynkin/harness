@@ -102,8 +102,16 @@ def _open_named_site(goal, run):
     A browser the goal names is left to the engine (it opens that one); opening
     an app that [approval] asks about is left to it too, so the person is asked."""
     site = next_site(goal, [])
-    if not OPEN_NAMED_SITES or getattr(run, "dry", False) or not site or surface.browsers_named(goal) or surface.front_is_browser():
+    if not OPEN_NAMED_SITES or getattr(run, "dry", False) or surface.browsers_named(goal) or surface.front_is_browser():
         return None
+    if not site:
+        # A goal done on the web that names no site ("find any image of Iron
+        # Man and download it"): a search engine, the query left to Jev. Live,
+        # 29 Sept, it began on the desktop and clicked Chrome's icon three times.
+        from .planner import sort_goal
+        if surface.apps_named(goal) or not sort_goal(goal).get("web"):
+            return None
+        site = "google.com"
     if policy.launch(False) != "allow" or not (program := surface.browser_exe("edge")):
         return None
     page = surface.open_app(program, name="Edge", url=f"https://{site}")
@@ -111,7 +119,8 @@ def _open_named_site(goal, run):
         return None
     run.sites_opened.append(site)
     run.apps_opened.add("Edge")
-    print(f"  opened {site} in Edge (the goal names it; no browser was in front)")
+    print(f"  opened {site} in Edge (the goal {'names it' if site in goal.lower() else 'is done on the web'}; "
+          f"no browser was in front)")
     return page, f"Edge at {site}, opened for the goal"
 
 

@@ -12,6 +12,7 @@ over Server-Sent Events and posts the person's answers back.
     POST /cancel   {"id", "note"}         a run giving up waiting (a browser's auto-yes)
     POST /reply    {"id", "answer", "remember"}   the person's answer, from the page
     POST /stop                            the person's Stop, from the page
+    POST /retire                          a run with newer panel code: close (run token)
     POST /hold     {"held": bool}          the person taking over, and handing back
     POST /steer    {"text"}               a note from the person for the run as it works
     GET  /policy, POST /policy            policy.toml's [approval] and risky apps
@@ -175,7 +176,7 @@ def handler(hub):
 
         def do_POST(self):
             route = urlparse(self.path).path
-            if not self._authorised("run" if route in ("/events", "/ask", "/cancel") else "page"):
+            if not self._authorised("run" if route in ("/events", "/ask", "/cancel", "/retire") else "page"):
                 return
             body = self._body()
             if route == "/events":
@@ -193,6 +194,10 @@ def handler(hub):
                 hub.stop = True
                 hub.push({"kind": "stopping"})
                 return self._json({"ok": True})
+            if route == "/retire":
+                # A run whose panel code is newer than this panel's: it closes,
+                # and the run starts the new one. Closing is all it can do.
+                return self._json({"ok": bool(hub.on_window and hub.on_window({"do": "close"}))})
             if route == "/hold":
                 hub.held = bool(body.get("held"))
                 hub.push({"kind": "held" if hub.held else "released"})

@@ -189,6 +189,9 @@ no, a list); false when they only want something done.
 steps: true when it takes more than one app or website, or carries something
 from one to another (ask two chat sites, then paste their answers in Notepad);
 false for one thing in one place.
+web: true when it is done on the internet but names no website or app (find an
+image online and download it, look something up); false when it names one, or
+works on the computer itself (files, settings, an app).
 answer_from: where the answer is found.
   "anywhere": any web search gives the same answer (a population, a definition,
               a price list, a date in history).
@@ -201,9 +204,9 @@ answer_from: where the answer is found.
 REQUEST: {goal}
 JSON:"""
 SORT_SCHEMA = {"type": "object",
-               "properties": {"asks": {"type": "boolean"}, "steps": {"type": "boolean"},
+               "properties": {"asks": {"type": "boolean"}, "steps": {"type": "boolean"}, "web": {"type": "boolean"},
                               "answer_from": {"enum": ["anywhere", "person", "now"]}},
-               "required": ["asks", "steps", "answer_from"]}
+               "required": ["asks", "steps", "web", "answer_from"]}
 _sorted = {}
 
 
@@ -213,14 +216,14 @@ def sort_goal(goal):
     advisor's word list says whether it asks, and the web may be tried."""
     if goal in _sorted:
         return _sorted[goal]
-    found = {"asks": bool(advisor.ASKS.search(goal)), "steps": False, "answer_from": "anywhere"}
+    found = {"asks": bool(advisor.ASKS.search(goal)), "steps": False, "web": False, "answer_from": "anywhere"}
     if advisor.name() is not None:
         try:
             reply = json.loads(advisor._ask(advisor.name(), SORT_PROMPT.format(goal=goal),
                                             SORT_SCHEMA, "goal sorting", num_predict=60))
             if isinstance(reply.get("asks"), bool) and reply.get("answer_from") in ("anywhere", "person", "now"):
                 found = {"asks": reply["asks"], "steps": reply.get("steps") is True,
-                         "answer_from": reply["answer_from"]}
+                         "web": reply.get("web") is True, "answer_from": reply["answer_from"]}
         except Exception as e:
             print(f"  .. the goal was not sorted ({str(e)[:80]}); by its words instead")
     _sorted[goal] = found

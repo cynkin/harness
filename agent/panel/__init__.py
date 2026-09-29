@@ -90,6 +90,27 @@ def _alive(info):
         return False
 
 
+def code_stamp():
+    """What the panel's code is now: its files' latest change. A panel started
+    before a change runs the old code (live, 29 Sept: Take over and steering
+    did nothing, the open panel predating them)."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    files = [os.path.join(here, f) for f in os.listdir(here) if f.endswith(".py")]
+    files += [os.path.join(here, "ui", f) for f in os.listdir(os.path.join(here, "ui"))]
+    return int(max(os.path.getmtime(f) for f in files))
+
+
+def _retire(info):
+    """Ask an out-of-date panel to close (the run's token may: it only closes)."""
+    try:
+        _http.post(info["url"] + "/retire", headers={"X-Cuse-Token": info["token"]}, timeout=1)
+    except requests.RequestException:
+        pass
+    end = time.time() + 5
+    while time.time() < end and _alive(info):
+        time.sleep(0.15)
+
+
 def connect(start=True, wait=10.0):
     """Connect to the panel, starting it when it is not running. True if connected."""
     global _link, _sender
@@ -98,6 +119,8 @@ def connect(start=True, wait=10.0):
     if not enabled():
         return False
     info = _read_info()
+    if start and info and info.get("code") != code_stamp() and _alive(info):
+        _retire(info)
     if not (info and _alive(info)):
         if not (start and available()):
             return False

@@ -22,7 +22,7 @@ import sys
 from ctypes import wintypes
 
 from .. import config
-from . import INFO, TITLE, _alive, _read_info
+from . import INFO, TITLE, _alive, _read_info, code_stamp
 from .edge import Edge, state_of
 from .server import Hub, serve
 
@@ -117,7 +117,8 @@ def main():
     server = serve(hub)
     url = f"http://127.0.0.1:{server.server_port}"
     config.RUNS_DIR.mkdir(parents=True, exist_ok=True)
-    INFO.write_text(json.dumps({"url": url, "token": hub.token, "pid": os.getpid()}), encoding="utf-8")
+    INFO.write_text(json.dumps({"url": url, "token": hub.token, "pid": os.getpid(),
+                               "code": code_stamp()}), encoding="utf-8")
     keyboard = Keyboard()
     hub.on_ask, hub.on_reply = keyboard.asked, keyboard.answered
     edge, lit = Edge(), {"state": None, "running": False}

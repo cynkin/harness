@@ -457,7 +457,7 @@ def test_the_model_says_whether_a_goal_asks_to_be_told_something(monkeypatch):
 
 def test_with_no_model_the_words_decide(monkeypatch):
     monkeypatch.setattr(planner, "_sorted", {})
-    assert planner.sort_goal("find the population of Japan") == {"asks": True, "steps": False, "answer_from": "anywhere"}
+    assert planner.sort_goal("find the population of Japan") == {"asks": True, "steps": False, "web": False, "answer_from": "anywhere"}
     assert not planner.worth_planning("click Save")
 
 
