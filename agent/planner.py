@@ -809,18 +809,15 @@ FIELD = re.compile(r"\[([a-h])\] ")
 
 
 def list_rows(text):
-    """The page's main list as engine.page_text writes it: {number: {letter: field}}."""
-    rows, inside = {}, False
+    """The page's main list as engine.page_text writes it: {number: {letter: field}}.
+    Its rows by their shape ("3. [a] ..."), not under its heading: the reader
+    cuts a long page to its relevant lines, and the heading went (live, 29 Sept)."""
+    rows = {}
     for line in text.splitlines():
-        if line == engine.LIST_HEAD:
-            inside = True
-            continue
-        if inside:
-            m = re.match(r"(\d+)\. (.*)", line)
-            if not m:
-                break
+        m = re.match(r"(\d+)\. (\[a\] .*)", line)
+        if m:
             parts = FIELD.split(m[2])[1:]
-            rows[int(m[1])] = {parts[i]: parts[i + 1].strip() for i in range(0, len(parts) - 1, 2)}
+            rows.setdefault(int(m[1]), {parts[i]: parts[i + 1].strip() for i in range(0, len(parts) - 1, 2)})
     return rows
 
 
@@ -1239,6 +1236,7 @@ def carry_out(found, goal, page, max_steps, log, ask=None, home=None):
     from .native.window import Window
     values, seen, carried = {}, [], None
     said = [None]       # an engine's answer kept whole: said as it is, not in the plan's words
+    said_by_step = None     # the last app step's own answer, for a read right after it
     editor = None       # the last desktop app switched to or opened: where a write goes
     for n, step in enumerate(found["steps"], 1):
         write_plan(found, n - 1)
@@ -1258,6 +1256,7 @@ def carry_out(found, goal, page, max_steps, log, ask=None, home=None):
                                                   carried=carried, learn=False)
             page, carried = work.page or page, work.carried or carried
             seen = list(reversed(work.read)) + seen         # the newest page first
+            said_by_step = getattr(work, "found", None) if claimed else None
             if not claimed:
                 return False, f"step {n} ({text}) was not done: {why}", values
         elif step["tool"] == "read":
@@ -1278,6 +1277,13 @@ def carry_out(found, goal, page, max_steps, log, ask=None, home=None):
                 text = re.sub(r",?\s*as a number(?: only)?(?::[^,]*)?", "", text, flags=re.I) \
                     + ", as the page states it, with its units"
             value = read_value(text, [front] + seen, goal)
+            if value is None and said_by_step:
+                # What the step before found, checked against the pages it read:
+                # a chat's whole reply, which no one copied line gives (live, 29
+                # Sept: ChatGPT's reply refused as partial, then a web search
+                # answered instead, wrongly).
+                value, said_by_step = said_by_step, None
+                log("  read: the step before's own answer")
             if value is None and page is not None:
                 # Not on the screen as it is: the engine looks for it, once.
                 value = read_off_the_web(text, goal, log)
