@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from agent import config, profile
+from agent import planner, config, profile
 from agent import decide, engine
 from agent.web.page import Page
 
@@ -1088,3 +1088,21 @@ def test_the_policy_file_takes_a_control_and_an_operation_off_the_list(open_page
     state, questions = calls[0]
     assert {"control": "Save changes", "why": "the policy file denies it: a test"} in state["not_offered"]
     assert "TYPE_TEXT" not in questions["operation"]["criteria"]
+
+
+def test_an_inboxs_rows_are_its_main_list_and_each_can_be_opened(open_page):
+    """Live, 28 Sept: Gmail's category tabs, each previewing a mail, were read as
+    the top three mails, and a mail found by search could not be opened."""
+    page = open_page("mail")
+    state = page.observe()
+    assert state["list"][0][:2] == ["Reddit", "What's your opinion on the new Gmail design?"]
+    assert [r[1] for r in state["list"][1:3]] == [
+        "7 Ways Python Sorted Your Data Faster", "I Tested Opus 5.5 on Every Coding Task I Had"]
+    text = engine.page_text(state)
+    assert text.startswith(engine.LIST_HEAD + "\n1. [a] Reddit [b] What's your opinion")
+    assert "SkyAir" in text and text.count("7 Ways Python Sorted Your Data Faster") == 1    # each row once
+    assert planner.from_list(text, [1, 2, 3], "b").splitlines()[2] == "I Tested Opus 5.5 on Every Coding Task I Had"
+    rows = [c for c in state["controls"] if c["label"].startswith("Amazon Your order has shipped")]
+    assert rows and len(rows[0]["label"]) <= 120
+    page.act(rows[0])
+    assert page.run("title") == "Mail: Your order has shipped"

@@ -17,17 +17,21 @@ def test_a_missing_model_says_what_to_pull(monkeypatch):
 
         def json(self):
             return {"models": [{"name": config.PLANNER}]}
-    monkeypatch.setattr(doctor.requests, "get", lambda *a, **k: Reply())
+    from agent import ollama
+    monkeypatch.setattr(ollama._HTTP, "get", lambda *a, **k: Reply())
     status, detail, fix = doctor._ollama()
     assert status == doctor.FAIL and config.VLM in detail and f"ollama pull {config.VLM}" in fix
 
 
-def test_an_unreachable_host_fails_with_where_to_look(monkeypatch):
-    def down(*a, **k):
-        raise doctor.requests.ConnectionError()
-    monkeypatch.setattr(doctor.requests, "get", down)
-    status, detail, fix = doctor._ollama()
-    assert status == doctor.FAIL and config.OLLAMA_URL in detail and config.HOST in fix
+def test_no_host_warns_when_the_text_api_can_do_the_text_work(monkeypatch):
+    """wdesktop is not always on (29 Sept): with a text API key, a warning."""
+    from agent import ollama
+    monkeypatch.setattr(ollama, "base", lambda: (_ for _ in ()).throw(ollama.HostDown("none")))
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "k")
+    assert doctor._ollama()[0] == doctor.WARN
+    monkeypatch.delenv("DEEPSEEK_API_KEY")
+    status, _, fix = doctor._ollama()
+    assert status == doctor.FAIL and "HOSTS" in fix
 
 
 def test_the_exit_code_is_the_verdict(monkeypatch, capsys):

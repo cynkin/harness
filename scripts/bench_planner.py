@@ -71,6 +71,16 @@ CASES = {
     "send-him":("Send the file to him", [], [], True),
     "restaurant": ("Book a table for two at the restaurant tomorrow", [], [], True),
     "rename-doc": ("Rename the document to final", [], [], True),
+    # The owner's everyday tasks (28 Sept): a named web app opened at its own
+    # address, a mail found with the site's search, assistants asked and read.
+    "gmail-top3": ("open my gmail and type out the subject of the top 3 mails in a new notepad tab",
+                   ["app", "read", "app"], [r"gmail\.com", r"subjects? of the (top|first) (3|three)",
+                                            r"notepad and type '\{\w+\}'"], False),
+    "mail-subject": ("open my gmail and tell me when my package from the email 'Your order has shipped' "
+                     "will arrive", ["app", "read"], [r"gmail\.com", r"search.*your order has shipped"], False),
+    "two-chats": ("open chatgpt.com and gemini.com and ask both the same question 'what is jev?' "
+                  "Paste their answers into a notepad file.", ["app", "read", "app", "read"],
+                  [r"chatgpt\.com", r"gemini", r"what is jev"], False),
 }
 
 

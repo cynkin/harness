@@ -401,8 +401,8 @@ def test_a_search_step_looks_each_question_up_on_the_web(models, monkeypatch):
 
 
 def test_one_value_asked_for_drops_its_heading(models):
-    models["replies"] = [{"value": "macOS / Linux\n/bin/bash -c install.sh"},
-                         {"value": "1. Whats php?\n2. whats cloudy skies called?"}]
+    models["replies"] = [{"count": 1, "value": "macOS / Linux\n/bin/bash -c install.sh"},
+                         {"count": 0, "value": "1. Whats php?\n2. whats cloudy skies called?"}]
     text = "macOS / Linux\n/bin/bash -c install.sh\n1. Whats php?\n2. whats cloudy skies called?"
     assert planner.read_value("the installation command", [text], "g") == "/bin/bash -c install.sh"
     assert planner.read_value("the questions listed", [text], "g").count("\n") == 1
@@ -490,3 +490,48 @@ def test_the_engines_checked_answer_beats_the_plans_sentence(models, monkeypatch
     claimed, why, values = planner.run("will it rain tomorrow?", ask=None, log=said.append)
     assert claimed, why
     assert values == {"rain": sentence} and f"ANSWER: {sentence}" in [s.strip() for s in said]
+
+
+def test_a_site_the_request_names_by_name_is_opened_at_its_address():
+    """Live, 28 Sept: "open my gmail" went to Bing to search for gmail.com first."""
+    assert planner.named_site("gmail.com", "open my gmail and type out the subjects")
+    assert planner.named_site("chatgpt.com", "ask ChatGPT what jev is")
+    assert not planner.named_site("cua.github.io", "find the repo for cua")      # made up
+    assert not planner.named_site("gmail.com", "email my boss")
+    plan = planner.tidy(plan_of(step("app", "Open Edge at gmail.com"),
+                                step("read", "the subjects of the top 3 mails, one per line", "subjects"),
+                                step("app", "Open Notepad and type '{subjects}'")))
+    assert planner.problems(plan, "open my gmail and type out the subject of the top 3 mails in a new notepad tab") == []
+
+
+def test_pasting_answers_into_notepad_needs_no_copy_step():
+    """Live, 28 Sept: "Paste their answers into a notepad file" failed every plan."""
+    plan = planner.tidy(plan_of(step("app", "Open Edge at chatgpt.com, type 'what is jev?' into the message box and send it"),
+                                step("read", "the whole reply from ChatGPT", "answer"),
+                                step("app", "Open Notepad and type '{answer}'")))
+    goal = "open chatgpt.com and ask 'what is jev?' Paste the answer into a notepad file."
+    assert not any("copy" in p for p in planner.problems(plan, goal))
+    assert any("copy" in p for p in planner.problems(plan, "ask chatgpt.com 'what is jev?' and copy the answer"))
+
+
+def test_the_value_check_sees_the_lines_the_value_came_from(monkeypatch):
+    """A mail's subject that asks a question was judged not a subject, alone (28 Sept)."""
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "k")
+    seen = []
+    monkeypatch.setattr(advisor, "_ask", lambda who, prompt, *a, **k: seen.append(prompt) or '{"gives_it": true}')
+    page = "THE PAGE'S MAIN LIST, top first:\n1. Reddit | What's your opinion? | - r/x | 19:25\nInbox"
+    assert planner.is_it("What's your opinion?", "the subject of the top mail", page)
+    assert "1. Reddit | What's your opinion? | - r/x | 19:25" in seen[0]
+
+
+def test_a_value_in_the_pages_list_is_picked_by_row_and_field_and_taken_in_code(models, monkeypatch):
+    """Asked to copy, qwen3:4b copied whole rows for their subjects (28 Sept)."""
+    from agent import engine
+    text = engine.page_text({"text": "Inbox", "list": [["Reddit", "What's new?", "19:25"],
+                                                      ["Vikram", "7 Ways Python", "18:25"],
+                                                      ["Nora", "I Tested Opus", "18:05"]]})
+    assert planner.list_rows(text)[2] == {"a": "Vikram", "b": "7 Ways Python", "c": "18:25"}
+    models["replies"] = [{"count": 2, "rows": [1, 2, 3], "field": "b", "value": None}]
+    monkeypatch.setattr(planner, "right_field", lambda *a: True)
+    assert planner.read_value("the subject of the top 2 mails", [text], "g") == "What's new?\n7 Ways Python"
+    assert planner.from_list(text, [9], "b") is None

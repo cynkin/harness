@@ -259,6 +259,9 @@ def goal_file_name(goal):
     return path if path.is_absolute() else config.WRITE_DIR / path.name
 
 
+LIST_HEAD = "THE PAGE'S MAIN LIST, top first (each row's fields marked [a], [b], ...):"
+
+
 def page_text(state):
     """A page's text, with what its fields and documents hold that the text does
     not show: a desktop app's text is its labels, and a live run that opened a
@@ -267,7 +270,23 @@ def page_text(state):
     # Cut as the text is: a notice to the agent in a block is not read either.
     held = [t for b in state.get("blocks") or ()
             if (t := loop.strip_addressed(b.get("text") or "", rest=False)[0].strip()) and t not in text]
-    return "\n".join([text, *held]).strip() if held else text
+    text = "\n".join([text, *held]).strip() if held else text
+    # The page's main list, its rows in order (observe.js): "the top 3 mails"
+    # are its first rows, not the lines of text above them. Each row's fields
+    # (a mail's sender, subject, snippet, time) are lettered: a reader names
+    # rows and a field, and code takes the text (planner.from_list). Asked to
+    # copy, qwen3:4b copied whole rows for their subjects (28 Sept).
+    rows = []
+    for row in state.get("list") or ():
+        fields = [f for x in ([row] if isinstance(row, str) else row)
+                  if (f := loop.strip_addressed(x, rest=False)[0].strip())]
+        if fields:
+            rows.append(fields)
+    if rows:
+        text = LIST_HEAD + "\n" + "\n".join(
+            f"{i}. " + " ".join(f"[{'abcdefgh'[j]}] {f}" for j, f in enumerate(fields[:8]))
+            for i, fields in enumerate(rows, 1)) + "\n\n" + text
+    return text
 
 
 def recent(history, n):

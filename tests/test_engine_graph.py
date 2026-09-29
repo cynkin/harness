@@ -298,6 +298,7 @@ def test_a_consent_box_is_left_when_the_person_says_no(open_page, monkeypatch, a
 
 
 def test_when_the_model_is_unsure_the_person_picks_from_its_best_guesses(open_page, monkeypatch, attended):
+    monkeypatch.setattr(config, "ASK_BELOW", 0.5)       # off by default since 28 Sept
     replies, asked = attended
     replies["choice"] += ["Download report (CSV)"]
     decider = scripted([("CLICK", "Download report (PDF)", None), ("DONE", None, None)])
@@ -776,8 +777,9 @@ def test_the_app_a_run_starts_in_is_offered_again_once_it_has_moved_on():
     assert list(run.apps_elsewhere(in_edge)) == ["Notepad"]      # its way back
 
 
-def test_two_snippets_the_goal_could_mean_are_put_to_the_person(attended):
+def test_two_snippets_the_goal_could_mean_are_put_to_the_person(attended, monkeypatch):
     """Asked for one snippet, a chat can answer with a client and a server."""
+    monkeypatch.setattr(config, "ASK_BELOW", 0.5)       # off by default since 28 Sept
     run = engine.Run(None, "copy the code it gives and paste it in notepad")
     view = type("V", (), {"blocks": {"b1": "// client\nconnect(sock, ...)",
                                      "b2": "// server\nlisten(sock, 5)"}})()
@@ -1518,3 +1520,12 @@ def test_a_named_site_opens_in_edge_when_no_browser_is_in_front(monkeypatch):
     assert real("open bing.com and search for weather", Run()) is None      # a browser is in front
     monkeypatch.setattr(surface, "front_is_browser", lambda: False)
     assert real("open Notepad and type hi", Run()) is None                   # no site named
+
+
+def test_an_unsure_pick_is_not_put_to_the_person_by_default(attended):
+    """The owner, 28 Sept: "Which one does the goal mean?" was mostly unrelated."""
+    run = engine.Run(None, "copy the code it gives and paste it in notepad")
+    run.copy = lambda text: None
+    view = type("V", (), {"blocks": {"b1": "// client", "b2": "// server"}})()
+    kind, _ = run.copying(view, {"choice": "b1", "probabilities": {"b1": 0.4, "b2": 0.35}})
+    assert kind == "again" and attended[1] == []

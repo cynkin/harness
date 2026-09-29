@@ -548,7 +548,11 @@ def _everyday_open(name, url):
         return None
     try:
         page = Page(cdp, url)
-    except Exception:
+    except Exception as e:
+        # Then Edge is started with the address instead, and worked as a window
+        # through UI Automation: say why (live, 28 Sept, gemini.com, silently).
+        print(f"  .. could not open {url} as a tab of your {name} ({type(e).__name__}: {str(e)[:100]}); "
+              f"opening it as a window instead")
         return None
     page.browser = "msedge" if exe == "msedge.exe" else "chrome"
     # A tab opened over CDP is not brought forward on screen: the terminal the

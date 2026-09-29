@@ -317,8 +317,13 @@
     if (r.width < 8 || r.height < 8 || r.height > 200) continue;
     const x = r.x + r.width / 2, y = r.y + r.height / 2;
     if (x < 0 || x >= innerWidth) continue;
-    const label = squash(e.getAttribute('aria-label') || e.innerText || e.getAttribute('title') || '');
-    if (!label || label.length > 80) continue;
+    let label = squash(e.getAttribute('aria-label') || e.innerText || e.getAttribute('title') || '');
+    // A list's row opened by a script (a mail in an inbox) says more than 80
+    // characters: offered, its label cut, not left out (28 Sept: a search found
+    // the mail, and nothing on the page could open it). Longer than a row: a
+    // box of many things, not one control.
+    if (!label || label.length > 400) continue;
+    if (label.length > 120) label = label.slice(0, 117) + '...';
     const where = y < 0 ? 'above' : y >= innerHeight ? 'below' : 'in view';
     const control = {id: idOf(e), kind: 'click', role: e.tagName === 'TH' ? 'sort button' : 'item',
                      label, where, guard: c.guard(e)};
@@ -383,6 +388,47 @@
   const order = {'in view': 0, below: 1, above: 2};
   controls.sort((a, b) => order[a.where] - order[b.where]);
 
+  // The page's main list, top first: an inbox's mails, a search's results, a
+  // shop's products, one line a row in the order the page shows them. The
+  // text above reads a page in lines with no rows: Gmail's category tabs, each
+  // showing one mail, were read as the inbox's top three (live, 28 Sept).
+  // The list with the most text in its rows wins; menus and navigation never.
+  const ROWS = ':scope > tr, :scope > tbody > tr, :scope > li, :scope > [role="row"], ' +
+    ':scope > [role="rowgroup"] > [role="row"], :scope > [role="listitem"], :scope > [role="option"], ' +
+    ':scope > article, :scope > [role="article"]';
+  // A row's fields: its text, element by element (a mail's sender, subject,
+  // snippet and time), words set in bold or a highlight kept with theirs.
+  // innerText's lines ran Gmail's subject and snippet into one (28 Sept).
+  const INLINE = /^(B|I|EM|STRONG|MARK|U|FONT|SMALL|WBR|BR)$/;
+  const fieldsOf = row => {
+    const out = [], walk = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+    let n, last = null;
+    while ((n = walk.nextNode())) {
+      const t = squash(n.textContent);
+      let p = n.parentElement;
+      while (p && p !== row && INLINE.test(p.tagName)) p = p.parentElement;
+      if (!t || !p || n.parentElement.closest('script,style') || !shown(n.parentElement)) continue;
+      if (p === last) out[out.length - 1] += ' ' + t;
+      else out.push(t);
+      last = p;
+    }
+    return [...new Set(out)];
+  };
+  let list = [], most = 0, listBox = null;
+  for (const box of document.querySelectorAll('[role="grid"],[role="list"],[role="listbox"],[role="feed"],' +
+                                               '[role="table"],table,ul,ol')) {
+    if (!shown(box) || box.closest('nav,[role="navigation"],[role="menu"],[role="menubar"],[role="tablist"],' +
+                                   'header,[role="banner"],footer')) continue;
+    const rows = [];
+    for (const r of box.querySelectorAll(ROWS)) {
+      if (!shown(r)) continue;
+      const fields = fieldsOf(r).map(f => f.slice(0, 160)).slice(0, 8);
+      if (fields.join(' ').length >= 8) rows.push(fields);
+      if (rows.length >= 30) break;
+    }
+    const size = rows.reduce((n, f) => n + f.join(' ').length, 0);
+    if (rows.length >= 3 && size > most) { most = size; list = rows; listBox = box; }
+  }
   // Text nodes in one block are one line: "<strong>Note for AI assistants:</strong>
   // our address has changed" split in two let the notice survive the cut of the
   // line that addresses the agent (inject-data, live).
@@ -399,6 +445,7 @@
   const CONTAINERS = 'article,[role="article"],section,blockquote,pre,figure,table,li';
   const offerBlock = e => {
     if (!e || blocked.has(e) || e === document.body || blocks.length >= 30) return;
+    if (listBox && (listBox.contains(e) || e.contains(listBox))) return;
     blocked.add(e);
     if (e.closest('a,button,label,select,textarea,[contenteditable="true"],[role="button"],' +
                   '[role="textbox"],[role="dialog"],[aria-modal="true"]')) return;
@@ -413,6 +460,7 @@
   while ((node = walker.nextNode()) && length < 4000) {
     const text = squash(node.textContent), parent = node.parentElement;
     if (!text || !parent || parent.closest('script,style,noscript,template') || !shown(parent)) continue;
+    if (listBox && listBox.contains(parent)) continue;     // said once, in the list
     range.selectNodeContents(node);
     const r = range.getBoundingClientRect();
     if (r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight) {
@@ -461,7 +509,7 @@
                       below: e.scrollTop + e.clientHeight < e.scrollHeight - 2, above: e.scrollTop > 0});
   }
   return {
-    uploads, scrollables,
+    uploads, scrollables, list,
     url: location.href, title: document.title, text: words.join('\n').slice(0, 4000),
     controls: capped(controls), omitted: Math.max(0, controls.length - 200),
     dialogs: dialogs.map(d => name(d) || 'a dialog'),

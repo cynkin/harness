@@ -19,7 +19,24 @@ RUNS_DIR.mkdir(exist_ok=True)
 # with my details". Never committed; see agent/profile.py and profile.example.json.
 PROFILE_PATH = PROJECT_ROOT / "profile.json"
 
-HOST = os.getenv("HOST", "localhost")
+# The machines that run Ollama (qwen3:4b, MAI-UI), tried in order: HOSTS in .env,
+# "wdesktop,localhost" say. wdesktop is not always on (the owner, 29 Sept): the
+# first that answers is used (agent/ollama.base), and with none, every text
+# task goes to the text API (DeepSeek, or any OpenAI-compatible one:
+# CUSE_ADVISOR_URL, CUSE_ADVISOR_MODEL, DEEPSEEK_API_KEY).
+#
+#     HOSTS=wdesktop,localhost      tried in order
+#     HOSTS=laptop                  that host only
+#     HOSTS=none                    no Ollama: every text task goes to the text API
+#     TEXT_API_KEY / TEXT_API_URL / TEXT_API_MODEL   the text API (DeepSeek's
+#         names, DEEPSEEK_API_KEY, CUSE_ADVISOR_URL, CUSE_ADVISOR_MODEL, still work)
+_hosts = (os.getenv("HOSTS") or os.getenv("HOST") or "localhost").strip()
+HOSTS = [] if _hosts.lower() in ("none", "off", "api") else [h.strip() for h in _hosts.split(",") if h.strip()]
+HOST = HOSTS[0] if HOSTS else "none"
+for _mine, _theirs in (("TEXT_API_KEY", "DEEPSEEK_API_KEY"), ("TEXT_API_URL", "CUSE_ADVISOR_URL"),
+                       ("TEXT_API_MODEL", "CUSE_ADVISOR_MODEL")):
+    if os.getenv(_mine):
+        os.environ[_theirs] = os.environ[_mine]         # every caller reads the one name
 OLLAMA_URL = f"http://{HOST}:11434"
 
 # The retired engine's planner (legacy/graph.py, legacy/loop_engine.py) only,
@@ -172,8 +189,11 @@ DOWNLOAD_WAIT = 30
 WRITE_DIR = Path.home() / "Documents"
 
 # Below this probability for the control it chose, Jev is unsure, and a person
-# who is there picks from its best guesses (engine.Run.prepare).
-ASK_BELOW = 0.5
+# who is there picks from its best guesses (engine.Run.prepare). 0: never. The
+# owner, 28 Sept: those questions were mostly unrelated to the goal (three in
+# one weather run, two on a chat site); Jev's pick stands, and a move that does
+# not work is the reflection's and the advisor's to mend.
+ASK_BELOW = 0.0
 # How many times a run may ask the advisor (agent/advisor.py) for a next move
 # when Jev has stopped. Each ask is one text-model call.
 ADVISOR_LIMIT = policy.POLICY["limits"]["advisor"]          # policy.toml

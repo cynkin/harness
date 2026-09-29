@@ -103,3 +103,11 @@ def no_browser_opened_for_a_site(monkeypatch):
     from agent import engine_graph
     monkeypatch.setattr(engine_graph, "OPEN_NAMED_SITES", False)
 
+
+
+@pytest.fixture(autouse=True)
+def an_ollama_host(monkeypatch):
+    """A host in use, never probed: a test that stands in Ollama's replies is not
+    held up (or failed) by whether wdesktop is on. test_hosts.py tests the probe."""
+    from agent import ollama
+    monkeypatch.setattr(ollama, "_host", {"url": "http://test-host:11434", "at": 1e18})

@@ -11,7 +11,7 @@ from agent import config, ollama
 def models():
     try:
         return ollama.installed_models()
-    except (requests.RequestException, OSError) as e:
+    except (requests.RequestException, OSError, ollama.HostDown) as e:
         pytest.skip(f"ollama host {config.HOST!r} unreachable: {e}")
 
 

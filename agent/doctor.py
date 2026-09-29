@@ -18,16 +18,18 @@ OK, WARN, FAIL = "ok", "warn", "FAIL"
 
 
 def _ollama():
+    from . import ollama
     try:
-        r = requests.get(f"{config.OLLAMA_URL}/api/tags", timeout=5)
-        r.raise_for_status()
-        have = {m["name"] for m in r.json().get("models", [])}
-    except (requests.RequestException, ValueError) as e:
-        return FAIL, f"{config.OLLAMA_URL} does not answer ({type(e).__name__})", \
-            f"start Ollama on {config.HOST}, or set HOST in .env"
+        url = ollama.base()
+        have = ollama.installed_models()
+    except (ollama.HostDown, requests.RequestException, ValueError) as e:
+        if os.getenv("DEEPSEEK_API_KEY"):
+            return WARN, f"no Ollama host answers ({', '.join(config.HOSTS)}): text tasks use the text API, "                          f"and nothing reads the screen by vision", "start Ollama on one, or add a host to HOSTS in .env"
+        return FAIL, f"no Ollama host answers ({type(e).__name__}), and no text API key",             "start Ollama, add a host to HOSTS in .env, or set DEEPSEEK_API_KEY"
+    host = url.split("//")[1].split(":")[0]
     if config.VLM not in have:
-        return FAIL, f"not pulled: {config.VLM}", f"on {config.HOST}: ollama pull {config.VLM}"
-    return OK, f"{config.HOST}: the vision model (MAI-UI) is there", ""
+        return FAIL, f"not pulled on {host}: {config.VLM}", f"on {host}: ollama pull {config.VLM}"
+    return OK, f"{host}: the vision model (MAI-UI) is there", ""
 
 
 def _decider():

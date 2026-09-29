@@ -1,0 +1,107 @@
+<!doctype html>
+<!-- A webmail inbox shaped like Gmail's: a side bar, a search box, category tabs
+     that each preview one mail (live, 28 Sept: read as "the top 3 mails"), the
+     inbox as a grid of rows, and a mail opened by clicking its row. The search
+     box filters the rows by sender, subject or text. The title says the state:
+     "Inbox", "Search results: <words>", or "Mail: <subject>". -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Inbox (1,895) - person@example.com - Mail</title>
+<style>
+  body { font: 14px system-ui, sans-serif; margin: 0; display: grid; grid-template-columns: 180px 1fr; }
+  nav { padding: 12px; background: #f6f8fc; min-height: 100vh; }
+  nav a { display: block; padding: 6px 8px; color: #222; text-decoration: none; }
+  header { padding: 10px 16px; }
+  #q { width: 60%; padding: 8px 12px; border-radius: 20px; border: 1px solid #ccc; }
+  [role=tablist] { display: flex; gap: 8px; padding: 0 16px; }
+  [role=tab] { flex: 1; padding: 8px; border-bottom: 3px solid transparent; cursor: pointer; }
+  [role=tab][aria-selected=true] { border-color: #0b57d0; }
+  [role=tab] small { display: block; color: #555; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  table { width: 100%; border-collapse: collapse; }
+  tr[role=row] { cursor: pointer; border-bottom: 1px solid #eee; }
+  tr[role=row]:hover { background: #f2f6fc; }
+  td { padding: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 420px; }
+  .unread td { font-weight: 700; }
+  .snippet { color: #666; font-weight: 400; }
+  #mail { padding: 16px; }
+</style>
+</head>
+<body>
+<nav aria-label="Mail folders">
+  <a href="#inbox"><b>Inbox</b> 1,895</a><a href="#starred">Starred</a><a href="#snoozed">Snoozed</a>
+  <a href="#sent">Sent</a><a href="#drafts">Drafts 15</a><a href="#spam">Spam 66</a>
+</nav>
+<main>
+  <header>
+    <form role="search" id="search"><input id="q" aria-label="Search mail" placeholder="Search mail"></form>
+  </header>
+  <div id="list">
+    <div role="tablist">
+      <div role="tab" aria-selected="true">Primary</div>
+      <div role="tab">Promotions <small>SkyAir – Buy 2 t-shirts, get 1 free!</small><small>3 new</small></div>
+      <div role="tab">Social <small>Ravi Kumar – Another milestone unlocked!</small></div>
+      <div role="tab">Updates <small>Careers Hub – Get closer to a career at Tyreworks</small></div>
+    </div>
+    <p id="count">1 – 12 of 4,800</p>
+    <table role="grid" aria-label="Inbox"><tbody id="rows"></tbody></table>
+  </div>
+  <div id="mail" hidden>
+    <button id="back" aria-label="Back to Inbox">Back to Inbox</button>
+    <h2 id="subject"></h2>
+    <p id="from"></p>
+    <div id="body"></div>
+  </div>
+</main>
+<script>
+const MAILS = [
+  ["Reddit", "What's your opinion on the new Gmail design?", "r/GmailLovers: It has already been a week since...", "19:25", true],
+  ["Vikram Mehta", "7 Ways Python Sorted Your Data Faster", "Today we look at seven small changes that...", "18:25", true],
+  ["Nora Becker", "I Tested Opus 5.5 on Every Coding Task I Had", "Mostly it held up. A long-context test first...", "18:05", false],
+  ["Quora Digest", "Is a BMW a better car than a Mercedes for a new driver?", "Answers from people who drove both...", "16:41", false],
+  ["HDFC Bank", "Your credit card statement for September", "Total amount due: Rs 12,480.00. Pay by 12 October.", "15:02", true],
+  ["Amazon", "Your order has shipped", "Your package with 2 items will arrive on Thursday 2 October.", "14:47", false],
+  ["GitHub", "[cuse] A new issue was opened: panel edges flicker", "owner-v opened issue #46: when the screen...", "12:10", false],
+  ["Priya Nair", "Dinner on Saturday?", "Are you free on Saturday at 8? The new place on 5th street...", "11:32", true],
+  ["LinkedIn", "You appeared in 9 searches this week", "See who is looking at your profile...", "10:05", false],
+  ["IRCTC", "Booking confirmed: PNR 4521789630", "Chennai Egmore to Tiruchirappalli, 3 October, coach B2 seat 41.", "09:40", false],
+  ["Coursera", "Your weekly learning plan", "Pick up where you left off: Agentic AI, week 3...", "08:15", false],
+  ["Google", "Security alert: new sign-in on Windows", "A new sign-in to your account on a Windows device.", "07:02", false],
+];
+const BODY = {
+  "Your credit card statement for September": "Dear customer, your statement for September is ready. Total amount due: Rs 12,480.00. Minimum due: Rs 624.00. Please pay by 12 October 2026.",
+  "Your order has shipped": "Good news! Your order #402-8837 with 2 items has shipped and will arrive on Thursday 2 October. Track it in Your Orders.",
+  "Dinner on Saturday?": "Hi! Are you free on Saturday at 8? The new place on 5th street does great dosas. Let me know. - Priya",
+  "Booking confirmed: PNR 4521789630": "Your ticket is booked. Train 16127, Chennai Egmore to Tiruchirappalli, 3 October 2026, departs 07:50, coach B2 seat 41.",
+};
+const $ = (id) => document.getElementById(id);
+function show(filter) {
+  const words = (filter || "").toLowerCase().split(/\s+/).filter(Boolean);
+  const hit = MAILS.filter(m => words.every(w => m.slice(0, 3).join(" ").toLowerCase().includes(w)));
+  $("rows").innerHTML = "";
+  for (const [from, subject, snippet, time, unread] of hit) {
+    const tr = document.createElement("tr");
+    tr.setAttribute("role", "row");
+    if (unread) tr.className = "unread";
+    tr.innerHTML = `<td>${from}</td><td>${subject} <span class="snippet">- ${snippet}</span></td><td>${time}</td>`;
+    tr.onclick = () => open_(from, subject, snippet);
+    $("rows").appendChild(tr);
+  }
+  $("count").textContent = hit.length ? `1 – ${hit.length} of ${filter ? hit.length : "4,800"}` : "No messages matched your search";
+  $("list").hidden = false; $("mail").hidden = true;
+  document.querySelector("[role=tablist]").hidden = !!filter;
+  document.title = filter ? `Search results: ${filter} - Mail` : "Inbox (1,895) - person@example.com - Mail";
+}
+function open_(from, subject, snippet) {
+  $("subject").textContent = subject;
+  $("from").textContent = `From: ${from}`;
+  $("body").textContent = BODY[subject] || snippet;
+  $("list").hidden = true; $("mail").hidden = false;
+  document.title = `Mail: ${subject}`;
+}
+$("search").onsubmit = (e) => { e.preventDefault(); show($("q").value.trim()); };
+$("back").onclick = () => show("");
+show("");
+</script>
+</body>
+</html>
