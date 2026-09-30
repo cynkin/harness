@@ -1126,6 +1126,17 @@ def open_first(text, log=print):
     return window, rest
 
 
+def admin_in_front():
+    """Why the window in front is the person's: a UAC prompt, or an app run as
+    administrator; None when neither."""
+    from . import engine, primitives
+    if primitives.secure_desktop():
+        return engine.ADMIN_PROMPT_WHY
+    if (title := primitives.elevated_in_front()):
+        return engine.ELEVATED_WHY.format(title=title)
+    return None
+
+
 def app_of(page):
     """The program a desktop window belongs to ("calculatorapp"), or ""."""
     from .native import window as native
@@ -1284,6 +1295,16 @@ def carry_out(found, goal, page, max_steps, log, ask=None, home=None):
         log(f"\n== step {n}/{len(found['steps'])}: {step['tool']} {text}")
         if step["tool"] == "app":
             opened, text = open_first(text, log)
+            if opened is None and (why := admin_in_front()):
+                # Opening it asked for administrator rights (UAC), or it opened
+                # as administrator: no input from cuse reaches either, so the
+                # step is the person's (the owner, 1 Oct). The run went on in
+                # the browser tab of the step before instead (live, 1 Oct).
+                log(f"  handing over: {why}")
+                if not engine_graph._handover({"kind": "handover", "why": why}):
+                    return False, f"step {n} ({text}) was not done: it needs you, as administrator", values
+                page, _ = surface.front()
+                continue
             editor = opened if isinstance(opened, Window) else editor
             page = opened or page
             if opened is not None and not text:
