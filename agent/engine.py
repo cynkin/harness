@@ -2554,7 +2554,15 @@ class Run:
             # does not spell out wait for the person's yes (agent/commands.py).
             needs_yes = commands.needs_yes(text, self.goal)
         if op == "DRAG":
-            to = view.index.get(answers.get("drop_target", {}).get("choice"))
+            drop = answers.get("drop_target", {})
+            to = view.index.get(drop.get("choice"))
+            if to is control:
+                # Both targets are asked at once, over the same rows, so the one
+                # dragged can come back as where it goes (the bench's drag-drop,
+                # 30 Sept: 0.49 against 0.51). Jev's next choice of the others.
+                ranked = sorted((drop.get("probabilities") or {}).items(), key=lambda kv: -kv[1])
+                to = next((view.index[k] for k, _ in ranked
+                           if k in view.index and view.index[k] is not control), None)
             if to is None or to is control:
                 self.record(op, label, result="not done: no other control to drop it on", step=False)
                 self.stale[key] = "there was nothing else to drop it on"

@@ -1066,7 +1066,9 @@ def test_the_file_a_goal_saves_by_name(monkeypatch, tmp_path):
     assert engine.goal_file_name("save it as 'my list.txt'") == tmp_path / "my list.txt"
     assert engine.goal_file_name(r"save the notes to E:\notes\today.md") == \
         engine.Path(r"E:\notes\today.md")
-    assert engine.goal_file_name("open notes.txt") is None          # not saving
+    # "open notes.txt" names a file too: whether a goal saves one is Jev's to say
+    # once per goal (goal_traits' saves_file, 30 Sept), no longer this word check.
+    assert engine.goal_file_name("open notes.txt") == tmp_path / "notes.txt"
     assert engine.goal_file_name("save the report as report.docx") is None   # not text
     assert engine.saving_ends(goal, "cuse-checklist.txt")
     assert not engine.saving_ends("save it as a.txt, then email it to me", "a.txt")

@@ -322,7 +322,7 @@ def test_what_the_goal_says_to_copy_is_what_is_read():
     assert planner.copied_thing(goal) == "installation command"
     wrong = planner.tidy(plan_of(step("app", "Open Edge at bing.com and search for 'cua'"),
                                  step("read", "the repository URL", "url"), step("copy", "{url}"),
-                                 step("save", "{url}", file="desktop\cua.txt")))
+                                 step("save", "{url}", file=r"desktop\cua.txt")))
     assert any("installation command" in p for p in planner.problems(wrong, goal))
 
 

@@ -58,6 +58,10 @@ from agent import config, primitives, profile, timing  # noqa: E402
 
 import bench  # noqa: E402  the task list, the fixtures and the verdict rule
 
+# A page's title can hold an arrow or a dash the Windows console cannot print:
+# the bench ended with a traceback after its table (30 Sept).
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
 ARMS = ("jev", "uia", "ext")
 RESULTS = config.RUNS_DIR / "engine-bench"
 # Not 9222: that is cuse's own Chrome (config.CDP_PORT), which may be open.
