@@ -11,7 +11,7 @@ import re
 import time
 from pathlib import Path
 
-from .cdp import CDPError
+from .cdp import CDPError, DialogOpen
 
 # A cross-origin frame (an advert) that takes longer than this is left out of
 # the page, not waited on: bing.com's froze a live run for 15 s, then crashed it.
@@ -251,6 +251,8 @@ class Dom:
 
     def observe(self, attempts=10):
         """The page as observe.js reads it, plus its fingerprint."""
+        if getattr(self, "dialog", None) and self.dialog():
+            return self.dialog_state(getattr(self, "_last_state", None))
         for attempt in range(attempts):
             try:
                 state = self.run("observe")
@@ -258,6 +260,7 @@ class Dom:
                 state = None
             if state is not None:
                 state["fingerprint"] = fingerprint(state)
+                self._last_state = state
                 return state
             time.sleep(0.05)
         raise PageChanged("the page did not settle long enough to be read")
@@ -271,6 +274,8 @@ class Dom:
         throttled timers cannot stretch it. Returns the seconds it took.
         """
         start = time.monotonic()
+        if getattr(self, "dialog", None) and self.dialog():
+            return 0.0                      # nothing moves under the page's own dialog
         last, since = None, start
         while True:
             now = time.monotonic()
@@ -411,6 +416,8 @@ class Page(Dom):
         # Focus and blur events still arrive when the window is not in front,
         # so a page that waits for focus behaves as it would for a person.
         self.call("Emulation.setFocusEmulationEnabled", enabled=True)
+        # Page events on: a dialog the page opens is then heard (cdp.DialogOpen).
+        self.call("Page.enable")
 
     def follow_new_tab(self):
         """Move to a tab the page just opened, as a person's browser would. True if it did.
@@ -518,8 +525,13 @@ class Page(Dom):
         x, y = detail["x"] + ox, detail["y"] + oy
         if self.run("covers_frame", [x, y]):
             return False, {"why": "covered", "by": "something in front of its frame"}
-        for kind in ("mousePressed", "mouseReleased"):
-            self.call("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
+        try:
+            for kind in ("mousePressed", "mouseReleased"):
+                self.call("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
+        except PageChanged:
+            if self.dialog():               # the click opened the page's own dialog: it worked
+                return True, {"dialog": self.dialog().get("message", "")}
+            raise
         if control["kind"] == "fill" and text is not None:
             self.call("Input.dispatchKeyEvent", type="keyDown", key="a", code="KeyA",
                       modifiers=2, commands=["selectAll"])
@@ -563,7 +575,52 @@ class Page(Dom):
         return True
 
     def call(self, method, **params):
-        return self.cdp.call(method, session=self.session, **params)
+        if self.dialog() and method.startswith(("Runtime.", "Input.", "DOM.")):
+            # The page is stopped under its own dialog: nothing runs in it until answered.
+            raise PageChanged("the page's own dialog is open")
+        try:
+            return self.cdp.call(method, session=self.session, **params)
+        except DialogOpen as e:
+            raise PageChanged(f"the page opened its own dialog: {e}") from None
+
+    def dialog(self):
+        """The page's own open dialog: {"type", "message", "defaultPrompt"}, or None."""
+        return getattr(self.cdp, "dialogs", {}).get(getattr(self, "session", None))
+
+    def dialog_state(self, last):
+        """The page as a person sees it under its own dialog: only the dialog's
+        buttons (and a prompt's text box), inside a layer named for it."""
+        d = self.dialog()
+        layer = f"the page's own {d.get('type', 'dialog')}: {d.get('message', '')[:120]}"
+        row = lambda i, kind, role, label: {"id": i, "kind": kind, "role": role, "label": label,
+                                            "guard": "dialog", "where": "in view", "inside": layer,
+                                            "dialog": True}
+        controls = []
+        if d.get("type") == "prompt":
+            controls.append({**row("dialog:text", "fill", "textbox", "The dialog's answer"),
+                             "value": getattr(self, "_dialog_text", "")})
+        controls.append(row("dialog:ok", "click", "button", "OK"))
+        if d.get("type") in ("confirm", "prompt", "beforeunload"):
+            controls.append(row("dialog:cancel", "click", "button", "Cancel"))
+        state = {**(last or {}), "controls": controls, "scrollables": [], "blocks": {},
+                 "text": f"The page shows its own {d.get('type', 'dialog')} box: {d.get('message', '')}"}
+        state["fingerprint"] = fingerprint(state)
+        return state
+
+    def answer_dialog(self, control, text=None):
+        """OK or Cancel on the page's own dialog; `text` into a prompt's box first."""
+        if control["id"] == "dialog:text":
+            self._dialog_text = text or ""
+            return True, {"value": self._dialog_text}
+        accept = control["id"] == "dialog:ok"
+        try:
+            self.cdp.call("Page.handleJavaScriptDialog", session=self.session, accept=accept,
+                          promptText=getattr(self, "_dialog_text", ""))
+        except CDPError as e:
+            return False, {"why": str(e)}
+        self.cdp.dialogs.pop(self.session, None)
+        self._dialog_text = ""
+        return True, {}
 
     def evaluate(self, expression, await_promise=False):
         try:
@@ -586,6 +643,8 @@ class Page(Dom):
         Nothing is sent to the page when the check fails: `detail["why"]` says
         why — "covered" (with `by`), "changed", "gone", "disabled or hidden".
         """
+        if control.get("dialog"):
+            return self.answer_dialog(control, text)
         if control.get("frame"):
             return self._act_in_frame(control, text, option)
         a = {"id": control["id"], "kind": control["kind"], "guard": control["guard"]}
@@ -602,8 +661,13 @@ class Page(Dom):
         # The pointer goes there first, as a person's does: a menu or a tip a
         # hover revealed sees it arrive and stays open for the press.
         self.call("Input.dispatchMouseEvent", type="mouseMoved", x=x, y=y)
-        for kind in ("mousePressed", "mouseReleased"):
-            self.call("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
+        try:
+            for kind in ("mousePressed", "mouseReleased"):
+                self.call("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
+        except PageChanged:
+            if self.dialog():               # the click opened the page's own dialog: it worked
+                return True, {"dialog": self.dialog().get("message", "")}
+            raise
         if control["kind"] == "fill" and text is not None:
             # Replace what is there: select all, then insert. Ctrl+A with the
             # browser's own selectAll command, which works whatever the page

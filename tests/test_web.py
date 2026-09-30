@@ -1290,3 +1290,35 @@ def test_an_image_in_a_preview_frame_is_offered_and_not_covered(open_page):
     # (Whether the frame's page hears it is left to the live run.)
     ok, detail = page.gesture(big, "right")
     assert ok and "why" not in detail
+
+
+def _press(page, label):
+    from agent.web.page import PageChanged
+    controls = {c["label"]: c for c in page.observe()["controls"]}
+    try:
+        page.act(controls[label])
+    except PageChanged:
+        pass            # the click stopped the page under its dialog
+
+
+def test_a_pages_own_confirm_is_shown_as_its_buttons_and_answered(open_page):
+    # Live, 1 Oct: a JS confirm stopped the page and the run timed out.
+    page = open_page("jsdialog")
+    _press(page, "Click for JS Confirm")
+    state = page.observe()
+    assert [c["label"] for c in state["controls"]] == ["OK", "Cancel"]
+    assert "Delete the draft?" in state["text"]
+    ok, _ = page.act(next(c for c in state["controls"] if c["label"] == "Cancel"))
+    page.settle()
+    assert ok and page.title() == "[cuse] cancelled"
+    assert "Click for JS Prompt" in [c["label"] for c in page.observe()["controls"]]
+
+
+def test_a_pages_own_prompt_takes_typed_text(open_page):
+    page = open_page("jsdialog")
+    _press(page, "Click for JS Prompt")
+    controls = {c["label"]: c for c in page.observe()["controls"]}
+    page.act(controls["The dialog's answer"], text="Ana")
+    page.act(controls["OK"])
+    page.settle()
+    assert page.title() == "[cuse] said Ana"
