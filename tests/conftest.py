@@ -119,6 +119,9 @@ def unlocked(monkeypatch):
     from agent import primitives
     monkeypatch.setattr(primitives, "screen_locked", lambda: False)
     monkeypatch.setattr(primitives, "stop_asked", lambda: False)     # nor where the pointer is
+    # Nor what runs as administrator here, or a UAC prompt (planner.admin_in_front).
+    from agent import planner
+    monkeypatch.setattr(planner, "admin_in_front", lambda: None)
 
 
 @pytest.fixture(autouse=True)
