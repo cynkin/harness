@@ -109,6 +109,40 @@ def browser_window(title):
     return best
 
 
+def browser_popup(browser):
+    """(hwnd, name) of a menu or dialog the browser itself opened over window
+    `browser`, or None: a right-click's menu ("Save image as..."), a Save As
+    dialog. The page's own script cannot see them, so they are read over UI
+    Automation, as any app's window is. Chrome's other owned windows (the link
+    bubble, tooltips) hold no menu item and are not dialogs, and are passed by."""
+    if not browser:
+        return None
+    found = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def visit(hwnd, _):
+        if hwnd != browser and user32.IsWindowVisible(hwnd) and \
+                (user32.GetWindow(hwnd, 4) == browser or user32.GetAncestor(hwnd, 3) == browser):
+            found.append(hwnd)                              # GW_OWNER, GA_ROOTOWNER
+        return True
+    user32.GetWindow.restype = wintypes.HWND
+    user32.EnumWindows(visit, 0)
+    for hwnd in found:
+        r = wintypes.RECT()
+        user32.GetWindowRect(hwnd, ctypes.byref(r))
+        if r.right - r.left < 20 or r.bottom - r.top < 20:
+            continue
+        if _class(hwnd) == "#32770":                        # a common dialog: Save As, Open
+            return hwnd, primitives.window_title(hwnd) or "a dialog"
+        try:
+            control = auto.ControlFromHandle(hwnd)
+            if control.MenuItemControl(searchDepth=4).Exists(0, 0):
+                return hwnd, "the browser's menu"
+        except Exception:
+            continue
+    return None
+
+
 def css_on_screen(hwnd, iw, ih, dpr):
     """(left, top, pixels per CSS pixel) of the page's viewport in window `hwnd`."""
     c = wintypes.RECT()

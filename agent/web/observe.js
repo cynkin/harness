@@ -97,6 +97,10 @@
     if (!['INPUT', 'SELECT', 'TEXTAREA'].includes(e.tagName)) {
       const text = squash(e.innerText);
       if (text) return text.slice(0, 120);
+      // A link or button that is only a picture (an image search's results):
+      // named by the picture's own words, not "link" three times over.
+      const img = e.querySelector('img[alt]:not([alt=""]),svg[aria-label]');
+      if (img) return squash(img.getAttribute('alt') || img.getAttribute('aria-label')).slice(0, 120);
     }
     return squash(e.getAttribute('title') || e.getAttribute('placeholder') || '');
   };

@@ -1185,3 +1185,46 @@ def test_taking_over_stops_the_next_input_and_the_run_reads_again(open_page, mon
     assert ("TYPE_TEXT", "not done: you took over") in results
     assert any(a == "HANDED_OVER" for a, _ in results) and waited == [1]
     assert claimed
+
+
+# ------------------------------------- the browser's own menu (saving an image)
+
+def test_a_step_or_the_advisor_saying_right_click_offers_it(open_page):
+    """The owner, 30 Sept: download an image by right-click, Save image as,
+    worked out by the models. The planner's step, or the advisor's move when
+    stuck, says the gesture; the engine offers what they say."""
+    state = {**open_page("images").observe(), "can_gesture": True}     # as Run.next_move sets it
+    plain = engine.View(state, "find any image of Iron Man from Avengers and download it", {}, {}, [])
+    assert "RIGHT_CLICK" not in plain.operations()
+    step = "right-click the first Iron Man image and choose 'Save image as...', then save it to Downloads"
+    assert "RIGHT_CLICK" in engine.View(state, step, {}, {}, []).operations()
+    advised = engine.View(state, "find any image of Iron Man from Avengers and download it", {}, {}, [],
+                          focus="Right-click the Iron Man image and choose 'Save image as'")
+    assert "RIGHT_CLICK" in advised.operations()
+    labels = [c["label"] for c in advised.offered]
+    assert any("Iron Man in Avengers Endgame" in label for label in labels)
+
+
+def test_the_browsers_menu_is_worked_in_and_left_when_it_closes(open_page, monkeypatch):
+    """A right-click's menu, then the Save As it opens: windows of the browser's
+    own, read over UI Automation; back to the page when they close."""
+    from agent.native import window
+    page = open_page("images")
+    shown = {"menu": True, "dialog": False}
+    popups = iter([(101, "the browser's menu"), None, (102, "Save As")])
+    monkeypatch.setattr(page, "browser_popup", lambda: next(popups, None), raising=False)
+
+    class FakeWindow:
+        def __init__(self, pid, bring_to_front=True, anchor=None):
+            self.anchor = anchor
+    monkeypatch.setattr(window, "Window", FakeWindow)
+    visible = {101: True, 102: True}
+    monkeypatch.setattr(engine.ctypes.windll.user32, "IsWindowVisible", lambda h: visible.get(h, False),
+                        raising=False)
+    r = engine.Run(page, "save the image", log=lambda *_: None)
+    assert r.follow_popup() and r.page.anchor == 101 and r.page.popup_of is page
+    assert not r.back_from_popup()                 # the menu is still open
+    visible[101] = False                           # its "Save image as..." was clicked
+    assert r.back_from_popup() and r.page.anchor == 102 and r.page.popup_of is page
+    actions = [h["action"] for h in r.history]
+    assert actions == ["POPUP", "POPUP_CLOSED", "POPUP"]

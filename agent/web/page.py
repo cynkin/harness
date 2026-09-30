@@ -320,6 +320,14 @@ class Dom:
         return (round(left + x * scale), round(top + y * scale),
                 round(left + (x + w) * scale), round(top + (y + h) * scale))
 
+    def browser_popup(self):
+        """(hwnd, name) of a menu or dialog the browser opened over this page, or None."""
+        from .tab import browser_popup
+        try:
+            return browser_popup(self._window())
+        except (PageChanged, OSError):
+            return None
+
     def _window(self):
         """The browser window showing this page, found by its title."""
         from .tab import browser_window, user32

@@ -119,6 +119,11 @@ Rules:
 - A chat assistant asked something: "Open Edge at chatgpt.com, type 'what is
   jev?' into the message box and send it", then a "read" step keeps its whole
   reply. Each assistant asked is its own "app" and "read" pair.
+- An "app" step says how a person would do it on screen when a plain click is
+  not the way: the gesture, the menu and its item, the dialog and its button
+  (a right-click and an item of the menu it opens, a double-click, a drag).
+  Something a page shows (a picture, a video) is got from that page in an
+  "app" step; a "shell" step downloads only a file whose address it knows.
 - "The top 3", "the first 5": one "read" step keeps all of them.
 - Something already open (an open file, "the window in front"): switch to it and
   read it first. Never search the web for what is on the person's screen.
@@ -236,7 +241,10 @@ def worth_planning(goal):
     # Two sites and Notepad in one goal went unplanned, "asks" being false and
     # its parts not split by "then" (live, 29 Sept): the model says it has steps.
     found = sort_goal(goal)
-    return len(engine.goal_parts(goal)) > 1 or found["asks"] or found.get("steps", False)
+    # A web goal naming no site ("find an image of Iron Man and download it"):
+    # the planner says where and how, the way a person would go about it.
+    return len(engine.goal_parts(goal)) > 1 or found["asks"] or found.get("steps", False) \
+        or found.get("web", False)
 
 
 def plan(goal, ask=None, log=print):
@@ -451,7 +459,10 @@ def problems(found, goal, answered=False):
             for n, s in enumerate(steps, 1):
                 if s["tool"] == "app" and re.search(rf"\b{other}\.com\b", s["do"], re.I):
                     out.append(f"step {n} searches {other}.com; the request names {engine_name.title()}")
-    if advisor.ASKS.search(goal) and not kept and not found["answer"]:
+    # The sorter's word when it has sorted the goal (worth_planning did, before
+    # planning): "find an image and download it" asks nothing, whatever "find" says.
+    asks = _sorted[goal]["asks"] if goal in _sorted else bool(advisor.ASKS.search(goal))
+    if asks and not kept and not found["answer"]:
         out.append("the request asks to be told something, and no step reads it")
     # What the goal says to copy is what a step reads: "copy the installation
     # command" was planned as reading the repository's URL (live, 27 Sept).

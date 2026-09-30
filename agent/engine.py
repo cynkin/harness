@@ -28,6 +28,7 @@ One step:
 Personal details never leave the machine: Jev chooses a field's value only from
 what the goal itself says, and the person's profile is matched to fields here.
 """
+import ctypes
 import json
 import os
 import re
@@ -579,6 +580,10 @@ class View:
     def __init__(self, state, goal, refused, stale, history, apps=None, consented=(),
                  consent_all=None, lessons=(), carried=None, focus=None, new=(), checklist=()):
         self.state = state
+        # What says which gestures are wanted: the goal, and the advisor's move
+        # when the run was stuck ("right-click the image and choose Save image
+        # as"): the procedure is the models' to find, not a rule of cuse's.
+        asks = f"{goal} {focus or ''}"
         self.new = set(new)         # controls (role, label) that appeared since the last step
         self.to_write = None if "op:WRITE_FILE" in refused else goal_file_name(goal)
         # A text file is written directly; an app's Save is for anything else.
@@ -615,8 +620,8 @@ class View:
                 # live booking.com run expanded the Brands filter and collapsed
                 # it again, round and round, instead of ticking the brand.
                 why = "it only hides choices the list has just shown"
-            elif c["kind"] == "point" and not (ASKS_HOVER.search(goal) or ASKS_DRAG.search(goal)
-                                              or ASKS_DOUBLE.search(goal) or ASKS_RIGHT.search(goal)):
+            elif c["kind"] == "point" and not (ASKS_HOVER.search(asks) or ASKS_DRAG.search(asks)
+                                              or ASKS_DOUBLE.search(asks) or ASKS_RIGHT.search(asks)):
                 continue            # something only to hover over or drag: not asked for
             elif c.get("secret") == "a password" and passwords.allowed(goal):
                 pass                # the goal says to sign in: filled with "<your password>"
@@ -692,15 +697,15 @@ class View:
         if state.get("can_gesture") and not self.keyboard_only:
             clicks = [c for c in self.index.values() if c["kind"] in ("click", "point")]
             listed = any(c["role"] in ("listitem", "treeitem") for c in clicks)
-            if ASKS_DOUBLE.search(goal) or (listed and not state.get("url")):
+            if ASKS_DOUBLE.search(asks) or (listed and not state.get("url")):
                 self.gestures.add("DOUBLE_CLICK")
-            if ASKS_HOVER.search(goal) and clicks:
+            if ASKS_HOVER.search(asks) and clicks:
                 self.gestures.add("HOVER")
-            if ASKS_DRAG.search(goal) and len(self.index) > 1:
+            if ASKS_DRAG.search(asks) and len(self.index) > 1:
                 self.gestures.add("DRAG")
-            for op, asks in (("RIGHT_CLICK", ASKS_RIGHT), ("TRIPLE_CLICK", ASKS_TRIPLE),
+            for op, said in (("RIGHT_CLICK", ASKS_RIGHT), ("TRIPLE_CLICK", ASKS_TRIPLE),
                              ("CTRL_CLICK", ASKS_CTRL), ("SHIFT_CLICK", ASKS_SHIFT)):
-                if asks.search(goal) and clicks:
+                if said.search(asks) and clicks:
                     self.gestures.add(op)
         # Panels that scroll on their own: "s1:down" -> (panel, way). "end"
         # goes straight to the last line: a live bench run scrolled terms a
@@ -1136,10 +1141,49 @@ class Run:
         return state
 
     def after_input(self):
-        """Settle, and follow a tab the input opened."""
+        """Settle, and follow a tab the input opened, or a menu or dialog the
+        browser opened over the page."""
         self.page.settle()
         if self.page.follow_new_tab():
             self.record("NEW_TAB", result="a new tab or window opened; working in it now", step=False)
+        self.follow_popup()
+
+    def follow_popup(self, wait=0.0):
+        """A menu or dialog the browser itself opened over the page (a
+        right-click's menu, then its Save As): the page's script cannot see it,
+        so the run goes on in it over UI Automation, as in any app, and comes
+        back to the page when it closes (back_from_popup). True if it did."""
+        find = getattr(self.page, "browser_popup", None)
+        if find is None:
+            return False
+        end = time.monotonic() + wait
+        while not (found := find()) and time.monotonic() < end:
+            time.sleep(0.15)
+        if not found:
+            return False
+        from .native.window import Window
+        hwnd, name = found
+        pid = ctypes.c_ulong()
+        ctypes.windll.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        surface = Window(pid.value, bring_to_front=False, anchor=hwnd)
+        surface.popup_of = self.page
+        self.enter_window(name, surface, ours=False)
+        self.record("POPUP", name, result="the browser opened it over the page; working in it now",
+                    step=False)
+        return True
+
+    def back_from_popup(self):
+        """The browser's menu or dialog closed: back to its page, and into what
+        it opened next (a menu's "Save image as..." opens a Save As). True if so."""
+        page = getattr(self.page, "popup_of", None)
+        if page is None or ctypes.windll.user32.IsWindowVisible(self.page.anchor):
+            return False
+        self.windows = [w for w in self.windows if w["surface"] is not self.page]
+        name = next((w["name"] for w in self.windows if w["surface"] is page), "the page")
+        self.page = page
+        self.record("POPUP_CLOSED", result=f"it closed; back in {name}", step=False)
+        self.follow_popup(wait=2.0)
+        return True
 
     def wait_while_busy(self):
         """Wait until the page stops being busy: loading, or a chat still writing
@@ -1502,6 +1546,8 @@ class Run:
                         step=False)
             return "again", None
         self.steered()
+        if self.back_from_popup():
+            return "again", None
         if getattr(self.page, "os_input", True) and primitives.screen_locked():
             # Real input cannot reach an app behind the lock screen. Only the
             # person can unlock it; trying anyway refuses every click as covered.
@@ -2651,6 +2697,12 @@ class Run:
             self.stale[key] = why
             self.record(op, label, preview(text, 60) if text else None, result=f"not done: {why}",
                         step=False)
+            return
+        if op == "RIGHT_CLICK" and self.follow_popup(wait=1.5):
+            # The page itself is as it was; what changed is the browser's menu
+            # over it, which the run now reads as a window of its own.
+            self.acted_at = time.time()
+            self.record(op, label, result="done: its menu opened", done=True)
             return
         if op == "CLICK" and control["kind"] == "fill":
             # Clicking a field only puts the caret there: nothing on the page
