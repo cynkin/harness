@@ -1098,6 +1098,7 @@ class Run:
         # The person's notes from the panel already folded into the goal (a
         # plan folds in the ones said before this step: agent/steer.py).
         self.noted = len(panel.notes())
+        self.covers = {}        # a page's layer -> inputs it covered in a row (perform)
 
     # ------------------------------------------------------------- recording
 
@@ -2697,6 +2698,19 @@ class Run:
             self.stale[key] = why
             self.record(op, label, preview(text, 60) if text else None, result=f"not done: {why}",
                         step=False)
+            by = detail.get("by") if detail.get("why") == "covered" else None
+            self.covers[by] = self.covers.get(by, 0) + 1 if by else 0
+            if by and self.covers[by] >= 2 and hasattr(self.page, "key"):
+                # The same layer of the page's in the way twice: closed with
+                # Escape, as a person would. A page that changes as it is read
+                # forgets what was covered (live, 30 Sept: Bing's "Quick Search",
+                # opened by the run's own right-click, covered 12 tries running).
+                self.covers[by] = 0
+                self.raised.discard(by)
+                self.page.key("Escape")
+                self.page.settle()
+                self.record("PRESS_ESCAPE", by, result=f"closed it: it covered what the run needed twice",
+                            step=False)
             return
         if op == "RIGHT_CLICK" and self.follow_popup(wait=1.5):
             # The page itself is as it was; what changed is the browser's menu
@@ -2704,6 +2718,10 @@ class Run:
             self.acted_at = time.time()
             self.record(op, label, result="done: its menu opened", done=True)
             return
+        if op == "RIGHT_CLICK" and hasattr(self.page, "browser_popup"):
+            # Said, for the next live run to tell apart: no menu opened at all,
+            # or one opened that UI Automation cannot read (30 Sept, Bing: none found).
+            self.log("  .. the right-click opened no browser menu that UI Automation could find")
         if op == "CLICK" and control["kind"] == "fill":
             # Clicking a field only puts the caret there: nothing on the page
             # changes, and that is not a failure to remember against it.

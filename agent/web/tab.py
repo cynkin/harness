@@ -25,7 +25,7 @@ from pathlib import Path
 
 import uiautomation as auto
 
-from .. import clipboard, primitives
+from .. import clipboard, panel, primitives
 from .bridge import BridgeError
 from .page import SCRIPTS, Dom, PageChanged
 
@@ -136,7 +136,7 @@ def browser_popup(browser):
             return hwnd, primitives.window_title(hwnd) or "a dialog"
         try:
             control = auto.ControlFromHandle(hwnd)
-            if control.MenuItemControl(searchDepth=4).Exists(0, 0):
+            if control.MenuItemControl(searchDepth=8).Exists(0, 0):
                 return hwnd, "the browser's menu"
         except Exception:
             continue
@@ -296,6 +296,10 @@ class Tab(Dom):
         # The page's own check said nothing in the page covers it; this one is
         # for another window — a notification, the terminal — lying over it.
         under = user32.WindowFromPoint(wintypes.POINT(*point))
+        if under and panel.is_panel(user32.GetAncestor(under, GA_ROOT)) and panel.avoid(*point):
+            # The cuse panel over the point: moved aside, never a reason to give
+            # up (primitives.reach moves it too, but only after this check).
+            under = user32.WindowFromPoint(wintypes.POINT(*point))
         if not under or user32.GetAncestor(under, GA_ROOT) != hwnd:
             # Named by its top-level window: the one under the point is often a
             # render widget ("Chrome Legacy Window"), which says nothing.

@@ -1228,3 +1228,23 @@ def test_the_browsers_menu_is_worked_in_and_left_when_it_closes(open_page, monke
     assert r.back_from_popup() and r.page.anchor == 102 and r.page.popup_of is page
     actions = [h["action"] for h in r.history]
     assert actions == ["POPUP", "POPUP_CLOSED", "POPUP"]
+
+
+def test_a_layer_that_covers_the_target_twice_is_closed_with_escape(open_page, monkeypatch):
+    """Live, 30 Sept: Bing's "Quick Search", opened by the run's own right-click,
+    covered the image 12 times running; the page changing as it was read made the
+    run forget each time."""
+    page = open_page("images")
+    pressed = []
+    monkeypatch.setattr(page, "key", lambda name: pressed.append(name))
+    monkeypatch.setattr(page, "gesture", lambda control, how, to=None: (False, {"why": "covered", "by": "Quick Search"}))
+    r = engine.Run(page, "right-click the Iron Man image", log=lambda *_: None)
+    state = {**page.observe(), "can_gesture": True}
+    control = next(c for c in state["controls"] if "Endgame" in c["label"])
+    decision = {"op": "RIGHT_CLICK", "control": control, "label": control["label"], "key": engine._key(control),
+                "text": None, "option": None, "state": state}
+    r.perform(decision)
+    assert pressed == []
+    r.perform(decision)
+    assert pressed == ["Escape"]
+    assert r.history[-1]["action"] == "PRESS_ESCAPE" and r.history[-1]["control"] == "Quick Search"
