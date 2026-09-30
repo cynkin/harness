@@ -48,3 +48,16 @@ def test_a_safe_choice_in_the_panel_times_out_to_its_default(monkeypatch):
     got = engine_graph._choose({"kind": "choice", "safe_default": True, "question": "Keep it?",
                                 "options": ["Keep", "Change"], "default": "Keep"})
     assert got == "Keep" and seen == [10]
+
+
+def test_an_elevated_window_in_front_is_handed_to_the_person(monkeypatch):
+    from agent import primitives
+    monkeypatch.setattr(primitives, "_elevated", lambda pid: pid != __import__("os").getpid())
+    assert primitives.elevated_in_front() is not None or \
+        __import__("ctypes").windll.user32.GetForegroundWindow() == 0
+
+
+def test_nothing_is_handed_over_when_cuse_itself_is_elevated(monkeypatch):
+    from agent import primitives
+    monkeypatch.setattr(primitives, "_elevated", lambda pid: True)
+    assert primitives.elevated_in_front() is None

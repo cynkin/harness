@@ -247,6 +247,13 @@ SIGN_IN_WHY = ("a sign-in is on screen, and the goal gives no password for it (o
                "Sign in yourself, then press Enter when the page you were on is back")
 LOCKED_WHY = ("the screen is locked, so no click or key can reach the app. "
               "Unlock it, then press Enter to carry on")
+# Windows lets no input from a process that is not elevated reach one that is
+# (UIPI), nor reach the secure desktop: both are the person's (the owner, 1 Oct).
+ADMIN_PROMPT_WHY = ("Windows is showing an administrator prompt (UAC) or its sign-in screen, "
+                    "which no click or key from cuse can reach. Answer it yourself, then press "
+                    "Enter to carry on")
+ELEVATED_WHY = ("'{title}' runs as administrator, so Windows lets no click or key from cuse "
+                "reach it. Do this part yourself (or close it), then press Enter to carry on")
 # A goal about signing in makes a password box in a pop-up the one it means.
 SIGNING_IN = re.compile(r"\b(sign|log)\s*(?:-\s*)?in(?:to)?\b|\blogin\b|\bsignin\b", re.I)
 
@@ -1607,7 +1614,9 @@ class Run:
         if getattr(self.page, "os_input", True) and primitives.screen_locked():
             # Real input cannot reach an app behind the lock screen. Only the
             # person can unlock it; trying anyway refuses every click as covered.
-            return "handover", LOCKED_WHY
+            return "handover", ADMIN_PROMPT_WHY if primitives.secure_desktop() else LOCKED_WHY
+        if getattr(self.page, "os_input", True) and (title := primitives.elevated_in_front()):
+            return "handover", ELEVATED_WHY.format(title=title)
         if self.person_active():
             # Their input and the agent's would collide: it waits for them to
             # stop, then reads the page afresh. Never a handover — a click while

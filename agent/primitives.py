@@ -317,6 +317,72 @@ def screen_locked():
     return cls.value == "LockScreenBackstopFrame"
 
 
+def _elevated(pid):
+    """Is process `pid` elevated (run as administrator)? None when it cannot be told.
+
+    A process that is not elevated may not open an elevated one's token: that
+    refusal is itself the answer, as Task Manager's "Elevated" column reads it."""
+    kernel32, advapi32 = ctypes.windll.kernel32, ctypes.windll.advapi32
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    process = kernel32.OpenProcess(0x1000, False, pid)        # PROCESS_QUERY_LIMITED_INFORMATION
+    if not process:
+        return None
+    try:
+        token = ctypes.c_void_p()
+        if not advapi32.OpenProcessToken(ctypes.c_void_p(process), 0x0008, ctypes.byref(token)):
+            return kernel32.GetLastError() == 5                  # ERROR_ACCESS_DENIED
+        try:
+            elevation, size = ctypes.c_uint32(), ctypes.c_uint32()
+            if not advapi32.GetTokenInformation(token, 20, ctypes.byref(elevation), 4,   # TokenElevation
+                                                ctypes.byref(size)):
+                return None
+            return bool(elevation.value)
+        finally:
+            kernel32.CloseHandle(token)
+    finally:
+        kernel32.CloseHandle(ctypes.c_void_p(process))
+
+
+def elevated_in_front():
+    """The title of the window in front when it runs as administrator and cuse
+    does not, else None. Windows lets no clicks or keys from cuse reach such a
+    window (UIPI), so it is handed to the person (the owner, 1 Oct)."""
+    if _elevated(os.getpid()):
+        return None
+    pid, title = _front_window()
+    if not pid or not _elevated(pid):
+        return None
+    return title or "a window"
+
+
+def _front_window():
+    """(process id, title) of the window in front; (0, "") when there is none."""
+    user32 = ctypes.windll.user32
+    user32.GetForegroundWindow.restype = ctypes.c_void_p
+    front = user32.GetForegroundWindow()
+    if not front:
+        return 0, ""
+    pid = ctypes.wintypes.DWORD()
+    user32.GetWindowThreadProcessId(ctypes.c_void_p(front), ctypes.byref(pid))
+    title = ctypes.create_unicode_buffer(256)
+    user32.GetWindowTextW(ctypes.c_void_p(front), title, 256)
+    return pid.value, title.value
+
+
+def secure_desktop():
+    """Is the input desktop not the person's own (a UAC prompt, the sign-in screen)?"""
+    user32 = ctypes.windll.user32
+    desk = user32.OpenInputDesktop(0, False, 0x0001)
+    if not desk:
+        return True
+    try:
+        name = ctypes.create_unicode_buffer(64)
+        user32.GetUserObjectInformationW(desk, 2, name, ctypes.sizeof(name), None)
+        return name.value.lower() != "default"
+    finally:
+        user32.CloseDesktop(desk)
+
+
 STOPPED_WHY = ("stopped: the emergency stop (the pointer put in a corner of the screen, or Stop "
                "in the cuse panel). Nothing more was done.")
 

@@ -835,6 +835,7 @@ def test_a_locked_screen_is_handed_over_before_any_click(monkeypatch):
         def observe(self):
             raise AssertionError("nothing is read behind a lock screen")
     monkeypatch.setattr(engine.primitives, "screen_locked", lambda: True)
+    monkeypatch.setattr(engine.primitives, "secure_desktop", lambda: False)
     kind, why = engine.Run(Surface(), "search for raft consensus").next_move()
     assert kind == "handover" and why == engine.LOCKED_WHY
 
