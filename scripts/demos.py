@@ -105,6 +105,15 @@ FEATURES = [
      "find the Print Spooler service and tell me its status"),
     ("closewin", "CLOSE_WINDOW", "Notepad",
      "open Calculator, compute 7 times 6, then close Calculator"),
+    # The owner's basic list (1 Oct): a download by right-click, an upload,
+    # and a page's own dialog declined.
+    ("ironman", "RIGHT_CLICK + Save image as (issue 49)",
+     "https://www.bing.com/images/search?q=Iron+Man+Avengers",
+     "right-click the first image of Iron Man, choose 'Save image as...' and save it to Downloads"),
+    ("upload", "UPLOAD_FILE", "https://the-internet.herokuapp.com/upload",
+     r"upload the file E:\PROJECTS\cuse\runs\demos\upload-me.txt and click Upload"),
+    ("confirm", "a page's own dialog", "https://the-internet.herokuapp.com/javascript_alerts",
+     "click 'Click for JS Confirm' and answer Cancel to it"),
     ("windows", "SWITCH_WINDOW", "Notepad",
      "type 'first' here, then open Calculator and compute 2+3, then switch back to "
      "Notepad and type ' done'"),
