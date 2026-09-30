@@ -51,7 +51,7 @@ def test_the_site_first_then_jina_when_the_site_is_built_by_scripts(monkeypatch)
     monkeypatch.setattr(reader, "_direct", lambda url, t: fetched.append("site") or "<div id=app>")
     monkeypatch.setattr(reader, "_jina", lambda url, t: fetched.append("jina") or PAGE)
     monkeypatch.setattr(advisor, "name", lambda: "ollama:test")
-    monkeypatch.setattr(advisor, "answer", lambda goal, pages: "It has 72,400 stars.")
+    monkeypatch.setattr(advisor, "answer", lambda goal, pages, asks=None: "It has 72,400 stars.")
     found, text, source = reader.read("how many stars does github.com/browser-use/browser-use have?")
     assert (found, text, source, fetched) == ("It has 72,400 stars.", PAGE, "Jina Reader",
                                               ["api", "site", "jina"])
@@ -71,7 +71,7 @@ def test_no_checked_answer_means_the_run_goes_on(monkeypatch):
     monkeypatch.setattr(reader, "_direct", lambda url, t: PAGE)
     monkeypatch.setattr(reader, "_jina", lambda url, t: PAGE)
     monkeypatch.setattr(advisor, "name", lambda: "ollama:test")
-    monkeypatch.setattr(advisor, "answer", lambda goal, pages: None)
+    monkeypatch.setattr(advisor, "answer", lambda goal, pages, asks=None: None)
     assert reader.read("how many stars does github.com/x/y have?") is None
 
 

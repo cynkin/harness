@@ -13,6 +13,7 @@ A test about the advisor stands one in with monkeypatch.
 """
 import ctypes
 import os
+import re
 import time
 from ctypes import wintypes
 
@@ -72,6 +73,30 @@ def no_advisor(monkeypatch):
     # test opens is a plain one unless the test says otherwise.
     from agent import surface
     monkeypatch.setattr(surface, "chromium_exe", lambda name: None)
+    # Nor Jev, for what a goal is (engine.goal_traits): a stand-in that reads
+    # the goal's words, as a test's model may. cuse itself asks Jev; the words
+    # are the test's, so a fixture's goal reads as it always has.
+    from agent import engine
+    monkeypatch.setattr(engine, "goal_traits", read_goal)
+
+
+# The stand-in's reading of a goal. Tests only: in cuse a model judges these.
+_WORDS = {
+    "keyboard_only": re.compile(r"\bwithout (clicking(?!\s+(on\s+)?(the|a|an|those|these|other|unrelated)\b)"
+                                r"|the mouse|using the mouse)|\b(with|using|by) the keyboard( only)?\b"
+                                r"|\bkeyboard only\b", re.I),
+    "saves_file": re.compile(r"\bsav(e|ed|ing)\b", re.I),
+    "types_shown_text": re.compile(r"\btyp(e|es|ing) (test|the (words|text) (shown|on))|typing test", re.I),
+    "asks_to_know": re.compile(r"\b(find|what|which|who|when|where|how (many|much|long|far)|look up|"
+                               r"check|tell me|number of|price of|list|summari[sz]e|sum up)\b", re.I),
+    "wants_rows": re.compile(r"\b(list|table|spreadsheet|csv|json|rows?|each of|every|all the|"
+                             r"top \d+|\d+ (cheapest|best|first|latest|newest|highest|lowest))\b", re.I),
+    "moves_text": re.compile(r"\b(cop(y|ies|ied)|paste[sd]?|clipboard)\b", re.I),
+}
+
+
+def read_goal(goal):
+    return {k: bool(w.search(goal)) for k, w in _WORDS.items()}
 
 
 @pytest.fixture(autouse=True)

@@ -22,7 +22,7 @@ def test_rows_are_kept_only_when_every_value_is_on_the_pages(monkeypatch, capsys
     monkeypatch.setattr(advisor, "_ask", _replying([
         {"plan": "Basic", "price": "$8.25"}, {"plan": "Plus", "price": "$12.00"},
         {"plan": "Enterprise", "price": "$99.00"}]))                  # not on the page
-    rows = advisor.extract("list the plans with their name and price", [PAGE])
+    rows = advisor.extract("list the plans with their name and price", [PAGE], rows=True)
     assert rows == [{"plan": "Basic", "price": "$8.25"}, {"plan": "Plus", "price": "$12.00"}]
     assert "1 row(s) had a value the pages do not show" in capsys.readouterr().out
 
@@ -30,7 +30,7 @@ def test_rows_are_kept_only_when_every_value_is_on_the_pages(monkeypatch, capsys
 def test_a_goal_that_asks_for_no_list_is_not_extracted(monkeypatch):
     monkeypatch.setattr(advisor, "name", lambda: "ollama:qwen3:8b")
     monkeypatch.setattr(advisor, "_ask", lambda *a, **k: pytest_fail())
-    assert advisor.extract("open the Plus plan", [PAGE]) is None
+    assert advisor.extract("open the Plus plan", [PAGE], rows=False) is None
 
 
 def pytest_fail():

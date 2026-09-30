@@ -1,6 +1,6 @@
 # What cuse does today
 
-Last updated 29 Sept 2026.
+Last updated 30 Sept 2026.
 
 cuse carries out a goal typed in plain words on the person's own Windows PC:
 in their everyday browser and in desktop apps. qwen3:4b on the Ollama host
@@ -25,7 +25,8 @@ which is every decision on a big page like bing.com's; Jev, TypeSafe's decision 
 ## Moves
 
 - CLICK, TYPE_TEXT (several fields from one decision), SELECT, PRESS_ENTER, PRESS_KEY (keys the goal names, Tab, arrows).
-- DOUBLE_CLICK, RIGHT_CLICK, TRIPLE_CLICK, CTRL_CLICK, SHIFT_CLICK, HOVER, DRAG (control onto control), when the goal asks.
+- DOUBLE_CLICK, RIGHT_CLICK, TRIPLE_CLICK, CTRL_CLICK, SHIFT_CLICK, HOVER, DRAG (control onto control): offered wherever the page or window can make them, and Jev chooses (30 Sept; until then only when the goal's words named them). Their target is asked in a second, small request only when one is chosen.
+- What the goal is (keys only, saves a file, a typing test, asks to be told something, a list of rows, moves copied text) is six yes/no questions to Jev, once per goal (`engine.goal_traits`), instead of word lists. Which declining button closes a pop-up is Jev's choice too; the engine still only ever clicks a declining one on its own. `docs/designs/no-hardcoding.md`.
 - SCROLL_DOWN/UP, SCROLL_IN (a panel), FIND_TEXT (scroll to words the goal names), WAIT (for words the goal names).
 - GO_BACK, NAVIGATE (an address the advisor writes, checked), SWITCH_TAB/CLOSE_TAB, OPEN_APP, SWITCH_WINDOW/CLOSE_WINDOW (only what the run opened).
 - COPY and PASTE between apps; UPLOAD_FILE (paths the goal names); downloads noticed; WRITE_FILE.
@@ -34,8 +35,8 @@ which is every decision on a big page like bing.com's; Jev, TypeSafe's decision 
 - "a username", "a valid email" with no value given: a harmless example (`cusetest`, `cuse.test@example.com`) when the profile has none.
 
 - A click that only recolours (an outline, a background) counts as a change: each control's look and the keyboard focus are in the page's fingerprint.
-- Plain boxes drawn to be pointed at ("TEST BOX", "HOVER ME", "DROP HERE") offered to hover, drag, double- and right-click.
-- "Without clicking" / "with the keyboard": no clicks offered, only Tab, Shift+Tab, Enter and Space; Jev sees which control has the focus.
+- Plain boxes drawn to be pointed at ("TEST BOX", "HOVER ME", "DROP HERE") offered to hover, drag, double- and right-click wherever something can point.
+- "Without clicking" / "with the keyboard" (Jev's `keyboard_only`): no clicks offered, only Tab, Shift+Tab, Enter and Space; Jev sees which control has the focus.
 - A click moves the pointer there first, as a person's does.
 
 ## Planning
@@ -152,6 +153,12 @@ lines, filtered: actions, safety, models), Plan (steps ticked as they finish), A
 - Pauses while the person uses the mouse or keyboard; refuses to act behind the lock screen.
 
 ## Measured
+
+What one Jev request sends (`scripts/measure_requests.py`, 30 Sept, characters / 4):
+bench fixtures median 2,606 -> 2,252 tokens; a live-sized page 16,446 -> 14,422, and
+with a goal naming gestures 30,491 -> 14,433. The rules go once (target questions get
+six short ones), target rows are compact, and gesture targets and COPY's blocks are
+asked only when chosen. Not yet checked against Jev's own count live (issue 48).
 
 Bench: 43/43, 0 false claims, median 2.2 s (26 Sept, with the 8 mouse tasks;
 those 8 also pass 8/8 through the extension, median 3.0 s). With Jev unreachable

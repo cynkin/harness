@@ -641,9 +641,11 @@ def test_paste_is_offered_only_with_something_copied(open_page, unattended):
     carrying = engine.View(page.observe(), goal, {}, {}, [], carried="Ana")
     assert "PASTE" not in plain.operations() and "PASTE" in carrying.operations()
     assert "COPY" in plain.operations()
-    # A goal that moves no text is asked nothing new.
+    # COPY is offered whatever the goal's words (Jev chooses), but the blocks
+    # are asked about only once COPY is chosen: a form's request is no bigger.
     form = engine.View(page.observe(), "fill the name as 'Ana'", {}, {}, [])
-    assert "COPY" not in form.operations() and "copy_target" not in form.questions("fill the name as 'Ana'")
+    assert "COPY" in form.operations() and "copy_target" not in form.questions("fill the name as 'Ana'")
+    assert "copy_target" in form.later("COPY", "fill the name as 'Ana'")
 
 
 def test_apps_the_goal_only_mentions_are_found_apart():
@@ -1487,12 +1489,18 @@ def test_a_click_that_only_recolours_a_button_is_a_change(open_page):
     assert fingerprint(page.observe()) != fingerprint(before)
 
 
-def test_a_plain_box_is_offered_to_double_and_right_click_only(open_page):
+def test_a_plain_box_is_offered_where_something_can_point_at_it(open_page):
     state = open_page(html=RECOLOUR).observe()
     box = next(c for c in state["controls"] if c["label"] == "TEST BOX")
     assert box["kind"] == "point"
-    assert "TEST BOX" in [c["label"] for c in engine.View(state, "double click the TEST BOX", {}, {}, []).offered]
-    assert "TEST BOX" not in [c["label"] for c in engine.View(state, "click 7", {}, {}, []).offered]
+    # Whatever the goal says: which gesture, if any, is Jev's choice.
+    pointing = {**state, "can_gesture": True}
+    view = engine.View(pointing, "click 7", {}, {}, [])
+    assert "TEST BOX" in [c["label"] for c in view.offered]
+    assert {"DOUBLE_CLICK", "RIGHT_CLICK", "HOVER"} <= set(view.operations())
+    assert "TEST BOX" not in [r["control"] for r in view.gesture_rows("CTRL_CLICK", "click 7").values()]
+    # Nothing here can point: a box only to point at is left out.
+    assert "TEST BOX" not in [c["label"] for c in engine.View(state, "double click the TEST BOX", {}, {}, []).offered]
 
 
 def test_without_clicking_offers_only_keys(open_page):
@@ -1530,3 +1538,75 @@ def test_an_unsure_pick_is_not_put_to_the_person_by_default(attended):
     view = type("V", (), {"blocks": {"b1": "// client", "b2": "// server"}})()
     kind, _ = run.copying(view, {"choice": "b1", "probabilities": {"b1": 0.4, "b2": 0.35}})
     assert kind == "again" and attended[1] == []
+
+
+# ----------------------------------------- what the goal is, judged by Jev (30 Sept)
+
+GOAL_TRAITS = engine.goal_traits        # the real one: conftest stands a word-reader in
+
+
+def test_what_the_goal_is_is_asked_of_jev_once_with_only_the_goal(monkeypatch):
+    """The owner, 30 Sept: no word list decides what a goal is; a model does."""
+    asked = []
+
+    def ask(state, questions):
+        asked.append((state, questions))
+        return {k: {"type": "noul", "noul": 0.9 if k == "keyboard_only" else 0.1}
+                for k in questions}, {"seconds": 0.0}
+    monkeypatch.setattr(engine.decide, "ask", ask)
+    monkeypatch.setattr(engine, "_traits", {})
+    goal = "tab to the second button and press it"
+    found = GOAL_TRAITS(goal)
+    assert found["keyboard_only"] and not found["saves_file"]
+    assert GOAL_TRAITS(goal) is found and len(asked) == 1          # cached per goal
+    state, questions = asked[0]
+    assert state == {"goal": goal} and set(questions) == set(engine.GOAL_QUESTIONS)
+    assert all(q["type"] == "noul" and "goal" not in q["instructions"] for q in questions.values())
+
+
+def test_keys_only_turns_every_click_off(open_page):
+    state = {**open_page(html=RECOLOUR).observe(), "can_gesture": True, "can_press": True}
+    traits = {k: False for k in engine.GOAL_QUESTIONS}
+    free = engine.View(state, "press 2", {}, {}, [], traits=traits)
+    keys = engine.View(state, "press 2", {}, {}, [], traits={**traits, "keyboard_only": True})
+    assert "CLICK" in free.operations() and "RIGHT_CLICK" in free.operations()
+    assert not {"CLICK", *engine.GESTURES} & set(keys.operations())
+    assert "PRESS_KEY" in keys.operations()
+
+
+def test_which_declining_button_closes_a_layer_is_jevs_choice():
+    """DISMISS keeps the engine to declining buttons (a safety gate); which of
+    them was a fixed order of words until 30 Sept, and is Jev's now."""
+    layer = "Join our newsletter"
+    state = {"url": "https://example.com", "title": "Shop", "text": "", "more_below": False,
+             "more_above": False, "blocks": [], "popups": [], "fingerprint": "f", "controls": [
+                 {"id": "a", "kind": "click", "role": "button", "label": "Subscribe", "where": "in view",
+                  "inside": layer, "guard": "g"},
+                 {"id": "b", "kind": "click", "role": "button", "label": "No thanks", "where": "in view",
+                  "inside": layer, "guard": "g"},
+                 {"id": "c", "kind": "click", "role": "button", "label": "Close", "where": "in view",
+                  "inside": layer, "guard": "g"},
+                 {"id": "d", "kind": "click", "role": "button", "label": "Buy", "where": "in view",
+                  "covered_by": layer, "guard": "g"}]}
+    view = engine.View(state, "click Buy", {}, {}, [])
+    assert [c["label"] for c in view.decliners[layer]] == ["No thanks", "Close"]
+    criteria = view.questions("click Buy")["dismiss_1"]["criteria"]
+    assert [c["control"] for c in criteria.values()] == ["No thanks", "Close"]
+
+    class Page:
+        acted = []
+
+        def act(self, control):
+            self.acted.append(control["label"])
+            return True, ""
+
+        def settle(self):
+            pass
+    run = engine.Run.__new__(engine.Run)
+    run.page, run.history = Page(), []
+    run.record = lambda *a, **k: None
+    close = next(k for k, c in criteria.items() if c["control"] == "Close")
+    view.answers = {"dismiss_1": {"choice": close}}
+    assert run.dismiss(view, layer) and Page.acted == ["Close"]
+    view.answers = None                     # not asked (BLOCKED's recovery): the first on the page
+    assert run.dismiss(view, layer) and Page.acted == ["Close", "No thanks"]

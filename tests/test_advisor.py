@@ -106,17 +106,18 @@ def test_a_file_of_the_persons_never_goes_to_deepseek(monkeypatch):
 def test_a_goal_that_asks_to_know_something_gets_an_answer_from_the_pages(monkeypatch):
     deepseek_says(monkeypatch, '{"answer": "The repo has 116k stars."}')
     pages = ["browser-use / browser-use  Star 116k  Fork 13k"]
-    found = advisor.answer("Find the number of stars of the browser-use repo", pages)
+    found = advisor.answer("Find the number of stars of the browser-use repo", pages, asks=True)
     assert found == "The repo has 116k stars."
-    assert advisor.answer("search for raft consensus", pages) is None     # asks for nothing
+    # A goal a model judged to ask for nothing is not answered at all.
+    assert advisor.answer("search for raft consensus", pages, asks=False) is None
 
 
 def test_a_number_the_pages_do_not_show_is_no_answer(monkeypatch):
     deepseek_says(monkeypatch, '{"answer": "The repo has 118k stars."}')
-    assert advisor.answer("Find the number of stars", ["Star 116k  Fork 13k"]) is None
+    assert advisor.answer("Find the number of stars", ["Star 116k  Fork 13k"], asks=True) is None
 
 
 def test_the_full_stop_after_a_number_is_not_part_of_it(monkeypatch):
     deepseek_says(monkeypatch, '{"answer": "The latest release is Python 3.14.7."}')
-    found = advisor.answer("what is the latest release", ["Latest: Python 3.14.7"])
+    found = advisor.answer("what is the latest release", ["Latest: Python 3.14.7"], asks=True)
     assert found == "The latest release is Python 3.14.7."

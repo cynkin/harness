@@ -197,6 +197,8 @@ false for one thing in one place.
 web: true when it is done on the internet but names no website or app (find an
 image online and download it, look something up); false when it names one, or
 works on the computer itself (files, settings, an app).
+rows: true when it asks for several items as a list or a table, each with its
+details (the 5 cheapest flights with their prices); false otherwise.
 answer_from: where the answer is found.
   "anywhere": any web search gives the same answer (a population, a definition,
               a price list, a date in history).
@@ -210,6 +212,7 @@ REQUEST: {goal}
 JSON:"""
 SORT_SCHEMA = {"type": "object",
                "properties": {"asks": {"type": "boolean"}, "steps": {"type": "boolean"}, "web": {"type": "boolean"},
+                              "rows": {"type": "boolean"},
                               "answer_from": {"enum": ["anywhere", "person", "now"]}},
                "required": ["asks", "steps", "web", "answer_from"]}
 _sorted = {}
@@ -217,20 +220,22 @@ _sorted = {}
 
 def sort_goal(goal):
     """{"asks": bool, "answer_from": "anywhere"|"person"|"now"} for `goal`,
-    asked once per goal. With no text model there, or none answering: the
-    advisor's word list says whether it asks, and the web may be tried."""
+    asked once per goal. With no text model there, or none answering, the goal
+    is not sorted: everything false (no plan can be written without a model
+    either). Until 30 Sept a word list stood in; now only models judge."""
     if goal in _sorted:
         return _sorted[goal]
-    found = {"asks": bool(advisor.ASKS.search(goal)), "steps": False, "web": False, "answer_from": "anywhere"}
+    found = {"asks": False, "steps": False, "web": False, "rows": False, "answer_from": "anywhere"}
     if advisor.name() is not None:
         try:
             reply = json.loads(advisor._ask(advisor.name(), SORT_PROMPT.format(goal=goal),
                                             SORT_SCHEMA, "goal sorting", num_predict=60))
             if isinstance(reply.get("asks"), bool) and reply.get("answer_from") in ("anywhere", "person", "now"):
                 found = {"asks": reply["asks"], "steps": reply.get("steps") is True,
-                         "web": reply.get("web") is True, "answer_from": reply["answer_from"]}
+                         "web": reply.get("web") is True, "rows": reply.get("rows") is True,
+                         "answer_from": reply["answer_from"]}
         except Exception as e:
-            print(f"  .. the goal was not sorted ({str(e)[:80]}); by its words instead")
+            print(f"  .. the goal was not sorted ({str(e)[:80]})")
     _sorted[goal] = found
     return found
 
@@ -470,7 +475,7 @@ def problems(found, goal, answered=False):
             all(w in s["do"].lower() for w in thing.split()) for s in steps if s["tool"] == "read"):
         out.append(f"the request says to copy the {thing}, and no read step reads the {thing}")
     # A copy or a save the goal asks for, left out (qwen3:4b, cua-repo in bench_planner).
-    for verb, tool, said_by in (("copy", "copy", engine.COPYING), ("save", "save", engine.SAVING)):
+    for verb, tool, said_by in (("copy", "copy", COPIES), ("save", "save", SAVES)):
         # "Paste their answers into a notepad file" and no copy: typing the
         # answers in, or saving them, does it (live, 28 Sept, planned 0 of 6 times).
         only_paste = verb == "copy" and not re.search(r"\b(cop(y|ies|ied)|clipboard)\b", goal, re.I)
@@ -504,6 +509,11 @@ def problems(found, goal, answered=False):
     return out
 
 
+# The plan checker's words for a copy and a save, in the goal and in a step.
+# A checker of qwen's plan, not a decider of moves: open (docs/open-issues.md,
+# the planner's checks by words). The engine's own copies of these are gone.
+COPIES = re.compile(r"\b(cop(y|ies|ied)|paste[sd]?|clipboard)\b", re.I)
+SAVES = re.compile(r"\bsav(e|ed|ing)\b", re.I)
 # A job for commands, and the windows a small model reaches for to do it
 # by hand; the request naming one of them keeps it.
 FILE_JOB = re.compile(r"\b(files?|folders?|downloads|documents|pdfs?|images|photos|duplicates?|scripts?"

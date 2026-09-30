@@ -225,8 +225,10 @@ def _deepseek(prompt):
     return r.json()["choices"][0]["message"]["content"]
 
 
-# A goal that asks to be told something: "find the number of stars", "what is
-# the weather", "look up ...". Only these get an answer at the end.
+# A goal that asks to be told something, by its words. Only the one-page reader
+# (reader.reads_only) and the plan checker (planner.problems, when the goal was
+# never sorted) still read it: both open, docs/open-issues.md. Whether a run
+# reads an answer at the end is the caller's to say, from a model.
 ASKS = re.compile(r"\b(find|what|which|who|when|where|how (many|much|long|far)|look up|check|"
                   r"tell me|number of|price of|list|summari[sz]e|sum up)\b", re.I)
 
@@ -245,9 +247,11 @@ PAGES:
 Answer as JSON: {{"answer": "..." or null}}"""
 
 
-def answer(goal, pages):
+def answer(goal, pages, asks=None):
     """What `goal` asked to know, read from `pages` (the texts the run read,
-    newest first) — or None. The step typesafe-computer-use's writer takes when
+    newest first) — or None. `asks`: whether the goal asks to be told
+    something, as a model judged it (Jev's goal question, or the planner's
+    goal sorter); None asks the goal sorter here, once per goal. The step typesafe-computer-use's writer takes when
     its classifier stops, so a run that reaches the page with the number says
     the number.
 
@@ -255,7 +259,12 @@ def answer(goal, pages):
     there is no answer. A model reading a page can still misremember a digit.
     """
     who = name()
-    if who is None or not ASKS.search(goal) or not pages:
+    if who is None or not pages:
+        return None
+    if asks is None:
+        from .planner import sort_goal
+        asks = sort_goal(goal)["asks"]
+    if not asks:
         return None
     with timing.timed("injection guard"):
         pages = [guard.clean(p, goal)[0] for p in pages]
@@ -277,9 +286,8 @@ def answer(goal, pages):
 
 
 # browser-use's extract with an output schema: what the goal asks for as rows,
-# for a table or a file, when one sentence would lose it.
-TABULAR = re.compile(r"\b(list|table|spreadsheet|csv|json|rows?|each of|every|all the|"
-                     r"top \d+|\d+ (cheapest|best|first|latest|newest|highest|lowest))\b", re.I)
+# for a table or a file, when one sentence would lose it. Whether it does is a
+# model's call (`rows`), not a list of words (TABULAR, until 30 Sept).
 
 EXTRACT_PROMPT = """An agent worked a web page or app for a person, with this goal:
 {goal}
@@ -296,18 +304,24 @@ PAGES:
 Answer as JSON: {{"rows": [{{...}}, ...]}}"""
 
 
-def extract(goal, pages, shape=None, local=False):
+def extract(goal, pages, shape=None, local=False, rows=None):
     """What `goal` asks for as a list of rows ({column: value}), read from
     `pages` (newest first): browser-use's extract. `shape`: a JSON schema for
     one row, when the caller has one (browser-use's output_model_schema); else
     the columns are the ones the goal names. None when there is no advisor, the
-    goal asks for no list, or nothing could be read.
+    goal asks for no list, or nothing could be read. `rows`: whether the goal
+    asks for a list, as a model judged it; None asks the goal sorter, once.
 
     Checked as `answer` is, cell by cell: a row with a value that is not in the
     pages is dropped. `local`: the pages hold a file of the person's, so only
     the local planner reads them."""
     who = name() or (on() and local and f"ollama:{config.VLM}") or None
-    if who is None or not pages or not (shape or TABULAR.search(goal)):
+    if who is None or not pages:
+        return None
+    if not shape and rows is None:
+        from .planner import sort_goal
+        rows = sort_goal(goal).get("rows", False)
+    if not (shape or rows):
         return None
     text = "\n\n--- an earlier page ---\n".join(pages)[:6000]
     row = shape or {"type": "object", "additionalProperties": {"type": ["string", "number", "null"]}}
@@ -317,15 +331,15 @@ def extract(goal, pages, shape=None, local=False):
         reply = _ask(who, EXTRACT_PROMPT.format(goal=goal, pages=text, columns=columns),
                      {"type": "object", "properties": {"rows": {"type": "array", "items": row}},
                       "required": ["rows"]}, "advisor calls", num_predict=1200, local=local)
-        rows = json.loads(reply).get("rows") or []
+        found = json.loads(reply).get("rows") or []
     except Exception as e:
         print(f"  !! the advisor ({who}) extracted nothing: {str(e)[:120]}")
         return None
     squashed = re.sub(r"[\s,]", "", text).lower()
-    kept = [r for r in rows if isinstance(r, dict) and r and all(
+    kept = [r for r in found if isinstance(r, dict) and r and all(
         v is None or re.sub(r"[\s,]", "", str(v)).lower() in squashed for v in r.values())]
-    if len(kept) < len(rows):
-        print(f"  .. extract: {len(rows) - len(kept)} row(s) had a value the pages do not show; left out")
+    if len(kept) < len(found):
+        print(f"  .. extract: {len(found) - len(kept)} row(s) had a value the pages do not show; left out")
     return kept or None
 
 

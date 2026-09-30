@@ -83,7 +83,7 @@ def read(goal, timeout=10):
         text = fetch(url, timeout)
         if len(text) < least:
             continue
-        found = advisor.answer(goal, [relevant(text, goal)])
+        found = advisor.answer(goal, [relevant(text, goal)], asks=True)
         if found:
             return found, text, source
     return None

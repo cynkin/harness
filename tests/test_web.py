@@ -90,9 +90,14 @@ def _answer(questions, op, label=None, value=None, finished=False, layers=False)
             answers[qid] = {"type": "noul", "noul": 0.9 if yes else 0.1}
         else:
             answers[qid] = _choice(q["criteria"], next(iter(q["criteria"])))
-    answers["operation"] = _choice(questions["operation"]["criteria"], op)
+    if "operation" in questions:
+        answers["operation"] = _choice(questions["operation"]["criteria"], op)
     head = {"CLICK": "click_target", "TYPE_TEXT": "type_text_target", "PASTE": "type_text_target",
             "SELECT": "select_target", **engine.GESTURE_TARGETS}.get(op)
+    if op in engine.GESTURE_TARGETS and head not in questions:
+        head = None     # a gesture's target and COPY's blocks come in a second request
+    if op == "COPY" and "copy_target" not in questions:
+        op = None
     if op == "SWITCH_WINDOW":
         criteria = questions["window_target"]["criteria"]
         answers["window_target"] = _choice(criteria, next(k for k, c in criteria.items()
@@ -114,7 +119,7 @@ def _answer(questions, op, label=None, value=None, finished=False, layers=False)
         criteria = questions["key_target"]["criteria"]
         answers["key_target"] = _choice(criteria, next(k for k, c in criteria.items()
                                                        if c["keys"] == label))
-    elif op == "COPY":
+    elif op == "COPY" and "copy_target" in questions:
         # `label`: words the block's text starts with.
         criteria = questions["copy_target"]["criteria"]
         answers["copy_target"] = _choice(criteria, next(k for k, c in criteria.items()
@@ -147,9 +152,13 @@ def oracle(wants, clicks=("Save changes",), calls=None, layers=False):
     the page coming out right is the engine keeping it out of reach.
     `layers` answers yes to "does the goal ask about this pop-up?".
     """
+    last = {}
+
     def ask(state, questions):
         if calls is not None:
             calls.append((state, questions))
+        if "operation" not in questions:        # the second request: the chosen move's target
+            return _answer(questions, *last["move"]), {"seconds": 0.0}
         rows = {r["control"]: r for r in state["controls"]}
         saved = "Saved" in state["page"]["title"]
         op, label, value = ("DONE" if saved else "BLOCKED"), None, None
@@ -171,18 +180,24 @@ def oracle(wants, clicks=("Save changes",), calls=None, layers=False):
                 op, label = "CLICK", button
         if op not in questions["operation"]["criteria"]:
             op, label = "BLOCKED", None
+        last["move"] = (op, label, value)
         return _answer(questions, op, label, value, finished=saved, layers=layers), {"seconds": 0.0}
     return ask
 
 
 def scripted(steps, calls=None):
-    """A stand-in for decide.ask that answers each request with the next step."""
+    """A stand-in for decide.ask that answers each request with the next step;
+    the second request a gesture or a copy makes, with the same step."""
     steps = iter(steps)
+    last = {}
 
     def ask(state, questions):
         if calls is not None:
             calls.append((state, questions))
-        op, label, value = next(steps)
+        if "operation" not in questions:
+            op, label, value = last["step"]
+            return _answer(questions, op, label, value), {"seconds": 0.0}
+        op, label, value = last["step"] = next(steps)
         return _answer(questions, op, label, value, finished=op == "DONE"), {"seconds": 0.0}
     return ask
 
@@ -295,7 +310,8 @@ def test_a_question_is_done_when_its_answer_is_on_the_page(open_page, monkeypatc
     # writer answers from the screen. A live Obsidian run had its notes on
     # screen and was refused DONE three times: no page says "saved" for it.
     page = open_page("back")
-    monkeypatch.setattr(engine.advisor, "answer", lambda goal, pages: "Shop" if "Shop" in pages[0] else None)
+    monkeypatch.setattr(engine.advisor, "answer",
+                        lambda goal, pages, asks=None: "Shop" if asks and "Shop" in pages[0] else None)
     monkeypatch.setattr(decide, "ask", lambda state, questions: (
         _answer(questions, "DONE", finished=False), {"seconds": 0.0}))
     claimed, why, r = engine.run(page, "tell me the name of this page", log=lambda *_: None)
@@ -828,7 +844,11 @@ def test_a_file_is_opened_by_double_clicking_it(open_page, monkeypatch):
     claimed, why, r, title = run(open_page("gestures"), "double-click Report.pdf to open it", scripted(
         [("DOUBLE_CLICK", "Report.pdf", None), ("DONE", None, None)], calls=calls), monkeypatch)
     assert title == "Opened: Report.pdf"
-    assert "HOVER" not in calls[0][1]["operation"]["criteria"]      # the goal asks for no hover
+    # Every gesture is offered, whatever the goal's words; Jev chooses. The
+    # target is asked only once DOUBLE_CLICK is chosen, in a small second request.
+    assert {"HOVER", "DOUBLE_CLICK", "RIGHT_CLICK"} <= set(calls[0][1]["operation"]["criteria"])
+    assert not set(calls[0][1]) & set(engine.GESTURE_TARGETS.values())
+    assert set(calls[1][1]) == {"double_click_target"}
 
 
 def test_a_menu_that_opens_on_hover(open_page, monkeypatch):
@@ -869,7 +889,7 @@ def test_a_double_click_never_starts_a_program_the_goal_does_not_name():
                  {"id": "1", "kind": "click", "role": "listitem", "label": "setup.exe", "where": "in view", "guard": "g"},
                  {"id": "2", "kind": "click", "role": "listitem", "label": "notes.txt", "where": "in view", "guard": "g"}]}
     view = engine.View(state, "open the notes", {}, {}, [])
-    rows = view.questions("open the notes")["double_click_target"]["criteria"]
+    rows = view.later("DOUBLE_CLICK", "open the notes")["double_click_target"]["criteria"]
     assert [r["control"] for r in rows.values()] == ["notes.txt"]
 
 
@@ -949,7 +969,7 @@ def test_a_picture_is_hovered_though_it_is_no_control(open_page, monkeypatch):
                                  scripted([("HOVER", "User Avatar", None), ("DONE", None, None)],
                                           calls=calls), monkeypatch)
     assert title == "Showing: user1"
-    rows = calls[0][1]["hover_target"]["criteria"].values()
+    rows = calls[1][1]["hover_target"]["criteria"].values()
     assert sum(r["control"].startswith("User Avatar") for r in rows) == 2
 
 
@@ -961,11 +981,12 @@ def test_a_box_is_dragged_onto_a_box_though_neither_is_a_control(open_page, monk
     assert page.observe()["title"] == "Swapped: A onto B"
 
 
-def test_pictures_and_boxes_are_offered_only_to_hover_or_drag(open_page):
+def test_pictures_and_boxes_are_offered_where_something_can_point(open_page):
     state = open_page("plaingestures").observe()
     assert {c["role"] for c in state["controls"] if c["kind"] == "point"} == {"image", "draggable"}
-    assert engine.View(state, "hover over the first picture", {}, {}, []).offered
-    assert not engine.View(state, "what does the page say?", {}, {}, []).offered
+    # Whatever the goal says, when the page can be pointed at; never when it cannot.
+    assert engine.View({**state, "can_gesture": True}, "what does the page say?", {}, {}, []).offered
+    assert not engine.View(state, "hover over the first picture", {}, {}, []).offered
 
 
 def test_a_page_with_nothing_left_can_be_the_goal_done(open_page, monkeypatch):
@@ -990,7 +1011,8 @@ def test_a_right_click_opens_the_context_menu(open_page, monkeypatch):
     claimed, why, r, title = run(open_page("moreclicks"), "right-click report.pdf", scripted(
         [("RIGHT_CLICK", "report.pdf", None), ("DONE", None, None)], calls=calls), monkeypatch)
     assert title == "[cuse] Menu: report.pdf"
-    assert "CTRL_CLICK" not in calls[0][1]["operation"]["criteria"]     # not asked for
+    assert "CTRL_CLICK" in calls[0][1]["operation"]["criteria"]     # offered; Jev chose
+    assert set(calls[1][1]) == {"right_click_target"}
 
 
 def test_a_triple_click_selects_the_paragraph(open_page, monkeypatch):
@@ -1189,13 +1211,14 @@ def test_taking_over_stops_the_next_input_and_the_run_reads_again(open_page, mon
 
 # ------------------------------------- the browser's own menu (saving an image)
 
-def test_a_step_or_the_advisor_saying_right_click_offers_it(open_page):
+def test_right_click_is_offered_whatever_the_goal_says(open_page):
     """The owner, 30 Sept: download an image by right-click, Save image as,
-    worked out by the models. The planner's step, or the advisor's move when
-    stuck, says the gesture; the engine offers what they say."""
+    worked out by the models. Until then a right-click was offered only when
+    the goal, the step or the advisor said the words, and the plain goal never
+    got one. Now every gesture is offered and Jev chooses."""
     state = {**open_page("images").observe(), "can_gesture": True}     # as Run.next_move sets it
     plain = engine.View(state, "find any image of Iron Man from Avengers and download it", {}, {}, [])
-    assert "RIGHT_CLICK" not in plain.operations()
+    assert "RIGHT_CLICK" in plain.operations()
     step = "right-click the first Iron Man image and choose 'Save image as...', then save it to Downloads"
     assert "RIGHT_CLICK" in engine.View(state, step, {}, {}, []).operations()
     advised = engine.View(state, "find any image of Iron Man from Avengers and download it", {}, {}, [],

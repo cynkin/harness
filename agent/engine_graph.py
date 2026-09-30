@@ -263,11 +263,16 @@ def finish(state, config):
     claimed, why = run.pending
     unmet = [] if claimed else run.unmet()
     # "Find the number of stars": reaching the page is not the end; saying it is.
-    run.found = advisor.answer(state["goal"], list(reversed(run.read)))
+    # Whether the goal asks it, or for a list, Jev said once for the goal.
+    try:
+        traits = engine.goal_traits(state["goal"])
+    except engine.decide.DecisionError:
+        traits = {"asks_to_know": False, "wants_rows": False}
+    run.found = advisor.answer(state["goal"], list(reversed(run.read)), asks=traits["asks_to_know"])
     # A list the goal asks for, or the shape the caller gave, as rows.
     if run.data is None:
         run.data = advisor.extract(state["goal"], list(reversed(run.read)),
-                                   shape=config["configurable"].get("shape"))
+                                   shape=config["configurable"].get("shape"), rows=traits["wants_rows"])
     run.outcome = outcome(claimed, why, run)
     if claimed and config["configurable"].get("learn") and run.page is not None \
             and (site := run.page.site()):

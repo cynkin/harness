@@ -100,7 +100,9 @@ def test_tidy_puts_the_reply_in_one_shape():
                      "steps": [{"tool": "read", "do": "the rate", "keep": "therate", "file": None}]}
 
 
-def test_worth_planning():
+def test_worth_planning(monkeypatch):
+    monkeypatch.setattr(planner, "_sorted", {"Find out the population of Japan?": {
+        "asks": True, "steps": False, "web": False, "rows": False, "answer_from": "anywhere"}})
     assert planner.worth_planning("Find out the population of Japan?")
     assert planner.worth_planning("open Notepad, then type 'hi'")
     assert not planner.worth_planning("click Save")
@@ -455,9 +457,12 @@ def test_the_model_says_whether_a_goal_asks_to_be_told_something(monkeypatch):
     assert not planner.worth_planning("click Save")
 
 
-def test_with_no_model_the_words_decide(monkeypatch):
+def test_with_no_model_nothing_is_judged_by_words(monkeypatch):
+    """The owner, 30 Sept: no word list decides. With no text model the goal is
+    not sorted, and no plan could be written without one either."""
     monkeypatch.setattr(planner, "_sorted", {})
-    assert planner.sort_goal("find the population of Japan") == {"asks": True, "steps": False, "web": False, "answer_from": "anywhere"}
+    assert planner.sort_goal("find the population of Japan") == {
+        "asks": False, "steps": False, "web": False, "rows": False, "answer_from": "anywhere"}
     assert not planner.worth_planning("click Save")
 
 
