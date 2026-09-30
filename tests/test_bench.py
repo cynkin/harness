@@ -67,8 +67,11 @@ def test_a_desktop_task_opens_its_own_process_and_closes_only_that(monkeypatch):
 
 @pytest.mark.parametrize("task", bench.TASKS, ids=lambda t: t.name)
 def test_no_goal_would_stall_an_unattended_run(task):
-    """A risky word invites an approval prompt; a bot-check word ends the run."""
-    assert not loop.RISKY.search(task.goal)
+    """A risky word the goal cannot allow invites an approval prompt; a
+    bot-check word ends the run. "Submit" and "confirm" are words a goal may
+    say ([approval] message = "goal"): saying them is the yes for that button,
+    and a goal without them would stall on it."""
+    assert {w.lower() for w in loop.RISKY.findall(task.goal)} <= loop.GOAL_CAN_ALLOW
     assert not loop.BLOCKED.search(task.goal)
 
 

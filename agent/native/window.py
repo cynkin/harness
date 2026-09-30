@@ -172,12 +172,22 @@ def terminal_tail(element):
 
 
 def _text_of(element):
-    """What a text area holds: its TextPattern, else its value, else ""."""
-    text = _pattern(element, auto.PatternId.TextPattern)
-    if text is not None:
-        return text.DocumentRange.GetText(-1)
-    value = _pattern(element, auto.PatternId.ValuePattern)
-    return value.Value if value is not None else ""
+    """What a text area holds, from whichever pattern answers: its TextPattern,
+    its value, or the old MSAA one.
+
+    Notepad's Save As reports its file name box empty through both of the first
+    two, whatever it holds, so a typed 'sock.txt' looked like nothing at all.
+    """
+    for read in (lambda: _pattern(element, auto.PatternId.TextPattern).DocumentRange.GetText(-1),
+                 lambda: _pattern(element, auto.PatternId.ValuePattern).Value,
+                 lambda: _pattern(element, auto.PatternId.LegacyIAccessiblePattern).Value):
+        try:
+            text = read()
+        except Exception:
+            continue
+        if text:
+            return text
+    return ""
 
 
 def _browser_pane(c, ct):
@@ -874,10 +884,30 @@ class Window:
             return {"why": "stale", "now": f"'{now}' now" if now else "unnamed now"}
         return None
 
-    def _fill(self, element, text):
+    def _fill(self, element, text, attempts=3):
+        """Put `text` in the field, and see that it stays there.
+
+        A dialog fills in its own default after it opens: Notepad's Save As put
+        "#include stdio.h.txt" — the first line of the document — over the file
+        name a live run had just typed, and the run gave up in front of it.
+        """
         if text is None:
             element.SetFocus()
             return True, {}
+        for attempt in range(attempts):
+            ok, detail = self._fill_once(element, text)
+            time.sleep(0.35)                # long enough for the app to answer back
+            now = _text_of(element)
+            if _same(now, text):
+                return True, {"value": now}
+            if ok and not (now or "").strip() and attempt == attempts - 1:
+                # Nothing to read at all: the keys were sent, and what they did
+                # shows in what the app does next, not here.
+                return True, {"value": text,
+                              "unverified": "the field does not report what it holds"}
+        return False, {"value": now, "why": f"it reads back as {now!r}"}
+
+    def _fill_once(self, element, text):
         value = _pattern(element, auto.PatternId.ValuePattern)
         if value is None or value.IsReadOnly or _in_browser(element):
             # A rich text area (Notepad's page) takes no value through UI
@@ -898,12 +928,9 @@ class Window:
         if not self.background:
             element.SetFocus()
         value.SetValue(text)
-        now = value.Value
-        if _same(now, text):
-            return True, {"value": now}
-        # It took the value and did not keep it: Notepad's Save As read its file
-        # name box back empty, and the run gave up in front of the dialog.
-        return self._type_into(element, text)
+        if _same(value.Value, text):
+            return True, {"value": value.Value}
+        return self._type_into(element, text)      # it took the value and kept nothing
 
     def _run_command(self, element, text):
         """Type the command line `text` into a terminal and press Enter. Never
@@ -946,7 +973,8 @@ class Window:
 
     def _type_into(self, element, text):
         """Empty the field and type `text` at the keyboard, into the app in front.
-        Pasted when it is long — a reply carried over from a chat."""
+        Pasted when it is long — a reply carried over from a chat. Whether it
+        stayed there is _fill's question, not this one's."""
         self._front()               # the keyboard goes to the window in front
         element.SetFocus()
         element.SendKeys("{Ctrl}a{Del}", waitTime=0.05)
@@ -955,9 +983,7 @@ class Window:
         else:
             primitives.type_text(text)
             time.sleep(0.1)
-        now = _text_of(element)
-        ok = _same(now, text)
-        return ok, {"value": now, **({} if ok else {"why": f"it reads back as {now!r}"})}
+        return True, {"value": _text_of(element)}
 
     def _choose_by_message(self, combo, label):
         """A Win32 or WinForms dropdown's choice made by its own messages,

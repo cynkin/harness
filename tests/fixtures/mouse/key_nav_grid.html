@@ -1,0 +1,49 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>[cuse] Key Navigation</title>
+<style>
+body{font-family:Arial;padding:30px}
+.grid{display:grid;grid-template-columns:repeat(3,120px);gap:10px}
+.cell{height:70px;font-size:20px}
+#status{font-weight:bold}
+</style>
+</head>
+<body>
+
+<h1>11. Keyboard Navigation Grid</h1>
+
+<p>
+Use Tab to reach and activate <b>C7</b> without clicking it.
+</p>
+
+<div class="grid">
+    <button class="cell">C1</button>
+    <button class="cell">C2</button>
+    <button class="cell">C3</button>
+
+    <button class="cell">C4</button>
+    <button class="cell">C5</button>
+    <button class="cell">C6</button>
+
+    <button id="target" class="cell">C7</button>
+    <button class="cell">C8</button>
+    <button class="cell">C9</button>
+</div>
+
+<p id="status">Waiting…</p>
+
+<script>
+const targetButton = document.getElementById("target");
+const statusElement = document.getElementById("status");
+
+targetButton.addEventListener("click", () => {
+    statusElement.textContent =
+        "PASS: target activated via keyboard/mouse event.";
+    statusElement.style.color = "#060";
+});
+</script>
+
+</body>
+</html>

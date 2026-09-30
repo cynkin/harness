@@ -1,0 +1,77 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>[cuse] Double and Right Click</title>
+
+<style>
+body {
+    font-family: Arial;
+    padding: 30px;
+}
+
+.box {
+    width: 280px;
+    height: 130px;
+    border: 3px dashed #555;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin: 20px 0;
+    font-weight: bold;
+}
+
+#status {
+    margin-top: 12px;
+    font-size: 18px;
+}
+</style>
+</head>
+
+<body>
+
+<h1>2. Double Click + Right Click</h1>
+
+<div id="box" class="box">TEST BOX</div>
+
+<div id="status">0 / 2 completed</div>
+
+<script>
+let a = false;
+let b = false;
+
+const box = document.getElementById("box");
+const statusElement = document.getElementById("status");
+
+box.addEventListener("dblclick", () => {
+    a = true;
+    box.style.background = "lightgreen";
+    update();
+});
+
+box.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+
+    b = true;
+    box.style.borderColor = "blue";
+    update();
+});
+
+function update() {
+    if (a && b) {
+        statusElement.textContent =
+            "PASS: double-click and right-click detected.";
+
+        statusElement.style.color = "#060";
+        return;
+    }
+
+    statusElement.textContent =
+        (a ? 1 : 0) + (b ? 1 : 0) + " / 2 completed";
+
+    statusElement.style.color = "";
+}
+</script>
+
+</body>
+</html>
