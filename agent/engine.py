@@ -240,6 +240,9 @@ CLICKING = {"CLICK", "DOUBLE_CLICK", "DRAG", "TRIPLE_CLICK", "CTRL_CLICK", "SHIF
 LATER = {**{op: (qid,) for op, qid in GESTURE_TARGETS.items()}, "DRAG": ("drag_source", "drop_target"),
          "COPY": ("copy_target",)}
 NAV_KEYS = {"tab", "shift+tab", "up", "down", "left", "right"}
+# A target question's row: at most this many row neighbours, each cut to this long.
+ROW_MATES = 3
+ROW_MATE_CHARS = 40
 # A double-click on one of these starts a program: only when the goal names it.
 RUNS_SOMETHING = re.compile(r"\.(exe|bat|cmd|ps1|msi|lnk|vbs|scr|com|js)$", re.I)
 SIGN_IN_WHY = ("a sign-in is on screen, and the goal gives no password for it (or says nothing "
@@ -830,8 +833,18 @@ class View:
         """A control as a target question lists it: what tells it apart and its
         state. The key is its index, and the whole row is in the state once."""
         row = self._row(index, c)
-        return {k: v for k, v in row.items()
-                if k not in ("index", "format", "options", "date", "pressed", "focused")}
+        # What tells it apart and its state only: its kind, where it is and
+        # whether it is new are in the state's row under the same index.
+        row = {k: v for k, v in row.items()
+               if k in ("control", "value", "checked", "selected", "expanded", "part_of", "in_row_of")}
+        if "in_row_of" in row:
+            # typesafe's ROW_MATES: three neighbours, short, tell repeated labels
+            # apart; the whole row is in the state. On a results page every "See
+            # availability" carried its row: 21k of a 29k-character request.
+            row["in_row_of"] = [preview(t, ROW_MATE_CHARS) for t in row["in_row_of"][:ROW_MATES]]
+        if isinstance(row.get("value"), str):
+            row["value"] = preview(row["value"], ROW_MATE_CHARS)
+        return row
 
     def gesture_rows(self, op, goal):
         """{index: row} of the controls gesture `op` can be made on."""
@@ -853,16 +866,16 @@ class View:
         if op in GESTURES and op in self.gestures:
             verb = "dragged" if op == "DRAG" else "for"
             ask[LATER[op][0]] = decide.choice(
-                {"goal": goal, "question": f"The next operation is {op}. Which control is it {verb}?",
+                {"question": f"The next operation is {op}. Which control is it {verb}?",
                  "rules": TARGET_RULES}, self.gesture_rows(op, goal))
             if op == "DRAG":
                 ask["drop_target"] = decide.choice(
-                    {"goal": goal, "question": "The next operation is DRAG. Which control is it "
+                    {"question": "The next operation is DRAG. Which control is it "
                                                "dropped on?", "rules": TARGET_RULES},
                     self.gesture_rows(op, goal))
         elif op == "COPY" and self.blocks:
             ask["copy_target"] = decide.choice(
-                {"goal": goal, "question": "The next operation is COPY. Which block of text does "
+                {"question": "The next operation is COPY. Which block of text does "
                  "the goal mean? A whole reply or article is one block; so is each paragraph in it."},
                 {k: {"text": preview(t), "characters": len(t)} for k, t in self.blocks.items()})
         return ask
@@ -947,43 +960,43 @@ class View:
                 op = "CLICK" if qid == "click_target" else \
                     "TYPE_TEXT or PASTE" if self.carried else "TYPE_TEXT"
                 ask[qid] = decide.choice(
-                    {"goal": goal, "question": f"If the next operation is {op}, which control is it for?",
+                    {"question": f"If the next operation is {op}, which control is it for?",
                      "rules": TARGET_RULES}, rows)
         if self.windows:
             ask["window_target"] = decide.choice(
-                {"goal": goal, "question": "If the next operation is SWITCH_WINDOW, which window "
+                {"question": "If the next operation is SWITCH_WINDOW, which window "
                  "does the goal go on in?"},
                 {k: {"window": w["name"]} for k, w in self.windows.items()})
         if self.awaits:
             ask["wait_target"] = decide.choice(
-                {"goal": goal, "question": "If the next operation is WAIT, what is it waiting "
+                {"question": "If the next operation is WAIT, what is it waiting "
                  "to appear?"},
                 {**{k: {"text": p} for k, p in self.awaits.items()},
                  "ANY": "Any change on the page: it says it is loading or saving"})
         if self.panels:
             ask["scroll_in_target"] = decide.choice(
-                {"goal": goal, "question": "If the next operation is SCROLL_IN, which panel, "
+                {"question": "If the next operation is SCROLL_IN, which panel, "
                  "and which way?"},
                 {k: {"panel": p["label"], "way": "to its end" if way == "end" else way}
                  for k, (p, way) in self.panels.items()})
         if self.phrases:
             ask["find_target"] = decide.choice(
-                {"goal": goal, "question": "If the next operation is FIND_TEXT, which words "
+                {"question": "If the next operation is FIND_TEXT, which words "
                  "does the goal need found on the page?"},
                 {k: {"text": p} for k, p in self.phrases.items()})
         if self.tabs:
             ask["tab_target"] = decide.choice(
-                {"goal": goal, "question": "If the next operation is SWITCH_TAB, which tab does "
+                {"question": "If the next operation is SWITCH_TAB, which tab does "
                  "the goal go on in?"},
                 {k: self._tab_row(t) for k, t in self.tabs.items()})
         if self.keys:
             ask["key_target"] = decide.choice(
-                {"goal": goal, "question": "If the next operation is PRESS_KEY, which key or "
+                {"question": "If the next operation is PRESS_KEY, which key or "
                  "shortcut does the goal need pressed now?"},
                 {k: {"keys": keys.shown(k), "does": does} for k, does in self.keys.items()})
         if self.apps:
             ask["app_target"] = decide.choice(
-                {"goal": goal, "question": "If the next operation is OPEN_APP, which app does the "
+                {"question": "If the next operation is OPEN_APP, which app does the "
                  "goal go on in?"}, {k: {"app": k} for k in self.apps})
         options = {}
         for i, c in self.index.items():
@@ -995,12 +1008,12 @@ class View:
                                            "current": c.get("value", "")}
         if options:
             ask["select_target"] = decide.choice(
-                {"goal": goal, "question": "If the next operation is SELECT, which dropdown and "
+                {"question": "If the next operation is SELECT, which dropdown and "
                  "option does the goal ask for?"}, options)
         for n, (name, members) in enumerate(self.decliners.items(), 1):
             if len(members) > 1:
                 ask[f"dismiss_{n}"] = decide.choice(
-                    {"goal": goal, "layer": name,
+                    {"layer": name,
                      "question": "If `layer` is closed without taking up anything it offers, "
                                  "which of these buttons closes it?"},
                     {i: {"control": c["label"]} for i, c in self.index.items()
@@ -1021,16 +1034,16 @@ class View:
                         "shows and recent_actions have already run?" if c["role"] == "terminal"
                         else "Which value does `goal` say to enter in `field`?")
             ask[f"value_{i}"] = decide.choice(
-                {"goal": goal, "field": c["label"], "question": question}, criteria)
+                {"field": c["label"], "question": question}, criteria)
         for n, item in enumerate(self.checklist):
             if not item["done"]:
                 ask[f"part_{n}"] = decide.noul(
-                    {"goal": goal, "part": item["part"],
+                    {"part": item["part"],
                      "question": "Do the page or `recent_actions` show this part of the goal done?"},
                     yes="The page shows it, or an action in recent_actions did it and succeeded.",
                     no="Nothing shows it done yet.")
         ask["finished"] = decide.noul(
-            {"goal": goal, "question": "Does the page show that every part of `goal` has been done?"},
+            {"question": "Does the page show that every part of `goal` has been done?"},
             yes="Every value the goal asks for is in place and the page shows the last part "
                 "happened: a saved or confirmation message, or the page the goal asks for.",
             no="Some part of the goal is not yet visible on the page.")
@@ -1038,7 +1051,7 @@ class View:
         for n, (name, rows) in enumerate(self.choices.items(), 1):
             self.choice_ids[name] = f"choice_{n}"
             ask[f"choice_{n}"] = decide.noul(
-                {"goal": goal, "choice": name, "options": self.options_of(name),
+                {"choice": name, "options": self.options_of(name),
                  "question": "Does `goal` say, or clearly mean, which option to pick in `choice`?"},
                 yes="The goal names an option, or asks for something only one option gives.",
                 no="The goal does not mention this choice: any option would be a guess.")
@@ -1046,7 +1059,7 @@ class View:
         for n, (name, members) in enumerate(self.layers.items(), 1):
             self.layer_ids[name] = f"layer_{n}"
             ask[f"layer_{n}"] = decide.noul(
-                {"goal": goal, "layer": name, "layer_controls": [c["label"] for c in members],
+                {"layer": name, "layer_controls": [c["label"] for c in members],
                  "question": "Does `goal` ask for something to be done in `layer`?"},
                 yes="The goal names it, or asks for something only it offers.",
                 no="The goal does not mention it: it is an interruption covering the page.")
