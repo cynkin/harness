@@ -600,12 +600,13 @@ def _clarify(found, ask, log):
             log(f"  plan: {found['question']} Nobody to ask; taking '{guess}'")
         return guess
     if options:
-        picked = ask({"kind": "choice", "question": found["question"], "default": guess,
-                      "note": "Nothing is done until this is answered.",
+        picked = ask({"kind": "choice", "safe_default": True, "question": found["question"], "default": guess,
+                      "note": "Nothing is done until this is answered, or for 10 s.",
                       "options": options + [other]})
         if picked != other:
             return picked
-    typed = ask({"kind": "question", "question": found["question"], "default": guess or ""})
+    typed = ask({"kind": "question", "question": found["question"], "default": guess or "",
+                 "safe_default": bool(guess)})
     return (typed or "").strip() or guess
 
 

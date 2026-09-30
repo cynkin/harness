@@ -346,7 +346,9 @@ def put(request, timeout=None):
             if got.get("gone"):
                 return NOBODY
             if end is not None and time.time() >= end:
-                _call("POST", "/cancel", json={"id": qid, "note": "no answer: allowed"})
+                _call("POST", "/cancel", json={"id": qid, "note": "no answer: allowed"
+                      if request["kind"] == "approval" else
+                      f"no answer: took \"{request.get('default')}\""})
                 return TIMED_OUT
     except requests.RequestException:
         _gone()

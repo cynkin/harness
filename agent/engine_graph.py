@@ -449,8 +449,9 @@ def _choose(request):
     if request.get("category") and panel.remembers(request):
         print(f"  (yes: you said not to ask again about {request['category']} this run)")
         return request["options"][0]
-    if (got := _in_panel(request)) is not panel.NOBODY:
-        return got
+    seconds = _safe_seconds(request)
+    if (got := _in_panel(request, timeout=seconds)) is not panel.NOBODY:
+        return _defaulted(request) if got is panel.TIMED_OUT else got
     _notify()
     print(f"\n  ?? {request['question']}")
     if request.get("note"):
@@ -458,9 +459,10 @@ def _choose(request):
     for n, option in enumerate(request["options"], 1):
         print(f"     {n}. {option}")
     while True:
-        picked = _input("  > ")
+        picked = (_typed_within(f"  (\"{request.get('default')}\" in {seconds} s) > ", seconds)
+                  if seconds else _input("  > "))
         if picked is None:
-            return request.get("default")       # no terminal to answer at
+            return _defaulted(request) if seconds else request.get("default")
         picked = picked.strip()
         if picked.isdigit() and 1 <= int(picked) <= len(request["options"]):
             return request["options"][int(picked) - 1]
@@ -471,11 +473,31 @@ def _answer(request):
     """A typed answer at the terminal. Nobody there: the default, usually nothing."""
     if settings.UNATTENDED and not settings.STAND_IN:
         return request.get("default", "")
-    if (got := _in_panel(request)) is not panel.NOBODY:
+    seconds = _safe_seconds(request)
+    if (got := _in_panel(request, timeout=seconds)) is not panel.NOBODY:
+        if got is panel.TIMED_OUT:
+            return _defaulted(request)
         return got if got else request.get("default", "")
     _notify()
+    if seconds:
+        typed = _typed_within(f"\n  ?? {request['question']}\n  (\"{request.get('default')}\" "
+                              f"in {seconds} s) > ", seconds)
+        return _defaulted(request) if typed is None else typed
     typed = _input(f"\n  ?? {request['question']}\n  > ")
     return request.get("default", "") if typed is None else typed
+
+
+def _safe_seconds(request):
+    """How long a question waits before taking its default: only one its asker
+    marked `safe_default` (nothing typed, ticked or sent that the person did not
+    give). Every other question waits for the person."""
+    return settings.SAFE_DEFAULT_SECONDS if request.get("safe_default") else None
+
+
+def _defaulted(request):
+    print(f"  (no answer in {settings.SAFE_DEFAULT_SECONDS} s: taking \"{request.get('default')}\", "
+          f"which is safe)")
+    return request.get("default")
 
 
 def _handover(request):

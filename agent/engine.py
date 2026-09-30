@@ -1449,7 +1449,7 @@ class Run:
             why = "the goal, the page and the person's details give no value for it"
         return None, why, {"kind": "choice", "question": f"The form asks for: {label}",
                            "note": "That is not in your goal, on the page or in your profile.",
-                           "options": [TYPE_IT, LEAVE_EMPTY], "default": LEAVE_EMPTY}
+                           "options": [TYPE_IT, LEAVE_EMPTY], "safe_default": True, "default": LEAVE_EMPTY}
 
     def run(self, ask=None):
         """Returns (claimed_done, why_it_stopped).
@@ -2355,7 +2355,7 @@ class Run:
         if self.someone_there() and len(probs) > 1 and probs.get(choice, 1) < config.ASK_BELOW:
             blocks = {preview(view.blocks[b], 70): b
                       for b in sorted(probs, key=probs.get, reverse=True)[:3] if b in view.blocks}
-            return self._ask({"kind": "choice", "default": next(iter(blocks)),
+            return self._ask({"kind": "choice", "safe_default": True, "default": next(iter(blocks)),
                               "question": "Which text does the goal mean? (copy)",
                               "note": f"The agent's best guess is {probs[choice]:.0%} likely.",
                               "options": list(blocks) + [NONE_OF_THESE]},
@@ -2482,7 +2482,7 @@ class Run:
                 for t in top:
                     name = self._label_of(view, op, t)
                     labels[name if name not in labels else f"{name} ({t})"] = t
-                return self._ask({"kind": "choice", "default": next(iter(labels)),
+                return self._ask({"kind": "choice", "safe_default": True, "default": next(iter(labels)),
                                   "question": f"Which one does the goal mean? "
                                               f"({op.lower().replace('_', ' ')})",
                                   "note": f"The agent's best guess is {probs[target]:.0%} likely.",
@@ -2530,7 +2530,7 @@ class Run:
             said = "; ".join(f"{k} = {v}" for k, v in view.consent_ask[control["id"]].items())
             return self._ask({"kind": "choice", "question": f"The form has: {label}",
                               "note": f"Your profile says: {said}",
-                              "options": [YES_TICK, NO_TICK, YES_ALL, NO_ALL], "default": NO_TICK},
+                              "options": [YES_TICK, NO_TICK, YES_ALL, NO_ALL], "safe_default": True, "default": NO_TICK},
                              lambda reply: self._consent_answered(reply, label, key, op, view,
                                                                   answers, state, target))
         if op == "CLICK" and control["role"] in ("button", "link") and self.someone_there():
@@ -2542,7 +2542,7 @@ class Run:
                 now = view.picked(open_choice)
                 keep = f"Keep {now}" if now else "Leave it unchosen"
                 others = [o for o in view.options_of(open_choice) if o != now]
-                return self._ask({"kind": "choice", "default": keep,
+                return self._ask({"kind": "choice", "safe_default": True, "default": keep,
                                   "question": f"The form has a choice: {open_choice}",
                                   "note": f"Nothing in the goal picks one. It is {now or 'not set'} now.",
                                   "options": [keep] + others},

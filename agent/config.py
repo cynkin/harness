@@ -156,6 +156,10 @@ ALLOW_DEBUGGING = os.environ.get("CUSE_ALLOW_DEBUGGING", "1") != "0"
 # A yes/no question about opening a browser (not risky: it opens at the goal's
 # address or a blank page) is taken as yes when unanswered after this long.
 BROWSER_YES_SECONDS = 10
+# A question whose default is safe (it types, ticks and sends nothing the person
+# did not give: the planner's guess, keep what is chosen, leave it empty, no)
+# takes that default when unanswered after this long (the owner, 1 Oct).
+SAFE_DEFAULT_SECONDS = 10
 # The most seconds one run may take before it stops cleanly (cua's budget
 # callback). 0: no limit beyond the run's steps.
 RUN_SECONDS = policy.POLICY["limits"]["run_seconds"]        # policy.toml
