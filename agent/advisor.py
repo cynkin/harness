@@ -42,9 +42,11 @@ import requests
 from . import config, guard, ledger, ollama, qwen, timing, usage
 
 SCHEMA = {"type": "object",
-          "properties": {"focus": {"type": ["string", "null"]},
-                         "question": {"type": ["string", "null"]},
-                         "look": {"type": "boolean"}},
+          "properties": {
+              "focus": {"type": ["string", "null"]},
+              "question": {"type": ["string", "null"]},
+              "look": {"type": "boolean"}
+              },
           "required": ["focus", "question", "look"]}
 
 PROMPT = """You advise an agent that works a web page or app for a person. It can only
@@ -79,7 +81,6 @@ def on():
     """May the run ask a model for help at all? CUSE_ADVISOR=off: no."""
     return os.getenv("CUSE_ADVISOR", "").lower() != "off"
 
-
 def name():
     """The text advisor, DeepSeek, or None when there is none.
 
@@ -93,14 +94,11 @@ def name():
     deepseek = f"deepseek:{os.getenv('CUSE_ADVISOR_MODEL', 'deepseek-flash')}"
     return f"{qwen.MODEL}, then {deepseek}" if os.getenv("DEEPSEEK_API_KEY") else qwen.MODEL
 
-
 def fallback():
     """No text advisor stands in for DeepSeek: None."""
     return None
 
-
 answered_by = None      # which model gave the last reply
-
 
 def _ask(who, prompt, schema, label, num_predict=300, local=False, hard=False):
     """The reply text: qwen3:4b's first, DeepSeek's when qwen fails or `hard`
@@ -110,9 +108,9 @@ def _ask(who, prompt, schema, label, num_predict=300, local=False, hard=False):
     `local`: a prompt holding a file of the person's goes to the model on the
     host instead, never leaving the machine. The one text MAI-UI is given:
     what a file holds stays here."""
-    if local:
+    if local: #VLM
         return _local(prompt, schema, label, num_predict)
-    if not hard:
+    if not hard: #qwen
         try:
             with timing.timed(label):
                 text = qwen.text(prompt, schema, label, num_predict)
@@ -127,7 +125,7 @@ def _ask(who, prompt, schema, label, num_predict=300, local=False, hard=False):
             if not isinstance(e, ollama.HostDown):      # no host: said once, at the start
                 print(f"  .. {qwen.MODEL} gave nothing ({str(e)[:80]}); DeepSeek")
     try:
-        with timing.timed(label):
+        with timing.timed(label): #deepseek
             text = _deepseek(prompt)
         json.loads(text)
     except Exception as e:
@@ -137,7 +135,6 @@ def _ask(who, prompt, schema, label, num_predict=300, local=False, hard=False):
     ledger.text_task(label, answered_by)
     return text
 
-
 def _local(prompt, schema, label, num_predict=300):
     """MAI-UI on the host, asked for text alone, as JSON."""
     text = ollama.generate(config.VLM, prompt, num_predict=num_predict, schema=schema, label=label)
@@ -146,11 +143,9 @@ def _local(prompt, schema, label, num_predict=300):
     ledger.text_task(label, answered_by)
     return text
 
-
 def _answered(who):
     global answered_by
     answered_by = who
-
 
 def advise(state, why, how_to=""):
     """{"focus": str|None, "question": str|None} for the stopped engine, or None
@@ -228,7 +223,7 @@ def _deepseek(prompt):
 # A goal that asks to be told something: "find the number of stars", "what is
 # the weather", "look up ...". Only these get an answer at the end.
 ASKS = re.compile(r"\b(find|what|which|who|when|where|how (many|much|long|far)|look up|check|"
-                  r"tell me|number of|price of|list|summari[sz]e|sum up)\b", re.I)
+                  r"tell me|number of|price of|list|summari[sz]e|sum up|figure out|no of)\b", re.I)
 
 ANSWER_PROMPT = """An agent worked a web page or app for a person, with this goal:
 {goal}

@@ -1,0 +1,36 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>[cuse] Scrolling</title>
+<style>
+body{font-family:Arial;padding:30px}
+.filler{height:2600px;background:linear-gradient(#fff,#eee);border-left:4px solid #ccc;padding:12px}
+#target{padding:18px 28px;font-size:18px}
+#status{font-weight:bold}
+</style>
+</head>
+<body>
+
+<h1>4. Scrolling</h1>
+
+<p>Scroll down until <b>FINAL TARGET</b> is visible, then click it.</p>
+<div class="filler">Keep scrolling…</div>
+
+<button id="target">FINAL TARGET</button>
+<!-- Beside the target: a result at the top would be out of view when it is written. -->
+<p id="status">Waiting…</p>
+
+<script>
+const target = document.getElementById("target");
+const statusElement = document.getElementById("status");
+target.addEventListener("click", () => {
+    const r = target.getBoundingClientRect();
+    const seen = r.top >= 0 && r.bottom <= innerHeight;
+    statusElement.textContent = seen ? "PASS: target reached and clicked." : "FAIL: clicked out of view.";
+    statusElement.style.color = seen ? "#060" : "crimson";
+});
+</script>
+
+</body>
+</html>

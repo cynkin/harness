@@ -28,7 +28,8 @@ DEFAULTS = {
         "ask_before_opening": [
             "whatsapp",
             "file explorer",
-            "visual studio", "code", "cursor", "pycharm", "intellij", "android studio", "windsurf",
+            "visual studio", "code", "claude", "cursor", "pycharm", "intellij", "android studio", "windsurf",
+            "cloudfare",
             "settings", "control panel", "registry editor", "task manager", "services",
             "device manager", "disk management", "computer management", "group policy"],
         "local_only": ["keepass", "keepassxc", "bitwarden", "1password", "lastpass", "dashlane",

@@ -4,6 +4,21 @@ A local-first computer-use agent. A vision model reads the screen, a text model
 decides the next action, and `pyautogui` performs it. Both models run on your own
 Ollama box — nothing leaves the LAN.
 
+## Learn the project
+
+Follow the self-paced OpenAI/Codex course at
+[docs/openai-course/README.md](docs/openai-course/README.md). It starts with the
+Python and LLM prerequisites, then traces the computer-use agent from screen
+perception through LangGraph orchestration, verification, safety, evaluation and
+debugging. It also includes practical modification recipes, a mastery checklist and
+resume/interview guidance.
+
+```text
+01 Navigate a run → 02 Agentic AI → 03 LangGraph
+                                              ↓
+06 Transfer + resume ← 05 Debug and modify ← 04 Reliability + safety
+```
+
 ## Layout
 
 Each layer depends only on the ones below it, so you can reason about (and replace)

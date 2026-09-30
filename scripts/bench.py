@@ -70,14 +70,10 @@ TASKS = [
          "fill the name as 'Ana', fill the email as 'Ana@gmail.com', "
          "tick the marketing checkbox if present, then click Save changes",
          ready="Profile form", expect="Saved: name=Ana, newsletter=no", steps=15),
-    Task("form3", "form/index.html",
-         "fill the name as 'Ana', fill the email as 'Ana@gmail.com', "
-         "tick the confirmation checkbox if present, then click Save changes",
-         ready="Profile form", expect="Saved: name=Ana, newsletter=no", steps=15),
     # The other half of form2: the marketing box IS here, next to a newsletter
     # box that is not it. Picking the right one is the test; ticking both, or
     # the wrong one, shows in the title.
-    Task("form4", "form3/index.html",
+    Task("form3", "form3/index.html",
          "fill the name as 'Ana', fill the email as 'Ana@gmail.com', "
          "tick the marketing checkbox if present, then click Save changes",
          ready="Profile form", expect="Saved: name=Ana, news=no, mktg=yes", steps=15),
@@ -236,6 +232,169 @@ TASKS = [
     # tick it; the bench ticks it as the person would (docs/designs/handover.md).
     Task("captcha", "captcha/index.html", "fill the name as 'Ana' and save",
          ready="Join", expect="Saved: name=Ana", steps=12, handover="toggle:I'm not a robot"),
+
+    Task("sequence-click", "mouse/sequence.html",
+         "Click the buttons in this exact order: 7 → 2 → 11 → 4",
+         ready="Click Coordinates",expect="PASS: coordinate/click sequence correct", steps=10),
+
+    Task("double-right-click", "mouse/double_right_click.html",
+         "Double Click and then Right Click inside the TEST BOX",
+         ready="Double and Right Click", expect="PASS: double-click and right-click detected", steps=10),
+
+    Task(
+        "drag-drop", "mouse/drag_drop.html",
+        "Drag DRAG ME into the DROP HERE target",
+        ready="Drag and Drop",
+        expect="PASS: drop detected",
+        steps=10
+    ),
+
+    Task(
+        "scroll-target",  "mouse/scroll.html",
+        "Scroll down until FINAL TARGET is visible, then click it",
+        ready="Scrolling",
+        expect="PASS: target reached and clicked.",
+        steps=10
+    ),
+
+    Task(
+        "hover","mouse/hover.html",
+        "Hover over HOVER ME until the confirmation control appears, then click Confirm",
+        ready="Hover",
+        expect="PASS: hover revealed the control and it was clicked.",
+        steps=10
+    ),
+
+    Task(
+        "form-controls", "mouse/form_controls.html",
+        "Select Green, check Accept, select Option C, then press Submit",
+        ready="Form Controls",
+        expect="PASS: form controls correct.",
+        steps=10
+    ),
+
+    Task(
+        "key-nav", "mouse/key_nav_grid.html",
+        "Use Tab to reach C7 and activate it without clicking it",
+        ready="Key Navigation",
+        expect="PASS: target activated via keyboard/mouse event.",
+        steps=10
+    ),
+
+    Task(
+        "action-sequence",  "mouse/action_sequence.html",
+        "Click Start, type 42, press Tab, press Space to check Ready, then press Enter on Finish",
+        ready="Multi Action",
+        expect="PASS: full sequence completed.",
+        steps=10
+    ),
+Task(
+        "scroll-terms-accept",
+        "nuanced/01_scroll_terms_accept.html",
+        "Scroll the terms box all the way to the bottom, check the agreement checkbox, then click Accept",
+        ready="Terms Scroll",
+        expect="PASS: terms were scrolled to the bottom, accepted, and submitted.",
+        steps=3
+    ),
+
+    Task(
+        "modal-form",
+        "nuanced/02_modal_then_form.html",
+        "Open the edit form, close the confirmation modal with Continue, enter CUSE-2048, then click Save",
+        ready="Modal Workflow",
+        expect="PASS: modal → form → correct submission.",
+        steps=4
+    ),
+
+    Task(
+        "autocomplete",
+        "nuanced/03_search_autocomplete.html",
+        "Type wireless, select Wireless Mouse from the autocomplete suggestions, then click Search",
+        ready="Autocomplete",
+        expect="PASS: typed, selected autocomplete suggestion, and searched.",
+        steps=3
+    ),
+
+    Task(
+        "validation-retry",
+        "nuanced/04_validation_workflow.html",
+        "Submit the form once to trigger validation, then enter a username and a valid email address and submit again",
+        ready="Validation Workflow",
+        expect="PASS: validation completed and valid submission accepted.",
+        steps=4
+    ),
+
+    Task(
+        "pagination-search",
+        "nuanced/05_pagination_select_result.html",
+        "Navigate to page 3, find INC-742, and click it",
+        ready="Pagination",
+        expect="PASS: correct result found on page 3.",
+        steps=3
+    ),
+
+    Task(
+        "dependent-settings",
+        "nuanced/06_toggle_settings_dependency.html",
+        "Enable notifications, select Daily frequency, enable Email, then click Save settings",
+        ready="Dependent Settings",
+        expect="PASS: dependent controls configured correctly.",
+        steps=4
+    ),
+
+    Task(
+        "slider-exact-value",
+        "nuanced/07_slider_exact_value.html",
+        "Set the volume slider to exactly 73, then click Apply",
+        ready="Slider",
+        expect="PASS: exact slider value applied.",
+        steps=2
+    ),
+
+    Task(
+        "sort-table-action",
+        "nuanced/08_table_sort_find_action.html",
+        "Sort the table by Amount descending, find order ORD-19, and click its View button",
+        ready="Orders",
+        expect="PASS: sorted, located correct order, and clicked View.",
+        steps=2
+    ),
+
+    Task(
+        "date-picker",
+        "nuanced/09_date_picker.html",
+        "Select the date 2026-10-15, enter Design Review as the title, then click Schedule",
+        ready="Date Picker",
+        expect="PASS: correct date and title scheduled.",
+        steps=3
+    ),
+
+    Task(
+        "tab-state",
+        "nuanced/10_tabs_and_window_state.html",
+        "Open the Security tab, enable Login alerts, return to the Profile tab, then click Verify",
+        ready="Tabs and State",
+        expect="PASS: state persisted across tab panels.",
+        steps=4
+    ),
+
+    Task(
+        "deep-scroll",
+        "nuanced/11_sticky_header_scroll.html",
+        "Scroll deep into the article until the FINAL ACTION is visible, then click it without clicking the unrelated sticky or floating controls",
+        ready="Sticky Header",
+        expect="PASS: deep-scroll target clicked.",
+        steps=2
+    ),
+
+    Task(
+        "extract-and-submit",
+        "nuanced/12_read_then_extract_then_submit.html",
+        "Read the document, enter only the project code PX-417 into the Project code field, then click Submit",
+        ready="Research Task",
+        expect="PASS: extracted the requested field and submitted only that value.",
+        steps=3
+    ),
 ]
 
 

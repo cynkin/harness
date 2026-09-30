@@ -1,0 +1,105 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>[cuse] Click Coordinates</title>
+
+<style>
+body {
+  font-family: Arial;
+  padding: 30px;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(4, 120px);
+  gap: 12px;
+}
+
+button {
+  height: 70px;
+  font-size: 18px;
+}
+
+.good {
+  outline: 3px solid limegreen;
+}
+
+.bad {
+  outline: 3px solid crimson;
+}
+
+#status {
+}
+</style>
+</head>
+
+<body>
+
+<h1>Coordinate Clicking</h1>
+
+<p>
+  Click the buttons in this exact order:
+  <b>9 → 0 → 1 → 4</b>.
+</p>
+
+<div class="grid">
+  <button data-n="1">1</button>
+  <button data-n="2">2</button>
+  <button data-n="3">3</button>
+  <button data-n="4">4</button>
+
+  <button data-n="5">5</button>
+  <button data-n="6">6</button>
+  <button data-n="7">7</button>
+  <button data-n="8">8</button>
+
+  <button data-n="9">9</button>
+  <button data-n="10">10</button>
+  <button data-n="11">11</button>
+  <button data-n="12">12</button>
+</div>
+
+<p id="status" >Waiting…</p>
+
+<script>
+const target = ["7", "2", "11", "4"];
+const got = [];
+
+const statusElement = document.getElementById("status");
+
+document.querySelectorAll("button").forEach(button => {
+
+  button.onclick = () => {
+
+    const value = button.dataset.n;
+    got.push(value);
+
+    // Check whether the click is correct so far
+    const correctSoFar =
+      got.length <= target.length &&
+      got.every((value, index) => value === target[index]);
+
+    button.classList.add(correctSoFar ? "good" : "bad");
+
+    // Final result
+    if (got.length === target.length) {
+        statusElement.style.color = "#060"
+      const success =
+        got.every((value, index) => value === target[index]);
+
+      if (success) {
+        statusElement.textContent =
+          "PASS: coordinate/click sequence correct.";
+      } else {
+        statusElement.textContent =
+          "FAIL: wrong click sequence: " + got.join(",");
+      }
+    }
+  };
+
+});
+</script>
+
+</body>
+</html>
