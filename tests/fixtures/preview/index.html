@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>[cuse] image preview</title>
+<style>
+  .grid img { width: 120px; height: 90px; margin: 4px; background: #9ab; }
+  #layer { position: fixed; inset: 0; background: rgba(0,0,0,.6); }
+  #layer iframe { position: absolute; left: 40px; top: 40px; width: 600px; height: 420px; border: 0; background: #fff; }
+</style>
+<!-- Bing Images' shape (Iron Man run, 30 Sept): a grid, and the preview of one
+     image as a fixed layer holding a same-origin iframe with a title. -->
+<div class="grid">
+  <img alt="Grid image 1"><img alt="Grid image 2"><img alt="Grid image 3"><img alt="Grid image 4">
+</div>
+<div id="layer" aria-label="Quick Search">
+  <iframe title="Iron Man image - details" srcdoc='
+    <style>img { width: 400px; height: 300px; background: #c33; display: block; }</style>
+    <img alt="Iron Man large preview" id="big"
+         onmousedown="if (event.button === 2) parent.document.title = &quot;[cuse] right-clicked the preview&quot;">
+  '></iframe>
+</div>

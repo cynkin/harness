@@ -60,7 +60,8 @@ OPERATIONS = {
                     "as a person does in a file list.",
     "HOVER": "Rest the mouse on one offered control, for a menu or a tip that opens when "
              "the mouse is over it.",
-    "DRAG": "Drag one offered control and drop it on another, as the goal asks.",
+    "DRAG": "Drag one offered item and drop it on another control: a card onto a list, a "
+            "file onto a folder. Not for a slider: TYPE_TEXT sets a slider to the value typed.",
     "RIGHT_CLICK": "Right-click one offered control, for its context menu.",
     "TRIPLE_CLICK": "Triple-click one offered control: select a whole line or paragraph of text.",
     "CTRL_CLICK": "Click one offered control with Ctrl held: add it to what is selected, or "
@@ -748,7 +749,7 @@ class View:
         self.gestures = set()
         if state.get("can_gesture") and not self.keyboard_only:
             self.gestures = {op for op in GESTURES
-                             if len(self.gesture_rows(op, goal)) >= (2 if op == "DRAG" else 1)}
+                             if self.gesture_rows(op, goal) and (op != "DRAG" or len(self.gesture_rows(op, goal, drop=True)) >= 2)}
         # Panels that scroll on their own: "s1:down" -> (panel, way). "end"
         # goes straight to the last line: a live bench run scrolled terms a
         # screen at a time nine times and never reached the "I accept" they held.
@@ -846,10 +847,13 @@ class View:
             row["value"] = preview(row["value"], ROW_MATE_CHARS)
         return row
 
-    def gesture_rows(self, op, goal):
-        """{index: row} of the controls gesture `op` can be made on."""
+    def gesture_rows(self, op, goal, drop=False):
+        """{index: row} of the controls gesture `op` can be made on; `drop`:
+        the controls a drag can end on (a field or a list takes a drop, but a
+        slider or a box is not picked up and carried: Jev dragged a slider
+        "onto Apply" once every gesture was offered, bench slider-exact-value)."""
         kinds = {"DOUBLE_CLICK": ("click", "point"), "HOVER": ("click", "point"),
-                 "DRAG": ("click", "point", "fill", "select"),
+                 "DRAG": ("click", "point", "fill", "select") if drop else ("click", "point"),
                  "RIGHT_CLICK": ("click", "point", "fill"), "TRIPLE_CLICK": ("click", "fill"),
                  "CTRL_CLICK": ("click",), "SHIFT_CLICK": ("click",)}[op]
         rows = {i: self._target_row(i, c) for i, c in self.index.items() if c["kind"] in kinds}
@@ -872,7 +876,7 @@ class View:
                 ask["drop_target"] = decide.choice(
                     {"question": "The next operation is DRAG. Which control is it "
                                                "dropped on?", "rules": TARGET_RULES},
-                    self.gesture_rows(op, goal))
+                    self.gesture_rows(op, goal, drop=True))
         elif op == "COPY" and self.blocks:
             ask["copy_target"] = decide.choice(
                 {"question": "The next operation is COPY. Which block of text does "

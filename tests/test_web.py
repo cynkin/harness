@@ -1271,3 +1271,22 @@ def test_a_layer_that_covers_the_target_twice_is_closed_with_escape(open_page, m
     r.perform(decision)
     assert pressed == ["Escape"]
     assert r.history[-1]["action"] == "PRESS_ESCAPE" and r.history[-1]["control"] == "Quick Search"
+
+
+def test_an_image_in_a_preview_frame_is_offered_and_not_covered(open_page):
+    # Bing Images (issue 49): the preview's frame read as covered by its own
+    # layer, and every right-click on it was refused.
+    page = open_page("preview")
+    deadline = time.time() + 5
+    while time.time() < deadline and not any(c["label"] == "Iron Man large preview"
+                                             for c in page.observe()["controls"]):
+        time.sleep(0.2)
+    controls = {c["label"]: c for c in page.observe()["controls"]}
+    assert "Iron Man image - details" not in controls           # the frame itself is no control
+    big = controls["Iron Man large preview"]
+    assert "covered_by" not in big
+    assert not any(k.startswith("Grid image") and "covered_by" not in c for k, c in controls.items())
+    # The gesture is accepted: aimed at the preview, not refused as covered.
+    # (Whether the frame's page hears it is left to the live run.)
+    ok, detail = page.gesture(big, "right")
+    assert ok and "why" not in detail

@@ -77,9 +77,13 @@ globalThis.__cuseRun = {
     }
     return hit;
   };
-  // Whether `hit` is e or inside it, across shadow boundaries.
+  // Whether `hit` is e or inside it, across shadow boundaries and out of
+  // same-origin iframes: a hit in a frame's page is a hit on the frame
+  // (Bing Images' preview is one; it read as covered by itself, 30 Sept).
   const within = (e, hit) => {
-    for (let n = hit; n; n = n.parentNode || n.host) if (n === e) return true;
+    for (let n = hit; n; n = n.parentNode || n.host ||
+         (n.nodeType === 9 && n.defaultView && n.defaultView.frameElement) || null)
+      if (n === e) return true;
     return false;
   };
 
@@ -350,6 +354,8 @@ globalThis.__cuseRun = {
   for (const e of roots.flatMap(root => [...root.querySelectorAll(POINTED + ',div,span,section')])) {
     if (points >= 40) break;
     if (taken.has(e) || e.closest(selector) || !shown(e)) continue;
+    // A frame's title is not something to point at: what it shows is read as a page of its own.
+    if (e.tagName === 'IFRAME' || e.tagName === 'FRAME') continue;
     // A plain box drawn to be pointed at: a "TEST BOX" with a double-click
     // listener, "HOVER ME", a "DROP HERE" target. No attribute says so; it is
     // a short label in a box of its own (a border or a background), with no
@@ -361,6 +367,9 @@ globalThis.__cuseRun = {
     if (x < 0 || x >= innerWidth) continue;
     const label = name(e) || squash(e.innerText || '').slice(0, 60);
     if (!label) continue;
+    // Behind a layer (a preview over an image grid) it cannot be pointed at:
+    // it would only take a place of the 40 from what the layer itself shows.
+    if (y >= 0 && y < innerHeight && !c.reachable(e, r)[0]) continue;
     const drags = e.getAttribute('draggable') === 'true';
     controls.push({id: idOf(e), kind: 'point', role: drags ? 'draggable' : e.tagName === 'IMG' ? 'image' : 'item',
                    label, where: y < 0 ? 'above' : y >= innerHeight ? 'below' : 'in view', guard: c.guard(e),
