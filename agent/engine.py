@@ -567,6 +567,14 @@ def value_candidates(control, goal):
         values = slider_values(control, goal)
     else:
         values = [v for v in goal_values(goal) if v.strip()]
+        held = control.get("value") or ""
+        if held.strip() and control.get("kind") == "fill":
+            # A field that already holds text: what it holds is not offered
+            # again, and each value is offered added after it too, since
+            # TYPE_TEXT sets the whole field ("type ' done'" in a Notepad that
+            # holds 'first': issue 37, typed 'first' again).
+            values = [v for w in values if w.strip() != held.strip()
+                      for v in (w, held.rstrip("\r\n") + w)]
     return {f"v{i}": v for i, v in enumerate(dict.fromkeys(values), 1)}
 
 
@@ -2988,7 +2996,10 @@ class Run:
         # moves nothing leaves the screen as it was (the focus is in the
         # screen's signature), and the rule below that catches it.
         moves = [(h["action"], h["control"]) for h in self.history
-                 if h["action"] in INPUTS | {"SAVE_FILE", "PRESS_ENTER", "PRESS_ESCAPE", "PRESS_KEY"}
+                 # Going between windows and tabs too: Notepad and Calculator
+                 # in turn, each switch a new screen, went round to the end (issue 37).
+                 if h["action"] in INPUTS | {"SAVE_FILE", "PRESS_ENTER", "PRESS_ESCAPE", "PRESS_KEY",
+                                             "SWITCH_WINDOW", "SWITCH_TAB", "OPEN_APP"}
                  and not (h["action"] == "PRESS_KEY" and (h["control"] or "").lower() in NAV_KEYS)]
         last = moves[-3:]
         if len(last) == 3 and len(set(last)) == 1:
