@@ -29,6 +29,7 @@ point the vision model finds (desktop-list's folders, open issue 23). The run is
 still judged by what the app reports, never by what the vision model says.
 """
 import ctypes
+import comtypes
 import hashlib
 import json
 import re
@@ -1427,7 +1428,9 @@ class Window:
             time.sleep(quiet)
             try:
                 now = self.observe()["fingerprint"]
-            except PageChanged:
+            except (PageChanged, OSError, comtypes.COMError):
+                # The window changed under the read (Notepad's tabs, live 1 Oct:
+                # a COM error ended the run): read again.
                 continue
             if now == last:
                 return

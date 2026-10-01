@@ -1115,11 +1115,15 @@ def open_first(text, log=print):
         if not named or site:
             return None, text
         name, app_id = next(iter(named.items()))
-        if surface.ask_before_opening(name):
-            return None, text           # a risky app: the engine asks the person first
+        if surface.launch_blocked(name):
+            return False, text
+        from . import engine_graph
+        if (why := surface.ask_before_opening(name)) and not engine_graph._approve(
+                {"kind": "approval", "reason": why, "verb": "launch", "arg": name}):
+            return False, text          # a risky app, and no yes
         window = surface.open_app(app_id, name=name)
     if window is None:
-        return None, text
+        return (None if program else False), text
     if typed_sum(app, window, rest, log):
         return window, ""
     log(f"  opened {app}" + (f" at {url}" if program and url else "") + " (in code, no decisions)")
@@ -1295,12 +1299,19 @@ def carry_out(found, goal, page, max_steps, log, ask=None, home=None):
         log(f"\n== step {n}/{len(found['steps'])}: {step['tool']} {text}")
         if step["tool"] == "app":
             opened, text = open_first(text, log)
+            if opened is False and not admin_in_front():
+                # The app the step opens did not open (no yes, or no window):
+                # never go on in whatever is in front instead (live, 1 Oct: a
+                # Registry Editor step clicked about in the Claude app).
+                return False, f"step {n} ({text}) was not done: the app did not open", values
+            opened = opened or None
             if opened is None and (why := admin_in_front()):
                 # Opening it asked for administrator rights (UAC), or it opened
                 # as administrator: no input from cuse reaches either, so the
                 # step is the person's (the owner, 1 Oct). The run went on in
                 # the browser tab of the step before instead (live, 1 Oct).
                 log(f"  handing over: {why}")
+                from . import engine_graph
                 if not engine_graph._handover({"kind": "handover", "why": why}):
                     return False, f"step {n} ({text}) was not done: it needs you, as administrator", values
                 # The app it opened as administrator, read from its pixels (no
