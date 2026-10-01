@@ -63,3 +63,19 @@ def test_nothing_is_handed_over_when_cuse_itself_is_elevated(monkeypatch):
     from agent import primitives
     monkeypatch.setattr(primitives, "_elevated", lambda pid: True)
     assert primitives.elevated_in_front() is None
+
+
+def test_a_value_the_advisor_names_is_typed_into_a_plain_field(monkeypatch):
+    # Issue 50: "Type 'Registry Editor' into the search box" was asked about,
+    # and the question's safe default left the box empty.
+    from agent import engine
+    run = engine.Run.__new__(engine.Run)
+    run.goal, run.read, run.from_files, run.said = "open the registry tool", [], [], []
+    run.focus = "Type 'Registry Editor' into 'Search'"
+    monkeypatch.setattr(run, "write_locally", lambda prompt, n: '{"text": "Registry Editor"}', raising=False)
+    state = {"text": "Bing", "controls": []}
+    monkeypatch.setattr(engine, "page_text", lambda s: s["text"])
+    value, source, ask = run.written_value("Search", state)
+    assert (value, ask) == ("Registry Editor", None) and "advisor" in source
+    value, source, ask = run.written_value("Email address", state)
+    assert value is None and ask is not None          # the person's details: still asked

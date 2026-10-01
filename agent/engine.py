@@ -1468,6 +1468,12 @@ class Run:
                                           read=[text] + self.from_files + earlier + self.said)
             if source != "nowhere":
                 return str(value), f"the {source}", None
+            if self.focus and str(value).strip().lower() in self.focus.lower() \
+                    and not loop.private_field(label, self.goal) and not loop.PLAIN_FACTS.search(label):
+                # The advisor's move names it ("Type 'Registry Editor' into the
+                # search box"): not the person's details, so not theirs to give
+                # (issue 50: the question's safe default left it empty, stuck).
+                return str(value), "the advisor's suggestion", None
             why = f"{value!r} is not in the goal, the page, its files or the person's details"
         else:
             why = "the goal, the page and the person's details give no value for it"
