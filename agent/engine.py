@@ -1171,6 +1171,7 @@ class Run:
         self.windows = []
         self.sites_opened = []  # websites the goal names that a browser was opened at
         self.focus = None       # the advisor's next move, until the page changes (advise)
+        self.handed_admin = set()   # administrator windows already handed to the person
         self.advised = 0
         self.uploaded = set()   # file inputs given a file: not offered again
         self.written = None     # the file WRITE_FILE wrote
@@ -1546,7 +1547,12 @@ class Run:
     def handed_back(self, done):
         """After a handover: True if the person handed back and nothing still needs them."""
         self.answered()                      # their Enter was the last input, not a use
-        after = self.page.observe() if done else None
+        try:
+            after = self.page.observe() if done else None
+        except PageChanged:
+            # What it was handed over for is gone (the person closed the
+            # administrator app, live 1 Oct): handed back, nothing to read.
+            after = {"text": ""}
         if done and not loop.is_blocked("look", "", after["text"]) and not self.signing_in(after):
             self.record("HANDED_OVER", result="the person handed back", step=False)
             return True
@@ -1655,6 +1661,11 @@ class Run:
             # person can unlock it; trying anyway refuses every click as covered.
             return "handover", ADMIN_PROMPT_WHY if primitives.secure_desktop() else LOCKED_WHY
         if getattr(self.page, "os_input", True) and (title := primitives.elevated_in_front()):
+            if title in self.handed_admin:
+                # Handed over once and still in front: going on would only
+                # hand it over again (live, 1 Oct, three times running).
+                return "stop", (False, f"'{title}' runs as administrator: that part is yours")
+            self.handed_admin.add(title)
             return "handover", ELEVATED_WHY.format(title=title)
         if self.person_active():
             # Their input and the agent's would collide: it waits for them to

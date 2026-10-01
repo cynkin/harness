@@ -901,6 +901,8 @@ def screen_text(page):
     repository's link is in the address bar, not in the page (live, 27 Sept)."""
     if page is None:
         return ""
+    if (shown := admin_window_text(page)) is not None:
+        return shown
     try:
         state = page.observe()
     except Exception:
@@ -1128,6 +1130,26 @@ def open_first(text, log=print):
         return window, ""
     log(f"  opened {app}" + (f" at {url}" if program and url else "") + " (in code, no decisions)")
     return window, rest
+
+
+def admin_window_text(page):
+    """What an app run as administrator shows, read off its pixels (OCR): UI
+    Automation from cuse reads nothing of it. None for any other surface."""
+    from . import primitives
+    from .native import ocr
+    hwnd, pid = getattr(page, "anchor", None), getattr(page, "pid", None)
+    if not hwnd or not pid or not primitives._elevated(pid):
+        return None
+    import ctypes
+    from ctypes import wintypes
+    from PIL import ImageGrab
+    r = wintypes.RECT()
+    if not ctypes.windll.user32.GetWindowRect(hwnd, ctypes.byref(r)):
+        return None
+    ctypes.windll.user32.SetForegroundWindow(hwnd)
+    time.sleep(0.3)
+    image = ImageGrab.grab((r.left, r.top, r.right, r.bottom), all_screens=True)
+    return "\n".join(text for text, _ in ocr.items(image, (r.left, r.top)))
 
 
 def admin_in_front():
