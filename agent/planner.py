@@ -585,8 +585,9 @@ def must_keep(goal):
 
 
 def squash(text):
-    """Text compared loosely: no spaces or thousands commas, lower case."""
-    return re.sub(r"[\s,]", "", text).lower()
+    """Text compared loosely: no spaces, thousands commas or underscores, lower
+    case. OCR reads "HKEY_CURRENT_USER" as "HKEY CURRENT USER" (live, 1 Oct)."""
+    return re.sub(r"[\s,_]", "", text).lower()
 
 
 def _clarify(found, ask, log):
