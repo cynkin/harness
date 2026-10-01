@@ -120,6 +120,15 @@ def front():
     return Window(pid, anchor=hwnd), f"the app '{_title(hwnd)}' ({name or 'unknown'}, over UI Automation)"
 
 
+def elevated_window():
+    """The topmost titled window that runs as administrator, as a Window, or None."""
+    from . import primitives
+    for hwnd in _top_windows():
+        if _title(hwnd) and not panel.is_panel(hwnd) and primitives._elevated(_pid(hwnd)):
+            return Window(_pid(hwnd), anchor=hwnd)
+    return None
+
+
 def _front_tab(cdp, hwnd, name):
     """The tab in front in browser window `hwnd`, over `cdp`, or None.
 

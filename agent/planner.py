@@ -1303,7 +1303,10 @@ def carry_out(found, goal, page, max_steps, log, ask=None, home=None):
                 log(f"  handing over: {why}")
                 if not engine_graph._handover({"kind": "handover", "why": why}):
                     return False, f"step {n} ({text}) was not done: it needs you, as administrator", values
-                page, _ = surface.front()
+                # The app it opened as administrator, read from its pixels (no
+                # input reaches it); surface.front() found the browser behind
+                # the panel instead (live, 1 Oct).
+                page = surface.elevated_window() or surface.front()[0]
                 continue
             editor = opened if isinstance(opened, Window) else editor
             page = opened or page
