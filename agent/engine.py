@@ -1663,7 +1663,16 @@ class Run:
         if getattr(self.page, "os_input", True) and (title := primitives.elevated_in_front()):
             if title in self.handed_admin:
                 # Handed over once and still in front: going on would only
-                # hand it over again (live, 1 Oct, three times running).
+                # hand it over again (live, 1 Oct, three times running). What
+                # it shows can still be read off its pixels for a goal that
+                # asks something.
+                from . import planner
+                shown = planner.admin_window_text(self.page) or ""
+                if shown and goal_traits(self.goal)["asks_to_know"] and                         (found := advisor.answer(self.goal, [shown], asks=True)):
+                    self.found = found
+                    self.record("READ", title, result="read off the administrator window's pixels",
+                                step=False)
+                    return "stop", (True, "done")
                 return "stop", (False, f"'{title}' runs as administrator: that part is yours")
             self.handed_admin.add(title)
             return "handover", ELEVATED_WHY.format(title=title)
