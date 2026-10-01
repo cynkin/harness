@@ -1,12 +1,20 @@
 # What cuse does today
 
-Last updated 30 Sept 2026.
+Last updated 1 Oct 2026.
 
 cuse carries out a goal typed in plain words on the person's own Windows PC:
 in their everyday browser and in desktop apps. qwen3:4b on the Ollama host
 picks each move from a numbered list of what the screen offers (DeepSeek flash
 when it cannot: a state over about 27,000 characters does not fit its 8k context,
 which is every decision on a big page like bing.com's; Jev, TypeSafe's decision model, with CUSE_DECIDER=jev).
+
+## Added 1 Oct 2026
+
+- A question whose default is safe (the planner's guess, keep what is chosen, leave it empty, don't tick) takes it after 10 s unanswered (`config.SAFE_DEFAULT_SECONDS`); others still wait.
+- An administrator window in front, or a UAC prompt, is handed to the person; a plan's app step that meets one too, and its next step reads that window.
+- A page's own alert, confirm and prompt (over CDP): shown to Jev as OK/Cancel (and the prompt's box), answered with `Page.handleJavaScriptDialog`.
+- Bing Images' preview: an image inside a same-origin frame is no longer "covered" by its own layer (issue 49); DRAG picks up items only, sliders are typed into.
+- Smaller Jev requests: the goal only in the operation question, short target rows (median 2,264 -> 2,138 tokens; live-sized page 14.4k -> 12.5k).
 
 ## Where it works
 

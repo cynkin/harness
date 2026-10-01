@@ -1,6 +1,6 @@
 # Built, but not yet run live
 
-Last updated 30 Sept 2026. Unit tests and the headless bench cover all of
+Last updated 1 Oct 2026. Unit tests and the headless bench cover all of
 these; what is missing is a run on the real screen.
 
 ## Never run live
@@ -26,6 +26,12 @@ these; what is missing is a run on the real screen.
 | The command-line agent on the person's own folders (not the sandbox), and its yes asked at the terminal | (this round) | `demo.py --shell` with a goal that moves or deletes; the bench runs sandboxed and unattended only |
 | `demo.py --sandbox` through the planner (planner -> shell step) | (this round) | one run; the benches stay off (GPU load, the owner 28 Sept) |
 | The real-click rung in a desktop app | 94b2e50 | an app that ignores a posted click |
+
+## Live, 1 Oct (`runs/demos/batch-1oct*.log`)
+
+Passed: ironman (right-click, Save image as, `OIP.webp` in Downloads; the menu click took 33 s), upload, hover, drag, tabs; a safe question defaulted after 10 s twice; the UAC prompt handed over and handed back. Bench: 55/55 with Jev, no false claims.
+Still to see live: the JS confirm demo (the screen locked before it ran), reading an administrator app after a hand-over (Registry Editor was not open by then), the vision fallback (no Ollama host answered).
+Failed: windows (issue 37).
 
 ## Failing at the last live run (`runs/demos/`)
 
