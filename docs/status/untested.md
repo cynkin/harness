@@ -32,7 +32,7 @@ these; what is missing is a run on the real screen.
 Passed: ironman (right-click, Save image as, `OIP.webp` in Downloads; the menu click took 33 s), upload, hover, drag, tabs; a safe question defaulted after 10 s twice; the UAC prompt handed over and handed back. Bench: 55/55 with Jev, no false claims.
 Later the same day, unattended: the JS confirm demo passed (Cancel, 1.8 s); the image save worked twice more; the windows demo now ends as "going round" instead of out of steps, but Notepad and Calculator held the last run's text and sum, so it was no clean test.
 Fixed after the last live run, not yet seen live (the screen locked): the 31 s wait on Edge's half-written download behind Save As; the menu's close no longer waited on.
-Registry Editor with the owner (1 Oct, evening): asked its yes, opened as administrator, read off its pixels with no hand-over; only the first key came back (HKEY CLASSES ROOT of five). The image save now 10.7 s. The windows demo still goes round: Notepad restores the last run's tab and Calculator its sum, so it needs fresh windows; a switch is now checked for going round.
+Registry Editor with the owner (1 Oct, evening): asked its yes, opened as administrator, read off its pixels with no hand-over; only the first key came back (HKEY CLASSES ROOT of five). The image save now 10.7 s. The windows demo passed with fresh windows (26 s, judge pass; issue 37 closed). Before that it went round: Notepad restores the last run's tab and Calculator its sum, so it needs fresh windows; a switch is now checked for going round.
 Still to see live: reading an administrator app after a hand-over (Registry Editor was not open by then), the vision fallback (no Ollama host answered).
 Failed: windows (issue 37).
 

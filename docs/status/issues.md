@@ -8,7 +8,6 @@ Last updated 1 Oct 2026. The full notes, runs and ideas for each are in
 | 2 | A dropdown and a radio read as "something is in front" after a click: passes, with wasted steps | 22 Sept |
 | 35 | Hotel demo: booking.com's own AI search box used instead of searching by hand; NAVIGATE now reaches the results, but the page is too big for Jev and the brand filter is never ticked. **Deferred to the end of the project** | 23 Sept |
 | 36 | Desktop input without taking the mouse, and apps where real clicks fail (Win32/WinForms fixed; XAML and others still front the app) | 24 Sept |
-| 37 | Two apps, one goal: the second text for Notepad is the first one again. **1 Oct**: the field's own text no longer offered again, values offered appended, window switching counted as going round; a clean live run needs fresh Notepad and Calculator windows | 25 Sept |
 | 38 | Services: a list only OCR can read cannot be scrolled | 25 Sept |
 | 39 | Items that are plain `<li>` with a click handler are not offered (also the W3C mouse viewer's divs). **Likely fixed 26 Sept**: observe.js offers elements with an onclick or their own pointer; awaiting a live run on the W3C page | 25 Sept |
 | 51 | A list read off an administrator window by OCR keeps only its first item (Registry Editor's five top-level keys, 1 Oct) | 1 Oct |
