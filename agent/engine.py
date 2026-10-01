@@ -2873,7 +2873,10 @@ class Run:
         except PageChanged:
             changed = True
         result = "done"
-        if files_before is not None and (got := downloaded(files_before)):
+        # A Save As the click opened holds the download half-written until it is
+        # answered: waiting for it to finish spent 31 s (live, 1 Oct, Edge).
+        asking = getattr(self.page, "popup_of", None) is not None
+        if files_before is not None and (got := downloaded(files_before, wait=0 if asking else None)):
             # A download leaves the page as it was; it is still the click's
             # doing, and what the goal may have asked for.
             changed = True
