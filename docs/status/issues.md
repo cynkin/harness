@@ -11,6 +11,7 @@ Last updated 1 Oct 2026. The full notes, runs and ideas for each are in
 | 37 | Two apps, one goal: the second text for Notepad is the first one again. **1 Oct**: the field's own text no longer offered again, values offered appended, window switching counted as going round; a clean live run needs fresh Notepad and Calculator windows | 25 Sept |
 | 38 | Services: a list only OCR can read cannot be scrolled | 25 Sept |
 | 39 | Items that are plain `<li>` with a click handler are not offered (also the W3C mouse viewer's divs). **Likely fixed 26 Sept**: observe.js offers elements with an onclick or their own pointer; awaiting a live run on the W3C page | 25 Sept |
+| 51 | A list read off an administrator window by OCR keeps only its first item (Registry Editor's five top-level keys, 1 Oct) | 1 Oct |
 | 50 | **Fixed 1 Oct, not yet live**: a value the advisor named was declined by the 10 s default; the 33 s "Save image as" was a wait on Edge's half-written download |  1 Oct |
 | 48 | The cost of a step: `click_target` still repeats the control list (21k of 29k characters on a live-sized page); `RULES` and the checklist heads are two thirds of a small request; Jev bills every input token and caches none (docs/designs/no-hardcoding.md, section 3) | 30 Sept |
 | 47 | Every gesture offered and the goal judged by Jev (keys only, save, typing test, asks, rows, copies): passes the fixtures with stand-ins, not yet run with Jev (bench_engines, live) | 30 Sept |
