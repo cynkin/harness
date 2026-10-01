@@ -2098,6 +2098,9 @@ class Run:
         self.page = window["surface"]
         self.page.settle()
         self.record("SWITCH_WINDOW", window["name"], result=f"back in {window['name']}", done=True)
+        # A switch is a move like any other: Notepad and Calculator in turn
+        # went round a whole run unseen (issue 37, live 1 Oct).
+        self.reflection = self.reflect()
 
     def close_window(self):
         """CLOSE_WINDOW: the window this run opened asked to close, then the one
