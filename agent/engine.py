@@ -1656,11 +1656,15 @@ class Run:
         self.steered()
         if self.back_from_popup():
             return "again", None
-        if getattr(self.page, "os_input", True) and primitives.screen_locked():
+        # An administrator window in front first: Windows then refuses cuse a
+        # look at the input desktop, which reads as locked (live, 1 Oct: the
+        # UAC hand-over asked three times over Registry Editor).
+        admin = getattr(self.page, "os_input", True) and primitives.elevated_in_front()
+        if getattr(self.page, "os_input", True) and not admin and primitives.screen_locked():
             # Real input cannot reach an app behind the lock screen. Only the
             # person can unlock it; trying anyway refuses every click as covered.
             return "handover", ADMIN_PROMPT_WHY if primitives.secure_desktop() else LOCKED_WHY
-        if getattr(self.page, "os_input", True) and (title := primitives.elevated_in_front()):
+        if (title := admin):
             if title in self.handed_admin:
                 # Handed over once and still in front: going on would only
                 # hand it over again (live, 1 Oct, three times running). What

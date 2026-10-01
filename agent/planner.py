@@ -1156,10 +1156,10 @@ def admin_in_front():
     """Why the window in front is the person's: a UAC prompt, or an app run as
     administrator; None when neither."""
     from . import engine, primitives
-    if primitives.secure_desktop():
-        return engine.ADMIN_PROMPT_WHY
     if (title := primitives.elevated_in_front()):
         return engine.ELEVATED_WHY.format(title=title)
+    if primitives.secure_desktop():
+        return engine.ADMIN_PROMPT_WHY
     return None
 
 
