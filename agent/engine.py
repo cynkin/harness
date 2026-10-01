@@ -1228,6 +1228,14 @@ class Run:
     def after_input(self):
         """Settle, and follow a tab the input opened, or a menu or dialog the
         browser opened over the page."""
+        if getattr(self.page, "popup_of", None) is not None and \
+                not ctypes.windll.user32.IsWindowVisible(self.page.anchor):
+            # The browser's menu closed with the click ("Save image as..."):
+            # nothing is left of it to settle or read; waiting on it spent 33 s
+            # of a 43 s run (live, 1 Oct). Back to the page, into what it opened.
+            time.sleep(0.3)
+            self.back_from_popup()
+            return
         self.page.settle()
         if self.page.follow_new_tab():
             self.record("NEW_TAB", result="a new tab or window opened; working in it now", step=False)
