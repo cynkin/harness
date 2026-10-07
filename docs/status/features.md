@@ -8,6 +8,10 @@ picks each move from a numbered list of what the screen offers (DeepSeek flash
 when it cannot: a state over about 27,000 characters does not fit its 8k context,
 which is every decision on a big page like bing.com's; Jev, TypeSafe's decision model, with CUSE_DECIDER=jev).
 
+## Added 8 Oct 2026
+
+- Background input for every desktop app (`docs/designs/background-input.md`): the quietest way the control takes (its own message, its pattern), climbing a rung only when the app showed no change; the person's window put back whenever the app comes forward (not while a menu it opened is open, never after the person's own input); real input only borrowed (after a pause in theirs, pointer and window put back); shortcuts pressed as the control whose AcceleratorKey they are; covered apps read from their own drawing (PrintWindow) for OCR and the vision model. No app or framework names; nothing kept between runs. Measured: a WinForms form, Calculator, Paint, all behind the person's window, pointer never moved.
+
 ## Added 7 Oct 2026
 
 - Replanning when a plan's step fails (`planner.replan`, `docs/designs/replanning.md`): the steps still to do written again from where the run is, with what was done, what failed and why, and what is on screen; at most twice a run; never past a stop, a budget, a rule or the person's no. Bench: 14/15 on DeepSeek, 1.4 s a replan.

@@ -97,6 +97,21 @@ def test_a_gap_with_no_text_goes_to_the_vision_model(monkeypatch):
     assert [(r["label"], r["seen"]) for r in rows] == [("Folder icon", "by the vision model, not UI Automation")]
 
 
+def test_no_vision_host_reads_a_blank_gap_as_empty_not_a_lost_read(monkeypatch):
+    # wdesktop off (8 Oct): HostDown from the vision model ended the whole read.
+    monkeypatch.setattr(Window, "_shows", lambda self, box: True)
+    monkeypatch.setattr(win.ImageGrab, "grab", lambda **k: Image.new("RGB", (300, 300)))
+    monkeypatch.setattr(ocr, "items", lambda image, origin: [])
+
+    def down(*a):
+        raise win.ollama.HostDown("no Ollama host answers (wdesktop)")
+    monkeypatch.setattr(win.vision, "list_items", down)
+    window = Window(0)
+    window.background = False
+    assert window._fill_gap(_Region(), "treeitem", None, None, start=0) == []
+    assert window._seen == {}                   # asked again at the next read
+
+
 def test_a_gap_another_window_covers_is_never_read(monkeypatch):
     # A probe of Calculator behind the terminal read the terminal's words as
     # Calculator's buttons. The app is brought forward; still covered, nothing.
@@ -104,8 +119,27 @@ def test_a_gap_another_window_covers_is_never_read(monkeypatch):
     monkeypatch.setattr(Window, "_shows", lambda self, box: False)
     monkeypatch.setattr(Window, "_front", lambda self: fronted.append(True))
     monkeypatch.setattr(win.ImageGrab, "grab", lambda **k: pytest.fail("the screen was read"))
-    assert Window(0)._fill_gap(_Region(), "treeitem", None, None, start=0) == []
+    window = Window(0)
+    window.background = False
+    assert window._fill_gap(_Region(), "treeitem", None, None, start=0) == []
     assert fronted == [True]
+
+
+def test_in_the_background_a_covered_gap_is_read_from_what_the_app_draws(monkeypatch):
+    # docs/designs/background-input.md: the app's own windows drawn over the
+    # screen (PrintWindow), never brought forward to be read.
+    monkeypatch.setattr(Window, "_shows", lambda self, box: False)
+    monkeypatch.setattr(Window, "_front", lambda self: pytest.fail("brought forward"))
+    monkeypatch.setattr(win, "_screen_origin", lambda: (0, 0))
+    drawn = Image.new("RGB", (1000, 800))
+    monkeypatch.setattr(Window, "_pixels", lambda self: drawn)
+    seen = []
+    monkeypatch.setattr(ocr, "items", lambda image, origin: seen.append((image.size, origin)) or
+                        [("Current", (110, 210, 170, 230))])
+    window = Window(0)
+    window.background = True
+    rows = window._fill_gap(_Region(), "treeitem", None, None, start=0)
+    assert [r["label"] for r in rows] == ["Current"] and seen == [((300, 300), (100, 200))]
 
 
 def test_a_nameless_button_is_labelled_by_the_text_on_it(monkeypatch):
@@ -162,6 +196,7 @@ def test_ocr_lines_ui_automation_missed_are_added_and_counted_by_source(monkeypa
     monkeypatch.setattr(win.user32, "WindowFromPoint", lambda point: 7 if point.y < 300 else 8)
     monkeypatch.setattr(win.user32, "GetAncestor", lambda hwnd, how: 1 if hwnd == 7 else 2)
     window = Window(42)
+    window.background = False                   # what the screen shows, as before
     window._tops = {1}
     region = type("W", (), {"NativeWindowHandle": 1, "BoundingRectangle": _Region.BoundingRectangle})()
     controls = [{"label": "Save changes", "kind": "click"}]
@@ -186,3 +221,18 @@ def test_a_list_only_ocr_reads_is_scrolled_with_the_wheel(monkeypatch):
     assert window._scrollables() == [{"id": "s1", "label": "Services (Local)", "below": True, "above": True}]
     assert window.scroll_in("s1", "down")
     assert wheel == [(-5, 250, 350)]
+
+
+def test_in_the_background_ocr_reads_the_app_under_whatever_covers_it(monkeypatch):
+    # Another app's window over it no longer matters: the app's pixels are its
+    # own drawing. One of its own dialogs over a line still hides that line.
+    monkeypatch.setattr(win, "_screen_origin", lambda: (0, 0))
+    monkeypatch.setattr(Window, "_pixels", lambda self: Image.new("RGB", (1000, 800)))
+    monkeypatch.setattr(ocr, "bands", lambda image, origin, cache: ([
+        ("Drawn on a canvas", (110, 260, 260, 280)), ("Under its own dialog", (110, 300, 260, 320))], 1, 0))
+    window = Window(42)
+    window.background = True
+    monkeypatch.setattr(window, "_top_own_at", lambda x, y: 1 if y < 300 else 2)
+    window._tops = {1}
+    region = type("W", (), {"NativeWindowHandle": 1, "BoundingRectangle": _Region.BoundingRectangle})()
+    assert window._ocr_lines([region], set(), [], []) == ["[ocr] Drawn on a canvas"]

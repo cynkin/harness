@@ -338,7 +338,14 @@ def open_app(app_id, timeout=20, name="", url=None, cdp=False):
         subprocess.Popen([program, url or BLANK])
     else:
         subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{app_id}"])
-    return _new_window(before, front_before, timeout, expect=_expected(app_id, program))
+    window = _new_window(before, front_before, timeout, expect=_expected(app_id, program))
+    # A new app comes up in front; in the background the person's window is put
+    # back, and the app is worked where it is (docs/designs/background-input.md).
+    # A browser stays in front: the owner watches what it opens (28 Sept).
+    if isinstance(window, Window) and window.background and not program and front_before:
+        window._owed, window._owed_at = front_before, time.time()
+        window.give_front_back()
+    return window
 
 
 # Apps built on Chromium (Electron: Slack, VS Code, Discord, Obsidian, Notion)

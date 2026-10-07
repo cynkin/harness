@@ -261,6 +261,10 @@ def finish(state, config):
     if state.get("why"):
         return {}
     claimed, why = run.pending
+    # An app kept in front for a menu it had open gives the person's window back
+    # (docs/designs/background-input.md).
+    if callable(give_back := getattr(run.page, "give_front_back", None)):
+        give_back()
     unmet = [] if claimed else run.unmet()
     # "Find the number of stars": reaching the page is not the end; saying it is.
     # Whether the goal asks it, or for a list, Jev said once for the goal.

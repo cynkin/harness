@@ -296,7 +296,9 @@ def test_the_persons_other_tabs_are_not_read(monkeypatch):
     assert [c["label"] for c in controls] == ["answer. Modified."] and win._other_tabs == 1
 
 
-def test_a_xaml_control_gets_a_real_click(monkeypatch):
+def test_a_window_that_dropped_a_posted_click_gets_a_real_one(monkeypatch):
+    # Notepad's File menu took no posted click: once a window has dropped one in
+    # a run, its controls get a real click (background input off: no pattern).
     from agent.native import window
     clicks = []
     monkeypatch.setattr(window.primitives.pyautogui, "click", lambda x, y: clicks.append((x, y)))
@@ -304,8 +306,13 @@ def test_a_xaml_control_gets_a_real_click(monkeypatch):
     monkeypatch.setattr(window.primitives, "reach", lambda x, y, window=None: None)
     monkeypatch.setattr(window, "_pid", lambda hwnd: 1)
     item = _El("MenuItemControl", "File")
-    item.FrameworkId = "XAML"
-    ok, _ = Window(1, bring_to_front=False)._click(item, "menuitem")
+    item.NativeWindowHandle = 0
+    win = Window(1, bring_to_front=False)
+    win.background = False
+    monkeypatch.setattr(win, "_own_window_at", lambda x, y: 5)
+    monkeypatch.setattr(window.user32, "GetAncestor", lambda hwnd, how: 5)
+    win._no_posts = {5}
+    ok, _ = win._click(item, "menuitem")
     assert ok and clicks == [(5, 5)]
 
 
@@ -375,6 +382,7 @@ def test_a_gesture_goes_to_the_controls_centres_and_never_through_another_window
 
     w = native.Window.__new__(native.Window)
     w.elements = {"1": Element(), "2": {"box": (100, 100, 120, 140), "label": "Done"}}
+    w.background = False                                    # in front, as before
     monkeypatch.setattr(w, "_front", lambda: None, raising=False)
     monkeypatch.setattr(w, "_hit", lambda x, y: (1, None), raising=False)
     monkeypatch.setattr(native.primitives, "pyautogui", Gui())
@@ -462,6 +470,7 @@ def test_no_real_click_where_the_pointer_did_not_get(monkeypatch):
     from agent.native import window as native
     clicks = []
     w = native.Window.__new__(native.Window)
+    w.background = False
     monkeypatch.setattr(w, "_front", lambda: None, raising=False)
     monkeypatch.setattr(w, "_hit", lambda x, y: (1, None), raising=False)
     monkeypatch.setattr(native.primitives.pyautogui, "click", lambda *a: clicks.append(a))

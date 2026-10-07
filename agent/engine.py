@@ -2927,10 +2927,14 @@ class Run:
         if not changed and op == "CLICK" and hasattr(self.page, "escalate") \
                 and detail.get("rung") in ("pattern", "posted"):
             # cua's escalation ladder: a click that changed nothing goes one rung
-            # up, to a real click, before it is written off. Some apps drop a
-            # posted click or ignore a pattern without saying so.
-            ok2, detail2 = self.page.escalate(control)
-            if ok2:
+            # up (posted, the control's pattern, a real click) before it is
+            # written off. Some apps drop a posted click or ignore a pattern
+            # without saying so.
+            first = detail["rung"]
+            for _ in range(2):
+                ok2, detail2 = self.page.escalate(control)
+                if not ok2:
+                    break
                 self.after_input()
                 try:
                     after = self.page.observe()
@@ -2939,7 +2943,11 @@ class Run:
                 except PageChanged:
                     changed = True
                 if changed:
-                    result = f"done, with a real click: the {detail['rung']} one did nothing"
+                    how = "a real click" if detail2.get("rung") == "real" else "the control's own pattern"
+                    result = f"done, with {how}: the {first} one did nothing"
+                    break
+                if detail2.get("rung") == "real":
+                    break
         if not changed:
             result = "did nothing: the page did not change"
             self.stale[key] = "it was just tried and the page did not change"

@@ -33,13 +33,15 @@ import comtypes
 import hashlib
 import json
 import re
+import threading
 import time
+from contextlib import contextmanager
 from ctypes import wintypes
 
 import uiautomation as auto
 from PIL import ImageGrab
 
-from .. import clipboard, commands, config, marks, primitives, timing, vision
+from .. import clipboard, commands, config, marks, ollama, primitives, timing, vision
 from ..web.page import PageChanged
 from . import ocr
 
@@ -111,6 +113,13 @@ REGIONS = {"PaneControl": "pane", "GroupControl": "group", "ToolBarControl": "to
 SMALL_REGION = 20
 WM_LBUTTONDBLCLK = 0x203
 VK_RIGHT = 0x27
+SW_SHOWNOACTIVATE = 4
+# UI Automation control types that drop a list or a menu down when expanded.
+DROPS_DOWN = {"ComboBoxControl", "SplitButtonControl", "MenuItemControl", "ButtonControl"}
+# A pattern that has not returned by then is waiting on what it opened (a
+# WinForms Invoke on "Settings..." waits until the dialog closes): it is left
+# to finish on its own thread, and the run reads what it opened.
+PATTERN_WAIT = 3.0
 
 # Controls that hold items. Shown on screen with nothing usable or readable in
 # the tree, they are a gap only the vision model can fill. An empty list that
@@ -334,6 +343,13 @@ def _squash(text):
     return " ".join(re.findall(r"[a-z0-9]+", (text or "").lower()))
 
 
+def _keys(shortcut):
+    """A shortcut as a set of key names, however it is written: "Ctrl+S",
+    "ctrl + s" and "S+Ctrl" are one; "Control" is "ctrl"."""
+    names = {"control": "ctrl", "ctl": "ctrl", "del": "delete", "esc": "escape", "return": "enter"}
+    return frozenset(names.get(k, k) for k in (p.strip().lower() for p in shortcut.split("+")) if k)
+
+
 def _screen_origin():
     """Where a grab of all screens starts: a screen left of the main one is at
     negative x."""
@@ -368,11 +384,151 @@ class Window:
         self._guests = set()        # processes drawing inside this app's frame (_walk)
         self._scrolls = {}          # "s1" -> a panel that scrolls (SCROLL_IN), in the current read
         self._screen_text = None    # OCR of the screen, in the current read, when needed
+        self._drawn = None          # the screen with this app's windows drawn over it, in the current read
         self._ocr_seen = {}         # the screen's pixels -> what OCR read on it
         self._bands = {}            # window -> its OCR bands, reused while unchanged
         self.text_sources = {}      # how many lines UIA, OCR or both read, last read
         self.opened = ()            # the region the run opened in an outline (outline())
         self._rung = None           # how the last click was made: pattern, posted or real
+        self.front_returned = 0     # times this app came forward and the person's window was put back
+        self._owed = None           # the person's window to put back once a menu the run opened closes
+        self._owed_at = 0.0         # when it became owed: the person's own input since cancels it
+        self._no_posts = set()      # windows that dropped a posted click, this run (escalate)
+
+    # ------------------------------------------------- the person's front kept
+
+    def _mine(self, hwnd):
+        """Is top-level-or-child window `hwnd` one of this app's?"""
+        if not hwnd:
+            return False
+        root = user32.GetAncestor(hwnd, GA_ROOT)
+        return _pid(hwnd) == self.pid or root in self._known or root in self.handles()
+
+    @contextmanager
+    def _front_kept(self, wait=0.0):
+        """Whatever runs inside may bring this app forward (some apps'
+        patterns do, a dropdown's list needs it): afterwards, the window the
+        person had in front is put back. Nothing when the app was in front
+        already, or when background input is off.
+
+        Not while a menu, list or flyout the run opened is still open: it closes
+        when its app loses the front (Paint's File menu, 8 Oct), and the next
+        move is into it. The person's window is owed until it has closed.
+
+        `wait`: how long the app may take to come forward after the call has
+        returned (Paint's menu opened, then came forward, 8 Oct)."""
+        before = user32.GetForegroundWindow()
+        if before and not self._mine(before):
+            self._owed, self._owed_at = before, time.time()
+        try:
+            yield
+        finally:
+            end = time.monotonic() + (wait if self._owed else 0)
+            while time.monotonic() < end and not self._mine(user32.GetForegroundWindow()):
+                time.sleep(0.05)
+            # Owed still when the app comes forward later: Paint came forward
+            # again after its window had been given back (8 Oct). The next
+            # input, or the run's end, gives it back then.
+            if self.background and self._owed and self._mine(user32.GetForegroundWindow()) \
+                    and not self._menu_open():
+                self.give_front_back()
+
+    def give_front_back(self):
+        """The person's window in front again, when this app came forward over
+        it; never once the person has clicked or typed since (they chose what
+        is in front: the debt is dropped)."""
+        owed = self._owed
+        if not owed or not self._mine(user32.GetForegroundWindow()):
+            return
+        acted = primitives.person_input_at()
+        if not user32.IsWindow(owed) or (acted is not None and acted > self._owed_at):
+            self._owed = None
+            return
+        primitives.bring_back(owed)
+        self.front_returned += 1
+
+    @staticmethod
+    def _menu_open():
+        """Is the keyboard focus in a menu, or on a control whose list is open?
+        Read off the focused control and a few of its parents: a property of
+        what is open, not of the app."""
+        try:
+            element = auto.GetFocusedControl()
+            for depth in range(6):
+                if element is None:
+                    return False
+                kind = element.ControlTypeName
+                if kind == "MenuControl":                   # a menu dropped down
+                    return True
+                if kind == "MenuBarControl":                # the bar itself: nothing open
+                    return False
+                # Expanded: the focused control, or one that drops a list or a
+                # menu down. A panel that stays expanded keeps nothing open.
+                if depth == 0 or kind in DROPS_DOWN:
+                    expand = _pattern(element, auto.PatternId.ExpandCollapsePattern)
+                    if expand is not None and kind != "TreeItemControl" \
+                            and expand.ExpandCollapseState == auto.ExpandCollapseState.Expanded:
+                        return True
+                element = element.GetParentControl()
+        except Exception:
+            return False
+        return False
+
+    @contextmanager
+    def _borrowed(self):
+        """Real input, for a moment: after the person's own clicking or typing
+        pauses, the app in front and the input sent, then the person's window
+        and pointer put back where they were."""
+        if not self.background:
+            self._front()
+            yield
+            return
+        primitives.wait_for_pause()
+        at = primitives.pointer()
+        with self._front_kept():
+            self._front()
+            try:
+                yield
+            finally:
+                if primitives.pointer() != at:
+                    primitives.put_pointer(at)
+
+    @property
+    def _settle(self):
+        """How long a pattern's app may take to come forward: a moment, once an
+        app of this run has shown it takes input only from the OS."""
+        return 0.6 if getattr(self, "_no_posts", None) else 0.0
+
+    def _drops_posts(self, element):
+        """Did the window `element` is in drop a posted click earlier in this run?"""
+        if not getattr(self, "_no_posts", None):
+            return False
+        try:
+            host = self._own_window_at(*_centre(element))
+        except Exception:
+            return False
+        return bool(host) and user32.GetAncestor(host, GA_ROOT) in self._no_posts
+
+    @staticmethod
+    def _in_time(call, seconds=PATTERN_WAIT):
+        """`call()` on a thread of its own, waited for `seconds`. True when it
+        returned, False when it raised; None when it is still waiting (on a
+        dialog it opened): it carries on there."""
+        out = {}
+
+        def run():
+            auto.InitializeUIAutomationInCurrentThread()
+            try:
+                call()
+                out["ok"] = True
+            except Exception as e:
+                out["ok"], out["why"] = False, str(e)
+            finally:
+                auto.UninitializeUIAutomationInCurrentThread()
+        worker = threading.Thread(target=run, name="uia-pattern", daemon=True)
+        worker.start()
+        worker.join(seconds)
+        return out.get("ok") if not worker.is_alive() else None
 
     # ---------------------------------------------------------------- reading
 
@@ -419,6 +575,11 @@ class Window:
         return found
 
     def observe(self, attempts=3):
+        # An app that came forward after its input returned (Paint, a moment
+        # later) gives the person's window back at the read after it.
+        if getattr(self, "_owed", None) and self.background \
+                and self._mine(user32.GetForegroundWindow()) and not self._menu_open():
+            self.give_front_back()
         for attempt in range(attempts):
             try:
                 with timing.timed("reading controls (UIA)"):
@@ -457,6 +618,7 @@ class Window:
         self._documents = []
         self._offered = []      # (name, rect) of each control offered in this read
         self._screen_text = None
+        self._drawn = None
         controls, words, popups, kept_local = [], [], [], []
         private = set()             # windows whose text stays unread: file dialogs
         for w in windows:
@@ -713,9 +875,8 @@ class Window:
         in text_sources: "ax", "ocr", "ax+ocr"."""
         if self.anchor and _is_browser(self.anchor):
             return []
-        try:
-            screen = ImageGrab.grab(all_screens=True)
-        except OSError:
+        screen = self._pixels()
+        if screen is None:
             return []
         ox, oy = _screen_origin()
         named = [_squash(t) for t in [w.removeprefix("[window] ") for w in words]
@@ -734,8 +895,7 @@ class Window:
             found, _, _ = ocr.bands(image, origin=box[:2], cache=self._bands.setdefault(hwnd, {}))
             for text, (left, top, right, bottom) in found:
                 x, y = (left + right) // 2, (top + bottom) // 2
-                under = user32.WindowFromPoint(wintypes.POINT(x, y))
-                if not under or user32.GetAncestor(under, GA_ROOT) != hwnd or text in seen:
+                if self._top_own_at(x, y) != hwnd or text in seen:
                     continue
                 seen.add(text)
                 said = _squash(text)
@@ -755,9 +915,8 @@ class Window:
         if box[2] <= box[0] or box[3] <= box[1]:
             return ""
         if self._screen_text is None:
-            try:
-                image = ImageGrab.grab(all_screens=True)
-            except OSError:
+            image = self._pixels()
+            if image is None:
                 self._screen_text = []
                 return ""
             key = image.resize((96, 54)).tobytes()
@@ -775,15 +934,23 @@ class Window:
         # of it: a probe of Calculator behind this terminal read the terminal's
         # words as Calculator's buttons. The app is brought forward first, and
         # a region still covered is not read at all.
-        if not self._shows(box):
-            self._front()
-            time.sleep(0.3)
-            if not self._shows(box):
+        if self.background:
+            # Drawn by the app itself (PrintWindow), covered or not.
+            screen = self._pixels()
+            if screen is None:
                 return []
-        try:
-            image = ImageGrab.grab(bbox=box, all_screens=True)
-        except OSError:
-            return []
+            ox, oy = _screen_origin()
+            image = screen.crop((box[0] - ox, box[1] - oy, box[2] - ox, box[3] - oy))
+        else:
+            if not self._shows(box):
+                self._front()
+                time.sleep(0.3)
+                if not self._shows(box):
+                    return []
+            try:
+                image = ImageGrab.grab(bbox=box, all_screens=True)
+            except OSError:
+                return []
         # Keyed by the pixels: a region that looks the same is not read twice,
         # and one that changed (a folder opened) is.
         key = (box, image.resize((64, 48)).tobytes())
@@ -794,7 +961,13 @@ class Window:
             else:
                 name = _clean(element.Name)
                 what = f"a {role.replace('item', '')} called '{name}'" if name else "part of a window"
-                self._seen[key] = [(label, None) for label in vision.list_items(image, what)]
+                try:
+                    listed = vision.list_items(image, what)
+                except ollama.HostDown:
+                    # No vision host (wdesktop off, 8 Oct): the region is read as
+                    # empty this time, not the whole read lost; asked again next read.
+                    return []
+                self._seen[key] = [(label, None) for label in listed]
         rows = []
         for n, (label, point) in enumerate(self._seen[key]):
             control = {"id": str(start + n + 1), "kind": "click", "role": role, "label": label,
@@ -848,7 +1021,8 @@ class Window:
         if element is None:
             return False, {"why": "it is no longer there"}
         if isinstance(element, dict):
-            self._front()
+            if not self.background:
+                self._front()
             return self._click_seen(element)
         try:
             if not element.Exists(0, 0) or not element.IsEnabled:
@@ -916,22 +1090,28 @@ class Window:
             # skips the page's own input events, and ChatGPT's box would not
             # know it had text.
             return self._type_into(element, text)
-        if self.background and getattr(element, "NativeWindowHandle", 0) \
-                and "edit" in element.ClassName.lower():
-            # A Win32 or WinForms edit box takes its text by message, wherever
-            # the app is; UI Automation's SetValue gives it the focus first,
-            # which brings the app forward.
-            result = ctypes.c_size_t()
-            user32.SendMessageTimeoutW(element.NativeWindowHandle, WM_SETTEXT, 0, ctypes.c_wchar_p(text),
-                                       SMTO_ABORTIFHUNG, 1000, ctypes.byref(result))
-            if _same(value.Value, text):
-                return True, {"value": value.Value}
+        if self._set_text(element, text) and _same(value.Value, text):
+            return True, {"value": value.Value}
         if not self.background:
             element.SetFocus()
-        value.SetValue(text)
+        with self._front_kept(self._settle):
+            value.SetValue(text)
         if _same(value.Value, text):
             return True, {"value": value.Value}
         return self._type_into(element, text)      # it took the value and kept nothing
+
+    def _set_text(self, element, text):
+        """A field that is a window of its own (a Win32 or WinForms edit box, a
+        RichEdit page) given its text by WM_SETTEXT, wherever the app is: UI
+        Automation's SetValue gives it the focus first, which brings the app
+        forward. By what the field is, not its class's name. True if sent."""
+        if not self.background or not getattr(element, "NativeWindowHandle", 0) \
+\
+                or element.ControlTypeName not in ("EditControl", "DocumentControl"):
+            return False
+        result = ctypes.c_size_t()
+        return bool(user32.SendMessageTimeoutW(element.NativeWindowHandle, WM_SETTEXT, 0, ctypes.c_wchar_p(text),
+                                               SMTO_ABORTIFHUNG, 1000, ctypes.byref(result)))
 
     def _run_command(self, element, text):
         """Type the command line `text` into a terminal and press Enter. Never
@@ -940,7 +1120,10 @@ class Window:
         if text is None:
             element.SetFocus()
             return True, {}
-        self._front()
+        with self._borrowed():
+            return self._run_command_in_front(element, text)
+
+    def _run_command_in_front(self, element, text):
         if not commands.at_prompt(terminal_tail(element)):
             # A program is running in it (the person's ollama chat): typed
             # there, the command would be that program's input. It is the
@@ -975,15 +1158,18 @@ class Window:
     def _type_into(self, element, text):
         """Empty the field and type `text` at the keyboard, into the app in front.
         Pasted when it is long — a reply carried over from a chat. Whether it
-        stayed there is _fill's question, not this one's."""
-        self._front()               # the keyboard goes to the window in front
-        element.SetFocus()
-        element.SendKeys("{Ctrl}a{Del}", waitTime=0.05)
-        if (len(text) > 40 or "\n" in text) and clipboard.write(text):
-            element.SendKeys("{Ctrl}v", waitTime=0.3)
-        else:
-            primitives.type_text(text)
-            time.sleep(0.1)
+        stayed there is _fill's question, not this one's. In the background, a
+        field that is a window of its own takes it by message first."""
+        if not _in_browser(element) and self._set_text(element, text) and _same(_text_of(element), text):
+            return True, {"value": _text_of(element)}
+        with self._borrowed():      # the keyboard goes to the window in front
+            element.SetFocus()
+            element.SendKeys("{Ctrl}a{Del}", waitTime=0.05)
+            if (len(text) > 40 or "\n" in text) and clipboard.write(text):
+                element.SendKeys("{Ctrl}v", waitTime=0.3)
+            else:
+                primitives.type_text(text)
+                time.sleep(0.1)
         return True, {"value": _text_of(element)}
 
     def _choose_by_message(self, combo, label):
@@ -1021,6 +1207,12 @@ class Window:
             chosen = self._choose_by_message(combo, label)
             if chosen is not None:
                 return chosen
+        # The list may need the app in front; the person's window comes back
+        # once the choice is made and the list has closed.
+        with self._front_kept(self._settle):
+            return self._select_from_list(combo, label)
+
+    def _select_from_list(self, combo, label):
         expand = _pattern(combo, auto.PatternId.ExpandCollapsePattern) if self.background else None
         item = None
         for opener in ("pattern", "click") if expand is not None else ("click",):
@@ -1060,12 +1252,26 @@ class Window:
     def escalate(self, control):
         """The next rung for a click that did nothing on the page: a real click
         at the control's centre, after a UI Automation pattern or a posted
-        click. (False, why) when a real click was already the rung."""
+        click. (False, why) when a real click was already the rung.
+
+        In the background a posted click that did nothing goes to the control's
+        own pattern first (pressed with the front kept), and the window that
+        dropped it is noted for the rest of this run: its next clicks and keys
+        start a rung up. Found by what the app did, not by its name or
+        framework; nothing is kept past the run."""
         element = self.elements.get(control["id"])
         if element is None or isinstance(element, dict) or self._rung == "real":
             return False, {"why": "no higher rung"}
         try:
-            self._front()
+            if self._rung == "posted" and self.background:
+                root = user32.GetAncestor(self._own_window_at(*_centre(element)) or 0, GA_ROOT)
+                if root:
+                    self._no_posts.add(root)
+                with self._front_kept(self._settle):
+                    pressed = self._pattern_press(element)
+                if pressed is not None:
+                    self._rung = "pattern"
+                    return pressed[0], {"rung": "pattern", **pressed[1]}
             ok, detail = self._real_click_at(*_centre(element))
         except Exception as e:
             return False, {"why": f"UI Automation refused it: {e}"}
@@ -1085,32 +1291,65 @@ class Window:
                               if isinstance(element, dict) else _centre(element))
             except Exception as e:
                 return False, {"why": f"UI Automation refused it: {e}"}
-        self._front()
-        for point in points:
-            _, covered = self._hit(*point)
-            if covered:
-                return False, covered
-        missed = self._reach(points[0])
-        if missed:
-            return False, missed
-        gui = primitives.pyautogui
-        if how == "double":
-            gui.doubleClick(*points[0])
-        elif how == "triple":
-            gui.tripleClick(*points[0])
-        elif how == "right":
-            gui.rightClick(*points[0])
-        elif how in ("ctrl", "shift"):
-            with gui.hold(how):
-                gui.click(*points[0])
-        elif how == "hover":
-            gui.moveTo(*points[0])
-        else:
-            gui.moveTo(*points[0])
-            gui.dragTo(*points[1], duration=0.4, button="left")
+        if self.background and how in ("double", "right") and not isinstance(
+                element := self.elements.get(control["id"]), dict):
+            quiet = self._gesture_by_pattern(element, how)
+            if quiet is not None:
+                return quiet
+        with self._borrowed():
+            for point in points:
+                _, covered = self._hit(*point)
+                if covered:
+                    return False, covered
+            missed = self._reach(points[0])
+            if missed:
+                return False, missed
+            gui = primitives.pyautogui
+            if how == "double":
+                gui.doubleClick(*points[0])
+            elif how == "triple":
+                gui.tripleClick(*points[0])
+            elif how == "right":
+                gui.rightClick(*points[0])
+            elif how in ("ctrl", "shift"):
+                with gui.hold(how):
+                    gui.click(*points[0])
+            elif how == "hover":
+                gui.moveTo(*points[0])
+                # Borrowed, the pointer goes back: a hover's tip shows while it is
+                # there, so it stays until the next read has seen it.
+                time.sleep(0.6)
+            else:
+                gui.moveTo(*points[0])
+                gui.dragTo(*points[1], duration=0.4, button="left")
         return True, {"rung": "real"}
 
+    def _gesture_by_pattern(self, element, how):
+        """A double-click as the control's Invoke (what opening it does), a
+        right-click as its ShowContextMenu, both with the front kept; None when
+        it has no such pattern."""
+        with self._front_kept(self._settle):
+            try:
+                if how == "double":
+                    invoke = _pattern(element, auto.PatternId.InvokePattern)
+                    if invoke is None:
+                        return None
+                    done = self._in_time(invoke.Invoke)
+                else:
+                    from comtypes.gen.UIAutomationClient import IUIAutomationElement3
+                    third = element.Element.QueryInterface(IUIAutomationElement3)
+                    done = self._in_time(third.ShowContextMenu)
+            except Exception:
+                return None
+        if done is False:
+            return None
+        return True, {"rung": "pattern"}
+
     def _press(self, element, role):
+        with self._front_kept(self._settle):
+            return self._press_kept(element, role)
+
+    def _press_kept(self, element, role):
         self._rung = "pattern"
         if role == "checkbox":
             toggle = _pattern(element, auto.PatternId.TogglePattern)
@@ -1130,18 +1369,24 @@ class Window:
                 invoke.Invoke()
                 return True, {}
             self._rung = "real"
-            self._front()
-            primitives.pyautogui.doubleClick(*_centre(element))
+            with self._borrowed():
+                primitives.pyautogui.doubleClick(*_centre(element))
             return True, {}
         if role in ("radio", "listitem", "tab", "treeitem"):
             selection = _pattern(element, auto.PatternId.SelectionItemPattern)
             if selection is not None:
                 selection.Select()
                 return True, {}
-        if element.FrameworkId in ("XAML", "WinUI", "DirectUI"):
-            # These take pointer input only from the OS: Notepad's File menu,
-            # clicked twice by posted messages, never opened, and the Save and
-            # Cancel of its Save As dialog reported a click and did nothing.
+        if not element.NativeWindowHandle and self._drops_posts(element):
+            # A window that dropped a posted click earlier in this run (escalate):
+            # some apps take pointer input only from the OS (Notepad's File menu,
+            # Calculator's buttons, Paint's tools). The control's own pattern,
+            # what a screen reader presses it with; a real click when it has
+            # none, or background input is off.
+            if self.background:
+                pressed = self._pattern_press(element)
+                if pressed is not None:
+                    return pressed
             self._rung = "real"
             return self._real_click_at(*_centre(element))
         self._rung = "posted"
@@ -1154,6 +1399,24 @@ class Window:
             user32.PostMessageW(element.NativeWindowHandle, BM_CLICK, 0, 0)
             return True, {}
         return self._post_click(element)
+
+    def _pattern_press(self, element):
+        """A control pressed by its first pattern that presses:
+        Invoke, Toggle, SelectionItem, then ExpandCollapse (a menu with no
+        Invoke). None when it has none of them."""
+        for pattern_id, press in ((auto.PatternId.InvokePattern, lambda p: p.Invoke()),
+                                  (auto.PatternId.TogglePattern, lambda p: p.Toggle()),
+                                  (auto.PatternId.SelectionItemPattern, lambda p: p.Select()),
+                                  (auto.PatternId.ExpandCollapsePattern, lambda p: p.Expand())):
+            pattern = _pattern(element, pattern_id)
+            if pattern is None:
+                continue
+            done = self._in_time(lambda: press(pattern))
+            if done is False:
+                return False, {"why": "UI Automation refused it"}
+            # Still waiting: on what the press opened, which the next read shows.
+            return True, {} if done else {"waiting": "the app is still answering the press"}
+        return None
 
     def _click_seen(self, seen):
         """A click on an item only OCR or the vision model saw: at the centre of
@@ -1279,11 +1542,11 @@ class Window:
                 if target is None:
                     return False
         x, y = _middle(target)
-        self._front()
-        _, covered = self._hit(x, y)
-        if covered:
-            return False
-        primitives.pyautogui.scroll(-60 if way == "end" else -5 if down else 5, x, y)
+        with self._borrowed():
+            _, covered = self._hit(x, y)
+            if covered:
+                return False
+            primitives.pyautogui.scroll(-60 if way == "end" else -5 if down else 5, x, y)
         return True
 
     @staticmethod
@@ -1339,15 +1602,16 @@ class Window:
         return True, {}
 
     def _real_click_at(self, x, y):
-        """A real left click at screen point (x, y), hit-tested as a posted one is."""
-        self._front()
-        _, covered = self._hit(x, y)
-        if covered:
-            return False, covered
-        missed = self._reach((x, y))
-        if missed:
-            return False, missed
-        primitives.pyautogui.click(x, y)
+        """A real left click at screen point (x, y), hit-tested as a posted one
+        is; borrowed in the background (_borrowed)."""
+        with self._borrowed():
+            _, covered = self._hit(x, y)
+            if covered:
+                return False, covered
+            missed = self._reach((x, y))
+            if missed:
+                return False, missed
+            primitives.pyautogui.click(x, y)
         return True, {}
 
     def _reach(self, point):
@@ -1364,18 +1628,46 @@ class Window:
         user32.PostMessageW(hwnd, WM_KEYUP, KEYS[name], 0xC0000001)
 
     def key(self, name):
-        """A key to the control with the keyboard focus in this app's front window."""
+        """A key to the control with the keyboard focus in this app's front window:
+        posted to it, unless that window dropped a posted click earlier in this
+        run: it takes input only from the OS (Calculator's Escape, 8 Oct), and
+        the key is borrowed real input."""
         windows = self.windows()
         if not windows:
             return
         focus = self._focus(windows[0].NativeWindowHandle) or windows[0].NativeWindowHandle
+        if user32.GetAncestor(focus, GA_ROOT) in getattr(self, "_no_posts", ()):
+            with self._borrowed():
+                primitives.pyautogui.press(name.lower())
+            return
         self._post_key(focus, name)
 
     def shortcut(self, keys):
-        """A keyboard shortcut ("ctrl+s") as real input, in this app's window in
-        front: a posted key has no Ctrl held down, so it would type an s."""
-        self._front()
-        primitives.pyautogui.hotkey(*keys.split("+"))
+        """A keyboard shortcut ("ctrl+s"). In the background, the control the app
+        says it is the shortcut of (UI Automation's AcceleratorKey: Paint's Save
+        is "Ctrl+S") is pressed instead. Else real input, borrowed: a posted key
+        has no Ctrl held down, so it would type an s."""
+        if self.background:
+            element = self._shortcut_of(keys)
+            if element is not None:
+                ok, _ = self._click(element, ROLES.get(element.ControlTypeName, ("click", "button"))[1])
+                if ok:
+                    return
+        with self._borrowed():
+            primitives.pyautogui.hotkey(*keys.split("+"))
+
+    def _shortcut_of(self, keys):
+        """The enabled control in the last read whose AcceleratorKey is `keys`."""
+        want = _keys(keys)
+        for element in self.elements.values():
+            if isinstance(element, dict):
+                continue
+            try:
+                if element.AcceleratorKey and _keys(element.AcceleratorKey) == want and element.IsEnabled:
+                    return element
+            except Exception:
+                continue
+        return None
 
     def back(self):
         """A browser's Back, Alt+Left, when the run is in a browser read through
@@ -1448,7 +1740,50 @@ class Window:
         return bool(new)
 
     def screenshot(self):
-        return primitives.screenshot()
+        """The screen as the vision model sees it: in the background, with this
+        app's windows drawn over whatever covers them."""
+        if not self.background:
+            return primitives.screenshot()
+        image = self._pixels()
+        if image is None:
+            return primitives.screenshot()
+        ox, oy = _screen_origin()
+        w, h = primitives.SCREEN_W, primitives.SCREEN_H
+        return image.crop((-ox, -oy, w - ox, h - oy)).convert("RGB")
+
+    def _pixels(self):
+        """All screens as they are, with each of this app's windows drawn over
+        them in its own z-order (PrintWindow), so a covered app is read as
+        itself: a probe of Calculator behind this terminal read the terminal's
+        words as Calculator's buttons. A window PrintWindow cannot draw keeps
+        what the screen shows. Once per read; None when the screen cannot be grabbed."""
+        if self._drawn is not None:
+            return self._drawn
+        try:
+            screen = ImageGrab.grab(all_screens=True)
+        except OSError:
+            return None
+        if self.background:
+            ox, oy = _screen_origin()
+            for hwnd in reversed(self.handles()):          # the bottom one first
+                drawn = primitives.window_pixels(hwnd)
+                if drawn is not None:
+                    image, (left, top, _, _) = drawn
+                    screen.paste(image, (left - ox, top - oy))
+        self._drawn = screen
+        return screen
+
+    def _top_own_at(self, x, y):
+        """The top one of this app's windows at screen point (x, y), or None:
+        what the app shows there, whatever else covers it."""
+        if not self.background:
+            under = user32.WindowFromPoint(wintypes.POINT(x, y))
+            return user32.GetAncestor(under, GA_ROOT) if under else None
+        for top in self.handles():
+            box = wintypes.RECT()
+            if user32.GetWindowRect(top, ctypes.byref(box)) and box.left <= x < box.right and box.top <= y < box.bottom:
+                return top
+        return None
 
     def site(self):
         """What memory files this app's lessons under: its executable."""
@@ -1466,10 +1801,13 @@ class Window:
         return bool(user32.IsWindow(self.anchor)) if self.anchor else bool(self.handles())
 
     def show(self):
-        """Its window in front again, as a person clicks it on the taskbar."""
+        """Its window in front again, as a person clicks it on the taskbar. In the
+        background it is only shown, not brought forward: every input reaches it
+        where it is."""
         if self.anchor and user32.IsIconic(self.anchor):
-            user32.ShowWindow(self.anchor, SW_RESTORE)
-        self._front()
+            user32.ShowWindow(self.anchor, SW_SHOWNOACTIVATE if self.background else SW_RESTORE)
+        if not self.background:
+            self._front()
 
     def close_window(self):
         """Ask the window the run opened to close, as its X button does: the

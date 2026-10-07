@@ -249,15 +249,26 @@ def window_image(handle, frame):
     left, top, right, bottom = rect
     sx, sy = frame.width / SCREEN_W, frame.height / SCREEN_H
     size = (round((right - left) * sx), round((bottom - top) * sy))
-    printed = _printed(handle)
-    if printed is not None:
-        image, (ox, oy) = printed
-        if image.getcolors(1) is None:               # more than one colour: it drew
-            k = _dpi_scale(handle)
-            box = (round((left - ox) * k), round((top - oy) * k),
-                   round((right - ox) * k), round((bottom - oy) * k))
-            return image.crop(box).resize(size)
+    drawn = window_pixels(handle)
+    if drawn is not None:
+        return drawn[0].resize(size)
     return frame.crop((round(left * sx), round(top * sy), round(right * sx), round(bottom * sy)))
+
+
+def window_pixels(handle):
+    """(what window `handle` draws, at the screen's scale, its screen rect), or
+    None when PrintWindow cannot draw it: its own pixels, whatever covers it."""
+    rect = window_rect(handle) if _shown(handle) else None
+    printed = _printed(handle) if rect is not None else None
+    if printed is None:
+        return None
+    image, (ox, oy) = printed
+    if image.getcolors(1) is not None:               # one colour: it did not draw
+        return None
+    left, top, right, bottom = rect
+    k = _dpi_scale(handle)
+    box = (round((left - ox) * k), round((top - oy) * k), round((right - ox) * k), round((bottom - oy) * k))
+    return image.crop(box).resize((right - left, bottom - top)), rect
 
 
 class _LastInput(ctypes.Structure):
@@ -572,6 +583,31 @@ def person_input_at():
         return _watch["at"]
     idle = idle_seconds()
     return None if idle is None else time.time() - idle
+
+
+def wait_for_pause(quiet=0.8, cap=5.0):
+    """Wait until the person has not clicked or typed for `quiet` seconds, at most
+    `cap` seconds: input borrowed for a moment (docs/designs/background-input.md)
+    goes between theirs, not into the middle of it. True if they paused."""
+    end = time.time() + cap
+    while True:
+        at = person_input_at()
+        if at is None or time.time() - at >= quiet:
+            return True
+        if time.time() >= end:
+            return False
+        time.sleep(0.1)
+
+
+def pointer():
+    at = ctypes.wintypes.POINT()
+    return (at.x, at.y) if ctypes.windll.user32.GetCursorPos(ctypes.byref(at)) else None
+
+
+def put_pointer(at):
+    """The pointer back where it was, with no click: SetCursorPos, not a move pyautogui watches."""
+    if at is not None:
+        ctypes.windll.user32.SetCursorPos(*at)
 
 
 class _ProcessEntry(ctypes.Structure):

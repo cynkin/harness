@@ -1356,6 +1356,24 @@ def test_a_click_that_did_nothing_goes_one_rung_up(monkeypatch):
     assert last["done"] and last["effect"] == "confirmed"
 
 
+def test_a_dropped_posted_click_goes_to_the_pattern_then_a_real_click(monkeypatch):
+    # Background input: posted -> the control's pattern -> real, until the page changes.
+    monkeypatch.setattr(engine, "downloads", lambda: set())
+    page = _Deaf()
+    rungs = iter([{"rung": "pattern"}, {"rung": "real"}])
+
+    def escalate(control):
+        detail = next(rungs)
+        page.escalated += 1
+        page.opened = detail["rung"] == "pattern"
+        return True, detail
+    page.escalate = escalate
+    run = engine.Run(page, "open Settings")
+    run.perform(_decision(page))
+    assert page.escalated == 1
+    assert run.history[-1]["result"] == "done, with the control's own pattern: the posted one did nothing"
+
+
 def test_a_click_that_did_nothing_on_every_rung_is_a_suspected_no_op(monkeypatch):
     monkeypatch.setattr(engine, "downloads", lambda: set())
     page = _Deaf()
