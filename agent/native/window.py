@@ -102,6 +102,15 @@ MAX_DEPTH = 14
 # Inside a document the walk goes this far below the document instead.
 PAGE_DEPTH = 30
 MAX_CONTROLS = 200
+# typesafe's press_offscreen: a control UI Automation knows but that is off the
+# screen (a row parked below a list's fold, a button scrolled out of a pane)
+# is offered as such, at most this many a read, never one already in view.
+OFFSCREEN_CAP = 20
+# What opens to show what it holds: a menu, a split button, a tree node. A menu
+# item off the screen is in a closed menu: reached by opening the menu, never
+# offered on its own (pressed shut, its Invoke waits on what it opens).
+OPENS = {"MenuItemControl", "SplitButtonControl", "TreeItemControl", "MenuBarControl"}
+OFFSCREEN_PER_REGION = 10     # so one long list does not take every place
 # agent-desktop's skeleton traversal: over MAX_CONTROLS, an app is read as an
 # outline. A region is the nearest named container of these types; one of at
 # most SMALL_REGION controls (a toolbar, a menu, a dialog) is listed whole, a
@@ -168,6 +177,15 @@ def _pattern(element, pattern_id):
         return element.GetPattern(pattern_id)
     except Exception:
         return None
+
+
+def _collapsed(element):
+    """Is `element` closed (its ExpandCollapse state Collapsed)? False when unknown."""
+    try:
+        pattern = _pattern(element, auto.PatternId.ExpandCollapsePattern)
+        return pattern is not None and pattern.ExpandCollapseState == auto.ExpandCollapseState.Collapsed
+    except Exception:
+        return False
 
 
 def _clean(name):
@@ -377,6 +395,8 @@ class Window:
         self._known = set()         # top-level windows already seen, for follow_new_tab
         self._gaps = []             # regions the tree leaves empty, in the current read
         self._offered = []          # (name, rect) of the controls offered in the current read
+        self._hidden = []           # controls off the screen in the current read (_off_screen)
+        self._closed = 0            # how many closed menus or nodes the walk is inside
         self._other_tabs = 0        # the person's other tabs, whose names are kept local
         self._documents = []        # the web pages in the window, for the blocks to copy
         self._seen = {}             # a region's pixels -> what the vision model listed in it
@@ -619,6 +639,7 @@ class Window:
         self._other_tabs = 0
         self._documents = []
         self._offered = []      # (name, rect) of each control offered in this read
+        self._hidden = []       # (element, type, name, window, region) of controls off the screen
         self._screen_text = None
         self._drawn = None
         controls, words, popups, kept_local = [], [], [], []
@@ -631,8 +652,12 @@ class Window:
                 words.append(f"[window] {title}")
             covered = blocker_name if w in blocked else None
             inside = blocker_name if (blocker_name and w is blocker) else None
-            before, said, gaps = len(controls), len(words), len(self._gaps)
+            before, said, gaps, hidden = len(controls), len(words), len(self._gaps), len(self._hidden)
+            f = w.BoundingRectangle
+            self._frame = (f.left, f.top, f.right, f.bottom)
             self._walk(w, 0, set(), controls, words, covered, inside, title, title)
+            if covered:
+                del self._hidden[hidden:]           # behind a dialog: not pressed past it
             if self._file_dialog(w, controls[before:]):
                 # Its fields and its Save or Open go; the folders, files and path
                 # it shows stay here (docs/jev/05-engine-graph.md, privacy).
@@ -641,6 +666,7 @@ class Window:
                     else c["label"].lower().startswith(FILE_DIALOG_FIELDS))]
                 del words[said:]
                 del self._gaps[gaps:]
+                del self._hidden[hidden:]
                 private.add(w.NativeWindowHandle)
                 kept_local.append(f"the folders, files and path shown in '{title}'")
             if len(controls) == before and w.ControlTypeName == "WindowControl" and not self._popup(w):
@@ -653,6 +679,7 @@ class Window:
             if r.bottom - r.top >= 100 and len(self._scrolls) < 8:
                 self._scrolls[f"s{len(self._scrolls) + 1}"] = (
                     (r.left, r.top, r.right, r.bottom), _clean(gap[0].Name) or "the list read from the screen")
+        controls += self._off_screen(controls)
         controls = outline(controls, self.opened)
         if config.WINDOW_OCR:
             with timing.timed("reading text (OCR)"):
@@ -771,7 +798,18 @@ class Window:
                         last_text = name
                     continue
                 again = bool(name) and (name == held_by or self._offered_inside(name, r))
-                if ct in ROLES and c.IsEnabled and not c.IsOffscreen and not again \
+                # Off the screen: UI Automation says so, or its box is wholly
+                # outside its window (a WinForms button below its panel's fold
+                # is not flagged, 8 Oct).
+                # Asked of controls only: a just-closed dropdown's items take
+                # seconds each to answer (desktop-menu, 8 Oct: 11.7 s a read).
+                off = ct in ROLES and (c.IsOffscreen or self._outside((r.left, r.top, r.right, r.bottom)))
+                if ct in ROLES and ROLES[ct][0] == "click" and ct != "MenuItemControl" and name and off \
+                        and not again and not self._closed \
+                        and len(self._hidden) < OFFSCREEN_CAP and c.IsEnabled and not _browser_pane(c, ct) \
+                        and sum(h[4] == region for h in self._hidden) < OFFSCREEN_PER_REGION:
+                    self._hidden.append((c, ct, name, window, region))
+                if ct in ROLES and c.IsEnabled and not off and not again \
                         and not _browser_pane(c, ct):
                     label = name or last_text.rstrip(":")
                     read = not name and not covered and ROLES[ct][0] == "click" \
@@ -798,7 +836,16 @@ class Window:
                 if ct not in LEAVES and depth < MAX_DEPTH:
                     deeper = MAX_DEPTH - PAGE_DEPTH if ct == "DocumentControl" else depth + 1
                     within = f"{name} {REGIONS[ct]}" if ct in REGIONS and name else region
-                    self._walk(c, deeper, seen, controls, words, covered, inside, window, within)
+                    # Inside something closed (a menu not open, a node not
+                    # expanded) is not parked off the screen: opening it is the
+                    # move. A WinForms menu keeps its items while closed, and
+                    # offered, its File click read as changing nothing.
+                    closed = ct in OPENS and _collapsed(c)
+                    self._closed += closed
+                    try:
+                        self._walk(c, deeper, seen, controls, words, covered, inside, window, within)
+                    finally:
+                        self._closed -= closed
                 # A container that yielded nothing to use or read. desktop-list's
                 # folders come back as two more trees called "Folders", nameless
                 # and actionless (open issue 23).
@@ -810,6 +857,31 @@ class Window:
                 raise
             except Exception:
                 continue            # gone between listing and reading: the next read has it
+
+    def _outside(self, box):
+        """Is `box` wholly outside the window being read (self._frame)?"""
+        frame = getattr(self, "_frame", None)
+        if not frame or box[2] <= box[0] or box[3] <= box[1]:
+            return False                # no window known, or no box: UI Automation's word stands
+        return box[2] <= frame[0] or box[0] >= frame[2] or box[3] <= frame[1] or box[1] >= frame[3]
+
+    def _off_screen(self, controls):
+        """The controls off the screen, as controls whose `where` says so, each
+        once and none with the name of one in view (typesafe's dedup: an item
+        visible and also listed off the screen is the visible one)."""
+        shown = {c["label"] for c in controls}
+        out = []
+        for c, ct, name, window, _ in self._hidden:
+            if name in shown:
+                continue
+            shown.add(name)
+            control = self._control(c, ct, name, None, None, window)
+            if control:
+                control.update(where="off screen", id=str(len(controls) + len(out) + 1))
+                self.elements[control["id"]] = c
+                self._read_as[control["id"]] = (ct, name)
+                out.append(control)
+        return out
 
     def _offered_inside(self, name, r):
         """Is a control of this name already offered, with this one inside it?
@@ -1040,9 +1112,27 @@ class Window:
                 return self._fill(element, text)
             if control["kind"] == "select":
                 return self._select(element, option["label"])
+            if control.get("where") == "off screen":
+                return self._press_off_screen(element, control["role"])
             return self._click(element, control["role"])
         except Exception as e:
             return False, {"why": f"UI Automation refused it: {e}"}
+
+    def _press_off_screen(self, element, role):
+        """typesafe's press_offscreen: a control off the screen pressed by its
+        own pattern, where it is, with no scrolling and no pointer; with no
+        pattern that presses, scrolled into view and clicked as any other."""
+        pressed = self._pattern_press(element)
+        if pressed is not None:
+            ok, detail = pressed
+            return ok, {**detail, "rung": "pattern", "off_screen": True}
+        scroll = _pattern(element, auto.PatternId.ScrollItemPattern)
+        if scroll is None:
+            return False, {"why": "it is off the screen, and neither presses nor scrolls into view"}
+        self._in_time(scroll.ScrollIntoView)
+        if element.IsOffscreen:
+            return False, {"why": "it is off the screen and did not scroll into view"}
+        return self._click(element, role)
 
     def _stale(self, control, element):
         """agent-desktop's STALE_REF: the control this id was read as is not
@@ -1405,7 +1495,14 @@ class Window:
     def _pattern_press(self, element):
         """A control pressed by its first pattern that presses:
         Invoke, Toggle, SelectionItem, then ExpandCollapse (a menu with no
-        Invoke). None when it has none of them."""
+        Invoke). Something closed that opens is opened first: Expand returns
+        at once, where a WinForms menu's Invoke waits until the menu it opened
+        closes, and every UI Automation call to the app waits behind it
+        (desktop-menu, 8 Oct, hung). None when it has none of them."""
+        if _collapsed(element):
+            done = self._in_time(_pattern(element, auto.PatternId.ExpandCollapsePattern).Expand)
+            if done is not False:
+                return True, {} if done else {"waiting": "the app is still answering the press"}
         for pattern_id, press in ((auto.PatternId.InvokePattern, lambda p: p.Invoke()),
                                   (auto.PatternId.TogglePattern, lambda p: p.Toggle()),
                                   (auto.PatternId.SelectionItemPattern, lambda p: p.Select()),
@@ -1445,13 +1542,55 @@ class Window:
             point = (round(left + x), round(top + y))
         if not (left <= point[0] < right and top <= point[1] < bottom):
             return False, {"why": "the vision model put it outside its region"}
-        ok, detail = self._post_click_at(*point)
-        if ok and seen["role"] == "treeitem":
+        hwnd = self._own_window_at(*point) or user32.WindowFromPoint(wintypes.POINT(*point))
+        root = user32.GetAncestor(hwnd, GA_ROOT) if hwnd else 0
+        real = root in self._no_posts
+        # The middle of the item's own words: a selection or a press redraws
+        # it; the list taking the focus redraws only the item it selects then.
+        patch = (point[0] - 16, point[1] - 4, point[0] + 16, point[1] + 4)
+        if not real:
+            before = self._item_pixels(patch)
+            ok, detail = self._post_click_at(*point)
+            if not ok:
+                return ok, detail
+            time.sleep(0.15)
+            # An item read off the screen has no UI Automation state to read
+            # back: whether the click landed is whether the item looks any
+            # different (selected, pressed, opened). A tree view dropped the
+            # posted click, and the Right arrow after it opened the first node
+            # instead (desktop-list, 8 Oct): that window takes OS input only.
+            if before is not None and before == self._item_pixels(patch):
+                self._no_posts.add(root)
+                real = True
+        if real:
+            ok, detail = self._real_click_at(*point)
+            if not ok:
+                return ok, detail
+        if seen["role"] == "treeitem":
             time.sleep(0.1)
-            hwnd = self._own_window_at(*point) or user32.WindowFromPoint(wintypes.POINT(*point))
-            user32.PostMessageW(hwnd, WM_KEYDOWN, VK_RIGHT, 0)
-            user32.PostMessageW(hwnd, WM_KEYUP, VK_RIGHT, 0xC0000001)
-        return ok, detail
+            if real:
+                with self._borrowed():
+                    primitives.pyautogui.press("right")
+            else:
+                user32.PostMessageW(hwnd, WM_KEYDOWN, VK_RIGHT, 0)
+                user32.PostMessageW(hwnd, WM_KEYUP, VK_RIGHT, 0xC0000001)
+        return True, {"rung": "real" if real else "posted"}
+
+    def _item_pixels(self, box):
+        """The pixels of screen box `box` as the app draws it (covered or
+        not), as bytes to compare, or None when they cannot be read."""
+        left, top, right, bottom = box
+        try:
+            if self.background:
+                hwnd = self._top_own_at((left + right) // 2, (top + bottom) // 2)
+                drawn = primitives.window_pixels(hwnd) if hwnd else None
+                if drawn is None:
+                    return None
+                image, (wl, wt, _, _) = drawn
+                return image.crop((left - wl, top - wt, right - wl, bottom - wt)).tobytes()
+            return ImageGrab.grab(bbox=box, all_screens=True).tobytes()
+        except Exception:
+            return None
 
     def _post_click(self, element):
         """A left click posted to the window under `element`'s centre."""
@@ -1840,9 +1979,12 @@ class Window:
 
 def fingerprint(state):
     """What the engine compares to tell whether an action changed anything."""
+    # A control come into view, and a menu or list opened, are changes: a
+    # WinForms File menu's items are listed (off screen) before it opens, and
+    # its click read as changing nothing (desktop-menu, 8 Oct).
     keep = [{k: c.get(k) for k in ("role", "label", "value", "checked", "selected",
-                                   "expanded", "covered_by")} for c in state["controls"]]
+                                   "expanded", "covered_by", "where")} for c in state["controls"]]
     # OCR's lines stay out: two reads of one screen can differ by a letter.
     text = "\n".join(l for l in state["text"].split("\n") if not l.startswith("[ocr] "))
-    blob = json.dumps([state["title"], text, keep], sort_keys=True)
+    blob = json.dumps([state["title"], text, keep, state.get("popups") or []], sort_keys=True)
     return hashlib.sha256(blob.encode()).hexdigest()[:16]

@@ -15,7 +15,6 @@ up, **—** not for cuse.
 | Cross-origin frames through the extension | browser-use | M | built over CDP only |
 | Clickable `<li>`/`<div>`s with only a click handler offered | browser-use's clickable detection | M | issue 39 |
 | Background input for every desktop app | cua-driver | M | issue 36; Win32/WinForms done, XAML and others still front the app |
-| Press an off-screen control through UIA | typesafe `press_offscreen` | L | |
 | A cursor overlay showing the next move | agent-desktop | L | |
 | Offline replay of a Jev step from its saved state | typesafe `replay` | L | |
 | Scenario tests on a simulated computer | typesafe `world.py` | L | |

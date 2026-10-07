@@ -480,3 +480,149 @@ def test_no_real_click_where_the_pointer_did_not_get(monkeypatch):
     assert clicks == []
     monkeypatch.setattr(native.primitives, "reach", lambda x, y, window=None: None)
     assert w._real_click_at(5, 5) == (True, {}) and clicks == [(5, 5)]
+
+
+# ------------------------------------------- controls off the screen (typesafe's press_offscreen)
+
+def _read_with(monkeypatch, *children):
+    """Window._read over one window holding `children`."""
+    from agent.native import window
+    top = _El("WindowControl", "Orders", children=list(children))
+    win = Window(1, bring_to_front=False)
+    monkeypatch.setattr(win, "windows", lambda: [top])
+    monkeypatch.setattr(window.config, "WINDOW_OCR", False)
+    monkeypatch.setattr(window.user32, "GetWindow", lambda *a: 0, raising=False)
+    return win, win._read()
+
+
+def test_a_control_off_the_screen_is_offered_as_off_screen_once(monkeypatch):
+    rows = [_El("ListItemControl", f"Order {n}") for n in range(1, 4)]
+    for row in rows[1:]:
+        row.IsOffscreen = True
+    twin = _El("ButtonControl", "Order 1")
+    twin.IsOffscreen = True                      # also in view: the visible one is it
+    win, state = _read_with(monkeypatch, _El("ListControl", "Orders", children=rows + [twin]))
+    where = {c["label"]: c["where"] for c in state["controls"]}
+    assert where == {"Order 1": "in view", "Order 2": "off screen", "Order 3": "off screen"}
+
+
+def test_controls_off_the_screen_are_capped(monkeypatch):
+    from agent.native import window
+    lists = []
+    for name in ("Orders", "Returns", "Invoices"):
+        rows = [_El("ListItemControl", f"{name} {n}") for n in range(15)]
+        for row in rows:
+            row.IsOffscreen = True
+        lists.append(_El("ListControl", name, children=[_El("ListItemControl", f"Top {name}")] + rows))
+    _, state = _read_with(monkeypatch, *lists)
+    assert sum(c["where"] == "off screen" for c in state["controls"]) == window.OFFSCREEN_CAP
+
+
+class _Pressable(_El):
+    def __init__(self, ct, name, patterns):
+        super().__init__(ct, name)
+        self.IsOffscreen, self.patterns, self.done = True, patterns, []
+
+    def Exists(self, *a):
+        return True
+
+    def GetPattern(self, pattern_id):
+        return self.patterns.get(pattern_id)
+
+
+def test_an_off_screen_control_is_pressed_by_its_pattern_where_it_is(monkeypatch):
+    from agent.native import window
+    button = _Pressable("ButtonControl", "Register Now", {})
+    button.patterns[window.auto.PatternId.InvokePattern] = type(
+        "I", (), {"Invoke": lambda s: button.done.append("invoked")})()
+    clicked = []
+    win = Window(1, bring_to_front=False)
+    monkeypatch.setattr(win, "_click", lambda element, role: clicked.append(role) or (True, {}))
+    win.elements, win._read_as = {"7": button}, {"7": ("ButtonControl", "Register Now")}
+    ok, detail = win.act({"id": "7", "kind": "click", "role": "button", "label": "Register Now",
+                          "where": "off screen"})
+    assert ok and button.done == ["invoked"] and detail["rung"] == "pattern" and clicked == []
+
+
+def test_an_off_screen_control_with_no_press_is_scrolled_into_view_then_clicked(monkeypatch):
+    from agent.native import window
+    item = _Pressable("ListItemControl", "Order 42", {})
+
+    def into_view(s):
+        item.IsOffscreen = False
+    item.patterns[window.auto.PatternId.ScrollItemPattern] = type("S", (), {"ScrollIntoView": into_view})()
+    clicked = []
+    win = Window(1, bring_to_front=False)
+    monkeypatch.setattr(win, "_click", lambda element, role: clicked.append(role) or (True, {}))
+    win.elements, win._read_as = {"3": item}, {"3": ("ListItemControl", "Order 42")}
+    ok, _ = win.act({"id": "3", "kind": "click", "role": "listitem", "label": "Order 42", "where": "off screen"})
+    assert ok and clicked == ["listitem"]
+    item.IsOffscreen = True
+    item.patterns.clear()
+    ok, detail = win.act({"id": "3", "kind": "click", "role": "listitem", "label": "Order 42", "where": "off screen"})
+    assert not ok and "off the screen" in detail["why"]
+
+def test_a_control_outside_its_window_is_off_screen_though_not_flagged(monkeypatch):
+    # A WinForms button below its panel's fold: UI Automation does not flag it.
+    register = _El("ButtonControl", "Register")
+    register.BoundingRectangle = type("R", (), {"left": 10, "top": 900, "right": 170, "bottom": 940})()
+    from agent.native import window
+    top = _El("WindowControl", "Plans", children=[_El("ButtonControl", "Cancel"), register])
+    top.BoundingRectangle = type("R", (), {"left": 0, "top": 0, "right": 800, "bottom": 600})()
+    win = Window(1, bring_to_front=False)
+    monkeypatch.setattr(win, "windows", lambda: [top])
+    monkeypatch.setattr(window.config, "WINDOW_OCR", False)
+    monkeypatch.setattr(window.user32, "GetWindow", lambda *a: 0, raising=False)
+    where = {c["label"]: c["where"] for c in win._read()["controls"]}
+    assert where == {"Cancel": "in view", "Register": "off screen"}
+
+
+def test_one_long_list_does_not_take_every_off_screen_place(monkeypatch):
+    from agent.native import window
+    rows = [_El("ListItemControl", f"Row {n}") for n in range(30)]
+    for row in rows:
+        row.IsOffscreen = True
+    button = _El("ButtonControl", "Register")
+    button.IsOffscreen = True
+    _, state = _read_with(monkeypatch, _El("ListControl", "Rows", children=[_El("ListItemControl", "Top")] + rows),
+                          _El("PaneControl", "Terms", children=[_El("ButtonControl", "Back"), button]))
+    off = [c["label"] for c in state["controls"] if c["where"] == "off screen"]
+    assert "Register" in off and len(off) == window.OFFSCREEN_PER_REGION + 1
+
+
+def test_a_posted_click_an_item_read_off_the_screen_did_not_show_is_made_real(monkeypatch):
+    # desktop-list, 8 Oct: the tree dropped the posted click on "Archive", and
+    # the Right arrow after it opened "Current".
+    from agent.native import window
+    win = Window(1, bring_to_front=False)
+    win.background = True
+    sent = []
+    monkeypatch.setattr(win, "_own_window_at", lambda x, y: 77)
+    monkeypatch.setattr(window.user32, "GetAncestor", lambda h, flag: 7, raising=False)
+    monkeypatch.setattr(window.user32, "PostMessageW", lambda *a: sent.append("posted key"), raising=False)
+    monkeypatch.setattr(win, "_post_click_at", lambda x, y: sent.append("posted click") or (True, {}))
+    monkeypatch.setattr(win, "_real_click_at", lambda x, y: sent.append("real click") or (True, {}))
+    monkeypatch.setattr(win, "_borrowed", lambda: __import__("contextlib").nullcontext())
+    monkeypatch.setattr(window.primitives.pyautogui, "press", lambda key: sent.append(f"real {key}"))
+    monkeypatch.setattr(win, "_item_pixels", lambda box: b"same")
+    seen = {"box": (0, 0, 400, 300), "point": (60, 80), "label": "Archive", "role": "treeitem", "image": None}
+    ok, detail = win._click_seen(seen)
+    assert ok and detail["rung"] == "real" and 7 in win._no_posts
+    assert sent == ["posted click", "real click", "real right"]
+    sent.clear()
+    win._click_seen(seen)                        # that window takes real clicks from now on
+    assert sent == ["real click", "real right"]
+
+
+def test_a_posted_click_that_showed_is_kept(monkeypatch):
+    from agent.native import window
+    win = Window(1, bring_to_front=False)
+    win.background = True
+    looks = iter([b"before", b"selected"])
+    monkeypatch.setattr(win, "_own_window_at", lambda x, y: 77)
+    monkeypatch.setattr(window.user32, "GetAncestor", lambda h, flag: 7, raising=False)
+    monkeypatch.setattr(win, "_post_click_at", lambda x, y: (True, {}))
+    monkeypatch.setattr(win, "_real_click_at", lambda x, y: (_ for _ in ()).throw(AssertionError("real")))
+    monkeypatch.setattr(win, "_item_pixels", lambda box: next(looks))
+    seen = {"box": (0, 0, 400, 300), "point": (60, 80), "label": "Plan 2", "role": "listitem", "image": None}
+    assert win._click_seen(seen) == (True, {"rung": "posted"}) and not win._no_posts

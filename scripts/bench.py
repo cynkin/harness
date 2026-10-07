@@ -221,6 +221,11 @@ TASKS = [
     Task("desktop-list", "desktop/list.ps1",
          "select order A-1042 in the list and expand the Archive folder",
          ready="Orders", expect="Selected: A-1042, expanded=Archive", steps=15),
+    # Controls off the screen (typesafe's press_offscreen): a row below the
+    # list's fold, and a button below its panel's, pressed where they are.
+    Task("desktop-offscreen", "desktop/offscreen.ps1",
+         "select Plan 15 in the list, then click Register",
+         ready="Plans", expect="Registered: Plan 15", steps=10),
     Task("desktop-save", "desktop/save.ps1",
          "type 'hello' in the notes and save them as notes.txt",
          ready="Notes", expect="Saved: notes.txt", steps=15,

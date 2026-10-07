@@ -10,6 +10,8 @@ which is every decision on a big page like bing.com's; Jev, TypeSafe's decision 
 
 ## Added 8 Oct 2026
 
+- A control off the screen pressed where it is (`docs/designs/off-screen-press.md`, typesafe's press_offscreen): offered as `where: off screen` (flagged by UI Automation, or outside its window), at most 20 a read and 10 a region, never a menu item or one inside something closed; pressed by its own pattern with no scrolling and no pointer, or scrolled into view and clicked. Bench task desktop-offscreen passes; the six desktop tasks 6/6. On the way: a click posted to an OCR-read item that did not land is now caught by its pixels and made real (desktop-list), and a WinForms menu is opened with Expand, never a blocking Invoke.
+
 - A click that makes a change the goal does not ask for is not made (issue 53): before a button is clicked, Jev judges it against the goal (a cart, a list, an order, a subscription, a follow, a message, a booking, a sign-up), once a button a run; no word list. 18/18 on a probe of real buttons and goals.
 - Several tabs open at once (`docs/designs/several-tabs.md`): each site a plan opens stays in its tab, and a later step goes back to one as it was left ("Go back to the amazon.in tab and ..."), no reload and no search again. The tab is told by the words of its title and address that set it apart; DeepSeek reads the step only when they cannot ("the tab with the lower price, amazon.in at ... or flipkart.com at ..."). A tab that is gone has the plan written again. No site names in code.
 

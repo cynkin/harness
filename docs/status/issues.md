@@ -5,6 +5,7 @@ Last updated 1 Oct 2026. The full notes, runs and ideas for each are in
 
 | # | Issue | Since |
 |---|---|---|
+| 54 | A WinForms dropdown's options take 11.6 s to read the first time after its dialog opens (0.4 s an item, `Window._list_items`); 0.2 s after (desktop-menu, 8 Oct) | 8 Oct |
 | 53 | **Fixed 8 Oct, rerun live pending**: "open the cheapest one" clicked Add to cart twice on the owner's Amazon; Jev now judges a button against the goal before it is clicked | 8 Oct |
 | 52 | Planner bench: gpu-driver and cpu-driver get no plan 0/6 on DeepSeek flash ("the request says to save, and no step does": the download step says "download", not "save"); valorant too | 8 Oct |
 | 2 | A dropdown and a radio read as "something is in front" after a click: passes, with wasted steps | 22 Sept |
