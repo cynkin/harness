@@ -1,3 +1,67 @@
+# Design: replanning when a plan's step fails
+
+**Status: built 7 Oct 2026** for the planner (`agent/planner.py`: `replan`,
+`StepFailed`, `ends_the_plan`, `carry_out`), with 34 tests (`tests/test_replan.py`)
+and a bench against the real text model (`scripts/bench_replan.py`). The older
+design below it was for the retired graph engine and is kept as history.
+
+## What it does
+
+A plan's step that is not done raises `StepFailed(why, final)` instead of
+ending the plan. Unless it is final, or the run has replanned `MAX_REPLANS`
+(2) times already, `replan()` asks the planner (the same `PROMPT`, its rules
+and examples) for the steps still to do, with these notes (`REPLAN_NOTES`):
+
+- the steps done, each with the value it kept (cut to 80 characters);
+- the step that failed and why, in the run's own words;
+- what is on screen now (the page's or app's text, cut to 1,200 characters,
+  marked as data, never instructions);
+- do not repeat a done step; do not write the failed step again as it was;
+  `"steps": []` with the reason in `"question"` when there is no other way.
+
+The new steps replace the failed one and those after it; the run goes on at
+the failed step's place. Done steps are never run again, and their values
+(`{name}`) carry on.
+
+**Checked as any plan.** The done and new steps are checked together by
+`problems()` (a value used before it is read, the request's words kept, real
+site addresses, ...), and by `replan_problems()`: the failed step written
+again as it was (tool, text and file), or a done save, copy, write or shell
+step repeated. A plan that fails is sent back with its problems, up to three
+tries (the text model, then DeepSeek twice); none passing ends the plan.
+
+**Never past a person, a stop, a budget or a rule (safety, in code).**
+`ends_the_plan(why, work)` is true for: the panel's Stop and the emergency
+stop, the run's time or tokens spent, Jev unreachable, a hand-over nobody
+took, an administrator window, a site the policy refuses, a local-only app,
+the shell's gate refusing the same step three times, and any move in the
+step's run the person did not allow. An app the person did not allow to
+open is final; an app that opened no window (`NO_WINDOW`) may be replanned.
+A test holds every reason to the code that gives it, so a reworded reason
+cannot slip past.
+
+**Steering** still works after a replan: a note rewrites the new steps.
+
+## Measured (`scripts/bench_replan.py`, DeepSeek flash, 7 Oct)
+
+| case | failure | result |
+|---|---|---|
+| signin | Bing asks to sign in | 3/3: google.com, the same read and save |
+| read-missing | Amazon's results show no price | 3/3: a search for the price |
+| save-type | a save to `japan.pdf` | 3/3: `japan.txt`, nothing searched again |
+| going-round | YouTube's consent page, going round | 2/3: "click 'Reject all', then search"; the miss: the plan checker's word list refused typing into the search box (issue 46) |
+| shell-stuck | a shell step out of turns | 3/3 |
+
+14/15, median 1.4 s a replan.
+
+## Not done here
+
+- Replanning a goal the engine worked without a plan (no plan, nothing to
+  write again): the engine's own advisor and reflection handle being stuck.
+- A replan asking the person (its `"question"` ends the plan instead).
+
+---
+
 # Design: reading before leaving a page, and replanning when the plan is wrong
 
 **Status: for later, third** (after `task-window.md` and `handover.md`). No

@@ -1,12 +1,17 @@
 # What cuse does today
 
-Last updated 1 Oct 2026.
+Last updated 7 Oct 2026.
 
 cuse carries out a goal typed in plain words on the person's own Windows PC:
 in their everyday browser and in desktop apps. qwen3:4b on the Ollama host
 picks each move from a numbered list of what the screen offers (DeepSeek flash
 when it cannot: a state over about 27,000 characters does not fit its 8k context,
 which is every decision on a big page like bing.com's; Jev, TypeSafe's decision model, with CUSE_DECIDER=jev).
+
+## Added 7 Oct 2026
+
+- Replanning when a plan's step fails (`planner.replan`, `docs/designs/replanning.md`): the steps still to do written again from where the run is, with what was done, what failed and why, and what is on screen; at most twice a run; never past a stop, a budget, a rule or the person's no. Bench: 14/15 on DeepSeek, 1.4 s a replan.
+- MAI-UI alone on wdesktop at 32,768 context (flash attention, q8_0 KV cache, one model loaded); `LOCAL_TEXT=0` sends every text task to DeepSeek.
 
 ## Added 1 Oct 2026
 

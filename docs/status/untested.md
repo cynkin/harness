@@ -1,12 +1,14 @@
 # Built, but not yet run live
 
-Last updated 1 Oct 2026. Unit tests and the headless bench cover all of
+Last updated 7 Oct 2026. Unit tests and the headless bench cover all of
 these; what is missing is a run on the real screen.
 
 ## Never run live
 
 | Feature | Commit | What a live check needs |
 |---|---|---|
+| Replanning when a plan's step fails | d852ef9 | a planned goal whose first route fails on screen (a site that asks to sign in), the new route carried out |
+| MAI-UI at 32k context, alone on wdesktop | f197ac7 | a run that needs the vision model (a window UI Automation leaves blank) |
 | The bench's 18 new browser tasks (mouse and nuanced pages, the owner's, merged 30 Sept): 55 tasks, 50 of them browser | (this round) | `scripts/bench_engines.py --arm jev`; their goals keep "Submit"/"Confirm", which are the goal's yes for those buttons (`[approval] message = "goal"`), and the bench's goal check now says so |
 | Every gesture offered; its target asked in a second request; the goal's six questions to Jev; `dismiss_<n>`; the smaller requests (`docs/designs/no-hardcoding.md`) | (this round) | `scripts/bench_engines.py --arm jev` (43/43 before) with a TypeSafe key, then the Iron Man download goal live; the ledger's Jev tokens per decision before and after (issue 47, 48) |
 | The corners round the control cuse acts on | (this round) | checked as drawn (a light and a dark app, 150%) and in unit tests; not yet watched in a live run, on a second monitor, or on a native app's control |
