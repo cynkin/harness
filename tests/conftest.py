@@ -61,6 +61,11 @@ def no_advisor(monkeypatch):
     monkeypatch.setenv("CUSE_LEDGER", "0")      # no test writes the run ledger
     monkeypatch.setenv("CUSE_WEBSEARCH", "off")
     monkeypatch.setenv("CUSE_GUARD", "0")           # its tests turn it on
+    # Nor this machine's .env: no model host is reached, and the local text
+    # model is in the advisor's order as its tests expect (config.LOCAL_TEXT).
+    from agent import config
+    monkeypatch.setattr(config, "HOSTS", [])
+    monkeypatch.setattr(config, "LOCAL_TEXT", True)
     # Nor the vision model's look at a stuck screen: a test that turns the
     # advisor on is about the advisor, and stands in its own look if it wants one.
     from agent import vision

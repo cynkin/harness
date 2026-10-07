@@ -21,7 +21,9 @@ def test_the_vision_model_is_pulled(models):
     assert name in models, f"`ollama pull {config.VLM}` on {config.HOST}"
 
 
-def test_the_vision_model_answers_text(models):
+def test_the_vision_model_answers_text(models, monkeypatch):
     # The advisor's fallback, and the only model a file of the person's reaches.
+    # The real host, past conftest's stand-in one (a live check, skipped without it).
+    monkeypatch.setattr(ollama, "_host", {"url": f"http://{config.HOST}:11434", "at": 1e18})
     out = ollama.generate(config.VLM, "What is 2 + 2? Reply with only the number.", num_predict=16)
     assert "4" in out

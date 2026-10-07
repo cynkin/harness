@@ -38,7 +38,7 @@ from pathlib import Path
 
 import requests
 
-from . import commands, ollama, panel, policy, sandbox, timing, usage, webtools
+from . import commands, config, ollama, panel, policy, sandbox, timing, usage, webtools
 from .style import paint
 
 MODEL = os.getenv("CUSE_SHELL_MODEL", "qwen3:14b")
@@ -462,8 +462,11 @@ def _run(goal, home=None, ask=None, log=print, max_turns=MAX_TURNS, said=None):
                 f"  A script about another PC runs HERE and asks it over ssh each time; nothing is "
                 f"copied there, and this PC's paths do not exist there.\n") if hosts else "")
     turns, heard, written, by, warned = [], [], {}, [], set()
-    hard, stuck, changed, notes, failed, broken, refusals = False, 0, False, [], False, 0, []
-    make_room(log)
+    # No local text model (config.LOCAL_TEXT off): DeepSeek from the first turn,
+    # and nothing loaded on the host to push MAI-UI out.
+    hard, stuck, changed, notes, failed, broken, refusals = not config.LOCAL_TEXT, 0, False, [], False, 0, []
+    if config.LOCAL_TEXT:
+        make_room(log)
     log(paint("goal", f"SHELL: {goal}") + (paint("note", f"\n  (sandbox: {home})") if in_sandbox else ""))
     budget = policy.POLICY["limits"].get("tokens") or 0
     for n in range(1, max_turns + 1):

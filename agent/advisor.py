@@ -92,6 +92,8 @@ def name():
     if not on():
         return None
     deepseek = f"deepseek:{os.getenv('CUSE_ADVISOR_MODEL', 'deepseek-flash')}"
+    if not config.LOCAL_TEXT:
+        return deepseek if os.getenv("DEEPSEEK_API_KEY") else None
     return f"{qwen.MODEL}, then {deepseek}" if os.getenv("DEEPSEEK_API_KEY") else qwen.MODEL
 
 def fallback():
@@ -110,7 +112,7 @@ def _ask(who, prompt, schema, label, num_predict=300, local=False, hard=False):
     what a file holds stays here."""
     if local: #VLM
         return _local(prompt, schema, label, num_predict)
-    if not hard: #qwen
+    if not hard and config.LOCAL_TEXT: #qwen
         try:
             with timing.timed(label):
                 text = qwen.text(prompt, schema, label, num_predict)

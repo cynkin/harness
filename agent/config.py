@@ -60,7 +60,18 @@ VLM = "hf.co/mradermacher/MAI-UI-8B-GGUF:Q8_0"
 # Since 25 Sept the Jev engine loads the vision model alone (qwen3 is the
 # graph engine's only), so it has the room: 16384 for a long page or a table.
 PLANNER_CTX = 4096
-VLM_CTX = 16384
+# 7 Oct: MAI-UI is the only model on wdesktop (16 GB, RTX 5060 Ti), with
+# OLLAMA_MAX_LOADED_MODELS=1, OLLAMA_FLASH_ATTENTION=1 and OLLAMA_KV_CACHE_TYPE=q8_0
+# there. Measured with a 1600x1000 screenshot (1,570 prompt tokens): 16384 and
+# 32768 read it in 1.4-1.6 s; 49152 in 2.4 s; 65536 "fits" (13.0 GiB, all on
+# the GPU by Ollama's count) but took 14.3 s, the card at 15.6 of 16.3 GB and
+# Windows spilling into shared memory; 81920 put 14% on the CPU. So 32768:
+# twice the old room, at the old speed, 1.9 GB spare.
+VLM_CTX = 32768
+# Text tasks on the local host (qwen3:4b, the shell's qwen3:14b), or straight to
+# the text API (DeepSeek). LOCAL_TEXT=0 (the owner, 7 Oct): wdesktop holds MAI-UI
+# alone, so loading a text model never pushes it out.
+LOCAL_TEXT = os.environ.get("LOCAL_TEXT", "1") != "0"
 # The most a planner prompt may be, in tokens: 300 for the reply and 100 margin.
 # Past PLANNER_CTX a prompt is cut from the front without an error, taking the
 # rules with it. Measured with scripts/prompt_sizes.py, not guessed.
