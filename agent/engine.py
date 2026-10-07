@@ -1570,6 +1570,17 @@ class Run:
         """Is anyone there to ask? The person, or the bench standing in."""
         return not config.UNATTENDED or config.STAND_IN
 
+    def working_behind(self):
+        """Is the run working in an app that is not in front, with background
+        input on? Then the window in front is the person's."""
+        page = self.page
+        if not getattr(page, "background", False) or not callable(getattr(page, "_mine", None)):
+            return False
+        try:
+            return not page._mine(primitives.user32_foreground())
+        except Exception:
+            return False
+
     def person_active(self):
         """Has the person clicked or typed since the agent last acted, in the last 30 s?
 
@@ -1659,7 +1670,13 @@ class Run:
         # An administrator window in front first: Windows then refuses cuse a
         # look at the input desktop, which reads as locked (live, 1 Oct: the
         # UAC hand-over asked three times over Registry Editor).
-        admin = getattr(self.page, "os_input", True) and primitives.elevated_in_front()
+        # Working behind the person's window (docs/designs/background-input.md),
+        # what they have in front is theirs: an administrator window of theirs
+        # stops nothing, and their typing there collides with nothing (live,
+        # 8 Oct: a form saved behind their admin PowerShell, then the run
+        # stopped as "runs as administrator").
+        behind = self.working_behind()
+        admin = getattr(self.page, "os_input", True) and not behind and primitives.elevated_in_front()
         if getattr(self.page, "os_input", True) and not admin and primitives.screen_locked():
             # Real input cannot reach an app behind the lock screen. Only the
             # person can unlock it; trying anyway refuses every click as covered.
@@ -1680,7 +1697,7 @@ class Run:
                 return "stop", (False, f"'{title}' runs as administrator: that part is yours")
             self.handed_admin.add(title)
             return "handover", ELEVATED_WHY.format(title=title)
-        if self.person_active():
+        if not behind and self.person_active():
             # Their input and the agent's would collide: it waits for them to
             # stop, then reads the page afresh. Never a handover — a click while
             # the page was being read stopped a live ChatGPT run for an Enter.

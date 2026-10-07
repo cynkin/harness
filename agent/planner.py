@@ -38,6 +38,7 @@ asked about before anything is done: the plan comes back with a question
 instead of steps, the person answers, and the goal is planned again with the
 answer. Nobody there: the planner's own best guess, said in the log.
 """
+import contextlib
 import json
 import os
 import re
@@ -1246,10 +1247,34 @@ def in_front(window):
 
 
 def calculate(window, keys):
-    """Type `keys` and = into Calculator. True if it was in front to take them."""
+    """Type `keys` and = into Calculator. True if it was in front to take them.
+
+    In the background (docs/designs/background-input.md) the keys are first
+    posted to the app where it is, and kept when the app shows them; only if it
+    did nothing are they typed for real, borrowed, the person's window given back."""
     import time
     from . import primitives
-    if primitives.screen_locked() or not in_front(window):
+    if primitives.screen_locked():
+        return False
+    if getattr(window, "background", False) and hasattr(window, "post_chars"):
+        try:
+            shown = lambda: (lambda st: (st["fingerprint"], st["text"]))(window.observe())
+            before = shown()
+            if window.post_chars(keys + "="):
+                time.sleep(0.5)
+                if shown() != before:          # the app took them: its display changed
+                    return True
+        except Exception:
+            pass
+        with window._borrowed():
+            return _typed_sum(window, keys)
+    return _typed_sum(window, keys)
+
+
+def _typed_sum(window, keys):
+    import time
+    from . import primitives
+    if not in_front(window):
         return False
     try:
         primitives.pyautogui.press("esc")          # whatever an earlier sum left: cleared
@@ -1268,13 +1293,18 @@ def write_into(window, text):
     from . import primitives
     # Windows line ends: bare LFs pasted into Notepad showed no break (live, 28 Sept).
     text = "\r\n".join(text.splitlines())
-    if primitives.screen_locked() or not in_front(window) or not clipboard.write(text):
+    if primitives.screen_locked() or not clipboard.write(text):
         return False
-    try:
-        primitives.pyautogui.hotkey("ctrl", "a")
-        primitives.pyautogui.hotkey("ctrl", "v")
-    except primitives.ScreenLocked:
-        return False
+    borrowed = window._borrowed() if getattr(window, "background", False) and hasattr(window, "_borrowed") \
+        else contextlib.nullcontext()
+    with borrowed:              # the person's window and pointer given back after
+        if not in_front(window):
+            return False
+        try:
+            primitives.pyautogui.hotkey("ctrl", "a")
+            primitives.pyautogui.hotkey("ctrl", "v")
+        except primitives.ScreenLocked:
+            return False
     time.sleep(0.5)
     return True
 

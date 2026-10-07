@@ -56,7 +56,7 @@ GW_OWNER = 4
 GA_ROOTOWNER = 3            # the window a dialog or a menu belongs to
 GA_ROOT = 2                 # the top-level window a child window is part of
 
-WM_KEYDOWN, WM_KEYUP = 0x100, 0x101
+WM_KEYDOWN, WM_KEYUP, WM_CHAR = 0x100, 0x101, 0x102
 WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP = 0x200, 0x201, 0x202
 MK_LBUTTON = 1
 WM_CLOSE, SW_RESTORE = 0x10, 9
@@ -1643,6 +1643,23 @@ class Window:
                 primitives.pyautogui.press(name.lower())
             return
         self._post_key(focus, name)
+
+    def post_chars(self, text):
+        """`text` posted as characters (WM_CHAR) to this app's own window under
+        the middle of its front window, wherever the app is: Calculator took
+        "12+30" this way from behind another window (8 Oct). Whether the app
+        did anything with them is the caller's to read back. False when there
+        is no window to post to."""
+        windows = self.windows()
+        if not windows:
+            return False
+        r = windows[0].BoundingRectangle
+        target = self._own_window_at((r.left + r.right) // 2, (r.top + r.bottom) // 2) \
+            or windows[0].NativeWindowHandle
+        for ch in text:
+            user32.PostMessageW(target, WM_CHAR, ord(ch), 0)
+            time.sleep(0.02)
+        return True
 
     def shortcut(self, keys):
         """A keyboard shortcut ("ctrl+s"). In the background, the control the app

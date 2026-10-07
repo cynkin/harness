@@ -340,7 +340,9 @@ def screen_locked():
     user32 = ctypes.windll.user32
     desk = user32.OpenInputDesktop(0, False, 0x0001)      # DESKTOP_READOBJECTS
     if not desk:
-        return True
+        # Refused too while an administrator window has the front (live, 1 Oct):
+        # that is the person's window, not the lock screen.
+        return not elevated_in_front()
     try:
         name = ctypes.create_unicode_buffer(64)
         user32.GetUserObjectInformationW(desk, 2, name, ctypes.sizeof(name), None)   # UOI_NAME
@@ -383,6 +385,11 @@ def _elevated(pid):
             kernel32.CloseHandle(token)
     finally:
         kernel32.CloseHandle(ctypes.c_void_p(process))
+
+
+def user32_foreground():
+    """The window in front now."""
+    return ctypes.windll.user32.GetForegroundWindow()
 
 
 def elevated_in_front():

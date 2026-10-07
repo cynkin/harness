@@ -83,3 +83,30 @@ def test_the_display_is_kept_on_while_a_run_works_and_let_go_after(monkeypatch):
             pass
     on = primitives.ES_CONTINUOUS | primitives.ES_SYSTEM_REQUIRED | primitives.ES_DISPLAY_REQUIRED
     assert calls == [on, primitives.ES_CONTINUOUS]
+
+
+def test_an_administrator_window_in_front_is_not_a_lock(monkeypatch):
+    # Windows refuses the input desktop to cuse behind an elevated window too
+    # (live, 1 Oct): that is the person's window, and the guard must not stop.
+    import conftest
+    user32 = primitives.ctypes.windll.user32
+    monkeypatch.setattr(user32, "OpenInputDesktop", lambda *a: 0, raising=False)
+    monkeypatch.setattr(primitives, "elevated_in_front", lambda: "Administrator: PowerShell")
+    assert conftest.REAL_SCREEN_LOCKED() is False
+    monkeypatch.setattr(primitives, "elevated_in_front", lambda: None)
+    assert conftest.REAL_SCREEN_LOCKED() is True
+
+
+def test_working_behind_the_person_their_window_in_front_stops_nothing(monkeypatch):
+    class Page:
+        background = True
+        def _mine(self, hwnd): return hwnd == 42
+    run = engine.Run.__new__(engine.Run)
+    run.page = Page()
+    monkeypatch.setattr(primitives, "user32_foreground", lambda: 7)       # theirs
+    assert run.working_behind()
+    monkeypatch.setattr(primitives, "user32_foreground", lambda: 42)      # the app's own
+    assert not run.working_behind()
+    run.page.background = False
+    monkeypatch.setattr(primitives, "user32_foreground", lambda: 7)
+    assert not run.working_behind()

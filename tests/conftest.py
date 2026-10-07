@@ -117,6 +117,10 @@ def typing_only_into_own_windows(monkeypatch):
     monkeypatch.setattr(primitives, "type_text", guarded)
 
 
+from agent import primitives as _primitives
+REAL_SCREEN_LOCKED = _primitives.screen_locked      # for the tests of the check itself
+
+
 @pytest.fixture(autouse=True)
 def unlocked(monkeypatch):
     """Whether this machine's screen happens to be locked is not the test's business."""
