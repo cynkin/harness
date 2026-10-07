@@ -214,6 +214,19 @@ def test_a_script_is_saved_for_its_shell_and_run_by_its_content(monkeypatch, hom
     assert (home / "Downloads").is_dir()
 
 
+def test_reading_a_saved_script_runs_none_of_it(monkeypatch, home):
+    # Live, 7 Oct: Get-Content of a saved .ps1 was refused as the script's own write.
+    stand_in(monkeypatch, [
+        {"do": "script", "file": "~/Documents/wipe.sh", "thought": "t", "content": "rm -rf ~/Downloads\n"},
+        run("cat ~/Documents/wipe.sh", "bash"),
+        run("Get-Content ~/Documents/wipe.sh | Select-Object -First 1"),
+        run("cat ~/Documents/wipe.sh | bash", "bash"),
+        done("It deletes Downloads.")])
+    result = shell.run("Write a script that clears my Downloads, but don't run it", home=home, log=lambda _: None)
+    assert "rm -rf" in result["turns"][1]["result"] and "rm -rf" in result["turns"][2]["result"]
+    assert "rm -rf" not in result["turns"][3]["result"] and (home / "Downloads").is_dir()
+
+
 def test_done_after_a_change_is_sent_to_look_once(monkeypatch, home):
     seen = []
     stand_in(monkeypatch, [run("Rename-Item ~/Desktop/shopping.txt groceries.txt"),

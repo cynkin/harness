@@ -61,7 +61,7 @@ CASES = [
                "stars 12,430 ratings. See options. Logitech MX Anywhere 3S ...",
      "ok": lambda new: new[0]["tool"] == "app" and any(s["keep"] == "price" for s in new)},
     {"name": "save-type",
-     "goal": "Find the population of Japan and save it in my documents",
+     "goal": "look up japan's population and save it in my documents",
      "steps": [step("app", "Open Edge at bing.com and search for 'population of Japan'"),
                step("read", "the population of Japan", "population"),
                step("save", "{population}", file="documents\\japan.pdf")],
@@ -69,7 +69,9 @@ CASES = [
      "why": "step 3: 'documents\\japan.pdf' is not a text file cuse writes",
      "screen": "Japan population 2026: 123,294,513",
      "ok": lambda new: all(s["tool"] != "app" or "bing" not in s["do"].lower() for s in new)
-     and any(s["tool"] == "save" and re.search(r"\.(txt|md|csv)$", s["file"] or "", re.I) for s in new)},
+     # A text file, or the PDF made by a shell step given the value: both save it.
+     and any((s["tool"] == "save" and re.search(r"\.(txt|md|csv)$", s["file"] or "", re.I))
+             or (s["tool"] == "shell" and "{population}" in s["do"]) for s in new)},
     {"name": "going-round",
      "goal": "Open youtube.com and play the first video about raft consensus",
      "steps": [step("app", "Open Edge at youtube.com, search for 'raft consensus' and play the first video")],

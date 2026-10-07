@@ -102,6 +102,8 @@ Each step uses one tool:
   "copy"  put a text on the clipboard. "do" is the text, usually "{{name}}".
   "save"  write a text file. "do" is the text, usually "{{name}}"; "file" is where:
           "desktop\\name.txt" or "documents\\name.txt".
+          A PDF, Word or Excel file the request asks for is a "shell" step, with
+          the text in it: "make a PDF on the desktop, price.pdf, that says '{{price}}'".
 
 Rules:
 - Files, folders, scripts and processes: a "shell" step, never File Explorer,
@@ -129,6 +131,7 @@ Rules:
   read it first. Never search the web for what is on the person's screen.
 - A value one step finds and a later step needs: a "read" step keeps it, and the
   later step says {{name}}. Never a {{name}} no earlier read step keeps.
+- Each value is read once: no step searches again for what a "read" step keeps.
 - A value a later step calculates with is read "as a number only".
 - Keep every name, number, quoted text, website and file name of the request, as
   it is written.
@@ -292,9 +295,9 @@ def draft(goal, heard=(), log=print):
         try:
             reply = json.loads(advisor._ask(advisor.name(), PROMPT.format(
                                                 goal=goal, notes=notes, open_now=open_now),
-                                            SCHEMA, "planner calls", num_predict=900, hard=hard))
+                                            SCHEMA, "planner calls", num_predict=PLAN_TOKENS, hard=hard))
         except Exception as e:
-            log(f"  plan: {'DeepSeek' if hard else advisor.qwen.MODEL} wrote none ({str(e)[:100]})")
+            log(f"  plan: {'DeepSeek' if hard or not config.LOCAL_TEXT else advisor.qwen.MODEL} wrote none ({str(e)[:100]})")
             continue
         found = named_engine(one_shell(tidy(reply), goal), goal)
         found["by"] = advisor.answered_by
@@ -428,6 +431,11 @@ def problems(found, goal, answered=False):
         if s["tool"] == "shell" and ON_THE_WEB.search(s["do"]):
             out.append(f"step {n} does web work in a shell step: searching and reading the web is "
                        f"an \"app\" step (the browser); the shell step does the files")
+        # A file made of what was read, by a step not given it: the shell
+        # looked the AirPods' price up again, in dollars (live, 7 Oct).
+        if s["tool"] == "shell" and kept and MAKES_FILE.search(s["do"]) and not NAME.search(s["do"]):
+            names = ", ".join("{" + k + "}" for k in sorted(kept))
+            out.append(f"step {n} makes a file of what was read, and is not given it: say {names} in it")
         if s["tool"] == "shell" and not s["keep"] and n < len(steps) and LOOKS_UP.search(s["do"]):
             out.append(f"step {n} finds something a later step needs: \"keep\" names it, and the "
                        f"later step says {{name}}")
@@ -440,11 +448,27 @@ def problems(found, goal, answered=False):
             out.append(f"step {n} opens {site}, which the request does not name: search "
                        f"bing.com for it instead")
         if s["tool"] == "save" and not TEXT_FILE.search(s["file"] or ""):
-            out.append(f"step {n} saves to no text file (.txt, .md, .csv ...)")
+            # Said with the file it should be: DeepSeek kept "paris_weather.pdf"
+            # four times against the bare rule, and the run went unplanned (live, 7 Oct).
+            # The type the request names is what the person wants: a shell step
+            # makes it (live, 7 Oct: "save it in a PDF" became a .txt).
+            stem = re.sub(r"\.[^.\\/]*$", "", s["file"] or "") or "notes"
+            kind = (re.search(r"\.(\w+)$", s["file"] or "") or [None, ""])[1].lower()
+            if kind and re.search(rf"\b{kind}\b", goal, re.I):
+                out.append(f"step {n} saves to {s['file']}, but a save step writes text only: a \"shell\" "
+                           f"step makes the .{kind}, with the values it holds said in it")
+            else:
+                out.append(f"step {n} saves to {s['file'] or 'no file'}, but a save step writes text only: "
+                           f"save to {stem}.txt")
         if s["tool"] == "write" and not CHANGES.search(goal):
             out.append(f"step {n} writes into an app, and the request asks to change nothing")
         if s["tool"] == "save" and not WRITES.search(goal):
             out.append(f"step {n} saves a file, and the request asks for none")
+    # "save it in a PDF" planned as a .txt (live, 7 Oct): the type asked for is made.
+    for kind in {k.lower() for k in OFFICE_TYPE.findall(goal)}:
+        if not any(re.search(rf"\b{kind}\b", s["do"] + " " + (s["file"] or ""), re.I) for s in steps):
+            out.append(f"the request asks for a .{kind} file, and no step makes one: a \"shell\" step "
+                       f"makes the .{kind}, with the values it holds said in it")
     for name in NAME.findall(found["answer"] or ""):
         if name.lower() not in kept:
             out.append(f"the answer uses {{{name}}}, which no read step keeps")
@@ -457,7 +481,8 @@ def problems(found, goal, answered=False):
         needed = s["tool"] != "shell" or any(t["tool"] != "shell" for t in steps[n:])
         if s["keep"] and needed and "{" + s["keep"] + "}" not in later.lower():
             out.append(f"step {n} keeps {{{s['keep']}}}, and no later step or the answer uses it: the step "
-                       f"that needs it says {{{s['keep']}}} (\"search for the one in {{{s['keep']}}} about tax\")")
+                       f"that needs the value says {{{s['keep']}}} where it goes (a save step's \"do\" is "
+                       f"\"{{{s['keep']}}}\"; the answer \"... {{{s['keep']}}}\")")
     # "search Google for ...": the engine the request names, not the default.
     for engine_name, other in (("google", "bing"), ("bing", "google")):
         if re.search(rf"\b{engine_name}\b", goal, re.I) and not re.search(rf"\b{other}\b", goal, re.I):
@@ -479,7 +504,9 @@ def problems(found, goal, answered=False):
         # "Paste their answers into a notepad file" and no copy: typing the
         # answers in, or saving them, does it (live, 28 Sept, planned 0 of 6 times).
         only_paste = verb == "copy" and not re.search(r"\b(cop(y|ies|ied)|clipboard)\b", goal, re.I)
+        # A shell step making the file saves it ("make a PDF on the desktop").
         if said_by.search(goal) and not any(s["tool"] in (tool, "write") or (s["tool"] in ("app", "shell") and said_by.search(s["do"]))
+                                            or (verb == "save" and s["tool"] == "shell" and MAKES_FILE.search(s["do"]))
                                             or (only_paste and (s["tool"] == "save" or (s["tool"] == "app" and re.search(
                                                 r"\btype\b.*\{\w+\}", s["do"], re.I))))
                                             for s in steps):
@@ -489,7 +516,9 @@ def problems(found, goal, answered=False):
                    "(\"Switch to Notepad\"), then a read step reads it")
     if not CHANGES.search(goal):
         for n, s in enumerate(steps, 1):
-            if s["tool"] == "app" and TYPES.search(s["do"]):
+            # Typing into a search box changes nothing (bench going-round:
+            # "In YouTube, click the search box, type 'raft consensus'").
+            if s["tool"] == "app" and TYPES.search(s["do"]) and not re.search(r"\bsearch", s["do"], re.I):
                 out.append(f"step {n} types into an app, and the request asks to change nothing: "
                            f"show the result in the terminal (\"answer\") instead")
     found_by_search = {s["keep"] for s in steps if s["tool"] == "search" and s["keep"]}
@@ -521,6 +550,9 @@ FILE_JOB = re.compile(r"\b(files?|folders?|downloads|documents|pdfs?|images|phot
 # Web work a shell has no browser for; a download by its address ({url}) is not it.
 ON_THE_WEB = re.compile(r"\b(google|bing|chatgpt|youtube|website|web page|browser|edge|chrome)\b"
                         r"|\bsearch (?:the web|online)\b", re.I)
+OFFICE_TYPE = re.compile(r"\b(pdf|docx|xlsx|pptx)\b", re.I)    # file types a save step cannot write
+MAKES_FILE = re.compile(r"\b(save|write|create|make|put|export)\b.*\b(file|pdf|docx?|xlsx|csv|document|"
+                        r"spreadsheet|desktop|documents)\b", re.I)
 LOOKS_UP = re.compile(r"\b(ls|dir|list|find|look|which|names?|get-childitem|search|read)\b", re.I)
 BY_HAND = re.compile(r"\b(file explorer|explorer|terminal|powershell|command prompt|cmd|notepad|"
                      r"visual studio code|vs ?code)\b", re.I)
@@ -1303,6 +1335,8 @@ def _run(goal, max_steps=20, dry=False, log=print, ask=None, page=None, home=Non
 # How many times one plan may be written again after a step fails. Each costs
 # a planner call, and a plan that fails twice more is not near.
 MAX_REPLANS = 2
+# A plan's reply: 900 cut plans off mid-JSON for qwen and DeepSeek alike (7 Oct).
+PLAN_TOKENS = 1600
 
 
 class StepFailed(Exception):
@@ -1326,7 +1360,6 @@ FINAL = ("stopped",                         # the panel's Stop, the emergency st
 FINAL_ANYWHERE = ("runs as administrator: that part is yours",
                   "is not a website this run may use",
                   "local-only list",
-                  "not allowed (",              # the shell's gate, refused three times running
                   "did not allow")
 
 
@@ -1389,7 +1422,7 @@ def replan(goal, found, n, why, values, page, log=print):
         log(f"  replanning: step {n} failed ({preview(why, 120)})")
         try:
             reply = json.loads(advisor._ask(advisor.name(), PROMPT.format(
-                goal=goal, notes=notes, open_now=open_now), SCHEMA, "replanning", num_predict=900, hard=hard))
+                goal=goal, notes=notes, open_now=open_now), SCHEMA, "replanning", num_predict=PLAN_TOKENS, hard=hard))
         except Exception as e:
             log(f"  replanning: no plan written ({str(e)[:100]})")
             continue
@@ -1397,7 +1430,7 @@ def replan(goal, found, n, why, values, page, log=print):
         if not new["steps"]:
             log(f"  replanning: no other way ({new['question'] or 'no steps written'})")
             return None
-        trouble = replan_problems(new["steps"], done, failed) or problems(
+        trouble = replan_problems(new["steps"], done, failed, found["steps"][n:]) or problems(
             {**new, "steps": done + new["steps"], "answer": new["answer"] or found["answer"]},
             goal, answered=True)
         if not trouble:
@@ -1408,10 +1441,12 @@ def replan(goal, found, n, why, values, page, log=print):
     return None
 
 
-def replan_problems(new, done, failed):
+def replan_problems(new, done, failed, later=()):
     """What is wrong with new steps for a plan part way done, beyond problems():
-    the failed step written again as it was, or a done step that changed
-    something (a save, a copy, a write, a shell step) done again."""
+    the failed step written again as it was, a done step that changed
+    something (a save, a copy, a write, a shell step) done again, or a step
+    still to do after the failed one (`later`) that changes something and is
+    gone from the new steps: the request still asks for it."""
     def same(s):        # a save is told apart by its file too
         return s["tool"], " ".join(s["do"].lower().split()), (s.get("file") or "").strip().lower()
     out = []
@@ -1421,6 +1456,13 @@ def replan_problems(new, done, failed):
     for k, s in enumerate(new, 1):
         if same(s) in again:
             out.append(f"new step {k} repeats a step already done ({s['tool']}: {s['do']})")
+    def stem(s):        # the file a save writes, whatever its type: .pdf may become .txt
+        return re.sub(r"\.[^.\\/]*$", "", (s.get("file") or "").strip().lower())
+    for s in later:
+        if s["tool"] in ("save", "copy", "write") and not any(
+                t["tool"] == s["tool"] and (s["tool"] != "save" or stem(t) == stem(s)) for t in new):
+            out.append(f"it drops a step the request still needs ({s['tool']}: {s['do']}"
+                       + (f" -> {s['file']}" if s.get("file") else "") + ")")
     return out
 
 
@@ -1598,6 +1640,8 @@ def carry_out(found, goal, page, max_steps, log, ask=None, home=None):
             log(f"  replanned ({replans} of {MAX_REPLANS}): the steps still to do are now:")
             for m, s in enumerate(found["steps"][n - 1:], n):
                 log(f"  {m}. {s['tool']:<5} {s['do']}" + (f"  -> {{{s['keep']}}}" if s.get("keep") else ""))
+            if found.get("answer"):
+                log(f"  then show: {found['answer']}")
             n -= 1
     write_plan(found, len(found["steps"]))
     answer = fill(found["answer"], values) if found["answer"] else None

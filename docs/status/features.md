@@ -11,6 +11,7 @@ which is every decision on a big page like bing.com's; Jev, TypeSafe's decision 
 ## Added 7 Oct 2026
 
 - Replanning when a plan's step fails (`planner.replan`, `docs/designs/replanning.md`): the steps still to do written again from where the run is, with what was done, what failed and why, and what is on screen; at most twice a run; never past a stop, a budget, a rule or the person's no. Bench: 14/15 on DeepSeek, 1.4 s a replan.
+- Replanning checked live (7 Oct, `runs/replan_live/`): a made-up weather site, replanned to Bing, answered. Fixes from the live runs: a step still to do may not be dropped by a new plan; a file type the request names (PDF, Word, Excel) is made by a shell step given the value read; DeepSeek gets the caller's reply length (it was 600 tokens always, and plans were cut off); the shell's "stuck" loop is replanned, not final; reading a saved script no longer gates it as run; typing into a search box is no change. "Check the price of the AirPods Pro 2 on flipkart and save it in a PDF on my desktop" passed live.
 - MAI-UI alone on wdesktop at 32,768 context (flash attention, q8_0 KV cache, one model loaded); `LOCAL_TEXT=0` sends every text task to DeepSeek.
 
 ## Added 1 Oct 2026

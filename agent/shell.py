@@ -513,8 +513,8 @@ def _run(goal, home=None, ask=None, log=print, max_turns=MAX_TURNS, said=None):
             # will not help.
             refusals = refusals[-2:] + [notes[0]]
             if len(refusals) == 3 and len(set(refusals)) == 1 and hard:
-                return {"done": False, "answer": f"stuck: the model kept asking for a step that is not "
-                                                 f"allowed ({notes[0]})", "turns": turns, "by": by}
+                return {"done": False, "answer": f"stuck: the model kept asking for a step its checks "
+                                                 f"turn down ({notes[0]})", "turns": turns, "by": by}
             continue
         refusals = []
         turn = Turn(step)
@@ -563,7 +563,11 @@ def _run(goal, home=None, ask=None, log=print, max_turns=MAX_TURNS, said=None):
             continue
         command = step["command"].strip()
         log("     " + paint("shell", f"[{step['shell']}]") + " " + paint("command", command))
-        scripts = "\n".join(c for name, c in written.items() if name in command.lower())
+        # A script the run saved is checked with the command that runs it; a
+        # command only reading it runs nothing of it (live, 7 Oct: Get-Content
+        # of a saved .ps1 was refused five times as the script's own overwrite).
+        runs_it = not READS_ONLY.match(command)
+        scripts = "\n".join(c for name, c in written.items() if runs_it and name in command.lower())
         ok, why = _allowed(command + ("\n" + scripts if scripts else ""), said, home, in_sandbox, ask, log)
         if not ok:
             turn.update(result=why)
@@ -720,6 +724,13 @@ def _foreign(url, said, turns):
             return None
     return (f"no page read so far links to {url}: fetch the maker's own download page and take the "
             f"file's address from its links")
+
+
+# A command that reads files and runs nothing of them: no ; or &, and no
+# pipe into something that runs what it is given.
+READS_ONLY = re.compile(r"(?!.*\|\s*(iex|invoke-expression|bash|sh|powershell|pwsh|cmd)\b)"
+                        r"\s*(get-content|gc|cat|type|more|head|tail|get-item|get-childitem|ls|dir|"
+                        r"select-string|findstr|grep|wc|get-filehash)\b[^;&]*$", re.I)
 
 
 def _allowed(command, goal, home, in_sandbox, ask, log):

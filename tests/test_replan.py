@@ -77,7 +77,6 @@ def engine_that(results):
     "'Registry Editor' runs as administrator: that part is yours",
     "example.org is not a website this run may use",
     "WhatsApp is on the local-only list: its windows are never sent to TypeSafe",
-    "stuck: the model kept asking for a step that is not allowed (it deletes a file)",
 ])
 def test_a_stop_a_budget_a_rule_or_the_person_ends_the_plan(why):
     assert planner.ends_the_plan(why)
@@ -87,6 +86,10 @@ def test_a_stop_a_budget_a_rule_or_the_person_ends_the_plan(why):
     "blocked", "unsure", "out of steps", "nothing on the page can be used",
     "going round: it is going round: its last eight moves were among 3 controls",
     "not done in 20 steps", "no model gave a step: timeout",
+    # A model looping on a step the shell's checks turn down is no rule (live, 7 Oct:
+    # it fetched one page again and again, and the plan ended with no other way tried).
+    "stuck: the model kept asking for a step its checks turn down (that page was already done; "
+    "its result is above: use it, or try something different)",
 ])
 def test_a_step_that_could_not_find_its_way_may_be_replanned(why):
     assert not planner.ends_the_plan(why)
@@ -296,7 +299,62 @@ def test_steering_after_a_replan_still_rewrites_the_steps_left(models, monkeypat
 
 def test_a_save_to_another_file_is_another_way():
     # Bug found writing these tests: a save to a new file read as the failed save again.
-    failed = step("save", "{weather}", file="desktop\paris.txt")
-    assert planner.replan_problems([step("save", "{weather}", file="documents\paris.txt")], [], failed) == []
-    assert planner.replan_problems([step("save", "{weather}", file="Desktop\Paris.txt")], [], failed) == \
+    failed = step("save", "{weather}", file="desktop\\paris.txt")
+    assert planner.replan_problems([step("save", "{weather}", file="documents\\paris.txt")], [], failed) == []
+    assert planner.replan_problems([step("save", "{weather}", file="Desktop\\Paris.txt")], [], failed) == \
         ["its first step is the failed step again, as it was: do it another way"]
+
+
+def test_a_save_still_to_do_may_not_be_dropped():
+    # A save after the failed step is still asked for: new steps without it
+    # would end the run with the request half done.
+    failed = step("read", "the price of the AirPods Pro 2", "price")
+    later = [step("save", "{price}", file="desktop\\airpods_price.txt")]
+    new = [step("app", "Open Edge at flipkart.com and search for 'AirPods Pro 2'"),
+           step("read", "the price of the AirPods Pro 2", "price")]
+    assert planner.replan_problems(new, [], failed, later) == \
+        ["it drops a step the request still needs (save: {price} -> desktop\\airpods_price.txt)"]
+    # The same file as another type is no drop.
+    kept = new + [step("save", "{price}", file="Desktop\\AirPods_Price.md")]
+    assert planner.replan_problems(kept, [], failed, later) == []
+
+
+def test_a_non_text_save_is_told_the_file_to_use():
+    goal = "Find the train times from Bangalore to Chennai tomorrow and save them on my desktop as trains.pdf"
+    found = plan_of(step("read", "the trains from Bangalore to Chennai tomorrow", "trains"),
+                    step("save", "{trains}", file="desktop\\trains.pdf"))
+    assert "step 2 saves to desktop\\trains.pdf, but a save step writes text only: a \"shell\" step " \
+           "makes the .pdf, with the values it holds said in it" in planner.problems(found, goal)
+    # A type the request does not name: plain text.
+    assert "step 2 saves to desktop\\trains.pdf, but a save step writes text only: save to " \
+           "desktop\\trains.txt" in planner.problems(found, goal.replace(" as trains.pdf", ""))
+
+
+def test_a_file_type_the_request_names_is_made():
+    goal = "Check the price of the AirPods Pro 2 on flipkart and save it in a PDF on my desktop"
+    as_text = plan_of(step("app", "Open Edge at flipkart.com and search for 'AirPods Pro 2'"),
+                      step("read", "the price of the AirPods Pro 2", "price"),
+                      step("save", "{price}", file="desktop\\airpods_price.txt"))
+    assert any("asks for a .pdf file, and no step makes one" in p for p in planner.problems(as_text, goal))
+    assert not any(".pdf" in p for p in planner.problems(as_text, goal.replace("in a PDF", "in a file")))
+
+
+def test_a_file_made_of_what_was_read_is_given_it():
+    # Live, 7 Oct: the shell step was not given {price} and looked a US price up again.
+    goal = "Check the price of the AirPods Pro 2 on flipkart and save it in a PDF on my desktop"
+    read = step("read", "the price of the AirPods Pro 2", "price")
+    bare = plan_of(step("app", "Open Edge at flipkart.com and search for 'AirPods Pro 2'"), read,
+                   step("shell", "save the price of the AirPods Pro 2 as a PDF on the desktop"))
+    assert "step 3 makes a file of what was read, and is not given it: say {price} in it" \
+        in planner.problems(bare, goal)
+    given = plan_of(step("app", "Open Edge at flipkart.com and search for 'AirPods Pro 2'"), read,
+                    step("shell", "make a PDF on the desktop, airpods_price.pdf, that says: AirPods Pro 2: {price}"))
+    assert not any("is not given it" in p for p in planner.problems(given, goal))
+
+
+def test_an_unused_value_is_named_in_its_message_not_an_example():
+    goal = "Look up the price of the AirPods Pro 2 and save it to a text file on my desktop"
+    found = plan_of(step("read", "the price of the AirPods Pro 2", "price"),
+                    step("save", "the price", file="desktop\\airpods.txt"))
+    said = " ".join(planner.problems(found, goal))
+    assert "keeps {price}, and no later step" in said and "tax" not in said

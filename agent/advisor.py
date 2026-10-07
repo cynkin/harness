@@ -128,7 +128,7 @@ def _ask(who, prompt, schema, label, num_predict=300, local=False, hard=False):
                 print(f"  .. {qwen.MODEL} gave nothing ({str(e)[:80]}); DeepSeek")
     try:
         with timing.timed(label): #deepseek
-            text = _deepseek(prompt)
+            text = _deepseek(prompt, max(600, num_predict))
         json.loads(text)
     except Exception as e:
         ledger.deepseek_failed(label, e)
@@ -203,7 +203,7 @@ def _qwen_advice(goal):
     _qwen_advised = goal if (answered_by or "").startswith("ollama:") else None
 
 
-def _deepseek(prompt):
+def _deepseek(prompt, max_tokens=600):
     from . import profile
     prompt = profile.mask(prompt)           # hosted: the person's details stay here
     r = requests.post(
@@ -215,7 +215,9 @@ def _deepseek(prompt):
               # deepseek-flash reasons first by default, and 200 tokens of
               # reasoning left a live run's answer empty. One move needs none.
               "thinking": {"type": "disabled"},
-              "temperature": 0, "max_tokens": 600},
+              # The caller's length: a plan cut at 600 tokens was no plan
+              # (7 Oct, once every text task went to DeepSeek).
+              "temperature": 0, "max_tokens": max_tokens},
         timeout=30)
     r.raise_for_status()
     usage.add("deepseek", r.json().get("usage"))
