@@ -134,6 +134,18 @@ def unlocked(monkeypatch):
     monkeypatch.setattr(planner, "admin_in_front", lambda: None)
 
 
+from agent import engine as _engine
+REAL_UNASKED_CHANGE = _engine.Run.unasked_change
+
+
+@pytest.fixture(autouse=True)
+def no_button_judged(monkeypatch):
+    """Jev's judgement of a button for a change the goal does not ask for is a
+    request of its own; the stand-in deciders script the move requests only.
+    tests/test_unasked_change.py tests it."""
+    monkeypatch.setattr(_engine.Run, "unasked_change", lambda self, view, index, control: None)
+
+
 @pytest.fixture(autouse=True)
 def no_browser_opened_for_a_site(monkeypatch):
     """A goal naming a website opens Edge when no browser is in front

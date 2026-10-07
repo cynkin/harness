@@ -98,8 +98,8 @@ RULES = [
     "`controls` shows each control's current value. A field that already holds the value "
     "the goal asks for is done: do not type into it again.",
     "Do not click a checkbox or radio button that is already in the state the goal asks for.",
-    "A control marked where=below or where=above can be chosen directly. It is scrolled to "
-    "automatically.",
+    "A control marked where=below, where=above or where=off screen can be chosen directly. "
+    "It is scrolled to or pressed where it is automatically.",
     "Controls in `not_offered` cannot be used; `why` says why.",
     "Read `recent_actions`: an action whose result says it was refused or did nothing will "
     "not work if repeated. `changes` says what an action changed on the page; `next` says "
@@ -1126,6 +1126,7 @@ class Run:
         self.history = []
         self.refused = {}   # for the whole run: the goal does not allow these
         self.stale = {}     # until the page changes: tried here, and it did not work
+        self.judged = {}    # buttons Jev judged for a change the goal does not ask for
         # Clicks that changed the page, by the screen they were made on. Back on
         # that screen, they are not offered again: a live booking.com run spent
         # its steps on "Show all 20 filters" and "Show fewer filters", round and
@@ -2641,6 +2642,10 @@ class Run:
                                  lambda reply: self._chose(reply, open_choice, view, op, answers,
                                                            state, target))
         needs_yes = view.needs_yes.get(control["id"]) if op in CLICKING else None
+        if op in CLICKING and not needs_yes and (why := self.unasked_change(view, index, control)):
+            self.refused[key] = why
+            self.record(op, label, result=f"not done: {why}", step=False)
+            return "again", None
         if op == "TYPE_TEXT" and control["role"] == "terminal":
             # A command line: deleting, overwriting, admin, and moves the goal
             # does not spell out wait for the person's yes (agent/commands.py).
@@ -2664,6 +2669,33 @@ class Run:
         return "act", {"op": op, "control": control, "label": label, "key": key, "text": text,
                        "option": option, "state": state, "needs_yes": needs_yes, "more": more,
                        "to": to if op == "DRAG" else None}
+
+    def unasked_change(self, view, index, control):
+        """Why a click on this button is not made, or None: it makes a change
+        the person keeps (their cart, a list, an order, a subscription, a
+        message) that the goal does not ask for. Live, 8 Oct: "open the
+        cheapest one" clicked Add to cart twice on the owner's Amazon. Jev
+        judges the button, as it reads it, against the goal: no word list.
+        Asked once a button a run; links and fields only open or show."""
+        if control["role"] != "button":
+            return None
+        row = view._target_row(index, control)
+        seen = (control["label"], tuple(row.get("in_row_of") or ()))
+        if seen not in self.judged:
+            question = {"unasked": decide.noul(
+                {"control": row,
+                 "question": "Would clicking `control` make a change the person keeps that `goal` "
+                             "does not ask for: put something in their cart, a list or an order, "
+                             "subscribe, follow, send, book, or sign them up?"},
+                yes="It makes such a change, and the goal does not ask for it.",
+                no="It only opens, shows, picks, filters or moves between pages, or the goal "
+                   "asks for the change it makes.")}
+            try:
+                answers, _ = decide.ask({"goal": self.goal}, question)
+                self.judged[seen] = answers["unasked"]["noul"] >= 0.5
+            except decide.DecisionError:
+                self.judged[seen] = False        # the click's own gates still stand
+        return "it makes a change the goal does not ask for" if self.judged[seen] else None
 
     def more_fills(self, view, answers, index, text):
         """Other fields this same decision fills: browser-use's several actions
