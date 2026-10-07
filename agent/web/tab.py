@@ -402,6 +402,7 @@ class Tab(Dom):
         if row is None or tab not in self.worked:
             return False
         self.tab, self.window_id = tab, row["windowId"]
+        self.known |= {t["id"] for t in self.link.call("tabs")}     # as Page.switch_tab
         self.hwnd = None                    # found again from its title
         self._front()
         self.settle()

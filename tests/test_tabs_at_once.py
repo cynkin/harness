@@ -156,3 +156,36 @@ def test_two_tabs_of_one_site_are_told_apart_by_what_they_show(asked):
                                     "cheapest usb c hub", lambda *_: None, tabs=[hub, cable])
     assert page is hub and cable.went == [] and rest == "open the cheapest usb c hub"
     assert asked["prompts"] == []
+
+
+class Browser:
+    """Chrome over CDP, stood in: its page targets, and who opened each."""
+    def __init__(self, *targets):
+        self.targets = {t: None for t in targets}
+
+    def call(self, method, **params):
+        if method == "Target.getTargets":
+            return {"targetInfos": [{"targetId": t, "type": "page", "title": t, "url": f"https://{t}.example/",
+                                     **({"openerId": o} if o else {})} for t, o in self.targets.items()]}
+        if method == "Target.attachToTarget":
+            return {"sessionId": "s-" + params["targetId"]}
+        return {}
+
+
+def test_a_tab_a_later_step_opened_is_not_taken_for_one_a_click_opened(monkeypatch):
+    # Live, 8 Oct: back in the usb c hub tab, the first click "opened" the hdmi
+    # cable tab step 2 had opened, and the run worked there.
+    from agent.web.page import Page
+    monkeypatch.setattr(Page, "call", lambda self, method, **k: {})
+    monkeypatch.setattr(Page, "settle", lambda self, *a, **k: None)
+    monkeypatch.setattr(Page, "_wait_loaded", lambda self, timeout: None)
+    browser = Browser("hub")
+    hub = Page.__new__(Page)
+    hub.cdp, hub.visible, hub.size, hub.frames = browser, True, (1120, 780), {}
+    hub.tabs, hub.opened, hub.worked = {"hub"}, [], []
+    hub._attach("hub")
+    browser.targets["cable"] = None                  # step 2's own page, another Page
+    assert hub.switch_tab("hub")                     # step 3 goes back
+    assert not hub.follow_new_tab()                  # a click that opened nothing
+    browser.targets["offer"] = "hub"                 # a link that does open one
+    assert hub.follow_new_tab() and hub.target == "offer"

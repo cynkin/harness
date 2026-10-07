@@ -429,7 +429,9 @@ class Page(Dom):
         new = self._page_targets() - self.tabs
         if not new:
             return False
-        self._attach(sorted(new)[0])
+        rows = {t["targetId"]: t for t in self.cdp.call("Target.getTargets")["targetInfos"]}
+        new = sorted(new, key=lambda t: rows.get(t, {}).get("openerId") != self.target)
+        self._attach(new[0])
         self._wait_loaded(15)
         self.settle()
         return True
@@ -555,6 +557,10 @@ class Page(Dom):
         if target not in {t["id"] for t in self.open_tabs()}:
             return False
         self._attach(target, own=False)
+        # Tabs opened since this page was last worked in (by a later plan
+        # step) are not ones its next click opens (live, 8 Oct: the hdmi cable
+        # tab was followed as if a click on the usb c hub results opened it).
+        self.tabs |= self._page_targets()
         self.settle()
         return True
 

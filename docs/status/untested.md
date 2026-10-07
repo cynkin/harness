@@ -7,7 +7,7 @@ these; what is missing is a run on the real screen.
 
 | Feature | Commit | What a live check needs |
 |---|---|---|
-| Several tabs open at once: a plan step going back to an earlier step's tab | (8 Oct) | "search amazon.in for a usb c hub and a hdmi cable, then go back to the hub results and open the cheapest one" in the owner's Edge over CDP |
+| Several tabs open at once: a plan step going back to an earlier step's tab | (8 Oct) | live 8 Oct: the go back found the hub's tab by its words, twice; the run then failed on issue 53 and on another step's tab followed as new (fixed since). Again after issue 53 |
 | Background input for every desktop app (cuse's Window measured on Calculator, Paint and a WinForms form; not yet a goal run through the engine) | (8 Oct) | a desktop goal while the person works in another window, e.g. "In Calculator, work out 12*30" and a WinForms demo (`scripts/demos.py`), with the person typing elsewhere |
 | MAI-UI at 32k context, alone on wdesktop | f197ac7 | a run that needs the vision model (a window UI Automation leaves blank) |
 | The bench's 18 new browser tasks (mouse and nuanced pages, the owner's, merged 30 Sept): 55 tasks, 50 of them browser | (this round) | `scripts/bench_engines.py --arm jev`; their goals keep "Submit"/"Confirm", which are the goal's yes for those buttons (`[approval] message = "goal"`), and the bench's goal check now says so |
