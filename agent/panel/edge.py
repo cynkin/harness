@@ -23,6 +23,13 @@ UpdateLayeredWindow to show it from a different offset (pptSrc), so no pixel is
 computed per frame, 30 times a second. While waiting it also pulses. "pulse":
 the older even glow that breathes.
 
+What it does next (the "pointer" setting, agent-desktop's cursor overlay): a
+drawn pointer glides to the control a moment before the input goes there, with
+the move in words beside it ("click 'Save changes'"), so the person watching
+sees the intent before the input, and sees it where no real pointer moves (over
+CDP, or in an app worked behind their window). It is a picture only: the real
+pointer is never moved for it.
+
 Where it acts (the "outline" setting): four corner brackets close in on the
 control the agent is about to use, hold for a second and fade (browser-use's
 interaction highlight, 1 s, corners sliding in). Over CDP no pointer moves, so
@@ -38,10 +45,13 @@ import time
 from ctypes import wintypes
 
 TITLE = "cuse edge"
-DEFAULTS = {"edge": True, "motion": "flow", "working": "#5EE6C0", "waiting": "#FFB547", "outline": True}
+DEFAULTS = {"edge": True, "motion": "flow", "working": "#5EE6C0", "waiting": "#FFB547", "outline": True,
+            "pointer": True}
 THICK = 22                  # px at 100%
 FPS = 30
 SLIDE, HOLD, FADE = 0.18, 1.1, 0.3      # s: the corners close in, stay, and go
+GLIDE, STAY = 0.3, 1.4                  # s: the pointer glides to the control, then stays
+CAPTION = 48                            # characters of the move, at most
 LEVELS = 24                 # the band's brightness, in steps: one gradient drawn per step
 LOOK_EVERY = 1.0            # s between readings of the monitors
 
@@ -237,9 +247,10 @@ class Edge:
     def set_state(self, state):
         self.jobs.put(("state", state))
 
-    def target(self, box):
-        """The corners round `box` (left, top, right, bottom, in screen pixels)."""
-        self.jobs.put(("target", tuple(box)))
+    def target(self, box, says=""):
+        """The corners round `box` (left, top, right, bottom, in screen pixels),
+        and the pointer gliding to it with `says`, the move in words."""
+        self.jobs.put(("target", (tuple(box), says)))
 
     def configure(self, **settings):
         self.jobs.put(("settings", settings))
@@ -266,6 +277,7 @@ class Edge:
         painted, level, shown, started = None, 0.0, False, time.monotonic()
         travelled, last = 0.0, time.monotonic()
         focus, aiming = Focus("CuseEdge"), False
+        pointer = Pointer("CuseEdge")
         msg = wintypes.MSG()
         while True:
             while user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):      # PM_REMOVE
@@ -277,15 +289,19 @@ class Edge:
                     if kind == "state":
                         self.state = value
                     elif kind == "target":
+                        box, says = value
                         if self.settings.get("outline", True) and layout:
-                            focus.aim(value, scale_at(layout, value), rgb(self.settings["working"]),
+                            focus.aim(box, scale_at(layout, box), rgb(self.settings["working"]),
                                       time.monotonic())
+                        if self.settings.get("pointer", True) and layout:
+                            pointer.aim(box, says, scale_at(layout, box), rgb(self.settings["working"]),
+                                        time.monotonic())
                     else:
                         self.settings.update(value)
             except queue.Empty:
                 pass
             now = time.monotonic()
-            aiming = focus.frame(now)
+            aiming = focus.frame(now) | pointer.frame(now)
             if now - looked >= LOOK_EVERY:           # a screen added, resized or rescaled
                 looked = now
                 found = screens()
@@ -366,20 +382,22 @@ class Sprite:
         self.bitmap, self.size, self.shown = None, 0, False
 
     def paint(self, data, size):
-        info = BITMAPINFOHEADER(ctypes.sizeof(BITMAPINFOHEADER), size, -size, 1, 32, 0, 0, 0, 0, 0, 0)
+        """`size`: one side of a square, or (width, height)."""
+        w, h = size if isinstance(size, tuple) else (size, size)
+        info = BITMAPINFOHEADER(ctypes.sizeof(BITMAPINFOHEADER), w, -h, 1, 32, 0, 0, 0, 0, 0, 0)
         bits = ctypes.c_void_p()
         bitmap = gdi32.CreateDIBSection(self.dc, ctypes.byref(info), 0, ctypes.byref(bits), None, 0)
         ctypes.memmove(bits, data, len(data))
         gdi32.SelectObject(self.dc, bitmap)
         if self.bitmap:
             gdi32.DeleteObject(self.bitmap)
-        self.bitmap, self.size = bitmap, size
+        self.bitmap, self.size, self.wh = bitmap, size, (w, h)
 
     def show(self, x, y, alpha):
         screen = user32.GetDC(None)
         blend = BLENDFUNCTION(0, 0, max(0, min(255, int(alpha * 255))), 1)
         user32.UpdateLayeredWindow(self.hwnd, screen, ctypes.byref(wintypes.POINT(int(x), int(y))),
-                                   ctypes.byref(wintypes.SIZE(self.size, self.size)), self.dc,
+                                   ctypes.byref(wintypes.SIZE(*self.wh)), self.dc,
                                    ctypes.byref(wintypes.POINT(0, 0)), 0, ctypes.byref(blend), 2)
         user32.ReleaseDC(None, screen)
         if not self.shown:
@@ -444,6 +462,82 @@ class Focus:
     def close(self):
         for sprite in self.sprites.values():
             user32.DestroyWindow(sprite.hwnd)
+
+
+def pointer_image(says, scale, color):
+    """BGRA premultiplied pixels of the pointer and its caption, their size,
+    and where the pointer's tip is in them: an arrow, white with a dark edge,
+    and the move in a dark pill beside it, edged in the working colour."""
+    from PIL import Image, ImageDraw, ImageFont
+    says = says if len(says) <= CAPTION else says[:CAPTION - 1] + "…"
+    s = max(1.0, scale)
+    arrow = [(0, 0), (0, 17), (4.5, 13), (7.5, 20), (10.5, 18.5), (7.5, 12), (13, 12)]
+    k = 1.3 * s
+    pad = round(2 * s)
+    points = [(pad + x * k, pad + y * k) for x, y in arrow]
+    try:
+        font = ImageFont.truetype("segoeui.ttf", round(13 * s))
+    except OSError:
+        font = ImageFont.load_default()
+    probe = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
+    tw, th = (probe.textbbox((0, 0), says, font=font)[2:] if says else (0, 0))
+    left = round(16 * k)                            # the caption starts right of the arrow
+    top = round(14 * k)
+    w = max(round(14 * k) + 2 * pad, (left + tw + round(20 * s)) if says else 0)
+    h = max(round(21 * k) + 2 * pad, (top + th + round(12 * s)) if says else 0)
+    image = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(image)
+    if says:
+        box = (left, top, left + tw + round(16 * s), top + th + round(9 * s))
+        draw.rounded_rectangle(box, radius=round(7 * s), fill=(18, 20, 26, 235),
+                               outline=tuple(color) + (255,), width=max(1, round(1.5 * s)))
+        draw.text((left + round(8 * s), top + round(3 * s)), says, font=font, fill=(240, 244, 248, 255))
+    draw.polygon(points, fill=(255, 255, 255, 255), outline=(20, 20, 24, 255), width=max(1, round(1.5 * s)))
+    r, g, b, a = image.split()
+    from PIL import ImageChops
+    r, g, b = (ImageChops.multiply(c, a) for c in (r, g, b))
+    return Image.merge("RGBA", (b, g, r, a)).tobytes(), (w, h), (pad, pad)
+
+
+def glide(start, end, age):
+    """Where the pointer is `age` s into its glide from `start` to `end`: eased
+    out, so it slows as it arrives."""
+    k = 1 - (1 - min(1.0, max(0.0, age / GLIDE))) ** 3
+    return start[0] + (end[0] - start[0]) * k, start[1] + (end[1] - start[1]) * k
+
+
+class Pointer:
+    """A drawn pointer gliding to the control about to be used, with the move
+    in words. One sprite; it starts from where it last pointed."""
+
+    def __init__(self, cls):
+        self.sprite = Sprite(cls)
+        self.at, self.start, self.end, self.tip, self.last = 0.0, None, None, (0, 0), None
+
+    def aim(self, box, says, scale, color, now):
+        left, top, right, bottom = box
+        if right - left < 2 or bottom - top < 2:
+            return
+        end = ((left + right) / 2, (top + bottom) / 2)
+        data, size, self.tip = pointer_image(says, scale, color)
+        self.sprite.paint(data, size)
+        self.start = self.last or (end[0] - 90 * scale, end[1] - 60 * scale)
+        self.end, self.at = end, now
+
+    def frame(self, now):
+        """Moved and faded for this moment; False once it has gone."""
+        if self.end is None:
+            return False
+        age = now - self.at
+        if age > GLIDE + STAY + FADE:
+            self.sprite.hide()
+            self.end = None
+            return False
+        x, y = glide(self.start, self.end, age)
+        self.last = (x, y)
+        alpha = min(1.0, age / 0.08) if age < GLIDE + STAY else 1 - (age - GLIDE - STAY) / FADE
+        self.sprite.show(x - self.tip[0], y - self.tip[1], alpha)
+        return True
 
 
 def scale_at(layout, box):

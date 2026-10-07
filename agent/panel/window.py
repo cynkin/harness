@@ -126,7 +126,7 @@ def main():
     def on_event(event):
         if event.get("kind") == "target":
             if lit["running"] and not hub.held and event.get("box"):
-                edge.target(event["box"])
+                edge.target(event["box"], event.get("says") or "")
             return
         lit["state"], lit["running"] = state_of(event, lit["state"], lit["running"])
         edge.set_state(lit["state"])
@@ -140,7 +140,7 @@ def main():
         if do == "size":
             return set_size(float(body["w"]), float(body["h"]), corner=body.get("corner"))
         if do == "edge":
-            edge.configure(**{k: body[k] for k in ("edge", "motion", "working", "waiting", "outline")
+            edge.configure(**{k: body[k] for k in ("edge", "motion", "working", "waiting", "outline", "pointer")
                               if k in body})
             return True
         if do == "close":

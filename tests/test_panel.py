@@ -320,6 +320,55 @@ def test_the_corners_close_in_on_the_box_at_any_scale():
     assert edge.scale_at([(0, 0, 1920, 1080, 1.0), (1920, 0, 2560, 1440, 1.5)], (2000, 10, 2100, 50)) == 1.5
 
 
+
+def test_the_move_goes_with_where_it_acts(hub):
+    shown = []
+    hub.on_event = shown.append
+    panel.target((10, 20, 110, 60), "click 'Save changes'")
+    end = time.time() + 3
+    while not shown and time.time() < end:
+        time.sleep(0.05)
+    assert shown and shown[0]["says"] == "click 'Save changes'"
+
+
+def test_the_pointer_glides_to_the_control_and_slows_as_it_arrives():
+    from agent.panel import edge
+    data, (w, h), tip = edge.pointer_image("type 'Ana' into 'Name'", 1.5, (94, 230, 192))
+    assert len(data) == w * h * 4 and w > h                       # the caption beside the arrow
+    assert data[((tip[1] + 3) * w + tip[0] + 1) * 4 + 3] > 0      # the tip is drawn where it says
+    bare, (bw, bh), _ = edge.pointer_image("", 1.0, (94, 230, 192))
+    assert bw < w and len(bare) == bw * bh * 4
+    long, (lw, _), _ = edge.pointer_image("x" * 200, 1.0, (94, 230, 192))
+    assert lw < 1000                                              # cut to CAPTION characters
+    start, end = (0, 0), (100, 50)
+    assert edge.glide(start, end, 0) == start and edge.glide(start, end, edge.GLIDE) == end
+    half = edge.glide(start, end, edge.GLIDE / 2)
+    assert half[0] > 50                                           # eased out: past halfway at half time
+
+
+def test_the_move_in_words_never_shows_a_password():
+    from agent import engine
+    assert engine.intent("CLICK", "Save changes", None) == "click 'Save changes'"
+    assert engine.intent("TYPE_TEXT", "Name", "Ana") == "type 'Ana' into 'Name'"
+    assert engine.intent("TYPE_TEXT", "Password", "hunter2", {"secret": "a password"}) ==         "type your password into 'Password'"
+    assert engine.intent("SELECT", "Theme", "Dark") == "choose 'Dark' in 'Theme'"
+
+
+def test_the_pointers_lead_is_only_for_someone_watching(monkeypatch):
+    from agent import engine
+    run = engine.Run.__new__(engine.Run)
+    run.page = None
+    slept, sent = [], []
+    monkeypatch.setattr(engine.time, "sleep", slept.append)
+    monkeypatch.setattr(engine, "box_on_screen", lambda page, control: (1, 2, 30, 40))
+    monkeypatch.setattr(engine.panel, "target", lambda box, says="": sent.append(says))
+    monkeypatch.setattr(engine.panel, "connected", lambda: False)
+    run.show_where({"id": "1"}, "click 'OK'")
+    assert slept == [] and sent == []
+    monkeypatch.setattr(engine.panel, "connected", lambda: True)
+    run.show_where({"id": "1"}, "click 'OK'")
+    assert sent == ["click 'OK'"] and slept == [engine.config.INTENT_LEAD]
+
 def test_a_panel_older_than_its_code_is_retired_and_started_again(hub, monkeypatch):
     closed = []
     hub.on_window = lambda body: closed.append(body) or True

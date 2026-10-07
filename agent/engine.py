@@ -388,6 +388,19 @@ def navigate_refusal(url, here, goal):
     return None
 
 
+def intent(op, label, text, control=None):
+    """A move in a few words, for the pointer the person watches: "click
+    'Save changes'", "type 'Ana' into 'Name'". A password is never shown."""
+    verb = op.lower().replace("_", " ")
+    if op == "TYPE_TEXT" or op == "PASTE":
+        what = "your password" if (control or {}).get("secret") else preview(text or "", 24)
+        what = what if what == "your password" else f"'{what}'"
+        return f"{'paste' if op == 'PASTE' else 'type'} {what} into '{preview(label or '', 24)}'"
+    if op == "SELECT":
+        return f"choose '{preview(text or '', 24)}' in '{preview(label or '', 24)}'"
+    return f"{verb} '{preview(label or '', 32)}'" if label else verb
+
+
 def signature(state):
     """What a screen is, for telling whether two are the same: its address, its
     title, its lines of text, and what its fields hold and which boxes are
@@ -1613,9 +1626,12 @@ class Run:
         self.log(f"  steered by you: {steer.said(heard)!r}\n  the goal is now: {self.goal!r}")
         self.record("STEERED", result=f"the goal was {preview(before, 80)!r}", step=False)
 
-    def show_where(self, control):
-        """The corners round the control about to be used (agent/panel/edge.py):
-        over CDP no pointer moves, and nothing else says where the click went."""
+    def show_where(self, control, says=""):
+        """The corners round the control about to be used, and a drawn pointer
+        gliding there with the move in words (agent/panel/edge.py): over CDP no
+        pointer moves, and nothing else says where the click goes. A moment's
+        lead, so the person sees it before the input; only with the panel open,
+        and never for the bench (nobody watches it)."""
         if not panel.connected() or not control:
             return
         try:
@@ -1623,7 +1639,8 @@ class Run:
         except Exception:
             return
         if box:
-            panel.target(box)
+            panel.target(box, says)
+            time.sleep(config.INTENT_LEAD)
 
     # -------------------------------------------------------- asking the person
 
@@ -2867,7 +2884,7 @@ class Run:
             self.record(op, label, result="not done: you took over", step=False)
             return
         panel.now(op, f'"{label}"' if label else "", f"typing {preview(text, 80)!r}" if text else "")
-        self.show_where(control)
+        self.show_where(control, intent(op, label, text or (option or {}).get("label"), control))
         copies = clipboard.sequence()
         files_before = downloads() if op == "CLICK" else None
         typed = text

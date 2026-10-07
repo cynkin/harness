@@ -247,10 +247,11 @@ def now(action, target="", detail=""):
     event("now", action=action, target=str(target or "")[:300], detail=str(detail or "")[:300])
 
 
-def target(box):
-    """Where the next input goes, (left, top, right, bottom) in screen pixels:
-    the panel closes four corners in on it (agent/panel/edge.py)."""
-    event("target", box=[int(v) for v in box])
+def target(box, says=""):
+    """Where the next input goes, (left, top, right, bottom) in screen pixels,
+    and the move in words ("click 'Save changes'"): the panel closes four
+    corners in on it and glides a drawn pointer there (agent/panel/edge.py)."""
+    event("target", box=[int(v) for v in box], says=str(says or "")[:120])
 
 
 def plan(steps, at):

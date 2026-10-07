@@ -8,7 +8,8 @@ const TOKEN = new URLSearchParams(location.search).get("token") || "";
 const PILL = [360, 64];
 // The panel's own look, in its storage (Display tab): per viewer, nothing a run needs.
 const DEFAULT_SETTINGS = { zoom: 1, width: 384, height: 664, fixed: true, corner: "br",
-  edge: true, motion: "flow", working: "#5EE6C0", waiting: "#FFB547", outline: true };
+  edge: true, motion: "flow", working: "#5EE6C0", waiting: "#FFB547", outline: true,
+  pointer: true };
 let SET = { ...DEFAULT_SETTINGS };
 try { SET = { ...DEFAULT_SETTINGS, ...JSON.parse(localStorage.getItem("cuse.settings") || "{}") }; } catch (e) { /* none */ }
 const $ = (id) => document.getElementById(id);
@@ -113,7 +114,7 @@ function applySettings(resize = true) {
   });
   document.querySelectorAll("#pane-display input[type=color]").forEach((i) => (i.value = SET[i.dataset.set]));
   post("/window", { do: "edge", edge: SET.edge, motion: SET.motion, working: SET.working, waiting: SET.waiting,
-    outline: SET.outline });
+    outline: SET.outline, pointer: SET.pointer });
   if (resize) {
     const [w, h] = windowSize(S.open);
     post("/window", { do: "size", w, h, corner: SET.fixed ? SET.corner : null });

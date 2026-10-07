@@ -265,3 +265,6 @@ MEMORY_LIMIT = 5             # lessons kept per site, the newest
 # The person's own how-to notes, one file per site or app (agent/memory.notes):
 # howto/app-notepad.exe.md, howto/booking.com.md. Read with the lessons.
 HOWTO_DIR = Path(__file__).resolve().parent.parent / "howto"
+
+# How long the drawn pointer is shown at a control before the input goes there, with the panel open (agent/panel/edge.py): long enough to see where, short enough not to slow a run.
+INTENT_LEAD = 0.35
