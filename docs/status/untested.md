@@ -7,6 +7,7 @@ these; what is missing is a run on the real screen.
 
 | Feature | Commit | What a live check needs |
 |---|---|---|
+| The cursor overlay (a pointer and the move in words before each input) | 1013afd | one run with the panel open, watched: the glide, the caption, the 0.35 s lead |
 | Several tabs open at once: a plan step going back to an earlier step's tab | (8 Oct) | live 8 Oct: the go back found the right tab every time (by words, and by DeepSeek between two shops); the reads behind it were fixed that night (look-alikes, Amazon's hidden price, no web lookup for a named site). A whole run passing end to end is still to see: the screen locked before it |
 | Background input for every desktop app (cuse's Window measured on Calculator, Paint and a WinForms form; not yet a goal run through the engine) | (8 Oct) | a desktop goal while the person works in another window, e.g. "In Calculator, work out 12*30" and a WinForms demo (`scripts/demos.py`), with the person typing elsewhere |
 | MAI-UI at 32k context, alone on wdesktop | f197ac7 | a run that needs the vision model (a window UI Automation leaves blank) |
