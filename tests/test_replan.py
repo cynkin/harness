@@ -19,7 +19,7 @@ WEATHER_GOAL = "Find the weather in Paris and save it to a text file on the desk
 
 @pytest.fixture(autouse=True)
 def quiet(monkeypatch, tmp_path):
-    monkeypatch.setattr(planner, "open_first", lambda text, log=print: (None, text))
+    monkeypatch.setattr(planner, "open_first", lambda text, log=print, tabs=(): (None, text))
     monkeypatch.setattr(planner.surface, "open_apps", lambda: {})
     monkeypatch.setattr(config, "RUNS_DIR", tmp_path)
     monkeypatch.setattr(planner, "desktop", lambda: tmp_path / "Desktop")
@@ -167,7 +167,7 @@ def test_a_final_reason_is_never_replanned(models, monkeypatch):
 
 
 def test_an_app_the_person_did_not_allow_is_never_replanned(models, monkeypatch):
-    monkeypatch.setattr(planner, "open_first", lambda text, log=print: (False, text))
+    monkeypatch.setattr(planner, "open_first", lambda text, log=print, tabs=(): (False, text))
     monkeypatch.setattr(planner, "admin_in_front", lambda: None)
     models["replies"] = [WEATHER]
     claimed, why, _ = planner.run(WEATHER_GOAL, ask=None, log=lambda *_: None)
@@ -178,7 +178,7 @@ def test_an_app_the_person_did_not_allow_is_never_replanned(models, monkeypatch)
 def test_an_app_that_opened_no_window_may_be_replanned(models, monkeypatch):
     opened = []
 
-    def open_first(text, log=print):
+    def open_first(text, log=print, tabs=()):
         opened.append(text)
         return (planner.NO_WINDOW, text) if len(opened) == 1 else (None, text)
     monkeypatch.setattr(planner, "open_first", open_first)

@@ -25,7 +25,7 @@ JAPAN = plan_of(step("app", "Open Edge at bing.com and search for 'population of
 @pytest.fixture(autouse=True)
 def nothing_opened(monkeypatch):
     """An `app` step's opening is left to the stood-in engine: no test starts Edge."""
-    monkeypatch.setattr(planner, "open_first", lambda text, log=print: (None, text))
+    monkeypatch.setattr(planner, "open_first", lambda text, log=print, tabs=(): (None, text))
     monkeypatch.setattr(planner.surface, "open_apps", lambda: {})     # nor what this PC has open
 
 

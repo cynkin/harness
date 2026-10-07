@@ -1,0 +1,158 @@
+"""Several tabs open at once (8 Oct): each site a plan opens stays in its own
+tab, and a later step goes back to one as it was left, with no reload and no
+search again. The tab is told by the words of its title and address; the text
+model reads the step only when the words cannot tell the tabs apart."""
+import json
+
+import pytest
+
+from agent import advisor, planner
+
+OPEN_FIRST = planner.open_first
+
+
+class Shop:
+    """A browser page of the run's: one tab, as Page and Tab list theirs."""
+    def __init__(self, tab, title, url, open=True):
+        self.tab, self.title, self.url, self.open, self.went = tab, title, url, open, []
+
+    def is_open(self):
+        return self.open
+
+    def open_tabs(self):
+        return [{"id": self.tab, "title": self.title, "url": self.url, "here": True, "ours": True}]
+
+    def switch_tab(self, tab):
+        self.went.append(tab)
+        return True
+
+
+def shops():
+    return (Shop("t1", "Amazon.in : airpods pro 2", "https://www.amazon.in/s?k=airpods+pro+2"),
+            Shop("t2", "Airpods Pro 2 - Buy Products Online at Best Price in India - Flipkart",
+                 "https://www.flipkart.com/search?q=airpods+pro+2"))
+
+
+@pytest.fixture
+def asked(monkeypatch):
+    """The text model, stood in: what it was asked, and its reply."""
+    calls = {"prompts": [], "reply": None}
+
+    def ask(model, prompt, schema, purpose, **k):
+        calls["prompts"].append(prompt)
+        if calls["reply"] is None:
+            raise AssertionError("the model was asked, and the words should have told")
+        return json.dumps(calls["reply"])
+    monkeypatch.setattr(advisor, "_ask", ask)
+    monkeypatch.setattr(planner, "open_first", OPEN_FIRST)
+    monkeypatch.setattr(planner.surface, "browser_exe", lambda name: None)
+    return calls
+
+
+def test_a_step_goes_back_to_the_tab_its_words_name(asked):
+    amazon, flipkart = shops()
+    page, rest = planner.open_first("Go back to the amazon.in tab and add it to the cart",
+                                    lambda *_: None, tabs=[amazon, flipkart])
+    assert page is amazon and amazon.went == ["t1"] and flipkart.went == []
+    assert rest == "add it to the cart"
+    assert asked["prompts"] == []
+
+
+def test_words_every_tab_shares_tell_none_of_them_apart(asked):
+    # Both tabs are titled "airpods pro 2": "airpods" names neither.
+    amazon, flipkart = shops()
+    asked["reply"] = {"tab": 2, "then": ""}
+    page, rest = planner.open_first("Go back to the airpods tab", lambda *_: None, tabs=[amazon, flipkart])
+    assert len(asked["prompts"]) == 1 and page is flipkart and rest == ""
+
+
+def test_a_choice_between_two_named_tabs_is_read_by_the_model(asked):
+    amazon, flipkart = shops()
+    asked["reply"] = {"tab": 2, "then": "add the item to the cart"}
+    step = ("Go back to the tab with the lower price, amazon.in at ₹24,900 or flipkart.com at "
+            "₹23,999, and add the item to the cart")
+    page, rest = planner.open_first(step, lambda *_: None, tabs=[amazon, flipkart])
+    assert page is flipkart and flipkart.went == ["t2"] and amazon.went == []
+    assert rest == "add the item to the cart"
+    assert "1. Amazon.in" in asked["prompts"][0] and "(www.flipkart.com)" in asked["prompts"][0]
+
+
+def test_an_app_is_not_taken_for_a_tab(asked, monkeypatch):
+    monkeypatch.setattr(planner.surface, "window_of", lambda app: None)
+    monkeypatch.setattr(planner.surface, "apps_named", lambda goal: {})
+    page, rest = planner.open_first("Switch to Notepad and type 'hi'", lambda *_: None, tabs=list(shops()))
+    assert page is None and asked["prompts"] == []
+
+
+def test_a_closed_tab_is_not_gone_back_to(asked):
+    amazon, flipkart = shops()
+    amazon.open = False
+    page, _ = planner.open_first("Go back to the amazon.in tab", lambda *_: None, tabs=[amazon, flipkart])
+    assert page is planner.NO_TAB and amazon.went == [] and asked["prompts"] == []
+
+
+def test_a_tab_the_model_says_is_none_of_them_is_no_tab(asked):
+    asked["reply"] = {"tab": 0, "then": ""}
+    page, _ = planner.open_first("Go back to the youtube tab", lambda *_: None, tabs=list(shops()))
+    assert page is planner.NO_TAB
+
+
+def test_the_plan_hands_each_step_the_tabs_of_the_steps_before(monkeypatch):
+    from agent import engine_graph
+    amazon, flipkart = shops()
+    handed = []
+
+    def open_first(text, log=print, tabs=()):
+        handed.append(list(tabs))
+        if "amazon" in text and "Open" in text:
+            return amazon, ""
+        if "flipkart" in text and "Open" in text:
+            return flipkart, ""
+        return tabs[0], "add it to the cart"
+    monkeypatch.setattr(planner, "open_first", open_first)
+    monkeypatch.setattr(planner, "admin_in_front", lambda: None)
+
+    class Work:
+        page, carried, read, found = None, None, [], None
+    monkeypatch.setattr(engine_graph, "run", lambda *a, **k: (True, "done", Work()))
+    found = {"steps": [planner_step("Open Edge at amazon.in and search for 'airpods pro 2'"),
+                       planner_step("Open Edge at flipkart.com and search for 'airpods pro 2'"),
+                       planner_step("Go back to the amazon.in tab and add it to the cart")], "answer": None}
+    claimed, why, _ = planner.carry_out(found, "goal", None, 5, lambda *_: None)
+    assert claimed, why
+    assert handed == [[], [amazon], [amazon, flipkart]]
+
+
+def test_a_step_going_back_to_a_tab_that_is_gone_is_replanned(monkeypatch):
+    monkeypatch.setattr(planner, "open_first", lambda text, log=print, tabs=(): (planner.NO_TAB, text))
+    replanned = []
+    monkeypatch.setattr(planner, "replan", lambda goal, found, n, why, *a, **k: replanned.append(why))
+    found = {"steps": [planner_step("Go back to the amazon.in tab and add it to the cart")], "answer": None}
+    claimed, why, _ = planner.carry_out(found, "goal", None, 5, lambda *_: None)
+    assert not claimed and "no tab this run opened" in replanned[0]
+
+
+def planner_step(do):
+    return {"tool": "app", "do": do, "keep": None, "file": None}
+
+
+def test_a_site_searched_again_for_the_same_thing_is_a_problem():
+    def plan(last):
+        return {"steps": [planner_step("Open Edge at amazon.in and search for 'airpods pro 2'"),
+                          {"tool": "read", "do": "the price, as a number only", "keep": "price", "file": None},
+                          planner_step(last)], "answer": "It costs {price}."}
+    goal = "check the price of airpods pro 2 on amazon.in and add it to my cart"
+    again = planner.problems(plan("Open Edge at amazon.in and search for 'airpods pro 2', and add it to the cart"), goal)
+    assert any("again" in p and "Go back to the amazon.in tab" in p for p in again)
+    back = planner.problems(plan("Go back to the amazon.in tab and add it to the cart"), goal)
+    assert not any("again" in p for p in back)
+    other = planner.problems(plan("Open Edge at amazon.in and search for 'airpods max', and add it to the cart"), goal)
+    assert not any("again" in p for p in other)
+
+def test_two_tabs_of_one_site_are_told_apart_by_what_they_show(asked):
+    hub = Shop("t1", "Amazon.in : usb c hub", "https://www.amazon.in/s?k=usb+c+hub")
+    cable = Shop("t2", "Amazon.in : hdmi cable", "https://www.amazon.in/s?k=hdmi+cable")
+    page, rest = planner.open_first("Go back to the amazon.in tab with the usb c hub results and open the "
+                                    "cheapest usb c hub", lambda *_: None, tabs=[hub, cable])
+    assert page is hub and cable.went == [] and rest == "open the cheapest usb c hub"
+    assert asked["prompts"] == []

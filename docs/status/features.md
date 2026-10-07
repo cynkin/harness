@@ -10,6 +10,8 @@ which is every decision on a big page like bing.com's; Jev, TypeSafe's decision 
 
 ## Added 8 Oct 2026
 
+- Several tabs open at once (`docs/designs/several-tabs.md`): each site a plan opens stays in its tab, and a later step goes back to one as it was left ("Go back to the amazon.in tab and ..."), no reload and no search again. The tab is told by the words of its title and address that set it apart; DeepSeek reads the step only when they cannot ("the tab with the lower price, amazon.in at ... or flipkart.com at ..."). A tab that is gone has the plan written again. No site names in code.
+
 - Background input for every desktop app (`docs/designs/background-input.md`): the quietest way the control takes (its own message, its pattern), climbing a rung only when the app showed no change; the person's window put back whenever the app comes forward (not while a menu it opened is open, never after the person's own input); real input only borrowed (after a pause in theirs, pointer and window put back); shortcuts pressed as the control whose AcceleratorKey they are; covered apps read from their own drawing (PrintWindow) for OCR and the vision model. No app or framework names; nothing kept between runs. Measured: a WinForms form, Calculator, Paint, all behind the person's window, pointer never moved.
 
 - A locked screen: no real key or click is ever sent while it is locked (every pyautogui input and cuse's own typing check first: on Windows 11 keys sent behind the lock go into its password box, and the owner's account was locked out after a run, 8 Oct); the run waits for the person to unlock and carries on by itself, up to 10 min, never signing in; the display is kept on while a run works (SetThreadExecutionState, released after).

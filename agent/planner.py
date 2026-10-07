@@ -43,6 +43,7 @@ import json
 import os
 import re
 import time
+import urllib.parse
 from pathlib import Path
 
 from . import (advisor, clipboard, config, engine, guard, ledger, panel, passwords, policy, primitives, steer,
@@ -123,6 +124,11 @@ Rules:
 - A chat assistant asked something: "Open Edge at chatgpt.com, type 'what is
   jev?' into the message box and send it", then a "read" step keeps its whole
   reply. Each assistant asked is its own "app" and "read" pair.
+- A site an earlier step opened is still open in its tab, as that step left it:
+  a later step that needs it again says "Go back to the amazon.in tab and ...".
+  When which tab depends on values read, it gives them: "Go back to the tab
+  with the lower price, amazon.in at {{amazon}} or flipkart.com at {{flipkart}},
+  and ...".
 - An "app" step says how a person would do it on screen when a plain click is
   not the way: the gesture, the menu and its item, the dialog and its button
   (a right-click and an item of the menu it opens, a double-click, a drag).
@@ -523,6 +529,21 @@ def problems(found, goal, answered=False):
             if s["tool"] == "app" and TYPES.search(s["do"]) and not re.search(r"\bsearch", s["do"], re.I):
                 out.append(f"step {n} types into an app, and the request asks to change nothing: "
                            f"show the result in the terminal (\"answer\") instead")
+    # A site searched again for what an earlier step searched it for: that tab
+    # is still open as it was left (DeepSeek, 8 Oct: "add the cheaper one to my
+    # cart" opened amazon.in and searched 'airpods pro 2' a second time).
+    searched = {}
+    for n, s in enumerate(steps, 1):
+        at = AT_SITE.search(s["do"]) if s["tool"] == "app" else None
+        if not at:
+            continue
+        site = at.group(1).rstrip(".,;").lower().removeprefix("www.")
+        for q in QUOTED.findall(s["do"]):
+            if (site, q.lower()) in searched:
+                out.append(f"step {n} opens {site} and searches it for '{q}' again: step "
+                           f"{searched[site, q.lower()]} left that open in its tab; \"Go back to the "
+                           f"{site} tab and ...\" works in it as it was left")
+            searched.setdefault((site, q.lower()), n)
     found_by_search = {s["keep"] for s in steps if s["tool"] == "search" and s["keep"]}
     for n, s in enumerate(steps, 1):
         if s["tool"] == "app" and SEARCHES.search(s["do"]) and \
@@ -561,6 +582,7 @@ BY_HAND = re.compile(r"\b(file explorer|explorer|terminal|powershell|command pro
 ALREADY_OPEN = re.compile(r"\b(?:currently|already|now)\s+open\b|\bopen(?:ed)?\s+(?:in\s+)?\w*\s*(?:file|window|document)\b"
                           r"|\bin front\b|\bon (?:my|the) screen\b", re.I)
 SEARCHES = re.compile(r"\b(?:bing|google)\.com\b|\bsearch for\b", re.I)
+QUOTED = re.compile(r"(?<!\w)['\"‘“](.+?)['\"’”](?!\w)")        # a quoted text in a step
 # A goal that writes somewhere, and a step that does: "list them out" is not one.
 CHANGES = re.compile(r"\b(type|write|paste|fill|enter|add|put|insert|save|edit|replace|delete|"
                      r"send|search|calculate|compute|work out|reply|post|note)\b", re.I)
@@ -1084,7 +1106,7 @@ OPEN_STEP = re.compile(r"^\s*(?P<verb>open|launch|start|in)\s+(?P<app>.+?)(?:\s+
 GO_TO = re.compile(r"^\s*(?:go to|open|visit|navigate to)\s+(?P<what>.+?)\s*\.?\s*$", re.I)
 ADDRESS = re.compile(r"(?:https?://)?(?:[\w-]+\.)+[a-z]{2,}(?:/[^\s,'\"]*)?", re.I)
 READING = re.compile(r"^\s*(?:read|look at|view|see|check)\b", re.I)
-SWITCH_STEP = re.compile(r"^\s*(?:switch|go back|go)\s+to\s+(?:the\s+)?(?P<app>.+?)(?:\s+(?:window|app))?"
+SWITCH_STEP = re.compile(r"^\s*(?:switch|go back|go)\s+to\s+(?:the\s+)?(?P<app>.+?)(?:\s+(?:window|app|(?P<tab>tabs?)))?"
                          r"(?:\s*(?:,|\band\b|\bthen\b)\s*(?P<rest>.*))?\s*$", re.I)
 SEARCH_STEP = re.compile(r"^\s*(?:then\s+)?search(?:\s+(?:on\s+)?(?P<site>[\w.-]+\.[a-z]{2,}))?(?:\s+it)?\s+for\s+['\"‘“](?P<q>.+?)['\"’”]\s*\.?\s*$", re.I)
 # "calculate 50000 / 83.2" in Calculator: typed as keys, which Calculator takes,
@@ -1100,10 +1122,13 @@ SEARCH_URL = {"bing.com": "https://www.bing.com/search?q={}",
               "chatgpt.com": "https://chatgpt.com/?q={}"}
 
 
-def open_first(text, log=print):
+def open_first(text, log=print, tabs=()):
     """Open the app or site an `app` step starts with, in code. Returns (the
     window or page, what is left of the step for the engine: "" when nothing),
-    or (None, text) when the step opens nothing this can open."""
+    or (None, text) when the step opens nothing this can open.
+
+    `tabs`: the browser pages this run's earlier steps worked in; a step that
+    goes back to one of their tabs is worked there, as it was left."""
     from urllib.parse import quote_plus
     m = OPEN_STEP.match(text)
     if m and m["verb"].lower() == "in":
@@ -1112,6 +1137,12 @@ def open_first(text, log=print):
             return None, (m["rest"] or text).strip()
         text = f"Switch to {m['app']}" + (f" and {m['rest']}" if m["rest"] else "")
     switch = SWITCH_STEP.match(text)
+    if switch and not surface.browser_exe(switch["app"]) and (tabs or a_tab(switch)):
+        went = go_back(text, switch, tabs, log)
+        if went is not None:
+            return went
+        if a_tab(switch):
+            return NO_TAB, text
     if switch and surface.browser_exe(switch["app"]):
         # A browser is not gone back to: its search opens in a new tab.
         text = f"Open {switch['app']} and {switch['rest']}" if switch["rest"] else f"Open {switch['app']}"
@@ -1170,6 +1201,105 @@ def open_first(text, log=print):
 # open_first's word for an app it started that showed no window: unlike a no
 # (False), another way in may work, so the plan may be written again.
 NO_WINDOW = "no window"
+# Its word for a step that goes back to a tab no earlier step left open (or
+# that was closed since): the plan may be written again, to open the site.
+NO_TAB = "no tab"
+
+
+def go_back(text, switch, pages, log=print):
+    """A step that goes back to a tab an earlier step worked in ("Go back to
+    the amazon.in tab and add it to the cart"): that tab brought in front as it
+    was left, no reload and no search again. Returns (its page, what is left of
+    the step), or None when the step means none of them.
+
+    The tab is told by the words of its title and address the step says; only
+    words that set tabs apart count (two shops' tabs both titled "airpods pro 2"
+    are told apart by "amazon", never by "airpods"). When the words cannot tell
+    them apart (the step names two, or says "the cheaper one" with the prices),
+    the text model reads the step and picks."""
+    rows = []
+    for page in pages:
+        try:
+            if page.is_open():
+                rows += [(page, row) for row in page.open_tabs()]
+        except Exception:
+            continue                        # its browser or tab is gone
+    if not rows:
+        return None
+    rest = (switch["rest"] or "").strip()
+    named = set(surface._words(switch["app"]))
+    hosts = [set(surface._words(urllib.parse.urlsplit(row["url"]).netloc)) - {"www"} for _, row in rows]
+    words = [set(surface._words(row["title"])) | h for (_, row), h in zip(rows, hosts)]
+    if len(rows) > 1:
+        shared, shared_hosts = set.intersection(*words), set.intersection(*hosts)
+        words, hosts = [w - shared for w in words], [h - shared_hosts for h in hosts]
+    scores = [len(named & w) for w in words]
+    if (address := ADDRESS.search(switch["app"])):
+        # "the amazon.in tab": that site's tabs only, whatever their titles
+        # say ("in" is a word of Flipkart's title too).
+        site = address[0].lower().split("/")[0].removeprefix("www.")
+        scores = [s if _host(row["url"]).endswith(site) else 0 for s, (_, row) in zip(scores, rows)]
+        if not any(scores):
+            return None                     # that site's tab is closed, or was never opened
+    best = max(scores)
+    # Two tabs' sites in the step: which one is meant is a reading of the
+    # step ("the lower price, amazon.in at 24,900 or flipkart.com at 23,999").
+    said = set(surface._words(text))
+    several = sum(bool(h & said) for h in hosts) > 1
+    how = "in code, no decisions"
+    if best and scores.count(best) == 1 and not several:
+        page, row = rows[scores.index(best)]
+    elif not best and not several and not a_tab(switch):
+        return None                         # "Switch to Notepad": an app, not a tab
+    else:
+        picked = _which_tab(text, [row for _, row in rows])
+        if picked is None:
+            return None
+        (page, row), rest, how = rows[picked[0]], picked[1], f"picked by {advisor.answered_by}"
+    if not page.switch_tab(row["id"]):
+        return None
+    log(f"  went back to the tab '{row['title']}', as it was left ({how})")
+    return page, "" if READING.match(rest) else rest
+
+
+def _host(url):
+    return urllib.parse.urlsplit(url).netloc.lower().removeprefix("www.")
+
+
+def a_tab(switch):
+    """Does a "Go back to ..." step say it goes back to a tab?"""
+    return bool(switch["tab"]) or "tab" in surface._words(switch["app"])
+
+
+TAB_PROMPT = """A step of a plan, for an agent working in a web browser:
+{step}
+
+The browser tabs this run has open:
+{tabs}
+
+Which tab does the step go back to? "tab" is its number, or 0 when the step
+names none of them. "then" is what the step still asks to do in that tab, in
+the step's own words, or "" when going back to it is the whole step.
+
+Answer as JSON: {{"tab": number, "then": text}}"""
+
+
+def _which_tab(step, rows):
+    """(index into `rows`, what is left of the step), as the text model reads
+    the step, or None."""
+    tabs = "\n".join(f"{n}. {r['title']} ({urllib.parse.urlsplit(r['url']).netloc})"
+                     for n, r in enumerate(rows, 1))
+    try:
+        reply = json.loads(advisor._ask(advisor.name(), TAB_PROMPT.format(step=step, tabs=tabs),
+                                        {"type": "object", "properties": {"tab": {"type": "integer"},
+                                                                          "then": {"type": "string"}},
+                                         "required": ["tab", "then"]}, "planner calls", hard=True))
+    except Exception:
+        return None
+    n = reply.get("tab")
+    if not isinstance(n, int) or not 1 <= n <= len(rows):
+        return None
+    return n - 1, str(reply.get("then") or "").strip()
 
 
 def admin_window_text(page):
@@ -1514,6 +1644,7 @@ def carry_out(found, goal, page, max_steps, log, ask=None, home=None):
     said = [None]       # an engine's answer kept whole: said as it is, not in the plan's words
     said_by_step = None     # the last app step's own answer, for a read right after it
     editor = None       # the last desktop app switched to or opened: where a write goes
+    tabs = []           # the browser pages the steps worked in: a later step goes back to their tabs
     noted = len(panel.notes())      # the person's notes already folded into the plan
     n, replans = 0, 0
     while n < len(found["steps"]):
@@ -1538,7 +1669,10 @@ def carry_out(found, goal, page, max_steps, log, ask=None, home=None):
         log(f"\n== step {n}/{len(found['steps'])}: {step['tool']} {text}")
         try:
             if step["tool"] == "app":
-                opened, text = open_first(text, log)
+                opened, text = open_first(text, log, tabs=tabs)
+                if opened == NO_TAB:
+                    raise StepFailed(f"step {n} ({text}) was not done: no tab this run opened is the one it "
+                                     f"goes back to: the site must be opened again")
                 if opened in (False, NO_WINDOW) and not admin_in_front():
                     # The app the step opens did not open: never go on in
                     # whatever is in front instead (live, 1 Oct: a Registry Editor
@@ -1563,6 +1697,8 @@ def carry_out(found, goal, page, max_steps, log, ask=None, home=None):
                     continue
                 editor = opened if isinstance(opened, Window) else editor
                 page = opened or page
+                if hasattr(page, "open_tabs") and page not in tabs:
+                    tabs.append(page)
                 if opened is not None and not text:
                     continue                            # opening it was the whole step
                 if opened is None and page is not None and typed_sum(app_of(page), page, text, log):
@@ -1574,6 +1710,8 @@ def carry_out(found, goal, page, max_steps, log, ask=None, home=None):
                 said_by_step = getattr(work, "found", None) if claimed else None
                 if not claimed:
                     raise StepFailed(f"step {n} ({text}) was not done: {why}", final=ends_the_plan(why, work))
+                if hasattr(page, "open_tabs") and page not in tabs:
+                    tabs.append(page)
             elif step["tool"] == "read":
                 if page is None:
                     page, _ = surface.front()
