@@ -113,6 +113,7 @@ def typing_only_into_own_windows(monkeypatch):
         if not opened_by_tests():
             raise AssertionError(f"a test tried to type {text!r} into a window it did not open")
         return real(text, *a, **k)
+    guarded.__wrapped__ = real
     monkeypatch.setattr(primitives, "type_text", guarded)
 
 

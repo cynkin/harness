@@ -35,7 +35,8 @@ from langgraph.types import Command, interrupt
 import json
 
 from . import config as settings  # nodes take LangGraph's `config`
-from . import advisor, engine, memory, notify, panel, passwords, policy, reader, surface, timing, usage
+from . import (advisor, engine, memory, notify, panel, passwords, policy, primitives, reader, surface,
+               timing, usage)
 
 
 class State(TypedDict, total=False):
@@ -172,7 +173,12 @@ def gate(state, config):
 
 def act(state, config):
     run = _run(config)
-    run.perform(run.pending)
+    try:
+        run.perform(run.pending)
+    except primitives.ScreenLocked:
+        # It locked between the look and the input: nothing was sent. The next
+        # look finds the lock and waits for the person (_wait_for_unlock).
+        run.record("LOCKED", result="the screen locked: nothing was sent", step=False)
     return {"move": "again"}
 
 
@@ -182,7 +188,9 @@ def hand_over(state, config):
     done = interrupt({"kind": "handover", "why": run.pending})
     if run.handed_back(done):
         return {"move": "again"}
-    run.pending = (False, "needed a person, and nobody took over")
+    locked = run.pending in (engine.LOCKED_WHY, engine.ADMIN_PROMPT_WHY)
+    run.pending = (False, "the screen stayed locked: cuse never signs in" if locked
+                   else "needed a person, and nobody took over")
     return {"move": "stop"}
 
 
@@ -504,12 +512,38 @@ def _defaulted(request):
     return request.get("default")
 
 
+def _wait_for_unlock(poll=2.0):
+    """The screen is locked (or Windows' secure screen is up): cuse never signs
+    in, types a password or answers that screen. It says so, lets the person
+    know, and waits; once they have unlocked, the run carries on by itself, no
+    Enter needed. True then; False when it stayed locked LOCK_WAIT_SECONDS, or
+    the panel's Stop was pressed. Unattended too: unlocking is the person's
+    own, whenever they are back (8 Oct)."""
+    seconds = settings.LOCK_WAIT_SECONDS
+    print(f"  .. waiting for you to unlock the screen (up to {seconds // 60} min); "
+          f"cuse never signs in. The run carries on by itself once you have.")
+    panel.now("WAITING", "for you to unlock the screen", "cuse never signs in")
+    _notify()
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if panel.stopped():
+            return False
+        if not primitives.screen_locked():
+            time.sleep(poll)                    # the desktop back, before the next read
+            print("  .. unlocked: carrying on")
+            return True
+        time.sleep(poll)
+    return False
+
+
 def _handover(request):
     """Give the person the screen until they hand back. True if they did.
 
     Replaceable: the bench stands in for the person here.
     """
     print(f"\n  !! handing over: {request['why']}")
+    if request["why"] in (engine.LOCKED_WHY, engine.ADMIN_PROMPT_WHY):
+        return _wait_for_unlock()
     if settings.UNATTENDED:
         print("  (nobody is here to take over)")
         return False
@@ -526,7 +560,8 @@ def run(goal, max_steps=20, page=None, app=None, thread_id=None, log=print, lear
                         max_tokens=policy.POLICY["limits"].get("tokens") or 0)
     result = (False, "stopped", None)
     try:
-        result = _work(goal, max_steps, page, app, thread_id, log, learn, dry, shape, carried)
+        with primitives.awake():        # the display kept on: a lock mid-run stops every input
+            result = _work(goal, max_steps, page, app, thread_id, log, learn, dry, shape, carried)
         return result
     finally:
         panel.end(outer, result[0], result[1])

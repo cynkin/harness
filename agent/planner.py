@@ -44,7 +44,8 @@ import re
 import time
 from pathlib import Path
 
-from . import advisor, clipboard, config, engine, guard, ledger, panel, passwords, policy, steer, surface, timing
+from . import (advisor, clipboard, config, engine, guard, ledger, panel, passwords, policy, primitives, steer,
+               surface, timing)
 
 TOOLS = ("app", "read", "search", "write", "shell", "copy", "save")
 MAX_SEARCHES = 8            # a search step looks up this many items at most
@@ -1232,7 +1233,8 @@ def in_front(window):
     user32 = ctypes.windll.user32
     window.show()
     time.sleep(0.3)
-    if native._pid(user32.GetForegroundWindow()) != window.pid and window.anchor:
+    if native._pid(user32.GetForegroundWindow()) != window.pid and window.anchor \
+            and not primitives.screen_locked():
         # Windows keeps a window behind from coming forward on a program's
         # word; a tap of Alt first lets it (Calculator stayed behind Edge,
         # live 27 Sept, and the sum went to Jev).
@@ -1247,10 +1249,13 @@ def calculate(window, keys):
     """Type `keys` and = into Calculator. True if it was in front to take them."""
     import time
     from . import primitives
-    if not in_front(window):
+    if primitives.screen_locked() or not in_front(window):
         return False
-    primitives.pyautogui.press("esc")          # whatever an earlier sum left: cleared
-    primitives.type_text(keys + "=")
+    try:
+        primitives.pyautogui.press("esc")          # whatever an earlier sum left: cleared
+        primitives.type_text(keys + "=")
+    except primitives.ScreenLocked:                # locked part way: the rest never sent
+        return False
     time.sleep(0.5)
     return True
 
@@ -1263,10 +1268,13 @@ def write_into(window, text):
     from . import primitives
     # Windows line ends: bare LFs pasted into Notepad showed no break (live, 28 Sept).
     text = "\r\n".join(text.splitlines())
-    if not in_front(window) or not clipboard.write(text):
+    if primitives.screen_locked() or not in_front(window) or not clipboard.write(text):
         return False
-    primitives.pyautogui.hotkey("ctrl", "a")
-    primitives.pyautogui.hotkey("ctrl", "v")
+    try:
+        primitives.pyautogui.hotkey("ctrl", "a")
+        primitives.pyautogui.hotkey("ctrl", "v")
+    except primitives.ScreenLocked:
+        return False
     time.sleep(0.5)
     return True
 
@@ -1291,7 +1299,8 @@ def run(goal, max_steps=20, dry=False, log=print, ask=None, page=None, home=None
                         max_tokens=policy.POLICY["limits"].get("tokens") or 0)
     result = (False, "stopped", {})
     try:
-        result = _run(goal, max_steps, dry, log, ask, page, home)
+        with primitives.awake():        # the display kept on: a lock mid-run stops every input
+            result = _run(goal, max_steps, dry, log, ask, page, home)
         return result
     finally:
         panel.end(outer, result[0], result[1])
@@ -1354,6 +1363,7 @@ class StepFailed(Exception):
 # no-hardcoding.md): each is a reason the engine, the shell or the panel
 # gives word for word (tests/test_replan.py holds them to it).
 FINAL = ("stopped",                         # the panel's Stop, the emergency stop
+         "the screen stayed locked",        # cuse never signs in
          "the run's time", "the run's tokens",
          "Jev could not be reached",
          "needed a person")                 # a hand-over nobody took

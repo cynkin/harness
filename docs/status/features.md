@@ -12,6 +12,8 @@ which is every decision on a big page like bing.com's; Jev, TypeSafe's decision 
 
 - Background input for every desktop app (`docs/designs/background-input.md`): the quietest way the control takes (its own message, its pattern), climbing a rung only when the app showed no change; the person's window put back whenever the app comes forward (not while a menu it opened is open, never after the person's own input); real input only borrowed (after a pause in theirs, pointer and window put back); shortcuts pressed as the control whose AcceleratorKey they are; covered apps read from their own drawing (PrintWindow) for OCR and the vision model. No app or framework names; nothing kept between runs. Measured: a WinForms form, Calculator, Paint, all behind the person's window, pointer never moved.
 
+- A locked screen: no real key or click is ever sent while it is locked (every pyautogui input and cuse's own typing check first: on Windows 11 keys sent behind the lock go into its password box, and the owner's account was locked out after a run, 8 Oct); the run waits for the person to unlock and carries on by itself, up to 10 min, never signing in; the display is kept on while a run works (SetThreadExecutionState, released after).
+
 ## Added 7 Oct 2026
 
 - Replanning when a plan's step fails (`planner.replan`, `docs/designs/replanning.md`): the steps still to do written again from where the run is, with what was done, what failed and why, and what is on screen; at most twice a run; never past a stop, a budget, a rule or the person's no. Bench: 14/15 on DeepSeek, 1.4 s a replan.

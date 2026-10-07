@@ -479,18 +479,20 @@ class Window:
         """Real input, for a moment: after the person's own clicking or typing
         pauses, the app in front and the input sent, then the person's window
         and pointer put back where they were."""
+        primitives.check_unlocked()     # keys sent behind the lock go into its password box
         if not self.background:
             self._front()
             yield
             return
         primitives.wait_for_pause()
+        primitives.check_unlocked()
         at = primitives.pointer()
         with self._front_kept():
             self._front()
             try:
                 yield
             finally:
-                if primitives.pointer() != at:
+                if primitives.pointer() != at and not primitives.screen_locked():
                     primitives.put_pointer(at)
 
     @property

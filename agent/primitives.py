@@ -4,6 +4,7 @@ import ctypes.wintypes
 import os
 import re
 import time
+from contextlib import contextmanager
 import pyautogui
 import uiautomation as auto
 from PIL import ImageGrab
@@ -17,6 +18,36 @@ SCREEN_W, SCREEN_H = pyautogui.size()
 # screen corner. Re-exported so loop.py and graph.py can let it through
 # without importing pyautogui themselves.
 FailSafeException = pyautogui.FailSafeException
+
+
+class ScreenLocked(Exception):
+    """No real input was sent: the screen is locked (or Windows' secure screen is up)."""
+
+
+def check_unlocked():
+    """Raise ScreenLocked when the screen is locked. On Windows 11 the lock screen
+    is on the desktop cuse types into: keys sent to it go into the password box,
+    and an Enter is a wrong password. Ten of them locked the owner's account out
+    after a run (8 Oct). Every real key and click passes through here first."""
+    if screen_locked():
+        raise ScreenLocked("the screen is locked: no key or click was sent")
+
+
+def _guarded(send):
+    def guarded(*a, **k):
+        check_unlocked()
+        return send(*a, **k)
+    guarded.__wrapped__ = send
+    guarded.lock_guarded = True
+    return guarded
+
+
+# Every real key and pointer input pyautogui sends, from any part of cuse.
+for _name in ("press", "write", "typewrite", "hotkey", "keyDown", "keyUp", "click", "doubleClick",
+              "tripleClick", "rightClick", "middleClick", "moveTo", "moveRel", "dragTo", "dragRel",
+              "scroll", "hscroll", "mouseDown", "mouseUp"):
+    if hasattr(pyautogui, _name) and not getattr(getattr(pyautogui, _name), "lock_guarded", False):
+        setattr(pyautogui, _name, _guarded(getattr(pyautogui, _name)))
 
 
 def screenshot(attempts=3):
@@ -482,7 +513,9 @@ def unicode_units(text):
 
 def type_text(text, interval=0.005):
     """Type `text` into whatever has the keyboard focus, character for character."""
-    for unit in unicode_units(text):
+    for n, unit in enumerate(unicode_units(text)):
+        if n % 8 == 0:
+            check_unlocked()        # it may lock part way through a long text
         for flags in (KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP):
             event = _Input(type=1)
             event.ki = _KeyInput(wVk=0, wScan=unit, dwFlags=flags)
@@ -583,6 +616,30 @@ def person_input_at():
         return _watch["at"]
     idle = idle_seconds()
     return None if idle is None else time.time() - idle
+
+
+_awake = {"depth": 0}
+ES_CONTINUOUS, ES_SYSTEM_REQUIRED, ES_DISPLAY_REQUIRED = 0x80000000, 0x1, 0x2
+
+
+@contextmanager
+def awake():
+    """While a run works, Windows is asked to keep the display on and the PC
+    awake, as a video player does (SetThreadExecutionState): the display going
+    off is what locked the laptop mid-run (8 Oct), and behind the lock no app
+    can be read or reached. No setting is changed; the request ends with the
+    run. The person can still lock it (Win+L), and a policy's own inactivity
+    lock still applies: then the run waits (engine_graph._wait_for_unlock)."""
+    kernel32 = ctypes.windll.kernel32
+    if _awake["depth"] == 0:
+        kernel32.SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)
+    _awake["depth"] += 1
+    try:
+        yield
+    finally:
+        _awake["depth"] -= 1
+        if _awake["depth"] == 0:
+            kernel32.SetThreadExecutionState(ES_CONTINUOUS)
 
 
 def wait_for_pause(quiet=0.8, cap=5.0):

@@ -171,6 +171,9 @@ BROWSER_YES_SECONDS = 10
 # did not give: the planner's guess, keep what is chosen, leave it empty, no)
 # takes that default when unanswered after this long (the owner, 1 Oct).
 SAFE_DEFAULT_SECONDS = 10
+# The screen locked mid-run: cuse never signs in. It waits this long for the
+# person to unlock, carries on by itself once they have, else stops (8 Oct).
+LOCK_WAIT_SECONDS = 600
 # The most seconds one run may take before it stops cleanly (cua's budget
 # callback). 0: no limit beyond the run's steps.
 RUN_SECONDS = policy.POLICY["limits"]["run_seconds"]        # policy.toml
