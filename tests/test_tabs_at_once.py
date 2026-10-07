@@ -189,3 +189,34 @@ def test_a_tab_a_later_step_opened_is_not_taken_for_one_a_click_opened(monkeypat
     assert not hub.follow_new_tab()                  # a click that opened nothing
     browser.targets["offer"] = "hub"                 # a link that does open one
     assert hub.follow_new_tab() and hub.target == "offer"
+
+
+def test_a_replan_may_search_a_site_again():
+    # Its tab was the step that failed: opening the site again is the way on.
+    steps = [planner_step("Open Edge at amazon.in and search for 'airpods pro 2'"),
+             planner_step("Open Edge at amazon.in and search for 'airpods pro 2', and open the first result")]
+    found = {"steps": steps, "answer": None}
+    assert not any("again" in p for p in planner.problems(found, "open airpods pro 2 on amazon.in", again=True))
+
+
+def test_a_read_on_a_site_the_goal_names_is_not_looked_up_on_the_web(monkeypatch):
+    # Live, 8 Oct: neither shop showed the AirPods Pro 2, and a web search gave
+    # one ₹21,989 for amazon.in and for flipkart.
+    from agent import engine_graph
+    monkeypatch.setattr(planner, "open_first", lambda text, log=print, tabs=(): (None, text))
+    monkeypatch.setattr(planner, "admin_in_front", lambda: None)
+    monkeypatch.setattr(planner, "wait_while_busy", lambda page, most=None: None)
+    monkeypatch.setattr(planner, "screen_text", lambda page: "ZENCY Airpox pro 2 Earbuds ₹348")
+    monkeypatch.setattr(planner, "read_value", lambda what, pages, goal: None)
+    looked_up = []
+    monkeypatch.setattr(planner, "read_off_the_web", lambda what, goal, log=print: looked_up.append(what))
+
+    class Work:
+        page, carried, read, found = "page", None, [], None
+    monkeypatch.setattr(engine_graph, "run", lambda *a, **k: (True, "done", Work()))
+    found = {"steps": [planner_step("Open Edge at flipkart.com and search for 'airpods pro 2'"),
+                       {"tool": "read", "do": "the price of the AirPods Pro 2", "keep": "price", "file": None}],
+             "answer": None}
+    monkeypatch.setattr(planner, "replan", lambda *a, **k: None)
+    planner.carry_out(found, "check the price of airpods pro 2 on flipkart", None, 5, lambda *_: None)
+    assert looked_up == []

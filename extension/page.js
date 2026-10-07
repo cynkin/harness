@@ -90,6 +90,10 @@ globalThis.__cuseRun = {
   const squash = s => (s || '').replace(/\s+/g, ' ').trim();
   const shown = e => !e.closest('[aria-hidden="true"],[inert]') &&
     e.checkVisibility({checkOpacity: true, checkVisibilityCSS: true});
+  // Text a person sees, though hidden from screen readers: a shop draws its
+  // price aria-hidden beside a copy for screen readers at opacity 0, and both
+  // were dropped (amazon.in, 8 Oct: "M.R.P: (5% off)" with no number).
+  const drawn = e => !e.closest('[inert]') && e.checkVisibility({checkOpacity: true, checkVisibilityCSS: true});
   const name = (e, seen = new Set()) => {
     if (!e || seen.has(e)) return '';
     seen.add(e);
@@ -424,7 +428,7 @@ globalThis.__cuseRun = {
       const t = squash(n.textContent);
       let p = n.parentElement;
       while (p && p !== row && INLINE.test(p.tagName)) p = p.parentElement;
-      if (!t || !p || n.parentElement.closest('script,style') || !shown(n.parentElement)) continue;
+      if (!t || !p || n.parentElement.closest('script,style') || !drawn(n.parentElement)) continue;
       if (p === last) out[out.length - 1] += ' ' + t;
       else out.push(t);
       last = p;
@@ -476,7 +480,7 @@ globalThis.__cuseRun = {
   let node, length = 0, lastBlock = null, lastRect = null, lastRaw = '';
   while ((node = walker.nextNode()) && length < 4000) {
     const text = squash(node.textContent), parent = node.parentElement;
-    if (!text || !parent || parent.closest('script,style,noscript,template') || !shown(parent)) continue;
+    if (!text || !parent || parent.closest('script,style,noscript,template') || !drawn(parent)) continue;
     if (listBox && listBox.contains(parent)) continue;     // said once, in the list
     range.selectNodeContents(node);
     const r = range.getBoundingClientRect();
