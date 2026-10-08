@@ -88,13 +88,34 @@ the first sweep's recent files), then `settings.json` and the folder listing,
 and named the missing `exports\2026-10` folder. An earlier run, on a fixture
 whose settings had a stray `\x82` byte in the path by mistake, found that byte.
 
+## The live channel (8 Oct)
+
+`agent/investigate/server.py` is the same investigator as an MCP server
+(stdio), so any agent that speaks MCP is Agent Y and asks for evidence itself:
+no relay, no copy and paste. Its tools are `collect.TOOLS` (each marked
+read-only), plus `start_investigation` (the first sweep), `ask_person` (a box
+on his screen: OK when done, Cancel when he cannot, closed after 10 minutes)
+and `finish_investigation` (report.md). Every call is saved in the workspace
+(`requests/live_NNN.json`, `evidence/live_NNN/`). Screenshots come back as
+pictures (longest side 1568 px), so an Agent Y that sees reads them itself.
+
+- `python scripts/investigate.py --agent claude "..."`: Claude Code as Agent
+  Y, `claude -p` with this server as its only tools (`--tools ""`, no shell,
+  no edits; `--strict-mcp-config`). The exporter fixture: diagnosed in 32 s,
+  about 90% sure, the missing `exports\2026-10` folder; nothing changed.
+- `python scripts/investigate.py --mcp-config` prints the config, and the
+  `claude mcp add` command, to add it to his own Claude Code or Claude
+  Desktop: then he talks to Claude about the bug, and Claude asks the PC.
+
+The config is built from the Python running the script and this checkout, so
+nothing in it is fixed to one machine.
+
 ## Not yet
 
+- `ask_person` answered by a person (the box and its timeout are checked; an
+  OK or a Cancel from him is not yet).
 - `browser_console` is not checked live (it needs the browser's debugging box
   ticked; connecting may raise Chrome's "Allow remote debugging?", which he
   answers, never cuse).
 - Agent Y sees no images. A vision model (MAI-UI on wdesktop, or a hosted
   one) could describe a screenshot when OCR's text is not enough.
-- A live channel to another agent (an MCP server exposing the same tools, so
-  Claude or any other model is Agent Y) is the next step: the tools and the
-  workspace stay as they are.

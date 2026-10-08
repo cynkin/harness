@@ -662,7 +662,8 @@ def browser_console(ws, folder, args):
             sessions[s] = t
             for domain in ("Runtime", "Log", "Network"):
                 call(f"{domain}.enable", session=s)
-        print(f"  .. watching {browser}'s tab(s) for {seconds} s: reproduce the bug there now")
+        print(f"  .. watching {browser}'s tab(s) for {seconds} s: reproduce the bug there now",
+              file=sys.stderr)     # stdout is the MCP channel (server.py)
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             try:

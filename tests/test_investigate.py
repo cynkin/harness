@@ -25,10 +25,10 @@ def test_the_investigator_has_no_way_to_run_change_or_type(path):
     code = path.read_text(encoding="utf-8")
     assert [word for word in FORBIDDEN if word in code] == []
     # Files are opened to read; only workspace.py writes, and only inside its folder.
-    opens = re.findall(r"\bopen\(([^)]*)\)", code)
+    opens = re.findall(r"(?<![\w.])open\(([^)]*)\)", code)      # the builtin: Image.open only reads
     assert all('"rb"' in o for o in opens), opens
-    if path.name != "workspace.py":
-        assert not re.search(r"write_text|write_bytes|mkdir|\.save\(", code)
+    if path.name != "workspace.py":          # a picture encoded for the channel is saved to memory
+        assert not re.search(r"write_text|write_bytes|mkdir|\.save\((?!buf,)", code)
 
 
 def test_the_workspace_writes_nowhere_but_inside_itself(tmp_path):
@@ -156,3 +156,45 @@ def test_the_first_sweep_reads_the_bug_window_and_any_error_window_not_every_app
     assert read == ["exporter", "Report exporter", "Editor"]
     whole = next(a for t, a in investigate._plan_first() if t == "screenshot" and a.get("name") == "screen")
     assert whole["unread"]                                   # kept for the person, its text not sent
+
+
+# ------------------------------------------------------------------ the live channel (MCP)
+
+def _call(tool, args=None):
+    import asyncio
+    from mcp.client import Client
+    from agent.investigate.server import server
+
+    async def go():
+        async with Client(server) as client:
+            if tool is None:
+                return (await client.list_tools()).tools
+            return await client.call_tool(tool, args or {})
+    return asyncio.run(go())
+
+
+def test_every_tool_on_the_channel_is_read_only():
+    tools = _call(None)
+    assert {t.name for t in tools} >= set(collect.TOOLS) | {"start_investigation", "ask_person",
+                                                            "finish_investigation"}
+    assert all(t.annotations.read_only_hint and not t.annotations.destructive_hint for t in tools)
+
+
+def test_a_call_on_the_channel_is_collected_saved_and_pictures_come_back_as_images(tmp_path, monkeypatch):
+    from PIL import Image
+    from agent.investigate import server
+    monkeypatch.setattr(server, "session", server.Session())
+    monkeypatch.setattr(server.session, "ws", Workspace(tmp_path))
+    picture = tmp_path / "shot.png"
+    Image.new("RGB", (3000, 1000)).save(picture)
+    monkeypatch.setitem(collect.TOOLS, "screenshot", (lambda ws, f, a: {"text": f"pictured {a}",
+                                                                        "files": [picture]}, {}, ""))
+    result = _call("screenshot", {"window": "exporter"})
+    assert [c.type for c in result.content] == ["text", "image"]
+    assert result.content[0].text == "pictured {'window': 'exporter'}"      # no region: not passed on
+    root = server.session.ws.root
+    assert json.loads((root / "requests" / "live_001.json").read_text())["args"] == {"window": "exporter"}
+    assert (root / "evidence" / "live_001" / "evidence.json").exists()
+    said = _call("finish_investigation", {"diagnosis": "the folder is missing", "solution": "create it"})
+    assert "report.md" in said.content[0].text
+    assert "the folder is missing" in (root / "report.md").read_text(encoding="utf-8")

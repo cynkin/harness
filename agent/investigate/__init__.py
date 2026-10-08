@@ -53,6 +53,13 @@ def _plan_first(window=None, path=None):
     return plan
 
 
+def first_sweep(ws, window=None, path=None):
+    """The first sweep's evidence, collected and saved in evidence/initial."""
+    items = [collect.run(ws, "evidence/initial", tool, args) for tool, args in _plan_first(window, path)]
+    _save(ws, "evidence/initial", items)
+    return items
+
+
 def _save(ws, folder, items):
     ws.write(items, folder, "evidence.json")
     ws.write(agent_y.evidence_message(items, f"# Evidence: {folder}"), folder, "evidence.md")
@@ -65,8 +72,7 @@ def investigate(description, path=None, window=None, rounds=None, ask_person=inp
     rounds = rounds or config.INVESTIGATE_ROUNDS
     log(f"  .. investigation folder: {ws.root}")
     started = time.monotonic()
-    items = [collect.run(ws, "evidence/initial", tool, args) for tool, args in _plan_first(window, path)]
-    _save(ws, "evidence/initial", items)
+    items = first_sweep(ws, window, path)
     log(f"  .. first sweep: {len(items)} pieces of evidence in {time.monotonic() - started:.0f} s")
     messages = [{"role": "system", "content": agent_y.system_prompt()},
                 {"role": "user", "content": f"The person describes the bug: {description}\n\n"

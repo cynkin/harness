@@ -19,6 +19,7 @@ dependencies = [
     "pypdf",                                    # a PDF the goal names, read as data (agent/files.py)
     "pywebview ; sys_platform == 'win32'",      # the cuse panel's window (agent/panel), WebView2
     "psutil",                                   # processes and connections, read-only (agent/investigate)
+    "mcp>=2.3",                                 # the investigator's live channel (agent/investigate/server.py)
 ]
 
 [project.optional-dependencies]

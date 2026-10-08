@@ -82,6 +82,21 @@ folder lists every round; nothing on your PC changed (the exporter's folder
 still has only `logs` and `settings.json`). Harder: a real bug of your own,
 reproduced, then the same command with your words and your project's folder.
 
+## The live channel: Claude as Agent Y (8 Oct)
+
+```
+powershell -STA -File tests/fixtures/investigate/export_bug.ps1 -Folder $env:TEMP\exporter
+python scripts/investigate.py --agent claude "The report exporter says 'Export failed' when it exports the monthly report. It worked last month." --path $env:TEMP\exporter
+```
+Passes when: Claude answers with the missing `exports\2026-10` folder as the
+cause and the fix as steps, in under a minute, and the exporter's folder
+still has only `logs` and `settings.json`. Live 8 Oct: 32 s, about 90% sure.
+Harder, and the real use: `python scripts/investigate.py --mcp-config`, run
+the `claude mcp add` line it prints, then in a new Claude Code session
+reproduce a bug of your own and say "investigate the bug I just reproduced
+with cuse-investigator". Claude should ask you (a box on your screen) to
+reproduce it again when it needs a fresh screenshot.
+
 ## Scenario tests (8 Oct)
 
 ```
