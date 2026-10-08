@@ -226,6 +226,10 @@ TASKS = [
     Task("desktop-offscreen", "desktop/offscreen.ps1",
          "select Plan 15 in the list, then click Register",
          ready="Plans", expect="Registered: Plan 15", steps=10),
+    # 240 buttons, over the 200 the engine lists: read as an outline, and the
+    # groups outlined once are not walked again until one is opened.
+    Task("desktop-crowded", "desktop/crowded.ps1", "press S6 Button 17",
+         ready="Crowded", expect="Pressed: S6 Button 17", steps=10),
     Task("desktop-save", "desktop/save.ps1",
          "type 'hello' in the notes and save them as notes.txt",
          ready="Notes", expect="Saved: notes.txt", steps=15,

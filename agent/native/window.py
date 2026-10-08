@@ -115,11 +115,17 @@ OFFSCREEN_PER_REGION = 10     # so one long list does not take every place
 # outline. A region is the nearest named container of these types; one of at
 # most SMALL_REGION controls (a toolbar, a menu, a dialog) is listed whole, a
 # larger one as one row until it is opened (Window.act on that row).
+# Outline first: a large region the last read outlined is not walked again
+# (Window._fold) until it is opened; only its row is read, with its last size.
 REGIONS = {"PaneControl": "pane", "GroupControl": "group", "ToolBarControl": "toolbar",
            "ListControl": "list", "TreeControl": "tree", "TabControl": "tabs",
            "DataGridControl": "table", "TableControl": "table", "MenuBarControl": "menu bar",
            "DocumentControl": "document"}
 SMALL_REGION = 20
+# agent-desktop's snapshot-stamped refs: each control carries the read it came
+# from ("snap"), and an input on it finds the element that read saw, never what
+# holds its number in a later one. The last few reads are kept for that.
+SNAPSHOTS_KEPT = 3
 WM_LBUTTONDBLCLK = 0x203
 VK_RIGHT = 0x27
 SW_SHOWNOACTIVATE = 4
@@ -347,12 +353,17 @@ def outline(controls, opened=(), cap=MAX_CONTROLS, small=SMALL_REGION):
             room -= len(cs) - 1
     out = []
     for r, cs in regions.items():
-        if r in whole:
-            out += cs
-        else:
-            out.append({"id": f"region:{r}", "kind": "click", "role": "region", "where": "in view",
-                        "label": f"{r} ({len(cs)} controls)", "region": r, "opens": r})
+        out += cs if r in whole else [region_row(r, cs)]
     return out[:cap]
+
+
+def region_row(region, controls):
+    """The one row an outline gives a region it does not list: clicked, it
+    opens. It names the region's first and last controls, so a goal that names
+    one inside ("press S6 Button 17") can be matched to the row that holds it."""
+    span = f", '{controls[0]['label'][:40]}' to '{controls[-1]['label'][:40]}'" if len(controls) > 1 else ""
+    return {"id": f"region:{region}", "kind": "click", "role": "region", "where": "in view",
+            "label": f"{region} ({len(controls)} controls{span})", "region": region, "opens": region}
 
 
 def _squash(text):
@@ -409,6 +420,12 @@ class Window:
         self._bands = {}            # window -> its OCR bands, reused while unchanged
         self.text_sources = {}      # how many lines UIA, OCR or both read, last read
         self.opened = ()            # the region the run opened in an outline (outline())
+        self.snapshot = 0           # the number of the latest read (SNAPSHOTS_KEPT)
+        self._snapshots = {}        # a read's number -> (elements, read_as) as it left them
+        self._fold = {}             # region -> its outline row: outlined last read, not walked now
+        self._folded = {}           # the regions the current read did not walk, and their rows
+        self._texts = {}            # region -> lines of text read inside it, in the current read
+        self._outer = set()         # regions with a region inside them, in the current read
         self._rung = None           # how the last click was made: pattern, posted or real
         self.front_returned = 0     # times this app came forward and the person's window was put back
         self._owed = None           # the person's window to put back once a menu the run opened closes
@@ -642,6 +659,9 @@ class Window:
         self._hidden = []       # (element, type, name, window, region) of controls off the screen
         self._screen_text = None
         self._drawn = None
+        self._folded = {}           # the regions this read did not walk (_fold), and their rows
+        self._texts = {}            # region -> the lines of text read inside it
+        self._outer = set()         # regions with a region inside them
         controls, words, popups, kept_local = [], [], [], []
         private = set()             # windows whose text stays unread: file dialogs
         for w in windows:
@@ -680,7 +700,9 @@ class Window:
                 self._scrolls[f"s{len(self._scrolls) + 1}"] = (
                     (r.left, r.top, r.right, r.bottom), _clean(gap[0].Name) or "the list read from the screen")
         controls += self._off_screen(controls)
-        controls = outline(controls, self.opened)
+        outlined = outline(controls, self.opened)
+        self._fold = self._to_fold(outlined)
+        controls = outlined
         if config.WINDOW_OCR:
             with timing.timed("reading text (OCR)"):
                 words += self._ocr_lines(windows, private, words, controls)
@@ -696,6 +718,7 @@ class Window:
         texts += [c["value"] for c in controls if c["kind"] == "fill" and c.get("value")]
         blocks = [{"id": f"t{n}", "text": t} for n, t in
                   enumerate(dict.fromkeys(t.strip() for t in texts if len(t.strip()) >= 3), 1)][:30]
+        self._stamp(controls)
         return {
             "url": self._address(controls), "title": (front.Name or "").strip(),
             "text": "\n".join(words)[:4000],
@@ -708,6 +731,37 @@ class Window:
             "scrollables": self._scrollables(),
             "busy": any(STILL_WRITING.match(c["label"]) for c in controls if c["kind"] == "click"),
         }
+
+    def _to_fold(self, outlined):
+        """The regions the next read need not walk, each with its row: the ones
+        `outlined` gave as one row, with no text of their own to read and no
+        region inside them. A folded region's row is the one it had when it
+        was last walked."""
+        return {c["opens"]: c for c in outlined
+                if c.get("opens") and not self._texts.get(c["opens"]) and c["opens"] not in self._outer}
+
+    def _stamp(self, controls):
+        """Number this read, and mark each of its controls with the number."""
+        self.snapshot = getattr(self, "snapshot", 0) + 1
+        for c in controls:
+            c["snap"] = self.snapshot
+        kept = getattr(self, "_snapshots", {})
+        kept[self.snapshot] = (self.elements, self._read_as)
+        for old in [n for n in kept if n <= self.snapshot - SNAPSHOTS_KEPT]:
+            del kept[old]
+        self._snapshots = kept
+
+    def _element(self, control):
+        """The element `control` was read as, and what it was read as: from the
+        read that offered it. A control from a read no longer kept gives
+        (None, None); one with no stamp (made by hand) is looked up as it is."""
+        snap = control.get("snap")
+        if snap is None or snap == getattr(self, "snapshot", None):
+            return self.elements.get(control["id"]), getattr(self, "_read_as", {})
+        kept = getattr(self, "_snapshots", {}).get(snap)
+        if kept is None:
+            return None, None
+        return kept[0].get(control["id"]), kept[1]
 
     def _address(self, controls):
         """The web address in a browser's address bar, or "" in anything else.
@@ -836,16 +890,28 @@ class Window:
                 if ct not in LEAVES and depth < MAX_DEPTH:
                     deeper = MAX_DEPTH - PAGE_DEPTH if ct == "DocumentControl" else depth + 1
                     within = f"{name} {REGIONS[ct]}" if ct in REGIONS and name else region
+                    if within != region:
+                        self._outer.add(region)
+                        fold = getattr(self, "_fold", {})
+                        if within in fold and within not in self.opened:
+                            # Outline first: its row, not its thousand cells.
+                            if within not in self._folded:
+                                controls.append(dict(fold[within]))
+                            self._folded[within] = fold[within]
+                            continue
                     # Inside something closed (a menu not open, a node not
                     # expanded) is not parked off the screen: opening it is the
                     # move. A WinForms menu keeps its items while closed, and
                     # offered, its File click read as changing nothing.
                     closed = ct in OPENS and _collapsed(c)
                     self._closed += closed
+                    said = len(words)
                     try:
                         self._walk(c, deeper, seen, controls, words, covered, inside, window, within)
                     finally:
                         self._closed -= closed
+                    if len(words) > said:
+                        self._texts[within] = self._texts.get(within, 0) + len(words) - said
                 # A container that yielded nothing to use or read. desktop-list's
                 # folders come back as two more trees called "Folders", nameless
                 # and actionless (open issue 23).
@@ -1091,7 +1157,9 @@ class Window:
             # An outline's row: its region is listed whole from the next read.
             self.opened = (control["opens"],)
             return True, {"rung": "real"}
-        element = self.elements.get(control["id"])
+        element, read_as = self._element(control)
+        if read_as is None:
+            return False, {"why": "stale", "now": "from a read too long ago"}
         if element is None:
             return False, {"why": "it is no longer there"}
         if isinstance(element, dict):
@@ -1101,7 +1169,7 @@ class Window:
         try:
             if not element.Exists(0, 0) or not element.IsEnabled:
                 return False, {"why": "it is no longer there or not enabled"}
-            stale = self._stale(control, element)
+            stale = self._stale(control, element, read_as)
             if stale:
                 return False, stale
             if not self.background:
@@ -1134,12 +1202,13 @@ class Window:
             return False, {"why": "it is off the screen and did not scroll into view"}
         return self._click(element, role)
 
-    def _stale(self, control, element):
+    def _stale(self, control, element, read_as=None):
         """agent-desktop's STALE_REF: the control this id was read as is not
         what the element is now (a button renamed, a row reused for another
         item), so an input meant for the one would land on the other. The why
         says what it is now; the next read offers it as that."""
-        ct, name = self._read_as.get(control["id"], (None, None))
+        read_as = self._read_as if read_as is None else read_as
+        ct, name = read_as.get(control["id"], (None, None))
         if ct is None:
             return None
         now_ct, now = element.ControlTypeName, _clean(element.Name)
@@ -1351,10 +1420,14 @@ class Window:
         dropped it is noted for the rest of this run: its next clicks and keys
         start a rung up. Found by what the app did, not by its name or
         framework; nothing is kept past the run."""
-        element = self.elements.get(control["id"])
+        # The read after the first rung renumbered the controls: the element
+        # is the one this control was read as (_element), and still that one.
+        element, read_as = self._element(control)
         if element is None or isinstance(element, dict) or self._rung == "real":
             return False, {"why": "no higher rung"}
         try:
+            if self._stale(control, element, read_as):
+                return False, {"why": "no higher rung: it changed since it was read"}
             if self._rung == "posted" and self.background:
                 root = user32.GetAncestor(self._own_window_at(*_centre(element)) or 0, GA_ROOT)
                 if root:
@@ -1375,16 +1448,20 @@ class Window:
         the controls' centres, each point hit-tested as a click's is."""
         points = []
         for c in (control, to) if how == "drag" else (control,):
-            element = self.elements.get(c["id"])
+            element, read_as = self._element(c)
+            if read_as is None:
+                return False, {"why": "stale", "now": "from a read too long ago"}
             if element is None:
                 return False, {"why": "it is no longer there"}
             try:
+                if not isinstance(element, dict) and (stale := self._stale(c, element, read_as)):
+                    return False, stale
                 points.append(element.get("point") or _middle(element["box"])
                               if isinstance(element, dict) else _centre(element))
             except Exception as e:
                 return False, {"why": f"UI Automation refused it: {e}"}
         if self.background and how in ("double", "right") and not isinstance(
-                element := self.elements.get(control["id"]), dict):
+                element := self._element(control)[0], dict):
             quiet = self._gesture_by_pattern(element, how)
             if quiet is not None:
                 return quiet

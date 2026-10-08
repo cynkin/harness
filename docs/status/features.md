@@ -49,7 +49,8 @@ which is every decision on a big page like bing.com's; Jev, TypeSafe's decision 
 | Windows Terminal | its last 40 lines | a command typed and entered; a busy terminal gets a new tab |
 
 - Chrome's "Allow remote debugging?" answered by cuse while its own connection waits (`CUSE_ALLOW_DEBUGGING=0` turns it off); the chrome://inspect box stays the person's.
-- A big app (over 200 controls) read as an outline, a region opened when needed.
+- A big app (over 200 controls) read as an outline, a region opened when needed. Outline first (8 Oct): a region outlined once is not walked again until it is opened, and its row names its first and last controls ("Section 6 group (40 controls, 'S6 Button 1' to 'S6 Button 40')"). Excel with 413 cells: 1.4 s a read down to 0.8 s, the same controls offered; desktop-crowded went from failing (Jev waited, 0.45) to passing at 0.90.
+- Snapshot-stamped controls on the desktop (8 Oct): each read is numbered and each control carries its read's number, so a retried click (the escalation ladder reads the window between rungs) lands on the control that was read, or is refused if it changed; never on whatever holds its number now.
 - Cross-origin frames over CDP; shadow DOM and same-origin frames on every route.
 - Chromium apps (Slack, VS Code, Obsidian) started with a debugging port and read as pages, with a yes each time.
 

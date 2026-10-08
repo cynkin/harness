@@ -427,7 +427,8 @@ def test_a_crowded_app_is_read_as_an_outline_until_a_region_is_opened():
     shown = native.outline(toolbar + inbox)
     assert shown[:10] == toolbar                                     # small: whole
     assert shown[10:] == [{"id": "region:Inbox list", "kind": "click", "role": "region",
-                           "where": "in view", "label": "Inbox list (300 controls)",
+                           "where": "in view",
+                           "label": "Inbox list (300 controls, 'Inbox list 0' to 'Inbox list 299')",
                            "region": "Inbox list", "opens": "Inbox list"}]
     opened = native.outline(toolbar + inbox, opened=("Inbox list",))
     assert len(opened) == 200 and opened[:10] == toolbar and opened[10:] == inbox[:190]
@@ -438,7 +439,7 @@ def test_room_under_the_cap_goes_to_regions_that_fit():
     from agent.native import window as native
     big, medium = _controls("Messages list", 250), _controls("Folders tree", 40, start=250)
     shown = native.outline(big + medium)
-    assert [c["label"] for c in shown if c["role"] == "region"] == ["Messages list (250 controls)"]
+    assert [c["label"] for c in shown if c["role"] == "region"] == ["Messages list (250 controls, 'Messages list 0' to 'Messages list 249')"]
     assert medium == [c for c in shown if c.get("region") == "Folders tree"]
 
 
@@ -450,15 +451,62 @@ def test_clicking_an_outline_row_opens_its_region():
     assert ok and w.opened == ("Inbox list",)
 
 
+def test_a_region_outlined_once_is_not_walked_again_until_it_is_opened():
+    # agent-desktop's outline first: read the skeleton, expand only the region
+    # asked for. A list of 300 rows is walked on the first read, then only its row.
+    from agent.native import window as native
+    rows = [_El("ListItemControl", f"Message {n}") for n in range(300)]
+    inbox = _El("ListControl", "Inbox", children=rows)
+    walks = []
+    inbox.GetChildren = lambda: walks.append(1) or rows
+    tools = _El("ToolBarControl", "Toolbar", children=[_El("ButtonControl", f"Tool {n}") for n in range(10)])
+    root = _El("PaneControl", children=[tools, inbox])
+    win = Window(1, bring_to_front=False)
+
+    def read():
+        win._folded, win._texts, win._outer, win._offered = {}, {}, set(), []
+        controls = []
+        win._walk(root, 0, set(), controls, [], None, None, None)
+        outlined = native.outline(controls, win.opened)
+        win._fold = win._to_fold(outlined)
+        return outlined
+
+    labels = lambda controls: [c["label"] for c in controls if c["role"] == "region"]
+    assert labels(read()) == ["Inbox list (300 controls, 'Message 0' to 'Message 299')"] and len(walks) == 1
+    again = read()
+    assert labels(again) == ["Inbox list (300 controls, 'Message 0' to 'Message 299')"] and len(walks) == 1    # its row alone
+    assert [c["label"] for c in again][:10] == [f"Tool {n}" for n in range(10)]
+    win.opened = ("Inbox list",)
+    opened = read()
+    assert len(walks) == 2 and "Message 0" in [c["label"] for c in opened]
+    win.opened = ()                           # closed again: walked once more, then folded
+    assert labels(read()) == ["Inbox list (300 controls, 'Message 0' to 'Message 299')"] and len(walks) == 3
+    assert labels(read()) == ["Inbox list (300 controls, 'Message 0' to 'Message 299')"] and len(walks) == 3
+
+
+def test_a_region_with_text_to_read_or_a_region_inside_is_walked_each_time():
+    from agent.native import window as native
+    win = Window(1, bring_to_front=False)
+    win.opened, win._folded = (), {}
+    controls = _controls("Report document", 250) + _controls("Side pane", 30, start=250)
+    fold = lambda cs: {r: int(row["label"].split("(")[1].split()[0])
+                       for r, row in win._to_fold(native.outline(cs)).items()}
+    win._texts, win._outer = {"Report document": 4}, {"Side pane"}
+    assert fold(controls) == {}
+    win._texts, win._outer = {}, set()
+    assert fold(controls) == {"Report document": 250}       # the pane fits under the cap: listed
+    assert fold(controls[:150]) == {}                       # under the cap: no outline
+
+
 @desktop
 def test_a_crowded_app_is_opened_region_by_region(open_app, monkeypatch):
     window = open_app("crowded")
     before = window.observe()
     rows = [c for c in before["controls"] if c["role"] == "region"]
-    assert len(before["controls"]) <= 200 and "Section 6 group (40 controls)" in [r["label"] for r in rows]
+    assert len(before["controls"]) <= 200 and "Section 6 group (40 controls, 'S6 Button 1' to 'S6 Button 40')" in [r["label"] for r in rows]
     calls = []
     claimed, why, r, title = run(window, "press S6 Button 17", scripted(
-        [("CLICK", "Section 6 group (40 controls)", None), ("CLICK", "S6 Button 17", None),
+        [("CLICK", "Section 6 group (40 controls, 'S6 Button 1' to 'S6 Button 40')", None), ("CLICK", "S6 Button 17", None),
          ("DONE", None, None)], calls=calls), monkeypatch)
     assert title == "[cuse] Pressed: S6 Button 17"
     assert any(row.get("new") for row in calls[1][0]["controls"])     # the region's buttons, just listed

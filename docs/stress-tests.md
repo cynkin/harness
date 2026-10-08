@@ -54,6 +54,20 @@ when: before each move a drawn pointer glides to the control with the move in
 words ("type 'Ana Lopez' into 'Name'"), then the move happens; your real
 pointer stays where it is.
 
+## Outline-first reading and snapshot-stamped controls (8 Oct)
+
+```
+powershell -STA -File tests/fixtures/desktop/crowded.ps1
+python scripts/demo.py "press S6 Button 33"
+```
+Start the first (240 buttons, over the 200 listed at once), click into this
+terminal, run the second. Passes when: the first move is a click on
+`Section 6 group (40 controls, 'S6 Button 1' to 'S6 Button 40')` with p near
+0.9, then `S6 Button 33`, and the title becomes `[cuse] Pressed: S6 Button 33`
+in about 10 s. Harder: open a big CSV in Excel (60 rows x 26 columns) and ask
+for a cell in it; the grid is one row (`Grid table (413 controls, ...)`) and
+reads after the first take about half as long.
+
 ## Scenario tests (8 Oct)
 
 ```
