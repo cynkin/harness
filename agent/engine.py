@@ -118,6 +118,8 @@ RULES = [
     "assistant or chat box that answers in words.",
     "When the goal picks one item by a value (the cheapest, the best rated, the newest), sort "
     "the list by that value with the page's own sort option first, then take the first item.",
+    "An item whose card_marks say it is sponsored, an advert or promoted is not one of the "
+    "results the goal asks about: skip it, and take the first item that is not.",
     "A panel in panels_that_scroll that continues below holds more than it shows, such as "
     "terms to read to their end: SCROLL_IN shows it, SCROLL_DOWN does not.",
     "A control of kind region stands for a part of the app whose controls are not listed, "
@@ -877,6 +879,9 @@ class View:
         if c.get("row"):
             # Which of several same-named controls it is (observe.js).
             row["in_row_of"] = [loop.strip_addressed(t)[0] for t in c["row"]]
+        if c.get("marks"):
+            # The short words its card stands under ("Sponsored", "Best seller").
+            row["card_marks"] = [loop.strip_addressed(t)[0] for t in c["marks"]]
         return row
 
     def _target_row(self, index, c):
@@ -886,7 +891,8 @@ class View:
         # What tells it apart and its state only: its kind, where it is and
         # whether it is new are in the state's row under the same index.
         row = {k: v for k, v in row.items()
-               if k in ("control", "value", "checked", "selected", "expanded", "part_of", "in_row_of")}
+               if k in ("control", "value", "checked", "selected", "expanded", "part_of", "in_row_of",
+                        "card_marks")}
         if "in_row_of" in row:
             # typesafe's ROW_MATES: three neighbours, short, tell repeated labels
             # apart; the whole row is in the state. On a results page every "See
@@ -1214,6 +1220,7 @@ class Run:
         self.sites_opened = []  # websites the goal names that a browser was opened at
         self.focus = None       # the advisor's next move, until the page changes (advise)
         self.focus_kept = 0     # pages it outlived, never yet shown where its control is
+        self.loaded = set()     # pages already waited for while they loaded (config.LOAD_WAIT)
         self.focus_shown = False
         self.handed_admin = set()   # administrator windows already handed to the person
         self.advised = 0
@@ -1338,10 +1345,12 @@ class Run:
         while self.busy_waited + time.monotonic() - start < config.BUSY_SECONDS:
             time.sleep(0.5)
             try:
-                if not self.page.observe()["busy"]:
-                    break
+                now = self.page.observe()
             except PageChanged:
                 continue
+            if not now["busy"] or (not now.get("writing", True)
+                                   and time.monotonic() - start >= config.LOAD_WAIT):
+                break                           # usable: only a slow request is left loading
         took = time.monotonic() - start
         self.busy_waited += took
         self.page.settle()
@@ -1784,9 +1793,11 @@ class Run:
             # person does, as before: the whole sign-in, once, never field by
             # field (docs/designs/signed-out.md).
             return "handover", SIGN_IN_WHY
-        if state.get("busy") and self.busy_waited < config.BUSY_SECONDS:
+        if state.get("busy") and self.busy_waited < config.BUSY_SECONDS and (
+                state.get("writing", True) or state.get("url") not in self.loaded):
             # Nothing to decide on a page still loading, or a reply still being
             # written: copied half-way, it is half a reply.
+            self.loaded.add(state.get("url"))      # a page still loading is waited for once
             took = self.wait_while_busy()
             self.record("WAIT", result=f"the page was busy (loading, or still writing) for "
                                        f"{took:.0f} s", step=False)

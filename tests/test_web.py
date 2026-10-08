@@ -929,6 +929,17 @@ def test_a_dialog_over_a_crowded_page_is_not_cut_off_by_the_cap(open_page):
     assert [c["covered_by"] for c in covered] == ["Sign up for offers"]     # one, for its name
 
 
+def test_a_shops_sort_and_its_sponsored_results_reach_the_decider(open_page):
+    # Live, 8 Oct, amazon.in: the sort dropdown, drawn over by its own button and
+    # behind a long header, never reached Jev; nor which results were sponsored.
+    state = open_page("shop").observe()
+    sort = next((c for c in state["controls"] if c["label"] == "Sort by:"), None)
+    assert sort and sort["kind"] == "select" and not sort.get("covered_by")
+    marks = {c["label"]: c.get("marks", []) for c in state["controls"] if c["label"].startswith("Hub")}
+    assert "Sponsored" in marks["Hub Pro 9 in 1"] and "Sponsored" not in marks["Hub Basic 4 in 1"]
+    assert marks["Hub Max 7 in 1"] == ["Best seller", "Add to cart"]
+
+
 @pytest.fixture(scope="module")
 def served():
     """The fixtures over HTTP, so a page and its frame can come from two sites."""

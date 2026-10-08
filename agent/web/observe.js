@@ -416,6 +416,35 @@
     if (parts.length) ctl.row = parts;
   }
 
+  // A card's own marks: the short words it stands under or beside, apart from
+  // its text ("Sponsored", "Best seller", "Limited time deal"), for each control
+  // in it. What they mean is the decider's to read: no list of words here (the
+  // owner, 8 Oct: skip sponsored results and adverts).
+  const MARK_WORDS = 3, marksOf = new Map();
+  const cardMarks = card => {
+    if (marksOf.has(card)) return marksOf.get(card);
+    const out = [];
+    for (const m of card.querySelectorAll('span,div,p,small,em,strong,b,i,label,a,button,[aria-label]')) {
+      if (out.length >= 3) break;
+      if (m.children.length > 1) continue;
+      const t = squash(m.getAttribute('aria-label') && !m.innerText.trim() ? m.getAttribute('aria-label') : m.innerText);
+      // Words, not a currency sign or a value's label ("M.R.P:").
+      if (!t || /\d/.test(t) || /:$/.test(t) || (t.match(/\p{L}/gu) || []).length < 3 ||
+          t.split(' ').length > MARK_WORDS || out.includes(t)) continue;
+      if (!drawn(m) && !m.getAttribute('aria-label')) continue;
+      out.push(t.slice(0, 40));
+    }
+    marksOf.set(card, out);
+    return out;
+  };
+  for (const ctl of controls) {
+    const e = c.nodes.get(ctl.id);
+    const card = e && e.closest(ROW);
+    if (!card || card === document.body || card.contains(document.querySelector('main') || document.body)) continue;
+    const marks = cardMarks(card).filter(t => t !== ctl.label);
+    if (marks.length) ctl.marks = marks;
+  }
+
   // In view first, so a long page loses its far-away controls rather than the
   // ones in front of the person.
   const order = {'in view': 0, below: 1, above: 2};
@@ -571,6 +600,9 @@
     // Loading, or still writing: a chat's reply streams in behind a Stop button.
     busy: document.readyState !== 'complete' || !!document.querySelector('[aria-busy="true"]') ||
       controls.some(c => STILL_WRITING.test(c.label)),
+    // Busy because something is being written (a reply behind its Stop button),
+    // not only because a slow request has not finished loading.
+    writing: !!document.querySelector('[aria-busy="true"]') || controls.some(c => STILL_WRITING.test(c.label)),
     // Password boxes on show: never read, only counted. One on the page itself
     // is a sign-in, the person's to do; one inside a pop-up may be a fake
     // "session check", and is counted apart (engine.Run.next_move).

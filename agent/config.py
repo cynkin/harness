@@ -111,6 +111,11 @@ SCROLL_TRIES = 3
 # BUSY_WAIT seconds, a look every BUSY_POLL, until it shows something else.
 # Taking "Saving…" for a save that did not work sends the planner to save again.
 BUSY_WAIT = 15
+# A page whose controls are there but that still says it is loading (a slow ad,
+# a stalled request; live 8 Oct, amazon.in waited out all 90 s of BUSY_SECONDS)
+# is waited for this long, once a page; something still being written keeps
+# the longer budget.
+LOAD_WAIT = 6
 BUSY_POLL = 1.0
 WAIT_TIMEOUT = 30          # ceiling for a `wait:` condition
 

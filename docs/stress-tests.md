@@ -14,6 +14,15 @@ whichever is lower) and the product page opens in that tab, no new search.
 Live 8 Oct: Rs.16,990 against Rs.12,009, Flipkart's tab, listing opened.
 Harder: add a third shop ("... amazon.in, flipkart and croma.com ...").
 
+## Sorting, skipping sponsored results, no long waits (8 Oct, issue 55)
+
+```
+python scripts/demo.py "search amazon.in for a usb c hub, sort by price low to high, and open the cheapest one that is not sponsored"
+```
+Passes when: the log shows `SELECT Sort by: = 'Price: Low to High'` within a few
+seconds (no `busy ... for 90 s`), and the product opened is the first result
+whose card is not marked Sponsored. Live 8 Oct: Rs.113 hub, the first result.
+
 ## Unasked changes are not made (8 Oct, issue 53)
 
 ```

@@ -691,7 +691,9 @@ give {what}. Copy it exactly as the text shows it: the same digits, words and
 units, nothing added. Only the value itself: no heading or label above it.
 When it asks for several (every question, all the results), give each on its
 own line, in the order the text shows them. When it asks for one thing and the
-text gives several (one for each system, say), give the first. A value of a
+text gives several (one for each system, say), give the first. A sponsored
+listing or an advert is not a result: "the first result" is the first that is
+not one. A value of a
 thing the goal names (a product, a model, a person, a place) belongs to that
 thing itself: not to a look-alike, a copy, an accessory or another model whose
 name only resembles it; when the text shows only those, it does not show it.
@@ -952,13 +954,17 @@ def wait_while_busy(page, most=None):
     """Wait while the page loads, or a chat still writes its reply behind its
     Stop button: "the whole reply from ChatGPT" read mid-stream is half of it.
     At most config.BUSY_SECONDS; a window, or a page that cannot say, at once."""
-    deadline = time.monotonic() + (config.BUSY_SECONDS if most is None else most)
+    start = time.monotonic()
+    deadline = start + (config.BUSY_SECONDS if most is None else most)
     while time.monotonic() < deadline:
         try:
-            if not page.observe().get("busy"):
-                return
+            state = page.observe()
         except Exception:
             return
+        if not state.get("busy"):
+            return
+        if not state.get("writing", True) and time.monotonic() - start >= config.LOAD_WAIT:
+            return                              # only a slow request still loading
         time.sleep(0.5)
 
 

@@ -1,0 +1,36 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>[cuse] Shop results</title>
+<style>
+  body { font: 15px sans-serif; margin: 0 }
+  header { height: 60px; background: #232f3e; color: #fff; display: flex; gap: 6px; align-items: center; overflow: hidden }
+  header a { color: #fff; white-space: nowrap }
+  .bar { padding: 8px 16px; position: relative }
+  .sort { position: relative; display: inline-block }
+  .sort select { position: absolute; inset: 0; opacity: 0.01; width: 100% }
+  .sort .drawn { display: inline-block; border: 1px solid #888; padding: 2px 8px }
+  .grid { display: grid; grid-template-columns: repeat(4, 220px); gap: 10px; padding: 10px }
+  .card { border: 1px solid #ddd; padding: 8px }
+  .mark { font-size: 12px; color: #555 }
+</style></head>
+<body>
+<header id="nav"></header>
+<div class="bar">
+  <label for="sort">Sort by:</label>
+  <span class="sort"><span class="drawn" aria-hidden="true">Featured</span>
+    <select id="sort"><option>Featured</option><option>Price: Low to High</option><option>Price: High to Low</option></select></span>
+</div>
+<div class="grid" id="grid"></div>
+<script>
+  // A long header: more controls than the 200 a read keeps, before the sort.
+  const nav = document.getElementById('nav');
+  for (let n = 1; n <= 230; n++) { const a = document.createElement('a'); a.href = '#c' + n; a.textContent = 'Category ' + n; nav.appendChild(a); }
+  const items = [['Sponsored', 'Hub Pro 9 in 1', 449], ['', 'Hub Basic 4 in 1', 179], ['Best seller', 'Hub Max 7 in 1', 899], ['', 'Hub Mini 3 in 1', 249]];
+  const grid = document.getElementById('grid');
+  for (const [mark, name, price] of items) {
+    const card = document.createElement('div'); card.className = 'card';
+    card.innerHTML = (mark ? `<span class="mark">${mark}</span>` : '') +
+      `<a href="#${name.replace(/ /g, '-')}">${name}</a><div>₹${price}</div><button>Add to cart</button>`;
+    grid.appendChild(card);
+  }
+</script>
+</body></html>
