@@ -237,3 +237,25 @@ def test_a_page_that_does_not_answer_is_read_again_not_the_end_of_the_run():
     import pytest
     with pytest.raises(PageChanged, match="did not answer"):
         page.call("Runtime.evaluate", expression="1")
+
+
+def test_a_step_on_a_browser_tab_goes_on_behind_a_locked_screen(monkeypatch):
+    # Live, 8 Oct: "Sort the results by price" was handed over as an
+    # administrator prompt because the screen had locked; a tab over CDP
+    # takes no input from the OS.
+    from agent import engine_graph
+    handed = []
+    monkeypatch.setattr(planner, "open_first", lambda text, log=print, tabs=(): (None, text))
+    monkeypatch.setattr(planner, "admin_in_front", lambda: "the screen is locked")
+    monkeypatch.setattr(engine_graph, "_handover", lambda request: handed.append(request) or False)
+
+    class Tab:
+        os_input = False
+    worked = []
+
+    class Work:
+        page, carried, read, found = None, None, [], None
+    monkeypatch.setattr(engine_graph, "run", lambda *a, **k: worked.append(a[0]) or (True, "done", Work()))
+    found = {"steps": [planner_step("Sort the results by price, low to high")], "answer": None}
+    claimed, why, _ = planner.carry_out(found, "goal", Tab(), 5, lambda *_: None)
+    assert claimed and handed == [] and worked == ["Sort the results by price, low to high"]

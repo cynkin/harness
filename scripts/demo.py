@@ -31,6 +31,7 @@ scripts, processes, and no window touched, so there is no countdown. A plan's
 The old engines (--graph, --loop) were retired on 25 Sept 2026: legacy/README.md.
 """
 import argparse
+import os
 import sys
 import time
 
@@ -59,6 +60,10 @@ p.add_argument("--no-panel", action="store_true", help="no cuse panel: follow an
 p.add_argument("--fresh-sandbox", action="store_true", help="rebuild runs/sandbox/home from the sample files first "
                                                             "(anything added to it is lost)")
 args = p.parse_args()
+if args.no_panel:
+    # Not asked in an open panel either: its Stop, pressed for an earlier run,
+    # stopped every later --no-panel run at its first question (8 Oct).
+    os.environ["CUSE_PANEL"] = "0"
 # The cuse panel (agent/panel): the run's log, what it does now, its budgets and
 # its questions, in a window always on screen. Started here if it is not open.
 if not args.no_panel and panel.connect():

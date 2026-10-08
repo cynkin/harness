@@ -20,8 +20,9 @@ Harder: add a third shop ("... amazon.in, flipkart and croma.com ...").
 python scripts/demo.py "search amazon.in for a usb c hub, sort by price low to high, and open the cheapest one that is not sponsored"
 ```
 Passes when: the log shows `SELECT Sort by: = 'Price: Low to High'` within a few
-seconds (no `busy ... for 90 s`), and the product opened is the first result
-whose card is not marked Sponsored. Live 8 Oct: Rs.113 hub, the first result.
+seconds (no `busy ... for 90 s`), no question asked, and the product opened is
+the first result whose card is not marked Sponsored; all three steps in well
+under a minute. Live 8 Oct: Rs.113 hub, 7.0 s + 2.7 s + 7.2 s.
 
 ## Unasked changes are not made (8 Oct, issue 53)
 

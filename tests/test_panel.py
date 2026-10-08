@@ -398,3 +398,12 @@ def test_jev_is_tried_again_after_a_dropped_connection(monkeypatch):
     with pytest.raises(RuntimeError):                  # the third try got through
         jev.ask({}, {})
     assert len(calls) == 3
+
+
+def test_a_stop_is_for_its_own_run_never_a_later_one(hub):
+    # 8 Oct: Stop pressed once on a run; four later runs that only asked their
+    # questions in the open panel each stopped at their first one.
+    hub.push({"kind": "run", "goal": "first"})
+    hub.stop = True
+    hub.push({"kind": "end"})
+    assert hub.stop is False

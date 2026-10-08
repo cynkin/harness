@@ -1701,7 +1701,10 @@ def carry_out(found, goal, page, max_steps, log, ask=None, home=None):
                     raise StepFailed(f"step {n} ({text}) was not done: the app did not open"
                                      + ("" if opened is False else " a window"), final=opened is False)
                 opened = None if opened in (False, NO_WINDOW) else opened
-                if opened is None and (why := admin_in_front()):
+                # Only for a step whose page takes the OS's input: a browser tab
+                # over CDP goes on behind a lock or a UAC prompt (live, 8 Oct: a
+                # sort on amazon.in was handed over because the screen had locked).
+                if opened is None and getattr(page, "os_input", True) and (why := admin_in_front()):
                     # Opening it asked for administrator rights (UAC), or it opened
                     # as administrator: no input from cuse reaches either, so the
                     # step is the person's (the owner, 1 Oct). The run went on in

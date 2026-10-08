@@ -61,6 +61,10 @@ class Hub:
         with self.cond:
             if event.get("kind") == "run":
                 self.events, self.stop, self.held, self.notes = [], False, False, []
+            elif event.get("kind") == "end":
+                # A Stop is for the run it was pressed in, never a later one
+                # that only asks here (8 Oct: one Stop ended four runs).
+                self.stop = False
                 self.asks = {k: a for k, a in self.asks.items() if not a["done"]}
             self.seq += 1
             event = {**event, "seq": self.seq, "t": event.get("t") or time.time()}

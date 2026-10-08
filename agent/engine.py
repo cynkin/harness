@@ -946,6 +946,14 @@ class View:
             return [o["label"] for o in rows[0]["options"]]
         return [c["label"] for c in rows]
 
+    def chosen(self, name):
+        """Has a dropdown been set to other than its first option: chosen
+        already, by the run (in an earlier step, live 8 Oct) or the person."""
+        rows = [self.index[i] for i in self.choices[name]]
+        options = rows[0].get("options") or []
+        return rows[0]["kind"] == "select" and bool(options) and \
+            (rows[0].get("value") or "") not in ("", options[0]["label"])
+
     def picked(self, name):
         """What a choice holds now, or None."""
         rows = [self.index[i] for i in self.choices[name]]
@@ -1297,7 +1305,15 @@ class Run:
             return
         self.page.settle()
         if self.page.follow_new_tab():
-            self.record("NEW_TAB", result="a new tab or window opened; working in it now", step=False)
+            # Which page it is: on a product page opened from a list, "open the
+            # first result" has nothing else to tell it was done (live, 8 Oct:
+            # Jev went on clicking related products, finished 0.33).
+            try:
+                title = preview(self.page.title() or "", 120)
+            except Exception:
+                title = ""
+            self.record("NEW_TAB", result=f"a new tab opened: '{title}'; working in it now" if title
+                        else "a new tab or window opened; working in it now", step=False)
         self.follow_popup()
 
     def follow_popup(self, wait=0.0):
@@ -1414,7 +1430,12 @@ class Run:
 
     def _raised_by(self, before, after):
         """The dialogs in `after` that `before` did not have: the agent's input opened them.
-        A suggestion list or a menu its typing opened is still an interruption (misclick)."""
+        A suggestion list or a menu its typing opened is still an interruption (misclick).
+        On another page (a link followed, a new tab), what is there on arrival is
+        that page's own: amazon.in's cart panel, always beside a product, was
+        waited on as if the click had opened it, and DONE refused (8 Oct)."""
+        if (before.get("url") or "") != (after.get("url") or ""):
+            return
         self.raised |= (_layers(after) & set(after.get("dialogs") or ())) - _layers(before)
 
     def dismiss(self, view, name):
@@ -2702,9 +2723,18 @@ class Run:
                               "options": [YES_TICK, NO_TICK, YES_ALL, NO_ALL], "safe_default": True, "default": NO_TICK},
                              lambda reply: self._consent_answered(reply, label, key, op, view,
                                                                   answers, state, target))
-        if op == "CLICK" and control["role"] in ("button", "link") and self.someone_there():
+        # A link to another page sends nothing on this one: no choice is left
+        # behind by it (live, 8 Oct: "Keep 1?" of Amazon's quantity, before a
+        # link to another product).
+        leaves = control["role"] == "link" and control.get("href")
+        if op == "CLICK" and control["role"] in ("button", "link") and not leaves and self.someone_there():
             open_choice = next((name for name, qid in view.choice_ids.items()
                                 if name not in self.settled and answers[qid]["noul"] < 0.5
+                                and not view.chosen(name)
+                                # Not one the run chose itself (live, 8 Oct: "Keep Price:
+                                # Low to High?" asked of the sort it had just set).
+                                and not any(h["action"] == "SELECT" and h["control"] == name
+                                            and h["done"] for h in self.history)
                                 and control["id"] not in view.choices[name]), None)
             if open_choice:
                 self.settled.add(open_choice)
