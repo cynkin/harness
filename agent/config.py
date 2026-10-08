@@ -273,3 +273,10 @@ HOWTO_DIR = Path(__file__).resolve().parent.parent / "howto"
 
 # How long the drawn pointer is shown at a control before the input goes there, with the panel open (agent/panel/edge.py): long enough to see where, short enough not to slow a run.
 INTENT_LEAD = 0.35
+
+# The read-only investigator (agent/investigate, docs/designs/investigator.md):
+# the only folder it writes to, how many rounds Agent Y may ask for more, and
+# how much of one piece of evidence goes to it.
+INVESTIGATIONS = Path(os.getenv("CUSE_INVESTIGATIONS", RUNS_DIR / "investigations"))
+INVESTIGATE_ROUNDS = int(os.getenv("CUSE_INVESTIGATE_ROUNDS", "8"))
+EVIDENCE_CHARS = 8000

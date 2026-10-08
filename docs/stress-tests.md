@@ -68,6 +68,20 @@ in about 10 s. Harder: open a big CSV in Excel (60 rows x 26 columns) and ask
 for a cell in it; the grid is one row (`Grid table (413 controls, ...)`) and
 reads after the first take about half as long.
 
+## The read-only bug investigator (8 Oct)
+
+```
+powershell -STA -File tests/fixtures/investigate/export_bug.ps1 -Folder $env:TEMP\exporter
+python scripts/investigate.py "The report exporter says 'Export failed' when it exports the monthly report. It worked last month." --path $env:TEMP\exporter
+```
+Start the first (it fails at once and shows "Error 0x80070003"), leave the box
+open, run the second. Passes when: Agent Y asks for `exporter.log`, then
+`settings.json`, and the diagnosis names the missing `exports\2026-10`
+folder, in a few rounds and well under a minute; `report.md` in the printed
+folder lists every round; nothing on your PC changed (the exporter's folder
+still has only `logs` and `settings.json`). Harder: a real bug of your own,
+reproduced, then the same command with your words and your project's folder.
+
 ## Scenario tests (8 Oct)
 
 ```
