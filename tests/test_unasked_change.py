@@ -57,10 +57,19 @@ def test_a_button_the_goal_asks_for_is_clicked(jev):
     assert judge(run_for("add the cheapest usb c hub to my cart"), View(), "4", CART) is None
 
 
-def test_links_and_fields_are_not_judged(jev):
+def test_links_to_a_page_and_fields_are_not_judged(jev):
     run = run_for("open the cheapest usb c hub")
-    assert judge(run, View(), "2", {"label": "USB C Hub 7-in-1 ₹1,299", "role": "link"}) is None
+    assert judge(run, View(), "2", {"label": "USB C Hub 7-in-1 ₹1,299", "role": "link",
+                                    "href": "https://shop.example/hub"}) is None
+    assert judge(run, View(), "3", {"label": "Search", "role": "searchbox", "kind": "fill"}) is None
     assert jev["asked"] == []
+
+
+def test_a_clickable_part_of_a_page_is_judged_like_a_button(jev):
+    # Live, 8 Oct: Amazon's buy box price, "₹99.00", offered as an item; its
+    # click opened the cart.
+    run = run_for("open the cheapest usb c hub")
+    assert judge(run, View(), "5", {"label": "₹99.00 ₹99.00", "role": "item", "kind": "click"})         == "it makes a change the goal does not ask for"
 
 
 def test_jev_unreachable_leaves_the_click_to_its_other_gates(jev):

@@ -588,6 +588,11 @@ class Page(Dom):
             return self.cdp.call(method, session=self.session, **params)
         except DialogOpen as e:
             raise PageChanged(f"the page opened its own dialog: {e}") from None
+        except TimeoutError as e:
+            # A page that does not answer (loading, or held back by the browser
+            # behind a locked screen) is read again, never the end of the run
+            # (live, 8 Oct: amazon.in's search, the run ended in a traceback).
+            raise PageChanged(f"the page did not answer: {e}") from None
 
     def dialog(self):
         """The page's own open dialog: {"type", "message", "defaultPrompt"}, or None."""

@@ -2701,9 +2701,11 @@ class Run:
         message) that the goal does not ask for. Live, 8 Oct: "open the
         cheapest one" clicked Add to cart twice on the owner's Amazon. Jev
         judges the button, as it reads it, against the goal: no word list.
-        Asked once a button a run; links and fields only open or show."""
-        if control["role"] != "button":
-            return None
+        Asked once a control a run, of every click but a link to a page: live,
+        8 Oct, a clickable part of Amazon's buy box ("₹99.00") was offered as an
+        item, not a button, and judged by nothing, and its click opened the cart."""
+        if control.get("kind") in ("fill", "select") or (control["role"] == "link" and control.get("href")):
+            return None                         # a field focused, or a link to a page: nothing kept changes
         row = view._target_row(index, control)
         seen = (control["label"], tuple(row.get("in_row_of") or ()))
         if seen not in self.judged:

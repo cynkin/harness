@@ -220,3 +220,20 @@ def test_a_read_on_a_site_the_goal_names_is_not_looked_up_on_the_web(monkeypatch
     monkeypatch.setattr(planner, "replan", lambda *a, **k: None)
     planner.carry_out(found, "check the price of airpods pro 2 on flipkart", None, 5, lambda *_: None)
     assert looked_up == []
+
+
+def test_a_page_that_does_not_answer_is_read_again_not_the_end_of_the_run():
+    # Live, 8 Oct: after amazon.in's search, a CDP call timed out and the run
+    # ended in a traceback.
+    from agent.web.page import Page, PageChanged
+
+    class Silent:
+        dialogs = {}
+
+        def call(self, method, session=None, **params):
+            raise TimeoutError(f"{method}: no answer in 15s")
+    page = Page.__new__(Page)
+    page.cdp, page.session = Silent(), "s"
+    import pytest
+    with pytest.raises(PageChanged, match="did not answer"):
+        page.call("Runtime.evaluate", expression="1")
