@@ -16,7 +16,6 @@ up, **—** not for cuse.
 | Clickable `<li>`/`<div>`s with only a click handler offered | browser-use's clickable detection | M | issue 39 |
 | Background input for every desktop app | cua-driver | M | issue 36; Win32/WinForms done, XAML and others still front the app |
 | Offline replay of a Jev step from its saved state | typesafe `replay` | L | |
-| Scenario tests on a simulated computer | typesafe `world.py` | L | |
 | A code agent for data and file work | Agent-S | — | built 28 Sept as the command-line agent (`docs/designs/cli-agent.md`) |
 | An OS-level sandbox for the command-line agent (Windows Sandbox, a container) | Claude Code's sandbox | L | a fence of words and a before-and-after listing today; Windows Sandbox needs Pro |
 | Deletes to the Recycle Bin instead of for good | — | M | every delete is asked today |

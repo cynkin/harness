@@ -86,7 +86,8 @@ def _answer(questions, op, label=None, value=None, finished=False, layers=False)
     answers = {}
     for qid, q in questions.items():
         if q["type"] == "noul":
-            yes = finished if qid == "finished" else layers and qid.startswith("layer_")
+            # A decider that sees the goal finished sees its parts done too.
+            yes = finished if qid == "finished" or qid.startswith("part_") else layers and qid.startswith("layer_")
             answers[qid] = {"type": "noul", "noul": 0.9 if yes else 0.1}
         else:
             answers[qid] = _choice(q["criteria"], next(iter(q["criteria"])))

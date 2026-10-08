@@ -20,6 +20,6 @@ Last updated 1 Oct 2026. The full notes, runs and ideas for each are in
 | 46 | Hard-coded judgement still left: the checklist split by commas, "a valid email" examples, the planner's plan checks by words, the one-page reader's words, which app the goal opens (`surface.apps_named`/`apps_mentioned`), fixed extra keys (surveyed again 1 Oct: docs/designs/no-hardcoding.md, section 4) | 30 Sept |
 | 45 | A page that takes keystrokes with no text box (monkeytype's typing test): nothing is offered to type into, and nothing reads what to type | 28 Sept |
 | 44 | Jev clicks "View" before the "sort" the goal asks for first, and the checklist ticks the sort anyway (bench sort-table-action) | 26 Sept |
-| 43 | DONE accepted while the page's status line still says "Waiting" (a click that changed something taken for the one that finished the goal) | 26 Sept |
+| 43 | DONE accepted while the page's status line still says "Waiting" (a click that changed something taken for the one that finished the goal). **Narrowed 8 Oct**: DONE is no longer taken when Jev's own answer says the goal's last part is not shown done (a scenario test); a wrong "done" for the last part too is still open | 26 Sept |
 | 42 | A window with over 255 controls (Character Map) is refused by Jev ("too many choices"); DeepSeek stands in | 26 Sept |
 | 41 | Excel: a cell is named by its address, and a selection does not show | 26 Sept |

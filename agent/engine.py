@@ -1879,7 +1879,15 @@ class Run:
                 self.record("DONE", result=f"not accepted: '{waiting[0]}', which the agent's own "
                                            f"click opened, is still waiting for an answer", step=False)
                 return "again", None
-            if finished >= 0.5:
+            # Jev's own answers read together: finished, while the same request
+            # says the goal's last part (the save, the send) is not shown done,
+            # is not taken (a scenario: DONE on the untouched form was claimed;
+            # live, issue 43). Earlier parts may never show done ("clear it");
+            # the last one does.
+            last = len(self.checklist) - 1
+            contradicted = last >= 0 and not self.checklist[last]["done"] \
+                and answers.get(f"part_{last}", {}).get("noul", 1.0) < 0.5
+            if finished >= 0.5 and not contradicted:
                 return "stop", (True, "done")
             if view.traits["asks_to_know"] and not self.asked_answer:
                 # A goal that asks to be told something has no "saved" page to
