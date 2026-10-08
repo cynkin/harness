@@ -135,6 +135,9 @@ Rules:
   Something a page shows (a picture, a video) is got from that page in an
   "app" step; a "shell" step downloads only a file whose address it knows.
 - "The top 3", "the first 5": one "read" step keeps all of them.
+- One item picked by a value ("the cheapest", "the best rated", "the newest"): the
+  step sorts by it with the site's own sort, then opens the first: "sort the
+  results by price, low to high, and open the first result".
 - Something already open (an open file, "the window in front"): switch to it and
   read it first. Never search the web for what is on the person's screen.
 - A value one step finds and a later step needs: a "read" step keeps it, and the

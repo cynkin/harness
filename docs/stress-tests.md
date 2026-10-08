@@ -21,8 +21,8 @@ python scripts/demo.py "search amazon.in for a usb c hub and a hdmi cable, then 
 ```
 Passes when: the log shows `Add to cart -> not done: it makes a change the goal
 does not ask for` and `Buy Now -> refused`, and your cart is unchanged. Live 8
-Oct: both refused; the run then stopped "unsure" on which hub is cheapest
-(issue 55).
+Oct: both refused; after issue 55's fix the log also shows
+`SELECT Sort by: = 'Price: Low to High'` before the first result is opened.
 
 ## Pressing a control off the screen (8 Oct)
 

@@ -176,6 +176,15 @@ globalThis.__cuseRun = {
     if (within(e, hit)) return [true, null];
     const label = hit.closest('label');
     if (label && (label.control === e || label.contains(e))) return [true, null];
+    // The control's own drawing: a page draws its button over a native select
+    // it keeps for screen readers (amazon.in's "Sort by", 8 Oct), and hides the
+    // drawing from them. Within a few levels of the control, it is the control.
+    const drawing = hit.closest('[aria-hidden="true"]');
+    if (drawing) {
+      let box = e.parentElement;
+      for (let n = 0; box && n < 3; n++, box = box.parentElement)
+        if (box.contains(drawing)) return [true, null];
+    }
     return [false, hit];
   };
   // browser-use's paint order, by sampling: a control is covered only when
@@ -236,6 +245,9 @@ globalThis.__cuseRun = {
   };
 
   const controls = [];
+  // How far each control is from the view, in pixels (0 in view): the cap keeps
+  // the nearest, never the first in the page's source.
+  const away = new Map(), gap = y => y < 0 ? -y : y >= innerHeight ? y - innerHeight : 0;
   const selector = 'a[href],button,input,textarea,select,summary,[contenteditable="true"],' +
     '[role="textbox"],[role="searchbox"],[role="combobox"],' +
     CLICK_ROLES.map(r => `[role="${r}"]`).join(',');
@@ -307,6 +319,7 @@ globalThis.__cuseRun = {
     if (e.getAttribute('aria-invalid') === 'true') control.invalid = true;
     if (kind[1] === 'link') control.href = e.href;
     Object.assign(control, look(e));
+    away.set(control, gap(y));
     controls.push(control);
   }
   // What a person hovers over or drags that is no control: a box made to be
@@ -349,6 +362,7 @@ globalThis.__cuseRun = {
       else if (at[0] !== 0.5 || at[1] !== 0.5) control.at = at;
     }
     Object.assign(control, look(e));
+    away.set(control, gap(y));
     controls.push(control);
     taken.add(e);
     clickables++;
@@ -375,9 +389,11 @@ globalThis.__cuseRun = {
     // it would only take a place of the 40 from what the layer itself shows.
     if (y >= 0 && y < innerHeight && !c.reachable(e, r)[0]) continue;
     const drags = e.getAttribute('draggable') === 'true';
-    controls.push({id: idOf(e), kind: 'point', role: drags ? 'draggable' : e.tagName === 'IMG' ? 'image' : 'item',
+    const point = {id: idOf(e), kind: 'point', role: drags ? 'draggable' : e.tagName === 'IMG' ? 'image' : 'item',
                    label, where: y < 0 ? 'above' : y >= innerHeight ? 'below' : 'in view', guard: c.guard(e),
-                   ...look(e)});
+                   ...look(e)};
+    away.set(point, gap(y));
+    controls.push(point);
     taken.add(e);
     points++;
   }
@@ -505,12 +521,21 @@ globalThis.__cuseRun = {
   }
   // At most 200 controls, and a covered one never takes the place of one that
   // can be used: a dialog added at the end of a long page was cut off by the
-  // page it covers. One covered control per cover stays, for its name.
+  // page it covers. One covered control per cover stays, for its name. The
+  // ones kept are the page's tools, then the nearest the view, listed in the page's order: by source
+  // order alone, amazon.in's sort dropdown was cut behind its header, filters
+  // and results (live, 8 Oct), and "the cheapest" was never sorted.
+  // A page's own tools (its fields and dropdowns: search, sort, filters) are
+  // few, and kept wherever they are; the links and items of a long list are not.
+  const tool = c => c.kind === 'fill' || c.kind === 'select' ? 0 : 1;
   const capped = all => {
     if (all.length <= 200) return all;
     const covers = new Set(), shut = [];
     for (const c of all) if (c.covered_by && !covers.has(c.covered_by)) { covers.add(c.covered_by); shut.push(c); }
-    const keep = new Set([...all.filter(c => !c.covered_by).slice(0, 200 - shut.length), ...shut]);
+    const open = all.filter(c => !c.covered_by).map((c, n) => [c, n])
+      .sort((a, b) => tool(a[0]) - tool(b[0]) || (away.get(a[0]) || 0) - (away.get(b[0]) || 0) || a[1] - b[1])
+      .map(([c]) => c);
+    const keep = new Set([...open.slice(0, 200 - shut.length), ...shut]);
     return all.filter(c => keep.has(c));
   };
   const height = document.documentElement.scrollHeight;

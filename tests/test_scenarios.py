@@ -174,3 +174,44 @@ def test_pages_that_never_end_stop_the_run_unclaimed_within_its_steps(monkeypatc
     claimed, why, run = drive(world, "find the review written by Ana", lambda s, w: ("CLICK", "Next page"),
                               max_steps=6, monkeypatch=monkeypatch)
     assert not claimed and len(world.moves) <= 6 and "out of" in why, (why, world.moves)
+
+
+def test_a_hint_naming_a_dropdowns_option_as_a_control_is_said_as_its_choice():
+    # Issue 55, live 8 Oct: the advisor said "Click 'Sort by: Price: Low to
+    # High'" twice; no control has that name, and Jev never sorted.
+    from agent import engine
+    state = World([Screen("results", "usb c hub", "Results", [
+        Control("Sort by:", "dropdown", options=("Featured", "Price: Low to High", "Price: High to Low")),
+        Control("ZEBRONICS TA210U", "link", href="https://shop.example/zeb")])]).observe()
+    view = engine.View(state, "open the cheapest usb c hub", {}, {}, [])
+    assert engine.in_offered_words(view, "Click 'Sort by: Price: Low to High'") == \
+        "Choose 'Price: Low to High' in 'Sort by:'"
+    assert engine.in_offered_words(view, "Click 'ZEBRONICS TA210U'") == "Click 'ZEBRONICS TA210U'"
+
+
+def test_a_hint_for_a_control_on_another_page_waits_for_that_page(monkeypatch):
+    # Issue 55, live 8 Oct: the advisor said to sort while a product page was in
+    # front; back on the results, the hint had gone and Jev opened a product again.
+    from agent import advisor
+    pages = [Screen("product", "STRIFF hub", "STRIFF 4in1 hub Rs.179", [Control("Back to results")],
+                    on={"click:Back to results": "results"}),
+             Screen("results", "usb c hub", "Results", [
+                 Control("Sort by:", "dropdown", options=("Featured", "Price: Low to High")),
+                 Control("STRIFF 4in1 hub", "link", href="https://shop.example/striff")],
+                 on={"choose:Sort by:": "sorted"}),
+             Screen("sorted", "usb c hub", "Results, price low to high", [Control("Cheapest hub")])]
+    world, focuses = World(pages), []
+    monkeypatch.setattr(advisor, "advise", lambda state, why, how_to=None: {
+        "focus": "Click 'Sort by: Price: Low to High' on the search results page", "question": None})
+
+    def policy(state, w):
+        focuses.append(state.get("focus"))
+        if w.here == "product":
+            return ("CLICK", "Back to results") if len(focuses) > 1 else ("BLOCKED", None)
+        if w.here == "results":
+            hint = state.get("focus") or ""
+            return ("SELECT", "Sort by:", "Price: Low to High") if "Choose" in hint else ("BLOCKED", None)
+        return ("DONE", None)
+    claimed, why, run = drive(world, "open the cheapest usb c hub", policy, max_steps=6, monkeypatch=monkeypatch)
+    assert "choose:Sort by:=Price: Low to High" in world.moves, (world.moves, focuses)
+    assert "Choose 'Price: Low to High' in 'Sort by:'" in focuses

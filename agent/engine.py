@@ -116,6 +116,8 @@ RULES = [
     "When the goal names a place, dates, a price or a rating, use the page's own search "
     "fields, filters and sort options before browsing results. Do not type the goal into an "
     "assistant or chat box that answers in words.",
+    "When the goal picks one item by a value (the cheapest, the best rated, the newest), sort "
+    "the list by that value with the page's own sort option first, then take the first item.",
     "A panel in panels_that_scroll that continues below holds more than it shows, such as "
     "terms to read to their end: SCROLL_IN shows it, SCROLL_DOWN does not.",
     "A control of kind region stands for a part of the app whose controls are not listed, "
@@ -386,6 +388,32 @@ def navigate_refusal(url, here, goal):
     if (host := loop.leaves_site(url, here, goal)):
         return f"{host} is another website, which the goal never named"
     return None
+
+
+def names_offered(view, focus):
+    """Does the move `focus` name a control this view offers?"""
+    said = " ".join((focus or "").lower().split())
+    return any(len(c["label"].strip(" :")) > 1 and " ".join(c["label"].lower().strip(" :").split()) in said
+               for c in getattr(view, "offered", ()))
+
+
+def in_offered_words(view, focus):
+    """The advisor's move in the words of a control the engine offers. A
+    dropdown's option named as one control ("Click 'Sort by: Price: Low to
+    High'", live 8 Oct, twice) is a move no offered control has, and Jev never
+    took it: it is said as the dropdown's own choice instead."""
+    said = " ".join(focus.lower().split())
+    for c in getattr(view, "offered", ()):
+        if c["kind"] != "select" or not c.get("options"):
+            continue
+        name = " ".join(c["label"].lower().strip(" :").split())
+        if not name or name not in said:
+            continue
+        for o in sorted(c["options"], key=lambda o: -len(o["label"])):
+            option = " ".join(o["label"].lower().split())
+            if option and option in said.replace(name, "", 1) and o["label"] != c.get("value"):
+                return f"Choose '{o['label']}' in '{c['label']}'"
+    return focus
 
 
 def intent(op, label, text, control=None):
@@ -814,7 +842,7 @@ class View:
         if carried:
             self.model_state["copied_text"] = preview(carried, 300)
         if focus:
-            self.model_state["focus"] = focus
+            self.model_state["focus"] = in_offered_words(self, focus)
         if self.tabs:
             self.model_state["other_tabs"] = [self._tab_row(t) for t in self.tabs.values()]
         if self.panels:
@@ -1185,6 +1213,8 @@ class Run:
         self.windows = []
         self.sites_opened = []  # websites the goal names that a browser was opened at
         self.focus = None       # the advisor's next move, until the page changes (advise)
+        self.focus_kept = 0     # pages it outlived, never yet shown where its control is
+        self.focus_shown = False
         self.handed_admin = set()   # administrator windows already handed to the person
         self.advised = 0
         self.uploaded = set()   # file inputs given a file: not offered again
@@ -1230,7 +1260,14 @@ class Run:
         state = self.page.observe()
         if state["fingerprint"] != self.stale_fp:
             self.stale.clear()
-            self.focus = None
+            # A move for a control on another page (the results, while a
+            # product page is in front: live, 8 Oct) waits for that page, up to
+            # three pages; one shown where its control is goes with the page.
+            if self.focus and self.focus_kept < 3 and not self.focus_shown:
+                self.focus_kept += 1
+            else:
+                self.focus, self.focus_kept = None, 0
+            self.focus_shown = False
             self.asked_answer = False
             self.stale_fp = state["fingerprint"]
             for key in self.clicked_on.get(self.stale_fp, ()):
@@ -1773,6 +1810,8 @@ class Run:
                     carried=self.carried, focus=self.focus, new=self.appeared(state),
                     checklist=self.checklist, traits=traits)
         self.last_view = view
+        if self.focus and names_offered(view, view.model_state.get("focus")):
+            self.focus_shown = True
         # A panel still to scroll is something to use: the terms bench task
         # stopped here with the rest of the terms unread.
         if not view.offered and not view.panels and not elsewhere and not state["can_go_back"]:
@@ -2562,7 +2601,8 @@ class Run:
                              self._helped)
         if not reply["focus"]:
             return None
-        self.focus = reply["focus"]
+        self.focus = in_offered_words(view, reply["focus"])
+        self.focus_kept, self.focus_shown = 0, names_offered(view, self.focus)
         self.record("ADVICE", result=f"{reply.get('who') or advisor.name()} suggests: {self.focus}",
                     step=False)
         return "again", None
