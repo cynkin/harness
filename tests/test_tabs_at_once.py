@@ -126,7 +126,7 @@ def test_the_plan_hands_each_step_the_tabs_of_the_steps_before(monkeypatch):
 def test_a_step_going_back_to_a_tab_that_is_gone_is_replanned(monkeypatch):
     monkeypatch.setattr(planner, "open_first", lambda text, log=print, tabs=(): (planner.NO_TAB, text))
     replanned = []
-    monkeypatch.setattr(planner, "replan", lambda goal, found, n, why, *a, **k: replanned.append(why))
+    monkeypatch.setattr(planner, "replan", lambda goal, found, n, why, *a, **k: (replanned.append(why), (None, None))[1])
     found = {"steps": [planner_step("Go back to the amazon.in tab and add it to the cart")], "answer": None}
     claimed, why, _ = planner.carry_out(found, "goal", None, 5, lambda *_: None)
     assert not claimed and "no tab this run opened" in replanned[0]
@@ -217,7 +217,7 @@ def test_a_read_on_a_site_the_goal_names_is_not_looked_up_on_the_web(monkeypatch
     found = {"steps": [planner_step("Open Edge at flipkart.com and search for 'airpods pro 2'"),
                        {"tool": "read", "do": "the price of the AirPods Pro 2", "keep": "price", "file": None}],
              "answer": None}
-    monkeypatch.setattr(planner, "replan", lambda *a, **k: None)
+    monkeypatch.setattr(planner, "replan", lambda *a, **k: (None, None))
     planner.carry_out(found, "check the price of airpods pro 2 on flipkart", None, 5, lambda *_: None)
     assert looked_up == []
 
