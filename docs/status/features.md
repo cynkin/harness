@@ -205,3 +205,4 @@ those 8 also pass 8/8 through the extension, median 3.0 s). With Jev unreachable
 and DeepSeek standing in: 35/35, median 5.1 s. 779 unit tests, and 26 for the planner.
 Planner bench (`scripts/bench_planner.py`, 27 Sept): 22/22 plans right, all by
 qwen3:4b, median 1.3 s.
+- **Replanning that does not drift** (issue 56, 9 Oct): each new plan is told every step that failed in the run's earlier plans, and told that a search does not make a missing link or page exist; when the planner sees there is no other way, its reason ("example.com has no Pricing link") ends the run instead of a wander. Live: the Pricing goal stops after one replan for $0.0003 (was a Bing-news wander); replans that can work still do.

@@ -358,3 +358,23 @@ def test_an_unused_value_is_named_in_its_message_not_an_example():
                     step("save", "the price", file="desktop\\airpods.txt"))
     said = " ".join(planner.problems(found, goal))
     assert "keeps {price}, and no later step" in said and "tax" not in said
+
+
+def test_a_new_plan_is_told_what_failed_before_and_a_missing_thing_is_said(models, monkeypatch):
+    # Issue 56: example.com has no Pricing link; a search for it wandered, and
+    # the next plan clicked for Pricing again.
+    run, runs = engine_that([(False, "nothing on the page can be used", "Example Domain. Learn more"),
+                             (False, "blocked", "Bing results: news")])
+    monkeypatch.setattr(engine_graph, "run", run)
+    monkeypatch.setattr(planner.reader, "read", lambda goal: None)
+    goal = "go to example.com, click Pricing, and tell me the title"
+    models["replies"] = [
+        plan_of(step("app", "Open Edge at example.com and click Pricing"), step("read", "the title", "title"),
+                answer="{title}"),
+        plan_of(step("app", "Open Edge at bing.com and search for 'example.com pricing'"),
+                step("read", "the title", "title")),
+        {"steps": [], "question": "example.com has no Pricing link", "options": [], "answer": None}]
+    claimed, why, _ = planner.run(goal, ask=None, log=lambda *_: None)
+    assert not claimed and "example.com has no Pricing link" in why
+    second = replans(models)[1]["prompt"]
+    assert "TRIED BEFORE, AND FAILED:\n - app: Open Edge at example.com and click Pricing (step 1" in second

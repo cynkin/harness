@@ -155,3 +155,14 @@ Harder, two sites in one goal: `python scripts/demo.py "what language is
 github.com/lexmount/moli written in, and what does
 https://quotes.toscrape.com/js/ say the first quote is?"` plans without a
 "not a website's address" check failing, and answers Rust and Einstein.
+
+## Replanning that does not drift (issue 56, 9 Oct)
+
+```
+python scripts/demo.py "go to example.com, click Pricing, and tell me the title of the page it opens"
+```
+Passes when: one replan at most, no Bing search or news clicked, and the run
+ends NOT DONE saying example.com has no Pricing link. Live 9 Oct: "example.com
+has no Pricing link or page; what should I use instead?", $0.0003.
+Harder, a replan that should still work: the two-site moli + quotes goal above
+answers both (live 9 Oct: Rust, Einstein, after one replan).
