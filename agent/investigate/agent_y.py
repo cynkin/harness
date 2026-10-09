@@ -70,7 +70,8 @@ def _post(messages, max_tokens, think):
         timeout=240)
     r.raise_for_status()
     body = r.json()
-    usage.add("deepseek", body.get("usage"))
+    # Named as the server names it, so its price is found (agent/prices.py).
+    usage.add(f"deepseek:{body.get('model') or os.getenv('CUSE_ADVISOR_MODEL', 'deepseek-flash')}", body.get("usage"))
     text = (body["choices"][0]["message"]["content"] or "").strip() or "{}"
     try:
         reply, _ = json.JSONDecoder(strict=False).raw_decode(text)

@@ -108,6 +108,9 @@ def finish(claimed, why, answer=None):
                done=bool(claimed),
                why=str(why or "")[:300], answer=(str(answer)[:300] if answer else None),
                tokens={"in": t["in"], "out": t["out"], "hosted": t["hosted"]},
+               # Dollars (agent/prices.py); `unpriced` names hosted models the
+               # price table had no price for, whose calls are not in `cost`.
+               cost=t["cost"], unpriced=t["unpriced"] or None,
                models=t["by_model"],
                decisions=sum(m["calls"] for name, m in t["by_model"].items() if "jev" in name.lower()
                              or "typesafe" in name.lower()))

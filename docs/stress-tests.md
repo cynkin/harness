@@ -112,3 +112,29 @@ python scripts/demo.py "In Calculator, work out 1234*5678 then divide it by 7"
 ```
 Type in another window while it runs. Passes when: Calculator shows the answer
 behind your window and your typing is never interrupted or mixed in.
+
+## The hidden reader (9 Oct)
+
+```
+python scripts/demo.py "who said the first quote on https://quotes.toscrape.com/js/ ?"
+```
+Passes when: no browser window or tab opens at all, the log says `read hidden
+from a hidden browser, nothing opened`, and the answer is Albert Einstein
+(the quotes are drawn by the page's script: the page as sent has none), in a
+few seconds. Live 9 Oct: Albert Einstein, $0.0001.
+Harder: `scripts/bench_reader.py` (14 goals judged, 7 pages read by every
+source); and a goal it must not take: "what are my orders on amazon.in" plans
+and opens your browser instead.
+
+## Cost per run (9 Oct)
+
+```
+python scripts/demo.py "search amazon.in for a usb c hub, sort by price low to high, and open the cheapest one that is not sponsored"
+```
+Passes when: the end of the run (and of each plan step) prints `what the
+models cost`, a line per model in dollars (Jev and DeepSeek priced, MAI-UI
+"local"), and `the whole run`; the cuse panel's Tokens card ends in the same
+dollars; `python scripts/ledger.py` shows the run's cost beside its tokens.
+Harder: set `[limits] dollars = 0.002` in policy.toml and run it again: it
+stops with "the run's money ($0.002) is spent". Live 9 Oct on example.com:
+$0.0073 (Jev $0.0032 for 18 calls, DeepSeek $0.0041 for 7).

@@ -7,9 +7,10 @@ every number checked against the text), and the run is over before anything
 opened. Anything else, or a page that does not give the answer, runs as
 always.
 
-Only a goal that asks to be told something, names one page, and asks nothing
-done: no verb that changes anything, no file, and nothing of the person's
-("my orders" needs their signed-in browser, which this reader never is).
+Only a goal that names one page and, as the goal sorter (a model) judges it,
+only asks to be told what public pages show: nothing done, no file, nothing
+of the person's ("my orders" needs their signed-in browser, which this reader
+never is).
 
 Agent-Reach's channels come first, where a site has something better than its
 page: a YouTube video's captions (what the video says, which its page does
@@ -35,18 +36,11 @@ from urllib.parse import parse_qs, urlparse
 
 import requests
 
-from . import advisor
+from . import advisor, policy
 
 JINA = "https://r.jina.ai/"
 URL = re.compile(r"\bhttps?://[^\s\"'<>]+|(?<![@\w.-])(?:[a-z0-9-]+\.)+(?:com|org|net|io|ai|co|dev|edu|gov"
                  r"|uk|in|de|app|me|be|tv)(?:/[^\s\"'<>]*)?", re.I)
-# A goal that changes something, or goes past reading a page.
-DOES = re.compile(r"\b(send|book|buy|order|pay|fill|type|enter|click|press|save|write|download|"
-                  r"upload|post|reply|submit|sign|log ?in|add|delete|remove|cop(y|ies)|paste|"
-                  r"subscribe|star|follow|like|share|drag|comment)\b", re.I)
-# The person's own: only their signed-in browser shows it.
-THEIRS = re.compile(r"\b(my|mine|our)\b", re.I)
-FILE = re.compile(r"\.(txt|csv|json|md|docx?|xlsx?|pdf)\b", re.I)
 ENOUGH = 400            # characters of text below which a page was built by its scripts
 BUDGET = 6000           # characters the advisor reads at once (advisor.answer)
 PART = 600              # characters in one part of a long text, for relevant()
@@ -56,16 +50,34 @@ what which who when where how many much does do did about tell me find look up c
 give show say says said video page site repo latest top""".split())
 
 
+def _address(found):
+    """An address as the goal writes it, without the sentence's last marks: a
+    ")" stays when it closes one the address opened (Wikipedia's
+    Python_(programming_language) lost it, and the page did not exist)."""
+    found = found.rstrip(".,;:!?")
+    while found.endswith(")") and found.count(")") > found.count("("):
+        found = found[:-1].rstrip(".,;:!?")
+    return found
+
+
 def reads_only(goal):
     """The one page `goal` asks a question about, as a URL, or None when the
-    goal asks for more than reading one page."""
+    goal asks for more than reading one page.
+
+    Whether it only reads is the goal sorter's to say (a model, once per goal:
+    planner.sort_goal), not words: until 9 Oct a list of verbs, "my" and file
+    endings decided it (issue 46). Which page is found in the goal's words: an
+    address is a fact, not a judgement."""
     if os.getenv("CUSE_READER", "").lower() == "off":
         return None
-    if not advisor.ASKS.search(goal) or DOES.search(goal) or THEIRS.search(goal) \
-            or FILE.search(goal):
+    pages = {_address(u) for u in URL.findall(goal)}
+    if not pages:
+        return None                 # no page named: nothing to ask the model about
+    from .planner import sort_goal
+    sorted_ = sort_goal(goal)
+    if not (sorted_["asks"] and sorted_.get("only_reads")) or sorted_["answer_from"] == "person":
         return None
     # A video's id is case-sensitive: only the site's name is compared as lower case.
-    pages = {u.rstrip(".,;:!?)") for u in URL.findall(goal)}
     full = {p if p.lower().startswith(("http://", "https://")) else "https://" + p for p in pages}
     if len({urlparse(u).netloc.lower().removeprefix("www.") for u in full}) != 1 or \
             len({u.lower() for u in full}) != 1:
@@ -89,18 +101,79 @@ def read(goal, timeout=10):
     return None
 
 
+def settings():
+    """policy.toml [reader]: the order the sources are tried in, and the hidden
+    browsers, first found first used."""
+    return {"sources": ["api", "site", "hidden", "jina"], "browsers": ["moli", "edge", "chrome"],
+            "moli": "", **(policy.POLICY.get("reader") or {})}
+
+
 def sources(url):
-    """(source, fetch, least text) to try for `url`, best first."""
-    out = []
+    """(source, fetch, least text) to try for `url`, in [reader] sources' order.
+
+    api:    a site's own channel (YouTube captions, GitHub's API)
+    site:   the page as the site sends it
+    hidden: the page after its scripts ran, in a browser no one sees (moli's
+            invisible reader, or headless Edge with a profile of its own)
+    jina:   Jina Reader renders it on its own servers (it sees the address)
+    """
     host = urlparse(url).netloc.lower().removeprefix("www.").removeprefix("m.")
+    named = {"api": [], "site": [("the site", _direct, ENOUGH)],
+             "hidden": [("a hidden browser", hidden, ENOUGH)], "jina": [("Jina Reader", _jina, ENOUGH)]}
     if host in ("youtube.com", "youtu.be") and video_id(url):
-        out.append(("YouTube's captions", youtube, 1))
+        named["api"].append(("YouTube's captions", youtube, 1))
     if host == "github.com" and github_api_path(url):
-        out.append(("GitHub's API", github, 1))
-    out.append(("the site", _direct, ENOUGH))
-    if os.getenv("CUSE_READER", "").lower() != "direct":
-        out.append(("Jina Reader", _jina, ENOUGH))
-    return out
+        named["api"].append(("GitHub's API", github, 1))
+    order = [s for s in settings()["sources"] if s in named]
+    if os.getenv("CUSE_READER", "").lower() == "direct":
+        order = [s for s in order if s != "jina"]
+    return [source for name in order for source in named[name]]
+
+
+def hidden_browsers():
+    """[(name, program)] of the hidden browsers in [reader] browsers that are
+    here, in that order: moli from [reader] moli or the PATH; Edge and Chrome
+    where Windows says they are installed."""
+    import shutil
+    from . import surface
+    found = []
+    for name in settings()["browsers"]:
+        program = (settings()["moli"] or shutil.which("moli")) if name == "moli" else surface.browser_exe(name)
+        if program and os.path.exists(program):
+            found.append((name, program))
+    return found
+
+
+_failed = set()                 # programs that would not start hidden, this process
+
+
+def hidden(url, timeout):
+    """The page's text after its scripts ran, in a browser no window shows:
+    never the person's browser, its cookies or its sign-ins. Each browser of
+    [reader] browsers is tried until one starts (Edge on this PC exits at once
+    when started headless, 9 Oct). "" with none."""
+    import subprocess
+    from .web import hidden as hidden_web
+    for name, program in hidden_browsers():
+        if program in _failed:
+            continue
+        if name == "moli":
+            try:
+                out = subprocess.run([program, "fetch", "--dump", "markdown", url], capture_output=True,
+                                     timeout=timeout * 3, creationflags=hidden_web.NO_WINDOW)
+            except (OSError, subprocess.TimeoutExpired):
+                _failed.add(program)
+                continue
+            return out.stdout.decode("utf-8", errors="replace")[:20000]
+        try:
+            title, text, _ = hidden_web.read(url, program, timeout=timeout * 3)
+        except hidden_web.NotStarted:
+            _failed.add(program)
+            continue
+        except Exception:
+            return ""               # it started, and the page never loaded
+        return f"{title}\n{text}"[:20000] if text.strip() else ""
+    return ""
 
 
 def relevant(text, goal, budget=BUDGET):

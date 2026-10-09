@@ -1,6 +1,6 @@
 # Features not built yet
 
-Last updated 7 Oct 2026.
+Last updated 9 Oct 2026.
 
 Value: **H** next, **M** when a run shows the need, **L** only if a use comes
 up, **—** not for cuse.
@@ -11,7 +11,6 @@ up, **—** not for cuse.
 |---|---|---|---|
 | A GIF of each run, with its cost and Jev's probabilities and pauses | browser-use `generate_gif`, cua record-and-render, jev-ultrafast inspector | M | the owner asked for it: "later" |
 | One HTML page per run: steps, screenshots, choices | agent-desktop `trace export`, cua trajectory viewer | M | |
-| Cost per run (Jev, DeepSeek) | browser-use `calculate_cost` | L | part of the GIF |
 | Cross-origin frames through the extension | browser-use | M | built over CDP only |
 | Clickable `<li>`/`<div>`s with only a click handler offered | browser-use's clickable detection | M | issue 39 |
 | Background input for every desktop app | cua-driver | M | issue 36; Win32/WinForms done, XAML and others still front the app |
@@ -20,7 +19,6 @@ up, **—** not for cuse.
 | An OS-level sandbox for the command-line agent (Windows Sandbox, a container) | Claude Code's sandbox | L | a fence of words and a before-and-after listing today; Windows Sandbox needs Pro |
 | Deletes to the Recycle Bin instead of for good | — | M | every delete is asked today |
 | Backup lists per capability for search and reading | Agent-Reach | L | |
-| Invisible headless reader measured on the bench | moli | L | |
 | Best of N runs with a judge | Agent-S bBoN | — | N times the person's screen |
 | TOTP codes from a stored secret | browser-use | — | secrets are a line not to cross |
 | Expose cuse over MCP | browser-use, cua-driver | — | waits with the plugin connectors |

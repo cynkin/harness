@@ -283,9 +283,12 @@ function budgets() {
   $("tokVal").textContent = kfmt(total);
   $("tokMax").textContent = maxTok ? ` / ${kfmt(maxTok)}` : "";
   meter("mTokens", total, maxTok);
-  $("tokSub").textContent = tok.calls ? `hosted ${kfmt(tok.hosted || 0)} · ${tok.calls} calls` : "no model calls yet";
+  // Dollars from agent/prices.py; "+" when a hosted model had no price.
+  const usd = v => v == null ? "no price" : v < 1 ? `$${v.toFixed(4)}` : `$${v.toFixed(2)}`;
+  const cost = tok.calls ? ` · ${usd(tok.cost || 0)}${(tok.unpriced || []).length ? "+" : ""}` : "";
+  $("tokSub").textContent = tok.calls ? `hosted ${kfmt(tok.hosted || 0)} · ${tok.calls} calls${cost}` : "no model calls yet";
   $("tokSub").title = Object.entries(tok.by_model || {})
-    .map(([m, u]) => `${m}: ${kfmt(u.in)} in, ${kfmt(u.out)} out, ${u.calls} calls`).join("\n");
+    .map(([m, u]) => `${m}: ${kfmt(u.in)} in, ${kfmt(u.out)} out, ${u.calls} calls, ${usd(u.cost)}`).join("\n");
   tick();
 }
 

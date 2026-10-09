@@ -1,9 +1,12 @@
 # Built, but not yet run live
 
-Last updated 8 Oct 2026. Unit tests and the headless bench cover all of
+Last updated 9 Oct 2026. Unit tests and the headless bench cover all of
 these; what is missing is a run on the real screen.
 
 ## Never run live
+
+- moli as the hidden browser: not downloaded yet (43 MB zip from its GitHub releases, waiting for the owner's yes); headless Chrome stands in, Edge will not start headless on this PC.
+- `[limits] dollars` stopping a run: tested in code only.
 
 | Feature | Commit | What a live check needs |
 |---|---|---|

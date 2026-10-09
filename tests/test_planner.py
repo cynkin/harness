@@ -462,7 +462,7 @@ def test_with_no_model_nothing_is_judged_by_words(monkeypatch):
     not sorted, and no plan could be written without one either."""
     monkeypatch.setattr(planner, "_sorted", {})
     assert planner.sort_goal("find the population of Japan") == {
-        "asks": False, "steps": False, "web": False, "rows": False, "answer_from": "anywhere"}
+        "asks": False, "steps": False, "web": False, "rows": False, "only_reads": False, "answer_from": "anywhere"}
     assert not planner.worth_planning("click Save")
 
 

@@ -138,6 +138,9 @@ def decide(state, config):
     if (budget := policy.POLICY["limits"].get("tokens")) and usage.spent() > budget:
         run.pending = (False, f"the run's tokens ({budget}) are spent")
         return {"move": "stop"}
+    if (budget := policy.POLICY["limits"].get("dollars")) and usage.totals()["cost"] > budget:
+        run.pending = (False, f"the run's money (${budget}) is spent")
+        return {"move": "stop"}
     if panel.stopped():
         run.pending = (False, "stopped from the cuse panel")
         return {"move": "stop"}
@@ -372,6 +375,7 @@ def read_off(work, found, text, source, shape=None, started=None):
         print(f"  ROW: {json.dumps(row, ensure_ascii=False)}")
     if started is not None:
         print(timing.report(total=time.time() - started))
+        print("\n".join(usage.cost_lines()))
     return True, why, work
 
 
@@ -623,4 +627,5 @@ def _work(goal, max_steps=20, page=None, app=None, thread_id=None, log=print, le
         for part in state["unmet"]:
             print(f"    - {part}")
     print(timing.report(total=time.time() - started))
+    print("\n".join(usage.cost_lines()))
     return claimed, why, work

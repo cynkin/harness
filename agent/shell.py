@@ -305,7 +305,8 @@ def deepseek(prompt):
                   "temperature": 0, "max_tokens": 4000},
             timeout=60)
     r.raise_for_status()
-    usage.add("deepseek", r.json().get("usage"))
+    # Named as the server names it, so its price is found (agent/prices.py).
+    usage.add(f"deepseek:{r.json().get('model') or os.getenv('CUSE_ADVISOR_MODEL', 'deepseek-flash')}", r.json().get("usage"))
     return r.json()["choices"][0]["message"]["content"]
 
 

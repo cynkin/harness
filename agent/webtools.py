@@ -80,23 +80,25 @@ def page(url, timeout=20):
     return read(source, url)
 
 
-def rendered(url, wait_ms=6000, timeout=60):
-    """The page's HTML after its scripts ran, from headless Edge (or Chrome)
-    with a profile of its own under runs/: never the person's browser, its
-    cookies or its sign-ins. None when neither browser is there."""
-    import subprocess
-    from . import config, surface
-    exe = surface.browser_exe("edge") or surface.browser_exe("chrome")
-    if not exe:
-        return None
-    profile = config.RUNS_DIR / "headless-profile"
-    try:
-        out = subprocess.run([exe, "--headless=new", "--disable-gpu", f"--user-data-dir={profile}",
-                              f"--virtual-time-budget={wait_ms}", "--dump-dom", url],
-                             capture_output=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        return None
-    return out.stdout.decode("utf-8", errors="replace") or None
+def rendered(url, timeout=60):
+    """The page's HTML after its scripts ran, from a browser no window shows
+    (agent/web/hidden.py, in [reader] browsers' order): never the person's
+    browser, its cookies or its sign-ins. None when none would start.
+
+    Headless Edge's --dump-dom stopped printing anything (9 Oct); the page is
+    read over CDP instead."""
+    from . import reader
+    from .web import hidden
+    for name, program in reader.hidden_browsers():
+        if name == "moli" or program in reader._failed:
+            continue
+        try:
+            return hidden.read(url, program, timeout=timeout)[2] or None
+        except hidden.NotStarted:
+            reader._failed.add(program)
+        except Exception:
+            return None
+    return None
 
 
 def read(source, base):

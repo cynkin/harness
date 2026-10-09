@@ -1334,3 +1334,10 @@ def test_a_pages_own_prompt_takes_typed_text(open_page):
     page.act(controls["OK"])
     page.settle()
     assert page.title() == "[cuse] said Ana"
+
+
+def test_an_icon_with_a_label_in_a_card_does_not_stop_the_read(open_page):
+    # GitHub's page threw in observe.js (9 Oct): an <svg> has no innerText.
+    page = open_page("svgcard")
+    labels = [c["label"] for c in page.observe()["controls"]]
+    assert "browser-use" in labels and "cua" in labels

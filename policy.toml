@@ -56,6 +56,29 @@ navigate = 2        # addresses the advisor may write for one run
 advisor = 3         # times a run may ask the advisor for a move
 run_seconds = 600   # the most one run may take; 0: no limit beyond its steps
 tokens = 0          # the most model tokens one run may use; 0: no limit, only counted
+dollars = 0         # the most one run may spend on hosted models; 0: no limit, only counted
+
+[prices]
+# What hosted models cost (agent/prices.py): LiteLLM's price table, fetched once
+# a day into runs/prices.json; it prices DeepSeek and Jev. A model set below,
+# in dollars per million tokens, wins over the table.
+table = "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json"
+refresh_hours = 24
+# [prices.models]
+# "jev:jev-1.13.0" = { in = 0.042, out = 0 }
+
+[reader]
+# A question about one public page ("how many stars does github.com/x/y have?")
+# is read without opening anything (agent/reader.py). Sources, in the order tried:
+#   api     a site's own channel: YouTube's captions, GitHub's API
+#   site    the page as the site sends it
+#   hidden  the page after its scripts ran, in a browser no one sees
+#   jina    Jina Reader renders it on its own servers (it sees the address)
+sources = ["api", "site", "hidden", "jina"]
+# The hidden browsers, the first that starts is used. moli (github.com/lexmount/moli)
+# is used when `moli` below names its moli.exe, or it is on the PATH.
+browsers = ["moli", "edge", "chrome"]
+moli = ""
 
 [operations]
 # "allow" or "deny" for each of the engine's operations (engine.OPERATIONS);

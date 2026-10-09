@@ -431,7 +431,9 @@ globalThis.__cuseRun = {
     for (const m of card.querySelectorAll('span,div,p,small,em,strong,b,i,label,a,button,[aria-label]')) {
       if (out.length >= 3) break;
       if (m.children.length > 1) continue;
-      const t = squash(m.getAttribute('aria-label') && !m.innerText.trim() ? m.getAttribute('aria-label') : m.innerText);
+      // An icon (an <svg> with a label) has no innerText: GitHub's page threw here (9 Oct).
+      const own = m.innerText || '';
+      const t = squash(m.getAttribute('aria-label') && !own.trim() ? m.getAttribute('aria-label') : own);
       // Words, not a currency sign or a value's label ("M.R.P:").
       if (!t || /\d/.test(t) || /:$/.test(t) || (t.match(/\p{L}/gu) || []).length < 3 ||
           t.split(' ').length > MARK_WORDS || out.includes(t)) continue;

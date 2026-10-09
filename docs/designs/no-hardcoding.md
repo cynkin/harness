@@ -84,9 +84,9 @@ deterministic.
 
 | Item | What it decides | Kind | Status |
 |---|---|---|---|
-| `advisor.ASKS` (:227) | a goal asks to be told something | judgement | **open**: used only by `reader.reads_only` and planner:469 now; both can take `sort_goal`'s `asks` |
+| `advisor.ASKS` (:227) | a goal asks to be told something | judgement | **open**: the reader no longer uses it (9 Oct); planner:469 still does for a goal never sorted |
 | `advisor.MOVE` (:192) | the advisor's reply is a move only if it starts with a verb | validation | kept |
-| `reader.reads_only`: `ASKS`, `DOES`, `THEIRS`, `FILE` | a goal is one page read with no browser | judgement | **open**: `sort_goal` says it (a `reads_one_page` field), the URL extraction stays |
+| `reader.reads_only`: `ASKS`, `DOES`, `THEIRS`, `FILE` | a goal is one page read with no browser | judgement | **replaced 9 Oct**: `sort_goal`'s `only_reads` (a model) with `asks` and `answer_from`; the URL extraction stays (`scripts/bench_reader.py`: 14/14) |
 | `reader.github` (GitHub's API for github.com) | a better source for one site | site-specific tool | kept: a tool, like a search engine |
 | `keys.COMBO`, `PRESS`, `named` | the keys the goal names | extraction | kept |
 | `keys.AFTER_FILL`, `keys.IN_APP` (:42, :54) | which extra keys are offered, by place | judgement (fixed lists) | **open**: offer one fixed key set everywhere (Enter, Escape, Tab, Shift+Tab, arrows, Page Up/Down, Home/End) as typesafe and UI-TARS do; the key head is small |
@@ -249,7 +249,7 @@ fields section 1 leaves open, still one request once per goal:
 - `parts`: not a Noul. The checklist takes its parts from the planner's steps
   when there is a plan, and from the goal sorter's split when there is not;
   `PARTS` and `saving_ends` go.
-- `reads_one_page` (replaces `reader.reads_only`'s words and `advisor.ASKS`).
+- `only_reads` (built 9 Oct: replaces `reader.reads_only`'s words and its use of `advisor.ASKS`).
 - per app the goal names (`apps_named` + `apps_mentioned` as candidates, found
   by name as today): `opens_<app>` / `works_in_<app>`. The launch gate stays: an
   app the goal never names is never offered.

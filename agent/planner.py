@@ -46,8 +46,8 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from . import (advisor, clipboard, config, engine, guard, ledger, panel, passwords, policy, primitives, steer,
-               surface, timing)
+from . import (advisor, clipboard, config, engine, guard, ledger, panel, passwords, policy, primitives, reader,
+               steer, surface, timing, usage)
 
 TOOLS = ("app", "read", "search", "write", "shell", "copy", "save")
 MAX_SEARCHES = 8            # a search step looks up this many items at most
@@ -213,6 +213,11 @@ image online and download it, look something up); false when it names one, or
 works on the computer itself (files, settings, an app).
 rows: true when it asks for several items as a list or a table, each with its
 details (the 5 cheapest flights with their prices); false otherwise.
+only_reads: true when all it asks is to be told something that public web pages
+show, and nothing is done: nothing typed, clicked, saved, downloaded, sent or
+bought, no file or app of theirs, nothing of their own (their account, inbox,
+orders, screen). "How many stars does github.com/x/y have?" is true; "star
+github.com/x/y", "what is in my inbox", "save the price to a file" are false.
 answer_from: where the answer is found.
   "anywhere": any web search gives the same answer (a population, a definition,
               a price list, a date in history).
@@ -226,7 +231,7 @@ REQUEST: {goal}
 JSON:"""
 SORT_SCHEMA = {"type": "object",
                "properties": {"asks": {"type": "boolean"}, "steps": {"type": "boolean"}, "web": {"type": "boolean"},
-                              "rows": {"type": "boolean"},
+                              "rows": {"type": "boolean"}, "only_reads": {"type": "boolean"},
                               "answer_from": {"enum": ["anywhere", "person", "now"]}},
                "required": ["asks", "steps", "web", "answer_from"]}
 _sorted = {}
@@ -239,7 +244,8 @@ def sort_goal(goal):
     either). Until 30 Sept a word list stood in; now only models judge."""
     if goal in _sorted:
         return _sorted[goal]
-    found = {"asks": False, "steps": False, "web": False, "rows": False, "answer_from": "anywhere"}
+    found = {"asks": False, "steps": False, "web": False, "rows": False, "only_reads": False,
+             "answer_from": "anywhere"}
     if advisor.name() is not None:
         try:
             reply = json.loads(advisor._ask(advisor.name(), SORT_PROMPT.format(goal=goal),
@@ -247,6 +253,7 @@ def sort_goal(goal):
             if isinstance(reply.get("asks"), bool) and reply.get("answer_from") in ("anywhere", "person", "now"):
                 found = {"asks": reply["asks"], "steps": reply.get("steps") is True,
                          "web": reply.get("web") is True, "rows": reply.get("rows") is True,
+                         "only_reads": reply.get("only_reads") is True,
                          "answer_from": reply["answer_from"]}
         except Exception as e:
             print(f"  .. the goal was not sorted ({str(e)[:80]})")
@@ -1494,6 +1501,17 @@ def _run(goal, max_steps=20, dry=False, log=print, ask=None, page=None, home=Non
     goal = passwords.take(goal)
     if ask is None:
         ask = _terminal_ask
+    # A question about one public page is read off it hidden, before any plan
+    # (agent/reader.py): an asking goal went to the planner and never reached
+    # the reader.
+    if page is None and not dry and (read := reader.read(goal)):
+        answer, _, source = read
+        log(f"  read hidden from {source}, nothing opened")
+        log(f"ANSWER: {answer}")
+        panel.answer(answer)
+        for line in usage.cost_lines():
+            log(line)
+        return True, "done", {"answer": answer}
     panel.now("PLANNING", "Writing the plan")
     with timing.timed("planning"):
         found = plan(goal, ask=ask, log=log)
@@ -1512,6 +1530,8 @@ def _run(goal, max_steps=20, dry=False, log=print, ask=None, page=None, home=Non
     claimed, why, values = carry_out(found, goal, page, max_steps, log, ask=ask, home=home)
     if not claimed:
         log(f"\nNOT DONE: {why}")
+    for line in usage.cost_lines():       # the whole plan: every step's models
+        log(line)
     return claimed, why, values
 
 

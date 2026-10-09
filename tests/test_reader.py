@@ -1,7 +1,20 @@
 """The invisible reader: a question about one named page, answered from its text."""
 import pytest
 
-from agent import advisor, engine_graph, reader
+from agent import advisor, engine_graph, planner, reader
+
+
+READS = {"asks": True, "steps": False, "web": False, "rows": False, "only_reads": True,
+         "answer_from": "anywhere"}
+
+
+@pytest.fixture(autouse=True)
+def judged(monkeypatch):
+    """The goal sorter (a model) stood in for: every goal only reads, unless a
+    test says otherwise. Whether a goal only reads is the model's, not words."""
+    said = {}
+    monkeypatch.setattr(planner, "sort_goal", lambda goal: said.get(goal, READS))
+    return said
 
 
 @pytest.mark.parametrize("goal, url", [
@@ -16,18 +29,22 @@ def test_a_question_about_one_page_is_read(goal, url):
     assert reader.reads_only(goal) == url
 
 
-@pytest.mark.parametrize("goal", [
-    "star github.com/browser-use/browser-use and tell me how many stars it has",
-    "what are my orders on amazon.com",
-    "find the price on example.com and save it to prices.txt",
-    "go to example.com and click Pricing",                   # asks nothing
-    "compare the price on example.com with example.org",     # two sites
-    "what is the weather",                                   # no page
-    "find flights on booking.com and book the cheapest",
-    "send the price of example.com to ana on gmail.com",
+@pytest.mark.parametrize("sorted_", [
+    {**READS, "only_reads": False},          # "star it and tell me", "save it to prices.txt"
+    {**READS, "asks": False},                # "go to example.com and click Pricing"
+    {**READS, "answer_from": "person"},      # "what are my orders on amazon.com"
 ])
-def test_anything_more_than_reading_runs_as_always(goal):
-    assert reader.reads_only(goal) is None
+def test_what_the_model_says_is_more_than_reading_runs_as_always(judged, sorted_):
+    judged["what is on example.com"] = sorted_
+    assert reader.reads_only("what is on example.com") is None
+
+
+def test_two_sites_or_none_are_not_one_page(judged, monkeypatch):
+    assert reader.reads_only("compare the price on example.com with example.org") is None
+    asked = []
+    monkeypatch.setattr(planner, "sort_goal", lambda goal: asked.append(goal) or READS)
+    assert reader.reads_only("what is the weather") is None
+    assert asked == []                      # no page named: no model asked
 
 
 def test_off_means_never(monkeypatch):
@@ -49,18 +66,20 @@ def test_the_site_first_then_jina_when_the_site_is_built_by_scripts(monkeypatch)
     fetched = []
     monkeypatch.setattr(reader, "github", lambda url, t: fetched.append("api") or "")
     monkeypatch.setattr(reader, "_direct", lambda url, t: fetched.append("site") or "<div id=app>")
+    monkeypatch.setattr(reader, "hidden", lambda url, t: fetched.append("hidden") or "")
     monkeypatch.setattr(reader, "_jina", lambda url, t: fetched.append("jina") or PAGE)
     monkeypatch.setattr(advisor, "name", lambda: "ollama:test")
     monkeypatch.setattr(advisor, "answer", lambda goal, pages, asks=None: "It has 72,400 stars.")
     found, text, source = reader.read("how many stars does github.com/browser-use/browser-use have?")
     assert (found, text, source, fetched) == ("It has 72,400 stars.", PAGE, "Jina Reader",
-                                              ["api", "site", "jina"])
+                                              ["api", "site", "hidden", "jina"])
 
 
 def test_direct_never_asks_jina(monkeypatch):
     monkeypatch.setenv("CUSE_READER", "direct")
     monkeypatch.setattr(reader, "github", lambda url, t: "")
     monkeypatch.setattr(reader, "_direct", lambda url, t: "")
+    monkeypatch.setattr(reader, "hidden", lambda url, t: "")
     monkeypatch.setattr(reader, "_jina", lambda url, t: pytest.fail("Jina was asked"))
     monkeypatch.setattr(advisor, "name", lambda: "ollama:test")
     assert reader.read("how many stars does github.com/x/y have?") is None
@@ -69,6 +88,7 @@ def test_direct_never_asks_jina(monkeypatch):
 def test_no_checked_answer_means_the_run_goes_on(monkeypatch):
     monkeypatch.setattr(reader, "github", lambda url, t: PAGE)
     monkeypatch.setattr(reader, "_direct", lambda url, t: PAGE)
+    monkeypatch.setattr(reader, "hidden", lambda url, t: PAGE)
     monkeypatch.setattr(reader, "_jina", lambda url, t: PAGE)
     monkeypatch.setattr(advisor, "name", lambda: "ollama:test")
     monkeypatch.setattr(advisor, "answer", lambda goal, pages, asks=None: None)
@@ -171,3 +191,45 @@ def test_a_summary_of_a_long_text_reads_it_all_through():
     cut = reader.relevant(text, "summarise youtube.com/watch?v=x")
     assert "line 0 " in cut and "line 99 " in cut and "line 50 " in cut
     assert reader.relevant("short", "anything") == "short"
+
+
+def test_a_page_built_by_its_scripts_is_read_in_a_hidden_browser_before_jina(monkeypatch):
+    monkeypatch.setattr(reader, "_direct", lambda url, t: "<div id=app>")
+    monkeypatch.setattr(reader, "hidden", lambda url, t: PAGE)
+    monkeypatch.setattr(reader, "_jina", lambda url, t: pytest.fail("Jina was asked"))
+    monkeypatch.setattr(advisor, "name", lambda: "deepseek:test")
+    monkeypatch.setattr(advisor, "answer", lambda goal, pages, asks=None: "72,400")
+    assert reader.read("how many stars on example.com/x?")[2] == "a hidden browser"
+
+
+def test_the_sources_order_is_the_policys(monkeypatch):
+    from agent import policy
+    monkeypatch.setitem(policy.POLICY, "reader", {"sources": ["hidden", "site"]})
+    assert [s for s, _, _ in reader.sources("https://example.com")] == ["a hidden browser", "the site"]
+
+
+def test_a_browser_that_will_not_start_hidden_is_passed_over(monkeypatch):
+    from agent.web import hidden as hidden_web
+    monkeypatch.setattr(reader, "_failed", set())
+    monkeypatch.setattr(reader, "hidden_browsers", lambda: [("edge", "edge.exe"), ("chrome", "chrome.exe")])
+    tried = []
+
+    def read(url, program, timeout):
+        tried.append(program)
+        if program == "edge.exe":
+            raise hidden_web.NotStarted("edge.exe did not start headless")
+        return "Example", "This domain is for examples.", "<html>"
+    monkeypatch.setattr(hidden_web, "read", read)
+    assert reader.hidden("https://example.com", 5).startswith("Example")
+    assert reader.hidden("https://example.com", 5)
+    assert tried == ["edge.exe", "chrome.exe", "chrome.exe"]       # edge not tried again
+
+
+@pytest.mark.parametrize("goal, url", [
+    ("what year was Python released, according to https://en.wikipedia.org/wiki/Python_(programming_language)?",
+     "https://en.wikipedia.org/wiki/Python_(programming_language)"),
+    ("how many stars (roughly) does github.com/x/y have?", "https://github.com/x/y"),
+    ("read the about page (example.com/about).", "https://example.com/about"),
+])
+def test_an_address_keeps_a_bracket_it_opened(goal, url):
+    assert reader.reads_only(goal) == url

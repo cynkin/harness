@@ -44,7 +44,16 @@ DEFAULTS = {
         "delete": ["delete", "remove", "overwrite", "format", "rm"],
         "account": ["password", "2fa", "two.factor", "sign out", "log out", "reset", "revoke",
                     "deactivate", "disable", "turn off"]},
-    "limits": {"navigate": 2, "advisor": 3, "run_seconds": 600, "tokens": 0},
+    "limits": {"navigate": 2, "advisor": 3, "run_seconds": 600, "tokens": 0, "dollars": 0},
+    # Where hosted models' prices come from (agent/prices.py): LiteLLM's table,
+    # as browser-use's calculate_cost reads it, and prices set by hand over it.
+    "prices": {"table": "https://raw.githubusercontent.com/BerriAI/litellm/main/"
+                        "model_prices_and_context_window.json",
+               "refresh_hours": 24, "models": {}},
+    # A question about one public page, read without a window (agent/reader.py):
+    # the sources in the order tried, and the hidden browsers, first that starts.
+    "reader": {"sources": ["api", "site", "hidden", "jina"], "browsers": ["moli", "edge", "chrome"],
+               "moli": ""},
     "operations": {},
     "rule": [],
 }

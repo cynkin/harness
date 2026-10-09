@@ -1,6 +1,6 @@
 # What cuse does today
 
-Last updated 7 Oct 2026.
+Last updated 9 Oct 2026.
 
 cuse carries out a goal typed in plain words on the person's own Windows PC:
 in their everyday browser and in desktop apps. qwen3:4b on the Ollama host
@@ -30,6 +30,12 @@ which is every decision on a big page like bing.com's; Jev, TypeSafe's decision 
 - Replanning when a plan's step fails (`planner.replan`, `docs/designs/replanning.md`): the steps still to do written again from where the run is, with what was done, what failed and why, and what is on screen; at most twice a run; never past a stop, a budget, a rule or the person's no. Bench: 14/15 on DeepSeek, 1.4 s a replan.
 - Replanning checked live (7 Oct, `runs/replan_live/`): a made-up weather site, replanned to Bing, answered. Fixes from the live runs: a step still to do may not be dropped by a new plan; a file type the request names (PDF, Word, Excel) is made by a shell step given the value read; DeepSeek gets the caller's reply length (it was 600 tokens always, and plans were cut off); the shell's "stuck" loop is replanned, not final; reading a saved script no longer gates it as run; typing into a search box is no change. "Check the price of the AirPods Pro 2 on flipkart and save it in a PDF on my desktop" passed live.
 - MAI-UI alone on wdesktop at 32,768 context (flash attention, q8_0 KV cache, one model loaded); `LOCAL_TEXT=0` sends every text task to DeepSeek.
+
+## Added 9 Oct 2026
+
+- **The hidden reader** (moli's invisible reader, `agent/reader.py`, `agent/web/hidden.py`): a question about one named public page is answered without opening anything, before any plan. Whether a goal only reads is the goal sorter's judgement (`planner.sort_goal`'s `only_reads`, a model), not the word lists it had (issue 46). Sources in `policy.toml` [reader] order: a site's own channel (YouTube captions, GitHub's API), the page as sent, a hidden browser (the first of [reader] browsers that starts: moli when installed, else headless Edge or Chrome read over CDP with observe.js), Jina Reader. Measured (`scripts/bench_reader.py`): 14/14 goals taken or left rightly; the hidden browser alone 7/7 right, the reader as it runs 7/7, 1.3-4.6 s, about $0.0001 a question. The shell's `fetch` uses the same hidden browser (headless Edge's --dump-dom had stopped printing anything).
+- **Cost per run** (browser-use's `calculate_cost`, `agent/prices.py`): every hosted call priced as it is counted, from LiteLLM's price table (fetched daily into runs/prices.json; it prices DeepSeek flash and TypeSafe's Jev), with the input read from cache and DeepSeek's off-peak hours; prices set by hand in `policy.toml` [prices.models] win; an unpriced hosted model is said to have no price, never 0; local models cost nothing. Shown at the end of every run and plan, in the cuse panel's token card, in `runs/ledger.jsonl` (`cost`, `unpriced`) and `scripts/ledger.py`. `[limits] dollars` stops a run when spent. A live screen run on example.com: $0.0073 (Jev $0.0032 for 18 calls, DeepSeek $0.0041 for 7).
+- observe.js: an icon with a label (an `<svg>`) inside a card no longer stops the page being read (GitHub's page threw, 9 Oct).
 
 ## Added 1 Oct 2026
 
