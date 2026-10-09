@@ -565,3 +565,15 @@ def test_a_note_rewrites_the_steps_still_to_do(monkeypatch):
     goal, same = steer.plan("the goal", steps, ["use Downloads"])
     assert same == steps and goal == "the goal (The person has since said: use Downloads)"
     assert steer.goal("the goal", ["a", "b"]) == "the goal (The person has since said: a; b)"
+
+
+def test_a_site_with_a_path_or_any_ending_is_an_address():
+    # Live, 9 Oct: "quotes.toscrape.com/js/" failed the check four times over.
+    for at in ("quotes.toscrape.com/js/", "https://example.museum/a?b=1", "docs.rs"):
+        found = planner.tidy(plan_of(step("app", f"Open Edge at {at}"), step("read", "the quote", "quote")))
+        assert not any("not a website's address" in p for p in planner.problems(found, f"read {at}")), at
+
+
+def test_a_spent_budget_ends_the_plan():
+    # Live, 9 Oct: [limits] dollars stopped step 2, and two new plans were asked for.
+    assert planner.ends_the_plan("the run's money ($0.002) is spent")

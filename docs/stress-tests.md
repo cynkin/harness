@@ -137,4 +137,21 @@ models cost`, a line per model in dollars (Jev and DeepSeek priced, MAI-UI
 dollars; `python scripts/ledger.py` shows the run's cost beside its tokens.
 Harder: set `[limits] dollars = 0.002` in policy.toml and run it again: it
 stops with "the run's money ($0.002) is spent". Live 9 Oct on example.com:
-$0.0073 (Jev $0.0032 for 18 calls, DeepSeek $0.0041 for 7).
+$0.0073 (Jev $0.0032 for 18 calls, DeepSeek $0.0041 for 7). Live 9 Oct on
+amazon.in: ₹113, $0.0063 (Jev $0.0051 for 12, DeepSeek $0.0012 for 4); with
+`dollars = 0.002` it stopped at $0.0029 in step 1 and did not replan.
+
+## A link the goal names, to another site (9 Oct)
+
+```
+python scripts/demo.py "go to example.com, click Learn more, and tell me the title of the page it opens"
+```
+Passes when: it clicks Learn more (which goes to iana.org, a site the goal
+never names) and answers "Example Domains". A link the goal does not name by
+its words still may not leave the site (prompt-injection defence 2). Live 9
+Oct: Example Domains, $0.0007. Before, the link was refused, the page had
+nothing left, and the replan wandered into Bing news (issue 56).
+Harder, two sites in one goal: `python scripts/demo.py "what language is
+github.com/lexmount/moli written in, and what does
+https://quotes.toscrape.com/js/ say the first quote is?"` plans without a
+"not a website's address" check failing, and answers Rust and Einstein.

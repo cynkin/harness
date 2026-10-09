@@ -5,7 +5,7 @@ Last updated 9 Oct 2026. The full notes, runs and ideas for each are in
 
 | # | Issue | Since |
 |---|---|---|
-| 56 | Replanning drifts: after a step fails, the new plan searched Bing for the link's name and clicked unrelated news results ("Gold price today") until out of steps (9 Oct, a goal naming a link example.com no longer has) | 9 Oct |
+| 56 | Replanning drifts: after a step fails, the new plan searched Bing for the link's name and clicked unrelated news results ("Gold price today") until out of steps (9 Oct: "click Learn more" on example.com; that link goes to iana.org and was refused, which is fixed: a link the goal names by its words may leave the site. The drift itself is still open) | 9 Oct |
 | 55 | **Fixed 8 Oct**: "open the cheapest one" never sorted: Amazon's sort dropdown was read as covered by its own drawn button and cut by the 200-control cap (kept in source order). Now a control's own aria-hidden drawing is the control, the cap keeps fields and dropdowns and then the nearest, the planner and Jev's rules sort before picking by a value, and an advisor's hint is said in the offered control's words and waits for the page it names. Live: sorted Price: Low to High, opened the first result | 8 Oct |
 | 54 | A WinForms dropdown's options take 11.6 s to read the first time after its dialog opens (0.4 s an item, `Window._list_items`); 0.2 s after (desktop-menu, 8 Oct) | 8 Oct |
 | 53 | **Fixed 8 Oct, rerun live pending**: "open the cheapest one" clicked Add to cart twice on the owner's Amazon; Jev now judges a button against the goal before it is clicked | 8 Oct |

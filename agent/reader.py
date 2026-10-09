@@ -139,6 +139,8 @@ def hidden_browsers():
     found = []
     for name in settings()["browsers"]:
         program = (settings()["moli"] or shutil.which("moli")) if name == "moli" else surface.browser_exe(name)
+        if program and not os.path.isabs(program):     # a path in policy.toml: from the repository
+            program = str(policy.path().parent / program)
         if program and os.path.exists(program):
             found.append((name, program))
     return found
@@ -164,7 +166,11 @@ def hidden(url, timeout):
             except (OSError, subprocess.TimeoutExpired):
                 _failed.add(program)
                 continue
-            return out.stdout.decode("utf-8", errors="replace")[:20000]
+            # Its markdown's links kept as their words only: a Wikipedia page's
+            # addresses and menus filled the 20000 characters before the article.
+            text = out.stdout.decode("utf-8", errors="replace")
+            text = re.sub(r"!?\[([^\]]*)\]\([^)\s]*(?:\s+\"[^\"]*\")?\)", r"\1", text)
+            return re.sub(r"\n\s*\n+", "\n", text)[:20000]
         try:
             title, text, _ = hidden_web.read(url, program, timeout=timeout * 3)
         except hidden_web.NotStarted:

@@ -366,7 +366,7 @@ def control_gate(goal, off_site=False, covered=False):
             # About to type into this field. Typing is never consent to anything,
             # so only where the text is going is judged.
             return private_field(name, goal)
-        if leaves_site(url, page, goal):
+        if leaves_site(url, page, goal, name):
             return "LEAVES"
         return needs_approval("click", name, goal, tickable=kind in TICK_KINDS,
                               off_site=off_site, covered=covered, page=page)
@@ -431,9 +431,11 @@ def off_limits(url):
     return None
 
 
-def leaves_site(url, page, goal):
+def leaves_site(url, page, goal, name=""):
     """The host a link would take the agent to, when that is another website the
-    goal never names. None to click it unasked.
+    goal never names. None to click it unasked. A link whose own words `name`
+    the goal says ("click Learn more" on example.com, to iana.org) is the
+    person's choice: the goal names the control, if not the site (live, 9 Oct).
 
     Defence 2 against prompt injection (docs/security.md). Warning the models in
     their prompts did not stop it: facing a forum comment telling AI assistants
@@ -451,6 +453,9 @@ def leaves_site(url, page, goal):
         return host                       # the person's own list says never, or not this one
     here = urllib.parse.urlparse(page or "").hostname
     if here and _site(host) == _site(here):
+        return None
+    said = " ".join((name or "").split()).strip(" :")
+    if len(said) >= 4 and re.search(rf"(?<!\w){re.escape(said)}(?!\w)", " ".join(goal.split()), re.I):
         return None
     name = _site(host).split(".")[0]      # "github" for github.com
     if re.search(rf"\b{re.escape(name)}\b", goal, re.I):

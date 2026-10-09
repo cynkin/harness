@@ -1631,3 +1631,12 @@ def test_which_declining_button_closes_a_layer_is_jevs_choice():
     assert run.dismiss(view, layer) and Page.acted == ["Close"]
     view.answers = None                     # not asked (BLOCKED's recovery): the first on the page
     assert run.dismiss(view, layer) and Page.acted == ["Close", "No thanks"]
+
+
+def test_a_link_the_goal_names_may_leave_the_site():
+    # Live, 9 Oct: example.com's only link goes to iana.org; "click Learn more" names it.
+    goal = "go to example.com, click Learn more, and tell me the title"
+    page = "https://example.com/"
+    assert loop.leaves_site("https://www.iana.org/help/example-domains", page, goal, "Learn more") is None
+    assert loop.leaves_site("https://evil.test/x", page, goal, "continue here") == "evil.test"
+    assert loop.leaves_site("https://evil.test/x", page, "click go", "go") == "evil.test"    # too short to name

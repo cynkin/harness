@@ -78,7 +78,7 @@ sources = ["api", "site", "hidden", "jina"]
 # The hidden browsers, the first that starts is used. moli (github.com/lexmount/moli)
 # is used when `moli` below names its moli.exe, or it is on the PATH.
 browsers = ["moli", "edge", "chrome"]
-moli = ""
+moli = "runs/moli/x/moli-v1.1.15-x86_64-pc-windows-msvc/moli.exe"   # relative: from this folder
 
 [operations]
 # "allow" or "deny" for each of the engine's operations (engine.OPERATIONS);

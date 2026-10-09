@@ -59,6 +59,7 @@ REPLY_WAIT = 40             # seconds for a chat page's reply to be written
 MAX_STEPS = 10
 MAX_QUESTIONS = 2               # then the planner's best guess
 NAME = re.compile(r"\{(\w+)\}")
+HOST = re.compile(r"[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}(:\d+)?")
 AT_SITE = re.compile(r"\bopen \w+ at (\S+)", re.I)     # "Open Edge at bing.com"
 TEXT_FILE = re.compile(engine.TEXT_FILES + r"$", re.I)
 WRITES = re.compile(r"\b(sav(e|ed|ing)|write|file)\b", re.I)    # a goal that asks for a file
@@ -459,8 +460,11 @@ def problems(found, goal, answered=False, again=False):
             out.append(f"step {n} finds something a later step needs: \"keep\" names it, and the "
                        f"later step says {{name}}")
         at = AT_SITE.search(s["do"]) if s["tool"] == "app" else None
-        site = at.group(1).rstrip(".,;").lower().removeprefix("www.") if at else ""
-        if at and not engine.loop.SITE_IN_GOAL.fullmatch(site):
+        # The host alone ("quotes.toscrape.com/js/" is quotes.toscrape.com), and
+        # any ending: a path, or a fixed list of endings, failed a right plan four
+        # times over (live, 9 Oct).
+        site = re.sub(r"^\w+://|[/?#].*$", "", at.group(1).rstrip(".,;").lower()).removeprefix("www.") if at else ""
+        if at and not HOST.fullmatch(site):
             out.append(f"step {n} opens '{at.group(1)}', which is not a website's address")
         elif at and site not in SEARCH_URL and site not in goal.lower() and not named_site(site, goal):
             # qwen3:4b opened "cua.github.io", a site it made up (live, 27 Sept).
@@ -1560,7 +1564,7 @@ class StepFailed(Exception):
 # gives word for word (tests/test_replan.py holds them to it).
 FINAL = ("stopped",                         # the panel's Stop, the emergency stop
          "the screen stayed locked",        # cuse never signs in
-         "the run's time", "the run's tokens",
+         "the run's time", "the run's tokens", "the run's money",
          "Jev could not be reached",
          "needed a person")                 # a hand-over nobody took
 FINAL_ANYWHERE = ("runs as administrator: that part is yours",
