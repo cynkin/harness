@@ -91,6 +91,15 @@ def read(goal, timeout=10):
     url = reads_only(goal)
     if url is None or advisor.name() is None:
         return None
+    from .planner import sort_goal
+    if sort_goal(goal).get("rows"):
+        # A list asked for whole ("every book on ..."): scraped, every item,
+        # rather than answered from as much text as fits (agent/scraper.py).
+        from . import scraper
+        found = scraper.hidden(url, goal, goal, log=lambda *_: None)
+        if found:
+            columns, rows, how = found
+            return scraper.as_lines(columns, rows), scraper.as_csv(columns, rows), f"a hidden browser, {how}"
     for source, fetch, least in sources(url):
         text = fetch(url, timeout)
         if len(text) < least:

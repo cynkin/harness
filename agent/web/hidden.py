@@ -56,15 +56,22 @@ def browser(program, start_timeout=20):
         shutil.rmtree(folder, ignore_errors=True)
 
 
+@contextlib.contextmanager
+def page(url, program, timeout=30):
+    """cuse's Page at `url` once its scripts ran, in a hidden `program`."""
+    from .page import Page
+    with browser(program) as connection:
+        found = Page(connection, url, visible=False, load_timeout=timeout)
+        try:
+            yield found
+        finally:
+            found.close()
+
+
 def read(url, program, timeout=30):
     """(title, text, html) of `url` once its scripts ran, in a hidden `program`."""
     from .. import engine
-    from .page import Page
-    with browser(program) as connection:
-        page = Page(connection, url, visible=False, load_timeout=timeout)
-        try:
-            state = page.observe()
-            html = page.evaluate("document.documentElement.outerHTML") or ""
-            return state.get("title") or "", engine.page_text(state), html
-        finally:
-            page.close()
+    with page(url, program, timeout) as found:
+        state = found.observe()
+        html = found.evaluate("document.documentElement.outerHTML") or ""
+        return state.get("title") or "", engine.page_text(state), html

@@ -49,7 +49,7 @@ from pathlib import Path
 from . import (advisor, clipboard, config, engine, guard, ledger, panel, passwords, policy, primitives, reader,
                steer, surface, timing, usage)
 
-TOOLS = ("app", "read", "search", "write", "shell", "copy", "save")
+TOOLS = ("app", "read", "scrape", "search", "write", "shell", "copy", "save")
 MAX_SEARCHES = 8            # a search step looks up this many items at most
 # A search step's, in order: Google's answer box, then ChatGPT's page (the
 # owner, 27 Sept: "use chatgpt.com if google.com doesn't work"). A web page,
@@ -89,6 +89,13 @@ Each step uses one tool:
   "read"  read one value off the screen the last step left in front. "do" says
           exactly what ("the temperature in Paris now, with its unit"); "keep" names
           it, one lower-case word, for later steps to use as {{name}}.
+  "scrape" every item of a list or table on a page, as rows: "do" says what each
+          row holds ("every book on https://books.toscrape.com: title, price,
+          rating"); "keep" names the rows (CSV text). When the request names a
+          public page, "do" gives its address and no window opens (no "app" step
+          before it); else it reads the page the last step left in front (a
+          shop's results, the person's own list). For all of a list, or for a
+          file of it (.csv); "the top 3" is still a "read".
   "search" look up each item of a list on the web, one search each, and read the
           answer off each results page: "do" is the list, usually "{{questions}}";
           "keep" names the answers: each question with its answer below it.
@@ -408,6 +415,11 @@ def tidy(reply):
             "steps": steps, "answer": text(reply.get("answer"))}
 
 
+def scraper_url(text):
+    from . import scraper
+    return scraper.address(text) or ""
+
+
 def problems(found, goal, answered=False, again=False):
     """What is wrong with a plan, checked in code; [] when nothing is.
 
@@ -429,7 +441,7 @@ def problems(found, goal, answered=False, again=False):
         for name in NAME.findall(s["do"]):
             if name.lower() not in kept:
                 out.append(f"step {n} uses {{{name}}} before a read step keeps it")
-        if s["tool"] in ("read", "search"):
+        if s["tool"] in ("read", "search", "scrape"):
             if not s["keep"]:
                 out.append(f"step {n} reads a value and keeps it under no name")
             kept.add(s["keep"])
@@ -470,6 +482,11 @@ def problems(found, goal, answered=False, again=False):
             # qwen3:4b opened "cua.github.io", a site it made up (live, 27 Sept).
             out.append(f"step {n} opens {site}, which the request does not name: search "
                        f"bing.com for it instead")
+        if s["tool"] == "scrape" and (url := reader.URL.search(s["do"])):
+            host = urllib.parse.urlparse(scraper_url(url.group(0))).hostname or ""
+            host = host.removeprefix("www.")
+            if host not in goal.lower() and not named_site(host, goal):
+                out.append(f"step {n} scrapes {host}, which the request does not name")
         if s["tool"] == "save" and not TEXT_FILE.search(s["file"] or ""):
             # Said with the file it should be: DeepSeek kept "paris_weather.pdf"
             # four times against the bare rule, and the run went unplanned (live, 7 Oct).
@@ -1703,6 +1720,7 @@ def carry_out(found, goal, page, max_steps, log, ask=None, home=None):
     noted = len(panel.notes())      # the person's notes already folded into the plan
     n, replans = 0, 0
     tried = []          # [(step, why)] failed in this run's plans: each new plan is told them
+    tables = {}         # a scrape's kept name: (columns, rows), shown as lines, kept as CSV
     while n < len(found["steps"]):
         n += 1
         step = found["steps"][n - 1]
@@ -1829,6 +1847,30 @@ def carry_out(found, goal, page, max_steps, log, ask=None, home=None):
                     raise StepFailed(f"step {n}: {text} was not found on the screen")
                 values[step["keep"]] = number_in(value) if numeric else value
                 log(f"  read: {{{step['keep']}}} = {values[step['keep']]}")
+            elif step["tool"] == "scrape":
+                from . import scraper
+                url = scraper.address(text)
+                if url:
+                    # A public page the step names: in a hidden browser, nothing opens.
+                    found_rows = scraper.hidden(url, text, goal, log)
+                else:
+                    if page is None:
+                        page, _ = surface.front()
+                    wait_while_busy(page)
+                    found_rows = scraper.scrape(page, text, goal, log) if hasattr(page, "evaluate") else None
+                    if found_rows is None:
+                        # A desktop app's list, or a page with no console: a
+                        # model reads the rows off the screen's text.
+                        rows = advisor.extract(f"{goal}\n(now: {text})", [screen_text(page)], rows=True)
+                        found_rows = rows and (list(dict.fromkeys(k for r in rows for k in r)), rows,
+                                               "read off the screen by a model")
+                if not found_rows:
+                    raise StepFailed(f"step {n}: no list of {text} was found on the page")
+                columns, rows, how = found_rows
+                values[step["keep"]] = scraper.as_csv(columns, rows)
+                tables[step["keep"]] = columns, rows
+                log(f"  scrape: {{{step['keep']}}} = {len(rows)} rows of {', '.join(columns)} ({how})")
+                log(scraper.as_lines(columns, rows, 5))
             elif step["tool"] == "search":
                 value = search_each(text, goal, log)
                 if value is None:
@@ -1892,7 +1934,9 @@ def carry_out(found, goal, page, max_steps, log, ask=None, home=None):
                 log(f"  then show: {found['answer']}")
             n -= 1
     write_plan(found, len(found["steps"]))
-    answer = fill(found["answer"], values) if found["answer"] else None
+    from . import scraper
+    shown = {k: scraper.as_lines(*tables[k]) if k in tables else v for k, v in values.items()}
+    answer = fill(found["answer"], shown) if found["answer"] else None
     if said[0]:
         # The plan's sentence was written before anything was read ("It will
         # rain tomorrow: {forecast}", live 28 Sept, with 24°C in it).
@@ -1900,8 +1944,8 @@ def carry_out(found, goal, page, max_steps, log, ask=None, home=None):
     if answer and NAME.search(answer):
         answer = None                          # a value the plan never found: not said
     if answer or values:
-        log(f"\nANSWER: {answer or '; '.join(f'{k}: {v}' for k, v in values.items())}")
-        panel.answer(answer or "; ".join(f"{k}: {v}" for k, v in values.items()))
+        log(f"\nANSWER: {answer or '; '.join(f'{k}: {v}' for k, v in shown.items())}")
+        panel.answer(answer or "; ".join(f"{k}: {v}" for k, v in shown.items()))
     return True, f"all {len(found['steps'])} steps of the plan done", values
 
 

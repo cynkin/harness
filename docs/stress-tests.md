@@ -166,3 +166,18 @@ ends NOT DONE saying example.com has no Pricing link. Live 9 Oct: "example.com
 has no Pricing link or page; what should I use instead?", $0.0003.
 Harder, a replan that should still work: the two-site moli + quotes goal above
 answers both (live 9 Oct: Rust, Einstein, after one replan).
+
+## The scraper (9 Oct)
+
+```
+python scripts/demo.py "save every story on news.ycombinator.com with its title, link and points to hn.csv on the desktop"
+```
+Passes when: no window opens (the plan is a scrape step and a save step), the
+log says `scrape: {stories} = 30 rows of title, link, points (selectors ...)`,
+and hn.csv on the desktop has a header and 30 rows, every one with its points
+(Hacker News keeps them in the row after the title). Live 9 Oct: 30 rows, $0.0006.
+Harder, in your own browser: `python scripts/demo.py "search amazon.in for usb c
+hub and list every result on the first page with its name, price and rating"`
+lists every result (live 9 Oct: 16 rows; the price shows the deal and the list
+price both). And no window at all: `python scripts/demo.py "list every book on
+https://books.toscrape.com with its title, price and rating"`: 20 books.
