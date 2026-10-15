@@ -9,7 +9,6 @@ up, **—** not for cuse.
 
 | Feature | From | Value | Note |
 |---|---|---|---|
-| A crawler: the scraper and reader over several pages of one site (next page, links a level or two deep, a cap on pages, robots.txt) | Crawl4AI, Firecrawl | H | the scraper reads only the page shown; next after it |
 | A GIF of each run, with its cost and Jev's probabilities and pauses | browser-use `generate_gif`, cua record-and-render, jev-ultrafast inspector | M | the owner asked for it: "later" |
 | One HTML page per run: steps, screenshots, choices | agent-desktop `trace export`, cua trajectory viewer | M | |
 | Cross-origin frames through the extension | browser-use | M | built over CDP only |

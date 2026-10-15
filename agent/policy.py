@@ -52,8 +52,11 @@ DEFAULTS = {
                "refresh_hours": 24, "models": {}},
     # A question about one public page, read without a window (agent/reader.py):
     # the sources in the order tried, and the hidden browsers, first that starts.
-    "reader": {"sources": ["api", "site", "hidden", "jina"], "browsers": ["moli", "edge", "chrome"],
+    "reader": {"sources": ["api", "site", "hidden", "jina", "crawl"], "browsers": ["moli", "edge", "chrome"],
                "moli": ""},
+    # More than one page of a site (agent/crawler.py): a list over its pages,
+    # a question answered somewhere on the site.
+    "crawler": {"max_pages": 20, "max_depth": 2, "delay_seconds": 1.0, "robots": True, "links_per_page": 3},
     "operations": {},
     "rule": [],
 }

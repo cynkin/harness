@@ -41,6 +41,10 @@ READS = [
     ("what does https://example.com say the domain is for?", r"(?i)documentation|examples"),
     ("how many players are on a side in cricket, according to https://en.wikipedia.org/wiki/Cricket ?",
      r"(?i)\b(11|eleven)\b"),
+    # On another page of the site named: the crawler's (agent/crawler.py).
+    ("what is the UPC of the book Soumission on books.toscrape.com?", r"6957f44c3847a760"),
+    ("according to docs.python.org/3/, what is the default value of the sep parameter of print()?",
+     r"' '|single space|a space"),
 ]
 # Goals the reader must leave to a run: they do something, are the person's,
 # save a file, or name two sites or none.

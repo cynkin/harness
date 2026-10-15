@@ -74,11 +74,22 @@ refresh_hours = 24
 #   site    the page as the site sends it
 #   hidden  the page after its scripts ran, in a browser no one sees
 #   jina    Jina Reader renders it on its own servers (it sees the address)
-sources = ["api", "site", "hidden", "jina"]
+#   crawl   the rest of the page's site, link by link, in the hidden browser ([crawler])
+sources = ["api", "site", "hidden", "jina", "crawl"]
 # The hidden browsers, the first that starts is used. moli (github.com/lexmount/moli)
 # is used when `moli` below names its moli.exe, or it is on the PATH.
 browsers = ["moli", "edge", "chrome"]
 moli = "runs/moli/x/moli-v1.1.15-x86_64-pc-windows-msvc/moli.exe"   # relative: from this folder
+
+[crawler]
+# More than one page of a site (agent/crawler.py): a list followed over its
+# next pages, and a question answered somewhere on the site the goal names.
+# Never another site; a model picks links, these bound where it may go.
+max_pages = 20        # pages read for one list or one question
+max_depth = 2         # links away from the page named, for a question
+delay_seconds = 1.0   # a pause between pages, for the site's sake
+robots = true         # keep out of what the site's robots.txt closes
+links_per_page = 3    # links followed from a page that did not answer
 
 [operations]
 # "allow" or "deny" for each of the engine's operations (engine.OPERATIONS);

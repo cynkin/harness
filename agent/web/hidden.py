@@ -74,4 +74,14 @@ def read(url, program, timeout=30):
     with page(url, program, timeout) as found:
         state = found.observe()
         html = found.evaluate("document.documentElement.outerHTML") or ""
-        return state.get("title") or "", engine.page_text(state), html
+        return state.get("title") or "", whole_text(found) or engine.page_text(state), html
+
+
+def whole_text(found):
+    """All of a page's text: what observe() gives the engine is cut to what
+    it acts on (2962 of docs.python.org's 81462 characters, live 9 Oct), and a
+    reader wants the rest."""
+    try:
+        return found.evaluate("document.body ? document.body.innerText : ''") or ""
+    except Exception:
+        return ""

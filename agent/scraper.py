@@ -52,13 +52,17 @@ that is in the element shown as "after" (the row right after each item) has a
 selector starting with "+": "+ span.score". A selector that matches several
 elements in an item (its tags) gives all of them.
 "list" is null when no block is what the request wants.
+"more_pages": true when the request wants the list beyond this page (all of
+it, every page, the whole catalogue, a number of items more than shown here);
+false when this page's items are what it asks for.
 {trouble}
 {lists}
 
 JSON:"""
 SCHEMA = {"type": "object", "properties": {
     "list": {"type": ["integer", "null"]},
-    "fields": {"type": "array", "items": {"type": "object", "properties": {
+    "more_pages": {"type": "boolean"},
+    "fields":{"type": "array", "items": {"type": "object", "properties": {
         "name": {"type": "string"}, "selector": {"type": "string"},
         "attribute": {"type": ["string", "null"]}},
         "required": ["name", "selector", "attribute"]}}},
@@ -70,9 +74,11 @@ def _call(page, name, *args):
     return page.evaluate(f"({JS}).{name}(...{json.dumps(list(args))})")
 
 
-def scrape(page, what, goal, log=print):
+def scrape(page, what, goal, log=print, pages=True):
     """(columns, rows, how) for the list `what` asks for on `page`, or None.
-    `how` says which way the rows were read, for the log."""
+    `how` says which way the rows were read, for the log. `pages`: when the
+    model says the request wants more than this page, its next pages are
+    followed (agent/crawler.py; the tab moves on to them)."""
     try:
         lists = _call(page, "candidates", MOST_LISTS) or []
     except Exception as e:
@@ -107,7 +113,15 @@ def scrape(page, what, goal, log=print):
         for r in rows:
             r.pop(WHOLE, None)
         if rows and not empty:
-            return [f["name"] for f in fields], rows, f"selectors, list {reply['list']} of {len(lists)}"
+            how = f"selectors, list {reply['list']} of {len(lists)}"
+            if reply.get("more_pages") and pages:
+                # The list's next pages, by its own next link (agent/crawler.py).
+                from . import crawler
+                scope = next(c["scope"] for c in lists if c["list"] == reply["list"])
+                more, went = crawler.next_pages(page, reply["list"], scope, fields, what, goal, log)
+                rows += more
+                how += f", over {went + 1} pages" if went else ", one page (no next page found)"
+            return [f["name"] for f in fields], rows, how
         trouble = (f"\nAn earlier answer picked list {reply['list']} and its fields "
                    f"{', '.join(empty) or '(all)'} came back empty in most items: fix those selectors.\n")
         log(f"  scrape: {', '.join(empty) or 'every field'} empty in most rows; asking again")

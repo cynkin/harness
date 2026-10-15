@@ -181,3 +181,16 @@ hub and list every result on the first page with its name, price and rating"`
 lists every result (live 9 Oct: 16 rows; the price shows the deal and the list
 price both). And no window at all: `python scripts/demo.py "list every book on
 https://books.toscrape.com with its title, price and rating"`: 20 books.
+
+## The crawler (15 Oct)
+
+```
+python scripts/demo.py "save every quote on all pages of https://quotes.toscrape.com/js/ with its author to quotes.csv on the desktop"
+```
+Passes when: no window opens, the log shows `crawl: page 2` up to `page 10`,
+and quotes.csv has 100 quotes. Live: 100 rows, $0.0003.
+Harder, a question on another page of the site: `python scripts/demo.py "what
+is the UPC of the book Soumission on books.toscrape.com?"` answers
+6957f44c3847a760, `read hidden from the crawler, 2 pages, nothing opened`.
+And the cap: "every book in the whole catalogue of books.toscrape.com" stops
+at [crawler] max_pages (20 pages, 400 books).

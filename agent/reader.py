@@ -105,15 +105,27 @@ def read(goal, timeout=10):
         if len(text) < least:
             continue
         found = advisor.answer(goal, [relevant(text, goal)], asks=True)
-        if found:
+        if found and gives_it(found, goal, text):
             return found, text, source
+    if "crawl" in settings()["sources"]:
+        # Not on the page named: the rest of its site, link by link (agent/crawler.py).
+        from . import crawler
+        return crawler.find(url, goal, log=lambda *_: None)
     return None
+
+
+def gives_it(found, goal, text):
+    """Is `found` the answer, and not a sentence saying the page lacks it ("The
+    text does not state what language ... is written in", kept as the answer
+    when GitHub's API was out of requests, live 9 Oct)? planner.is_it's look."""
+    from .planner import is_it
+    return is_it(found, goal, text)
 
 
 def settings():
     """policy.toml [reader]: the order the sources are tried in, and the hidden
     browsers, first found first used."""
-    return {"sources": ["api", "site", "hidden", "jina"], "browsers": ["moli", "edge", "chrome"],
+    return {"sources": ["api", "site", "hidden", "jina", "crawl"], "browsers": ["moli", "edge", "chrome"],
             "moli": "", **(policy.POLICY.get("reader") or {})}
 
 
