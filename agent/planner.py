@@ -1538,7 +1538,8 @@ def _run(goal, max_steps=20, dry=False, log=print, ask=None, page=None, home=Non
         found = plan(goal, ask=ask, log=log)
     if found is None:
         log("no plan: working the goal as it is")
-        claimed, why, _ = engine_graph.run(goal, max_steps=max_steps, dry=dry, page=page)
+        claimed, why, work = engine_graph.run(goal, max_steps=max_steps, dry=dry, page=page)
+        close_tabs([work.page] if getattr(work, "page", None) is not None else [], goal, log)
         return claimed, why, {}
     if found["question"]:
         why = f"the goal is unclear ({found['question']}), and nobody said which it means"
@@ -1548,12 +1549,41 @@ def _run(goal, max_steps=20, dry=False, log=print, ask=None, page=None, home=Non
     if dry:
         log("DRY RUN: planned only, nothing done")
         return False, "planned only (dry run): nothing done", {}
-    claimed, why, values = carry_out(found, goal, page, max_steps, log, ask=ask, home=home)
+    tabs = []
+    try:
+        claimed, why, values = carry_out(found, goal, page, max_steps, log, ask=ask, home=home, tabs=tabs)
+    finally:
+        close_tabs(tabs, goal, log)
     if not claimed:
         log(f"\nNOT DONE: {why}")
     for line in usage.cost_lines():       # the whole plan: every step's models
         log(line)
     return claimed, why, values
+
+
+def close_tabs(tabs, goal, log=print):
+    """Close the tabs the run opened in the person's browser, when it ends.
+
+    Every "Open Edge at ..." opens a tab, and none was ever closed: a day of
+    runs and benches left hundreds open, and Edge's memory with them, until
+    the laptop ran out (15 Oct). A run that only tells the person something
+    leaves none; one that does something there ("open the cheapest one")
+    leaves the tab it ends on, as the goal sorter (a model) judges which it is.
+    The person's own tabs are never closed: only ones a Page opened."""
+    if not tabs:
+        return
+    keep_last = not sort_goal(goal).get("asks", False)
+    closed = 0
+    for n, page in enumerate(tabs):
+        keep = getattr(page, "target", getattr(page, "tab", None)) if keep_last and n == len(tabs) - 1 else None
+        before = len(getattr(page, "opened", ()))
+        try:
+            page.close(keep=keep)
+        except Exception:
+            continue
+        closed += before - len(getattr(page, "opened", ()))
+    if closed:
+        log(f"  closed {closed} tab(s) this run opened" + (", the last left open for you" if keep_last else ""))
 
 
 # ------------------------------------------------------------------ replanning
@@ -1707,7 +1737,7 @@ def replan_problems(new, done, failed, later=()):
     return out
 
 
-def carry_out(found, goal, page, max_steps, log, ask=None, home=None):
+def carry_out(found, goal, page, max_steps, log, ask=None, home=None, tabs=None):
     """The plan's steps, in order. Returns (claimed, why, values)."""
     from . import engine_graph
     from .native.window import Window
@@ -1716,7 +1746,7 @@ def carry_out(found, goal, page, max_steps, log, ask=None, home=None):
     said_by_step = None     # the last app step's own answer, for a read right after it
     on_site = None          # the website the goal names that the last app step opened
     editor = None       # the last desktop app switched to or opened: where a write goes
-    tabs = []           # the browser pages the steps worked in: a later step goes back to their tabs
+    tabs = [] if tabs is None else tabs     # the browser pages the steps worked in: a later step goes back to their tabs
     noted = len(panel.notes())      # the person's notes already folded into the plan
     n, replans = 0, 0
     tried = []          # [(step, why)] failed in this run's plans: each new plan is told them

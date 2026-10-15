@@ -443,14 +443,17 @@ class Tab(Dom):
     def app(self):
         return "msedge" if self.link.browser == "edge" else "chrome"
 
-    def close(self):
-        """Close every tab this Tab opened or followed, and nothing else."""
+    def close(self, keep=None):
+        """Close every tab this Tab opened or followed, and nothing else;
+        `keep`: one of them left open (the page a run ends on, for the person)."""
         for tab in self.opened:
+            if tab == keep:
+                continue
             try:
                 self.link.call("close", tab=tab)
             except (BridgeError, TimeoutError):
                 pass                        # already closed by the page itself
-        self.opened = []
+        self.opened = [tab] if keep in self.opened else []
 
 
 if __name__ == "__main__":

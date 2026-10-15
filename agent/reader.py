@@ -173,8 +173,9 @@ _failed = set()                 # programs that would not start hidden, this pro
 def hidden(url, timeout):
     """The page's text after its scripts ran, in a browser no window shows:
     never the person's browser, its cookies or its sign-ins. Each browser of
-    [reader] browsers is tried until one starts (Edge on this PC exits at once
-    when started headless, 9 Oct). "" with none."""
+    [reader] browsers is tried until one starts. "" with none. (Edge seemed not
+    to start headless on 9 Oct: it hands itself to a second process and exits,
+    and that copy was left running; web/hidden.py waits for it since 15 Oct.)"""
     import subprocess
     from .web import hidden as hidden_web
     for name, program in hidden_browsers():

@@ -194,3 +194,17 @@ is the UPC of the book Soumission on books.toscrape.com?"` answers
 6957f44c3847a760, `read hidden from the crawler, 2 pages, nothing opened`.
 And the cap: "every book in the whole catalogue of books.toscrape.com" stops
 at [crawler] max_pages (20 pages, 400 books).
+
+## A run leaves nothing running (15 Oct)
+
+Run a few goals back to back, then look in Task Manager's Details tab:
+```
+python scripts/demo.py "what is the UPC of the book Soumission on books.toscrape.com?"
+python scripts/demo.py "search amazon.in for usb c hub and list every result on the first page with its name, price and rating"
+```
+Passes when: no msedge.exe or chrome.exe is left whose command line has
+`cuse-hidden-` (PowerShell: `Get-CimInstance Win32_Process | ? CommandLine -match 'user-data-dir=\S*cuse-hidden'`),
+Edge has no new tabs from the first run and only the results tab from the
+second, the log says `closed N tab(s) this run opened`, and `%TEMP%` has no
+`cuse-hidden-*` folders older than 15 minutes. Live 15 Oct: 7 processes left
+by three runs, all Windows' own (22 before, with 530 MB of Edge renderers).

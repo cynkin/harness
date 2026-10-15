@@ -820,11 +820,14 @@ class Page(Dom):
     def app(self):
         return self.browser
 
-    def close(self):
-        """Close every tab this Page opened or followed, and nothing else."""
+    def close(self, keep=None):
+        """Close every tab this Page opened or followed, and nothing else;
+        `keep`: one of them left open (the page a run ends on, for the person)."""
         for target in self.opened:
+            if target == keep:
+                continue
             try:
                 self.cdp.call("Target.closeTarget", targetId=target)
             except Exception:
                 pass                        # already closed by the page itself
-        self.opened = []
+        self.opened = [target] if keep in self.opened else []
