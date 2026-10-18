@@ -1,6 +1,6 @@
 # Features not built yet
 
-Last updated 9 Oct 2026.
+Last updated 18 Oct 2026.
 
 Value: **H** next, **M** when a run shows the need, **L** only if a use comes
 up, **—** not for cuse.
@@ -22,6 +22,8 @@ up, **—** not for cuse.
 | Best of N runs with a judge | Agent-S bBoN | — | N times the person's screen |
 | TOTP codes from a stored secret | browser-use | — | secrets are a line not to cross |
 | Expose cuse over MCP | browser-use, cua-driver | — | waits with the plugin connectors |
+| cuse-hands' tools and server: `run_command`, `write_file`, `edit_file`, `undo`, `changes` behind the gate | Claude Code's permission prompts | H | the gate and the yes are built (18 Oct, docs/designs/hands.md); the tools are not |
+| Reading and writing the same file in one pipeline (`gc x \| sc x` empties it) as a high rule | — | M | Jev put it at 0.46, just under high (18 Oct) |
 | Sandboxes, VMs, cloud fleets | cua, UI-TARS | — | cuse is for the person's own PC |
 
 ## 2. From Claude's computer use

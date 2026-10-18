@@ -1,6 +1,6 @@
 # Built, but not yet run live
 
-Last updated 9 Oct 2026. Unit tests and the headless bench cover all of
+Last updated 18 Oct 2026. Unit tests and the headless bench cover all of
 these; what is missing is a run on the real screen.
 
 ## Never run live
@@ -8,6 +8,7 @@ these; what is missing is a run on the real screen.
 
 | Feature | Commit | What a live check needs |
 |---|---|---|
+| cuse-hands' yes: the red edges, the card, Windows Hello answered by a person | (18 Oct) | `python scripts/hands_ask.py "Rename-Item a.txt b.txt"` (card), then `"Remove-Item -Recurse build"` (card, then Hello); nothing is run |
 | The investigator's `ask_person` answered by a person, and the server added to Claude Desktop | (8 Oct) | `--mcp-config`, add it, reproduce a bug, let Claude ask for a fresh reproduction |
 | The investigator's `browser_console` (console errors and failed requests over the browser's own debugging port) | (8 Oct) | tick chrome://inspect/#remote-debugging, reproduce a page error, ask Agent Y a question that needs the console |
 | Background input for every desktop app (cuse's Window measured on Calculator, Paint and a WinForms form; not yet a goal run through the engine) | (8 Oct) | a desktop goal while the person works in another window, e.g. "In Calculator, work out 12*30" and a WinForms demo (`scripts/demos.py`), with the person typing elsewhere |

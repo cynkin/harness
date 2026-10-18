@@ -140,7 +140,7 @@ def main():
         if do == "size":
             return set_size(float(body["w"]), float(body["h"]), corner=body.get("corner"))
         if do == "edge":
-            edge.configure(**{k: body[k] for k in ("edge", "motion", "working", "waiting", "outline", "pointer")
+            edge.configure(**{k: body[k] for k in ("edge", "motion", "working", "waiting", "danger", "outline", "pointer")
                               if k in body})
             return True
         if do == "close":

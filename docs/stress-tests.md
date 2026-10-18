@@ -208,3 +208,18 @@ Edge has no new tabs from the first run and only the results tab from the
 second, the log says `closed N tab(s) this run opened`, and `%TEMP%` has no
 `cuse-hidden-*` folders older than 15 minutes. Live 15 Oct: 7 processes left
 by three runs, all Windows' own (22 before, with 530 MB of Edge renderers).
+
+## The cuse-hands gate (18 Oct)
+
+```
+python scripts/hands_ask.py "git status"
+python scripts/hands_ask.py "Rename-Item a.txt b.txt"
+python scripts/hands_ask.py "Remove-Item -Recurse build"
+```
+Nothing is ever run. Passes when: `git status` prints read and asks nothing;
+the rename opens a "Changes your PC" card with the screen's edges running red,
+no "Don't ask again", and the edges go dark after your answer; the delete
+opens "High risk · Windows Hello next", and Allow brings up Windows Hello,
+where Cancel prints "not allowed". Harder: leave a card unanswered for 5
+minutes (refused), close the panel first (it starts again or refuses), and
+`"Get-Content notes.txt | Set-Content notes.txt"`, which must not print read.

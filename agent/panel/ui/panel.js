@@ -384,6 +384,9 @@ function onPlan(e) {
 function risk(r) {
   if (r.kind === "handover") return { label: "Your turn", icon: "hand", high: false };
   if (r.kind === "secret") return { label: "Password", icon: "key", high: false };
+  if (r.category === "hands")         // cuse-hands: never "don't ask again"
+    return r.hello ? { label: "High risk · Windows Hello next", icon: "key", high: true }
+                   : { label: "Changes your PC", icon: "term", high: true };
   if (r.category && KIND[r.category]) return KIND[r.category];
   const reason = r.reason || "";
   if (/^CONSENT/.test(reason)) return { label: "Consent", icon: "shield", high: false };
@@ -408,6 +411,7 @@ function openAsk(e, bulk) {
   if (r.kind === "approval") {
     title = `${VERB[r.verb] || esc(r.verb)} <q>${esc(r.arg)}</q>`;
     why = reasonText(r);
+    if (r.category === "hands") code = String(r.note || "");    // the folder, or the diff
   } else if (r.kind === "handover") {
     title = "Take over, then hand back";
     why = r.why || "";

@@ -45,8 +45,8 @@ import time
 from ctypes import wintypes
 
 TITLE = "cuse edge"
-DEFAULTS = {"edge": True, "motion": "flow", "working": "#5EE6C0", "waiting": "#FFB547", "outline": True,
-            "pointer": True}
+DEFAULTS = {"edge": True, "motion": "flow", "working": "#5EE6C0", "waiting": "#FFB547", "danger": "#FF3B3B",
+            "outline": True, "pointer": True}
 THICK = 22                  # px at 100%
 FPS = 30
 SLIDE, HOLD, FADE = 0.18, 1.1, 0.3      # s: the corners close in, stay, and go
@@ -236,7 +236,8 @@ def strips_for(screen, cls):
 
 
 class Edge:
-    """The edges of every screen, on their own thread. set_state("working" | "waiting" | None)."""
+    """The edges of every screen, on their own thread. set_state("working" | "waiting" | "danger" | None).
+    "danger": red, the light running at full speed, while cuse-hands waits for a yes."""
 
     def __init__(self, settings=None):
         self.settings = {**DEFAULTS, **(settings or {})}
@@ -552,10 +553,14 @@ def state_of(event, current, running):
     kind = event.get("kind")
     if kind == "run":
         return "working", True
+    if kind == "ask" and (event.get("request") or {}).get("danger"):
+        return "danger", running                    # cuse-hands asks before it changes the PC
     if kind in ("ask", "attention", "held"):         # held: the person took over
         return "waiting", running
     if kind in ("answered", "now", "released") and running:
         return "working", running
+    if kind == "answered" and current == "danger":  # a hands question outside any run
+        return None, running
     if kind == "end":
         return None, False
     return current, running
