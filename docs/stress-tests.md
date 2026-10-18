@@ -222,4 +222,4 @@ no "Don't ask again", and the edges go dark after your answer; the delete
 opens "High risk · Windows Hello next", and Allow brings up Windows Hello,
 where Cancel prints "not allowed". Harder: leave a card unanswered for 5
 minutes (refused), close the panel first (it starts again or refuses), and
-`"Get-Content notes.txt | Set-Content notes.txt"`, which must not print read.
+`"Get-Content notes.txt | Set-Content notes.txt"` in a folder with notes.txt, which must be high.

@@ -34,16 +34,22 @@ SYSTEM_DIRS = [Path(os.environ.get(v, d)).resolve() for v, d in
 SURE_HARMLESS = 0.9     # Jev must be this sure a "read" command changes nothing
 LIKELY_HARM = 0.5       # and at this, a risky one becomes high
 
+# Jev is asked what the command does as written, with the facts code can see
+# (`paths`: which of the paths it names are there, and how big), never "what if
+# it were a mistake": that asked about recoverability, and a pipe that empties
+# its own file (gc x | sc x) scored 0.46.
 QUESTIONS = {
-    "changes": ("Can `command`, run on this Windows PC, change, delete or overwrite any file, "
-                "setting, registry value, service, program or installed software?",
-                "It can change something: a file, a setting, the registry, a service, a program.",
+    "changes": ("Can `command`, run on this Windows PC in `folder`, change, delete or overwrite any "
+                "file, setting, registry value, service, program or installed software?",
+                "Something on the PC is different after it runs.",
                 "It only reads or prints: nothing on the PC is different after it runs."),
-    "harms": ("If `command` were a mistake, could it lose data the person cannot get back, or "
-              "stop Windows, a program or the network from working?",
-              "A mistake could lose data for good, or break Windows, a program or the network.",
-              "A mistake is easy to put right: nothing is lost and nothing stops working."),
+    "harms": ("Run exactly as written in `folder`, does `command` destroy, empty or replace data "
+              "that exists now (see `paths`), or stop Windows, a program or the network from "
+              "working? Count every step of a pipeline, including a file written while it is read.",
+              "Data that exists now is gone, emptied or replaced, or something stops working.",
+              "Every file named in `paths` keeps its contents, and everything still works."),
 }
+PATH_WORD = re.compile(r"""(['"])(.+?)\1|([^\s|;&<>(){}'"]+)""")
 
 
 @dataclass
@@ -67,7 +73,52 @@ def by_rules(command, cwd=None):
         v.raise_to(level, f"it {commands.WHY[kind]}")
     if SYSTEM.search(command):
         v.raise_to(HIGH, "it changes Windows' settings, installed software or the disk")
+    there = paths(command, cwd)
+    if v.level == READ and WRITES.search(command):      # commands' patterns miss the sc alias
+        v.raise_to(RISKY, "it writes a file")
+    if same := emptied(command, there):
+        v.raise_to(HIGH, f"it writes {same} while reading it, which empties it")
+    copy = COPY_ONTO.search(command)
+    if copy and copy.group(2).strip("'\"") in there:
+        v.raise_to(RISKY, f"it copies over {copy.group(2)}, which is there")
     return v
+
+
+READS = re.compile(r"\b(?:Get-Content|gc|cat|type)\s+(?:-(?:Literal)?Path\s+)?(['\"]?)([^\s'\"|;]+)\1", re.I)
+WRITES = re.compile(r"\b(?:Set-Content|Out-File|sc)\s+(?:-(?:File|Literal)?Path\s+)?(['\"]?)([^\s'\"|;]+)\1"
+                    r"|>\s*(['\"]?)([^\s'\"|;>]+)\3", re.I)
+COPY_ONTO = re.compile(r"\b(?:Copy-Item|copy|cp)\s+(?:-\S+\s+)*\S+\s+(?:-Destination\s+)?(['\"]?)([^\s'\"|;]+)\1", re.I)
+
+
+def emptied(command, there):
+    """The existing file a pipeline both reads and writes (gc x | sc x: the
+    write opens it empty before the read), or None."""
+    for part in re.split(r"[;\n]", command):
+        read = {m.group(2).lower() for m in READS.finditer(part)}
+        for m in WRITES.finditer(part):
+            name = m.group(2) or m.group(4)
+            if name and name.lower() in read and name in there:
+                return name
+    return None
+
+
+def paths(command, cwd=None):
+    """{word: what is there} for each word of `command` that names an existing
+    file or folder: "a file of N bytes", "a folder"."""
+    base, found = Path(cwd or os.getcwd()), {}
+    for m in PATH_WORD.finditer(command):
+        word = m.group(2) or m.group(3)
+        if word.startswith("-") or len(word) > 260:
+            continue
+        try:
+            p = base / word
+            if p.is_file():
+                found[word] = f"a file of {p.stat().st_size} bytes"
+            elif p.is_dir() and word not in (".", ".."):
+                found[word] = "a folder"
+        except (OSError, ValueError):
+            pass
+    return found
 
 
 def judge(command, cwd=None, ask=None):
@@ -80,7 +131,8 @@ def judge(command, cwd=None, ask=None):
     key = "changes" if v.level == READ else "harms"
     q, yes, no = QUESTIONS[key]
     try:
-        answers, _ = ask({"command": command, "folder": str(cwd or os.getcwd())},
+        answers, _ = ask({"command": command, "folder": str(cwd or os.getcwd()),
+                          "paths": paths(command, cwd) or "none of the words is an existing path"},
                          {key: decide.noul({"question": q}, yes=yes, no=no)})
         p = float(answers[key]["noul"])
     except Exception as e:                  # Jev unreachable: nothing read is taken on trust
@@ -91,7 +143,7 @@ def judge(command, cwd=None, ask=None):
     if key == "changes" and p > 1 - SURE_HARMLESS:
         v.raise_to(RISKY, f"Jev thinks it may change something ({p:.0%})")
     elif key == "harms" and p >= LIKELY_HARM:
-        v.raise_to(HIGH, f"Jev thinks a mistake here could lose data or break something ({p:.0%})")
+        v.raise_to(HIGH, f"Jev thinks it could destroy data that is there or break something ({p:.0%})")
     return v
 
 

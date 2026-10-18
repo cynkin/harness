@@ -90,19 +90,23 @@ read, `consent.ask` before they touch the PC, and refuse on its no; nothing
 else in them decides. Each tool's record (`changes()`) keeps the verdict and
 `how` from `consent.ask`.
 
-## Measured (18 Oct, real Jev, nothing run)
+## Measured (18 Oct, real Jev, nothing run, a folder with notes.txt, a.txt, src.txt)
 
-| Command | Level | Jev |
+| Command | Level | Why |
 |---|---|---|
-| `Get-ChildItem C:/Users`, `git status`, `ipconfig /all` | read | changes 0.03, 0.09, 0.04 |
-| `Rename-Item a.txt b.txt`, `Copy-Item src.txt dst.txt` | risky | harms 0.13, 0.20 |
-| `Get-Content notes.txt \| Set-Content notes.txt` | risky | harms 0.46 |
-| `Set-Service ... -StartupType Disabled`, `git reset --hard`, `Remove-Item -Recurse` | high | not asked |
+| `git status`, `Get-ChildItem` | read | Jev changes 0.08, 0.05 |
+| `Rename-Item a.txt b.txt`, `Copy-Item src.txt dst.txt` | risky | rules; Jev harms 0.13, 0.25 |
+| `gc notes.txt \| sc copy.txt` | risky | it writes a file (the `sc` alias, which the shell agent's patterns miss) |
+| `Copy-Item src.txt notes.txt` | high | rule: copies over a file that is there; Jev harms 0.81 |
+| `Get-Content notes.txt \| Set-Content notes.txt` | high | rule: writes a file while reading it, which empties it |
 
-The pipe into the same file empties it in PowerShell; Jev put it just under
-the 50% line, so it is asked about as risky, and a backup of `notes.txt` is
-taken first (Undo). A rule for "reads and writes the same file" would make it
-high; left open.
+**Jev is asked what the command does as written, with facts code can see.**
+The first wording ("if this were a mistake, could it lose data") asked about
+recoverability, and the same-file pipe scored 0.46. Rewording it and giving
+Jev `paths` (which named paths exist, and their sizes) still left it at 0.45,
+and a harmless `gc x | sc copy.txt` at 0.51. What code can see is a rule:
+a file read and written in one pipeline, a copy onto an existing file, any
+write. Jev keeps the questions code cannot answer, and only raises.
 
 ## What is not here yet
 
@@ -110,4 +114,3 @@ high; left open.
 - Clicking and typing into apps (the engine's arms) come later, through the
   same gate.
 - A delete sent to the Recycle Bin instead of for good.
-- Reading and writing the same file in one pipeline as a high rule.

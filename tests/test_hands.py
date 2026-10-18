@@ -54,9 +54,20 @@ def test_high_is_not_asked_about_and_jev_down_takes_nothing_on_trust():
 
 def test_jev_reads_the_command_and_its_folder(tmp_path):
     ask = jev(0.0)
-    risk.judge("dir", cwd=tmp_path, ask=ask)
+    (tmp_path / "notes.txt").write_text("hello")
+    risk.judge("Get-Content notes.txt missing.txt", cwd=tmp_path, ask=ask)
     state, questions = ask.asked[0]
-    assert state == {"command": "dir", "folder": str(tmp_path)} and list(questions) == ["changes"]
+    assert state["folder"] == str(tmp_path) and list(questions) == ["changes"]
+    assert state["paths"] == {"notes.txt": "a file of 5 bytes"}     # what is there, not what is not
+
+
+def test_what_code_can_see_is_a_rule(tmp_path):
+    (tmp_path / "notes.txt").write_text("hello")
+    (tmp_path / "src.txt").write_text("s")
+    empties = risk.by_rules("Get-Content notes.txt | Set-Content notes.txt", tmp_path)
+    assert empties.level == risk.HIGH and "empties it" in empties.why[-1]
+    assert risk.by_rules("gc notes.txt | sc copy.txt", tmp_path).level == risk.RISKY
+    assert risk.by_rules("Copy-Item src.txt notes.txt", tmp_path).why[-1] == "it copies over notes.txt, which is there"
 
 
 def test_a_write_is_risky_and_in_windows_high(tmp_path):

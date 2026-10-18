@@ -10,7 +10,12 @@ Prints what you answered. The command itself is never run.
 import os
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+VENV = os.path.join(ROOT, ".venv", "Scripts", "python.exe")
+if os.path.exists(VENV) and os.path.normcase(sys.executable) != os.path.normcase(VENV):
+    import subprocess                   # run under the project's own Python (the system one lacks requests)
+    sys.exit(subprocess.call([VENV, os.path.abspath(__file__), *sys.argv[1:]]))
+sys.path.insert(0, ROOT)
 
 from agent.hands import consent, risk  # noqa: E402
 
