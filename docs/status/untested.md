@@ -8,6 +8,7 @@ these; what is missing is a run on the real screen.
 
 | Feature | Commit | What a live check needs |
 |---|---|---|
+| The cuse-hands hook in a real Claude Code session | (19 Oct) | `python scripts/hands_install.py`, a new session, ask it to rename a file; the card, then `scripts/hands_undo.py` |
 | cuse-hands' yes: the red edges, the card, Windows Hello answered by a person | (18 Oct) | `python scripts/hands_ask.py "Rename-Item a.txt b.txt"` (card), then `"Remove-Item -Recurse build"` (card, then Hello); nothing is run |
 | The investigator's `ask_person` answered by a person, and the server added to Claude Desktop | (8 Oct) | `--mcp-config`, add it, reproduce a bug, let Claude ask for a fresh reproduction |
 | The investigator's `browser_console` (console errors and failed requests over the browser's own debugging port) | (8 Oct) | tick chrome://inspect/#remote-debugging, reproduce a page error, ask Agent Y a question that needs the console |

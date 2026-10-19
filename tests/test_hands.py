@@ -128,3 +128,40 @@ def test_the_edges_run_red_while_hands_asks():
     assert edge.state_of({"kind": "answered"}, "danger", True) == ("working", True)
     assert edge.state_of({"kind": "ask", "request": {}}, "working", True) == ("waiting", True)
     assert "danger" in edge.DEFAULTS
+
+
+def test_the_hook_backs_up_on_a_yes_and_denies_on_a_no(tmp_path, monkeypatch):
+    from agent.hands import hook
+    monkeypatch.setattr(hook, "BACKUPS", tmp_path / "backups")
+    monkeypatch.setattr(risk.decide, "ask", jev(0.0))
+    (tmp_path / "notes.txt").write_text("keep me")
+    event = {"tool_name": "PowerShell", "cwd": str(tmp_path),
+             "tool_input": {"command": "Copy-Item src.txt notes.txt"}}
+    said = hook.decide(event, ask=lambda *a: (True, "allowed by the person"))["hookSpecificOutput"]
+    assert said["permissionDecision"] == "allow"
+    change = next((tmp_path / "backups").iterdir())
+    assert (change / "0_notes.txt").read_text() == "keep me"
+    said = hook.decide(event, ask=lambda *a: (False, "refused by the person"))["hookSpecificOutput"]
+    assert said["permissionDecision"] == "deny" and "ask the person" in said["permissionDecisionReason"]
+    edit = {"tool_name": "Edit", "cwd": str(tmp_path),
+            "tool_input": {"file_path": "notes.txt", "old_string": "keep", "new_string": "lose"}}
+    seen = []
+    hook.decide(edit, ask=lambda *a: seen.append(a) or (False, "no"))
+    assert seen[0][0] == risk.RISKY and "keep\n->\nlose" in seen[0][2]
+
+
+def test_the_hook_is_silent_on_reads_and_other_tools(tmp_path, monkeypatch):
+    from agent.hands import hook
+    monkeypatch.setattr(risk.decide, "ask", jev(0.0))
+    never = lambda *a: pytest.fail("a read is not asked about")
+    assert hook.decide({"tool_name": "Bash", "cwd": str(tmp_path), "tool_input": {"command": "git status"}},
+                       ask=never) is None
+    assert hook.decide({"tool_name": "Read", "tool_input": {"file_path": "x"}}, ask=never) is None
+
+
+def test_the_hook_failing_is_a_no(monkeypatch, capsys):
+    from agent.hands import hook
+    import io, json, sys
+    monkeypatch.setattr(sys, "stdin", io.StringIO("not json"))
+    hook.main()
+    assert json.loads(capsys.readouterr().out)["hookSpecificOutput"]["permissionDecision"] == "deny"

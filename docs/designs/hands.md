@@ -75,6 +75,24 @@ Each command is sorted into **read**, **risky** or **high**:
   and the first 200 characters of the command. Cancel, a wrong PIN or Hello
   not set up is a no.
 
+## Claude Code: the gate as a hook (19 Oct)
+
+Claude Code already has arms (Bash, PowerShell, Write, Edit). `agent/hands/hook.py`
+is a PreToolUse hook in front of them, so no runner and no server are needed
+for it:
+
+- read: the hook says nothing; Claude Code's own permissions apply.
+- risky or high: `consent.ask`. A yes is `allow`, after the files the call
+  names are copied to `runs/hands/<change>/` with `change.json` (the call,
+  the verdict, who allowed it); `python scripts/hands_undo.py <change>` puts
+  them back. A no is `deny`, and Claude reads why.
+- The hook failing (bad input, a crash) is a deny, never a silent yes.
+- `python scripts/hands_install.py` adds it to `~/.claude/settings.json` for
+  every session (a copy of the settings kept first); `--remove` takes it out.
+  Timeout 900 s: the card waits 5 minutes, Hello after.
+
+The cuse-hands MCP server (below) is then only for other LLMs.
+
 ## Who builds what
 
 | Piece | File | State (18 Oct) |
@@ -83,6 +101,7 @@ Each command is sorted into **read**, **risky** or **high**:
 | The yes | `agent/hands/consent.py` | built, tested with stand-ins; Hello reports available on this PC |
 | Red edges, the card's label | `agent/panel/edge.py`, `window.py`, `ui/panel.js` | built, tested (`state_of`) |
 | A check end to end that runs nothing | `scripts/hands_ask.py` | built |
+| The Claude Code hook, backups, undo | `agent/hands/hook.py`, `scripts/hands_undo.py`, `scripts/hands_install.py` | built, tested; a read passed through the real hook silently (19 Oct) |
 | The tools and the MCP server | `agent/hands/actions.py`, `agent/hands/server.py` | **not built**; the owner writes them, or a fresh session |
 
 The tools must call `risk.judge` (or `risk.for_write`) and, for anything above
