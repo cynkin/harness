@@ -16,7 +16,10 @@ ORDER = {READ: 0, RISKY: 1, HIGH: 2}
 
 # What the rules' kinds of command are, as levels.
 HIGH_KINDS = {"delete", "kill", "admin"}
-RISKY_KINDS = {"overwrite", "move", "rename", "copy", "create", "start"}
+# Only what deletes or changes what is there is asked about (the owner, 19 Oct:
+# "writing new files isn't risky"); a copy or a new file is noted, never asked.
+RISKY_KINDS = {"overwrite", "move", "rename", "start"}
+NEW_KINDS = {"copy", "create"}
 
 # Beyond the shell agent's patterns: what changes Windows itself.
 SYSTEM = re.compile(
@@ -40,9 +43,10 @@ LIKELY_HARM = 0.5       # and at this, a risky one becomes high
 # its own file (gc x | sc x) scored 0.46.
 QUESTIONS = {
     "changes": ("Can `command`, run on this Windows PC in `folder`, change, delete or overwrite any "
-                "file, setting, registry value, service, program or installed software?",
-                "Something on the PC is different after it runs.",
-                "It only reads or prints: nothing on the PC is different after it runs."),
+                "file, setting, registry value, service, program or installed software that exists "
+                "now? Creating a new file or folder does not count.",
+                "Something that exists now is different or gone after it runs.",
+                "It only reads, prints or adds new files: everything that existed is as it was."),
     "harms": ("Run exactly as written in `folder`, does `command` destroy, empty or replace data "
               "that exists now (see `paths`), or stop Windows, a program or the network from "
               "working? Count every step of a pipeline, including a file written while it is read.",
@@ -69,13 +73,15 @@ def by_rules(command, cwd=None):
     found = commands.effective_kinds(command, cwd)
     v = Verdict(READ)
     for kind in found:
-        level = HIGH if kind in HIGH_KINDS else RISKY
+        level = HIGH if kind in HIGH_KINDS else READ if kind in NEW_KINDS else RISKY
         v.raise_to(level, f"it {commands.WHY[kind]}")
     if SYSTEM.search(command):
         v.raise_to(HIGH, "it changes Windows' settings, installed software or the disk")
     there = paths(command, cwd)
-    if v.level == READ and WRITES.search(command):      # commands' patterns miss the sc alias
-        v.raise_to(RISKY, "it writes a file")
+    for m in WRITES.finditer(command):                  # commands' patterns miss the sc alias
+        name = m.group(2) or m.group(4)
+        if name in there or "$" in name:                # a variable: where it points is not known
+            v.raise_to(RISKY, f"it writes {name}, which is there")
     if same := emptied(command, there):
         v.raise_to(HIGH, f"it writes {same} while reading it, which empties it")
     copy = COPY_ONTO.search(command)
@@ -150,7 +156,7 @@ def judge(command, cwd=None, ask=None):
 def for_write(path):
     """The verdict for writing the file at `path` (write_file, edit_file)."""
     p = Path(path).resolve()
-    v = Verdict(RISKY, ["it writes a file" + (" that is there (a copy is kept first)" if p.exists() else "")])
+    v = Verdict(RISKY, ["it changes a file that is there (a copy is kept first)"]) if p.exists()         else Verdict(READ, ["it writes a new file"])
     if any(p == d or d in p.parents for d in SYSTEM_DIRS):
         v.raise_to(HIGH, "the file is in a Windows or program folder")
     return v

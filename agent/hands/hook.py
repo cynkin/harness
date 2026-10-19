@@ -73,6 +73,9 @@ def decide(event, ask=None):
         return None
     v, title, detail = found
     if v.level == risk.READ:
+        if tool in WRITES and not Path(cwd, title.split(" ", 1)[1]).exists():
+            size = len((given.get("content") or "").encode("utf-8"))
+            return {"systemMessage": f"cuse-hands: new file {title.split(' ', 1)[1]}, {size / 1024:.1f} KB"}
         return None
     allowed, how = (ask or consent.ask)(v.level, title, detail, v.why)
     if allowed:

@@ -66,12 +66,15 @@ def test_what_code_can_see_is_a_rule(tmp_path):
     (tmp_path / "src.txt").write_text("s")
     empties = risk.by_rules("Get-Content notes.txt | Set-Content notes.txt", tmp_path)
     assert empties.level == risk.HIGH and "empties it" in empties.why[-1]
-    assert risk.by_rules("gc notes.txt | sc copy.txt", tmp_path).level == risk.RISKY
+    assert risk.by_rules("gc notes.txt | sc copy.txt", tmp_path).level == risk.READ   # a new file
+    assert risk.by_rules("gc src.txt | sc notes.txt", tmp_path).level == risk.RISKY
     assert risk.by_rules("Copy-Item src.txt notes.txt", tmp_path).why[-1] == "it copies over notes.txt, which is there"
 
 
 def test_a_write_is_risky_and_in_windows_high(tmp_path):
-    assert risk.for_write(tmp_path / "new.txt").level == risk.RISKY
+    assert risk.for_write(tmp_path / "new.txt").level == risk.READ          # a new file is noted, not asked
+    (tmp_path / "old.txt").write_text("x")
+    assert risk.for_write(tmp_path / "old.txt").level == risk.RISKY
     windows = os.environ.get("SystemRoot", r"C:\Windows")
     assert risk.for_write(os.path.join(windows, "System32", "drivers", "etc", "hosts")).level == risk.HIGH
 
@@ -165,3 +168,12 @@ def test_the_hook_failing_is_a_no(monkeypatch, capsys):
     monkeypatch.setattr(sys, "stdin", io.StringIO("not json"))
     hook.main()
     assert json.loads(capsys.readouterr().out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_a_new_file_is_noted_with_its_size(tmp_path, monkeypatch):
+    from agent.hands import hook
+    said = hook.decide({"tool_name": "Write", "cwd": str(tmp_path),
+                        "tool_input": {"file_path": "report.csv", "content": "x" * 2048}},
+                       ask=lambda *a: pytest.fail("a new file is not asked about"))
+    assert said == {"systemMessage": f"cuse-hands: new file {tmp_path / 'report.csv'}, 2.0 KB"}
+    assert risk.by_rules("Copy-Item a.txt b.txt", tmp_path).level == risk.READ

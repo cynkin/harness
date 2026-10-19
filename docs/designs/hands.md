@@ -87,9 +87,18 @@ for it:
   the verdict, who allowed it); `python scripts/hands_undo.py <change>` puts
   them back. A no is `deny`, and Claude reads why.
 - The hook failing (bad input, a crash) is a deny, never a silent yes.
-- `python scripts/hands_install.py` adds it to `~/.claude/settings.json` for
-  every session (a copy of the settings kept first); `--remove` takes it out.
+- **Only when you work with cuse** (the owner, 19 Oct: he builds many projects
+  with Claude Code and the gate must not slow them or cost tokens):
+  `python scripts/claude_cuse.py [folder]` starts Claude Code with
+  `--settings runs/hands/claude-settings.json`, which holds the hook. Nothing
+  goes in `~/.claude/settings.json`; every other session runs no hook at all.
   Timeout 900 s: the card waits 5 minutes, Hello after.
+- **New files are not asked about** (the owner: "writing new files isn't
+  risky"): a Write to a path not there, a copy to a new name, `New-Item`, a
+  write to a new file. A new file from Write shows a line with its size
+  ("cuse-hands: new file report.csv, 2.0 KB"). Deleting or changing what is
+  there (Edit, an overwrite, a copy onto a file, rename, move) is asked about;
+  starting a program still is, since it can do anything.
 
 The cuse-hands MCP server (below) is then only for other LLMs.
 
@@ -101,7 +110,7 @@ The cuse-hands MCP server (below) is then only for other LLMs.
 | The yes | `agent/hands/consent.py` | built, tested with stand-ins; Hello reports available on this PC |
 | Red edges, the card's label | `agent/panel/edge.py`, `window.py`, `ui/panel.js` | built, tested (`state_of`) |
 | A check end to end that runs nothing | `scripts/hands_ask.py` | built |
-| The Claude Code hook, backups, undo | `agent/hands/hook.py`, `scripts/hands_undo.py`, `scripts/hands_install.py` | built, tested; a read passed through the real hook silently (19 Oct) |
+| The Claude Code hook, backups, undo | `agent/hands/hook.py`, `scripts/hands_undo.py`, `scripts/claude_cuse.py` | built, tested; a read passed through the real hook silently; installed globally once it gated every session and Hello looped (issue 57), so it is now per session (19 Oct) |
 | The tools and the MCP server | `agent/hands/actions.py`, `agent/hands/server.py` | **not built**; the owner writes them, or a fresh session |
 
 The tools must call `risk.judge` (or `risk.for_write`) and, for anything above
