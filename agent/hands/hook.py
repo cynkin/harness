@@ -91,6 +91,9 @@ def decide(event, ask=None):
 def main():
     try:
         event = json.loads(sys.stdin.read() or "{}")
+        from .consent import log            # issue 57: is the hook run more than once for one call?
+        log(f"hook {event.get('tool_name')} {event.get('tool_use_id', '')} "
+            f"{str((event.get('tool_input') or {}).get('command', ''))[:60]!r}")
         answer = decide(event)
     except Exception as e:               # the gate failing is a no, never a silent yes
         answer = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",

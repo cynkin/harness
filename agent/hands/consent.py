@@ -7,6 +7,9 @@ captures and answered only with its page's token; Hello is Windows' own.
 Anything but a clear yes is a no.
 """
 import asyncio
+import ctypes
+import os
+import time
 
 from .. import panel
 from .risk import HIGH
@@ -36,8 +39,94 @@ def ask(level, title, detail, why):
     return ok, ("allowed by the person in the cuse panel and Windows Hello" if ok else how)
 
 
+HELLO_LOG = None           # runs/hands/hello.log, set on first use
+RESULTS = {0: "verified", 1: "no Hello device", 2: "not set up for you", 3: "disabled by policy",
+           4: "device busy", 5: "too many tries", 6: "canceled"}
+
+
+def log(line):
+    global HELLO_LOG
+    from .. import config
+    HELLO_LOG = HELLO_LOG or config.RUNS_DIR / "hands" / "hello.log"
+    HELLO_LOG.parent.mkdir(parents=True, exist_ok=True)
+    with open(HELLO_LOG, "a", encoding="utf-8") as f:
+        f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} pid {os.getpid()} {line}\n")
+
+
 def hello(message):
-    """(verified, why not) from Windows Hello."""
+    """(verified, why not) from Windows Hello, owned by the cuse panel's window
+    (issue 57: asked from a process with no window, it came back again and
+    again); the plain call only when there is no panel window to own it."""
+    hwnd = ctypes.windll.user32.FindWindowW(None, panel.TITLE)
+    log(f"asked, panel window {hwnd:#x}" if hwnd else "asked, no panel window")
+    if hwnd:
+        try:
+            code = for_window(hwnd, message)
+            log(f"answer {code} ({RESULTS.get(code, '?')})")
+            if code == 0:
+                return True, ""
+            return False, f"refused: Windows Hello said {RESULTS.get(code, code)}"
+        except Exception as e:
+            log(f"for the window failed: {e!r}; the plain call instead")
+    ok, why = plain_hello(message)
+    log(f"plain answer {ok} {why}")
+    return ok, why
+
+
+IID_INTEROP = "{39E050C3-4E74-441A-8DC0-B81104DF949C}"   # IUserConsentVerifierInterop
+IID_OPERATION = "{FD596FFD-2318-558F-9DBE-D21DF43764A5}"  # IAsyncOperation<UserConsentVerificationResult>
+IID_ASYNC_INFO = "{00000036-0000-0000-C000-000000000046}"
+
+
+def _guid(text):
+    g = (ctypes.c_byte * 16)()
+    ctypes.oledll.ole32.CLSIDFromString(ctypes.c_wchar_p(text), ctypes.byref(g))
+    return g
+
+
+def _method(obj, index, *argtypes):
+    """Method `index` of the COM object at `obj` (a c_void_p), callable."""
+    vtable = ctypes.cast(obj, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+    return ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, *argtypes)(vtable[index])
+
+
+def for_window(hwnd, message, wait=WAIT):
+    """The UserConsentVerificationResult (0 verified) of Hello owned by `hwnd`,
+    through IUserConsentVerifierInterop, the way a desktop app is meant to ask."""
+    combase = ctypes.windll.combase
+    combase.RoInitialize(1)                     # MTA; already initialised is fine
+    hs = ctypes.c_void_p()
+    name = "Windows.Security.Credentials.UI.UserConsentVerifier"
+    combase.WindowsCreateString(ctypes.c_wchar_p(name), len(name), ctypes.byref(hs))
+    text = ctypes.c_void_p()
+    combase.WindowsCreateString(ctypes.c_wchar_p(message), len(message), ctypes.byref(text))
+    factory, op, info = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+    try:
+        ctypes.oledll.combase.RoGetActivationFactory(hs, ctypes.byref(_guid(IID_INTEROP)), ctypes.byref(factory))
+        _method(factory, 6, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(
+            factory, hwnd, text, ctypes.byref(_guid(IID_OPERATION)), ctypes.byref(op))
+        _method(op, 0, ctypes.c_void_p, ctypes.c_void_p)(op, ctypes.byref(_guid(IID_ASYNC_INFO)), ctypes.byref(info))
+        status, end = ctypes.c_int(0), time.time() + wait
+        while time.time() < end:
+            _method(info, 7, ctypes.c_void_p)(info, ctypes.byref(status))
+            if status.value:                    # 1 completed, 2 canceled, 3 error
+                break
+            time.sleep(0.1)
+        if status.value != 1:
+            return 6                            # cancelled, failed or no answer: a no
+        result = ctypes.c_int(-1)
+        _method(op, 8, ctypes.c_void_p)(op, ctypes.byref(result))
+        return result.value
+    finally:
+        for obj in (info, op, factory):
+            if obj.value:
+                _method(obj, 2)(obj)            # Release
+        combase.WindowsDeleteString(hs)
+        combase.WindowsDeleteString(text)
+
+
+def plain_hello(message):
+    """(verified, why not) from Windows Hello with no window to own it."""
     try:
         from winrt.windows.security.credentials.ui import (UserConsentVerificationResult as R,
                                                            UserConsentVerifier as U,
