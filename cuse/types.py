@@ -1,0 +1,90 @@
+"""The shared shapes of the harness. See docs/designs/harness.md, "Interfaces"."""
+from __future__ import annotations
+
+import threading
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Callable
+
+if TYPE_CHECKING:
+    from .approve import Approver
+    from .config import Config
+    from .gate import Gate
+    from .session import Session
+
+
+@dataclass
+class ToolResult:
+    text: str                       # what the model reads
+    ok: bool = True                 # False: the call failed; text says why and what to try
+    changed: bool | None = None     # action tools: did the surface change? None = not applicable
+    signature: str | None = None    # fingerprint of the surface after the call (stall detection)
+    data: dict = field(default_factory=dict)    # for the log only, never sent to the model
+
+
+@dataclass
+class Tool:
+    name: str
+    description: str
+    parameters: dict                # JSON schema: flat, every property required
+    run: Callable[[dict, "Context"], ToolResult]
+    toolset: str                    # core | browser | app | shell | files | web | system | agents | memory
+    effect: str = "read"            # read | act | write | exec | external
+    available: Callable[[], bool] = lambda: True
+    parallel_safe: bool = False
+    # What the gate needs to know about one call, worked out by the tool, never by a model:
+    # {"path", "exists"} for files, {"command", "shell", "cwd"} for the shell,
+    # {"role", "label", "url", "leaves_site", "secret"} for a browser control, {"url"} for the web.
+    facts: Callable[[dict, "Context"], dict] | None = None
+
+
+@dataclass
+class ToolCall:
+    id: str
+    name: str
+    args: dict
+    error: str | None = None        # the arguments did not parse
+
+
+@dataclass
+class Usage:
+    prompt: int = 0
+    cached: int = 0
+    completion: int = 0
+    reasoning: int = 0
+
+    def add(self, other: "Usage") -> None:
+        self.prompt += other.prompt
+        self.cached += other.cached
+        self.completion += other.completion
+        self.reasoning += other.reasoning
+
+
+@dataclass
+class Reply:
+    content: str
+    tool_calls: list[ToolCall]
+    usage: Usage
+    message: dict                   # the assistant message to append verbatim (keeps reasoning_content)
+    model: str = ""
+    seconds: float = 0.0
+
+
+@dataclass
+class Decision:
+    verdict: str                    # allow | ask | deny
+    kind: str = ""
+    reason: str = ""
+
+
+@dataclass
+class Context:
+    goal: str
+    session: "Session"
+    workdir: Path
+    config: "Config"
+    cancel: threading.Event = field(default_factory=threading.Event)
+    state: dict = field(default_factory=dict)   # tools keep their per-run state here
+    gate: "Gate | None" = None
+    approver: "Approver | None" = None
+    depth: int = 0                  # 0 = main agent, 1 = sub-agent

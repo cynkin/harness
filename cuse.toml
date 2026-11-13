@@ -1,0 +1,51 @@
+# The harness's settings. See docs/designs/harness.md.
+
+mode = "ask"            # ask | goal (the goal's own words are the yes) | plan (read-only)
+toolsets = ["core", "browser", "shell", "files", "web", "system"]
+
+# Each role is a chain, tried in order: "provider:model".
+[models.driver]
+chain = ["deepseek:deepseek-flash"]
+
+[models.strong]
+chain = ["deepseek:deepseek-v4-pro"]
+
+[models.helper]
+chain = ["deepseek:deepseek-flash", "ollama:qwen3:14b"]
+
+[models.checker]
+chain = ["jev:jev-latest", "deepseek:deepseek-flash"]
+
+[models.vision]
+chain = ["ollama:hf.co/mradermacher/MAI-UI-8B-GGUF:Q8_0"]
+
+[providers.deepseek]
+kind = "openai"
+url = "https://api.deepseek.com"
+key_env = "DEEPSEEK_API_KEY"
+timeout = 120
+
+[providers.ollama]
+kind = "openai"
+url = "http://{host}:11434/v1"      # {host}: the first of HOSTS in .env that answers
+key_env = ""
+timeout = 300
+num_ctx = 32768
+
+[providers.jev]
+kind = "jev"
+url = "https://api.typesafe.ai/v1/systemone"
+key_env = "JEV_API_KEY"
+timeout = 20
+
+[limits]
+steps = 60
+seconds = 900
+tokens = 2000000
+result_chars = 6000
+context_tokens = 60000
+approval_seconds = 300
+
+[browser]
+# own: cuse's own Chrome profile.  everyday: the person's running Chrome over CDP.  headless: no window.
+use = "own"
