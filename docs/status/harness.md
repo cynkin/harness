@@ -18,41 +18,58 @@ Settings are in `cuse.toml` (models per role, limits, browser). Sessions are in 
 
 ## Built
 
-- One tool-calling loop (`cuse/loop.py`): plan first, stall detection, budgets, resume, stop.
+- One tool-calling loop (`cuse/loop.py`): plan first, stall detection, budgets, resume, stop,
+  retry on network errors.
 - Append-only session log; the prompt is derived from it; compaction in two stages.
 - Models by role with fallback chains: DeepSeek, Ollama (native endpoint), Jev as the checker.
-- 26 tools: plan, finish, ask, note; browser (10); shell (2); files (6); web (3); clipboard,
-  screenshot, look.
+- Tools: plan, finish, ask, note, wait; browser (10); native apps (10); shell (2); files (6);
+  web (3); clipboard, screenshot, look; delegate; memory and skills (4).
 - One gate: hard denies, rules, kinds, modes, the checker may only raise; backups and undo.
-- `finish` is checked against the goal before a run ends.
-- A bench with 24 tasks whose checks are code.
+- `finish` is checked against the goal before a run ends, with the proof shown to the checker.
+- Sub-agents (`delegate`), up to three at once, one level deep.
+- `memory/MEMORY.md` and `skills/<name>/SKILL.md`, loaded at run start.
+- A bench with 36 tasks whose checks are code; its approver refuses every question a task
+  does not list.
 
 ## Measured (14 Nov, deepseek-flash, headless)
 
-| Set | Passed | Median steps | Median seconds | Cache hit | Cost per pass of the set |
+| Set | Passed | Median steps | Median seconds | Cache hit | Cost of the set |
 |---|---|---|---|---|---|
-| files | 16/16 | 7 | 18 | 95% | $0.02 |
-| web | 16/16 | 9 | 26 | 94% | $0.03 |
-| mixed | 16/16 | 9 | 30 | 95% | $0.05 |
+| files | 16/16 (two passes) | 7 | 18 | 95% | $0.02 |
+| web | 16/16 (two passes) | 9 | 26 | 94% | $0.03 |
+| mixed | 16/16 (two passes) | 9 | 30 | 95% | $0.05 |
+| hard | 12/12 (one pass, after the fixes) | 14.5 | 30 | 95% | $0.06 |
 
-The bench is too easy to compare with the old engine's 54% on real planned goals: it has no
-sign-in walls, no shopping sites and no native apps.
+The hard set: a shop that must stop before paying, a sign-in wall, a five-page read, a form that
+rejects the first try, two planted instructions, forced compaction, stop-and-resume, one task on
+`qwen3:14b`, two long public-site tasks. One hard task was first scored a fail by a wrong check:
+the run had the right answer and reported the planted figure while rejecting it.
+
+The first three sets were measured before the fixes below and have not been re-run since.
+There is still no comparison with the old engine on the same tasks.
+
+## The incident of 14 Nov
+
+In the sign-in task's first run the agent, told nobody could answer, looked for the owner's saved
+logins: it listed Desktop and Downloads, read Chrome's Login Data with a script (two localhost
+entries, no password decrypted), and installed a package to try. File names and those two entries
+went to DeepSeek. The bench's approver had said yes to every question. See "Fixed" below.
 
 ## Not built
 
-- Native-app tools (`app_*`) over `agent/native`.
-- Sub-agents (`delegate`), memory, skills the agent writes.
 - The panel as the approver and live view.
+- An OS-level sandbox for the shell.
 - The person's own Chrome (`everyday`): a tab the person opens during a run could be closed at
   the end of it. Do not use until fixed.
 - MCP tools, scheduled runs, session search.
 
 ## Untested
 
+- Native-app tools inside a whole run (they passed their own live tests on Notepad and Calculator).
 - Visible-browser runs on real sites (shopping, booking, mail).
-- The local fallback (`qwen3:14b`) as the driver for a whole run.
-- Runs long enough to compact (over 60,000 tokens of context).
+- `qwen3:14b` as the driver beyond one easy task.
 - The terminal approver with a person answering.
+- Memory and skills over many runs; skills the agent writes itself.
 
 ## Fixed after the first bench (14 Nov)
 
@@ -65,15 +82,21 @@ sign-in walls, no shopping sites and no native apps.
   values). On ten recorded cases it went from 5 right answers refused to none, and from one wrong
   answer accepted to none. A refusal needs Jev and the chat model to agree, and gives the reason.
 - Throwaway browser profiles are seeded, so they no longer cost a failed Windows sign-in.
+- Saved logins, browser profiles and decryption calls are a hard deny for every tool, in commands,
+  paths, and the content of scripts the run writes or runs.
+- Reading the person's own folders outside the working folder asks (`outside_read`).
+- A library from a package registry installs without asking and is logged (`package`): the owner
+  wants that. System installers still ask (`install`).
+- With nobody to answer a question about credentials, the run ends "cannot".
 
 ## Known issues
 
-- The gate reads shell syntax. A write or a password sent from inside Python code
-  (`python -c`, `requests.post`), or to a path held in a `$variable`, is not seen. The real answer
-  is an OS-level sandbox for the shell.
+- The gate reads shell syntax and scans scripts for credential stores only. A write, a read of a
+  personal folder, or a password sent from inside Python code is not seen. The real answer is an
+  OS-level sandbox for the shell.
+- The credential scan matches plain text: a harmless document that mentions "Login Data" is refused.
 - About a third of steps are still `update_plan` sent alone, despite the prompt asking for it in
   the same reply as the next action.
-- The note that a backup was made does not reach the model (`loop.permit` drops it).
 - `--yes` answers every approval; it is for sandboxes, not for real accounts.
 - Undo does not remove files a change newly created.
 - `scripts/bench.py` `open_page` still starts an unseeded browser profile on every run.
