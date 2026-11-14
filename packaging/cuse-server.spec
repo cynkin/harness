@@ -1,0 +1,46 @@
+# PyInstaller spec: the cuse app server, frozen as a one-folder build for the Tauri shell.
+# Build with packaging/build_server.ps1 (it runs from the repo root). Output: dist/cuse-server/.
+# The frozen server always runs as `--no-window`: the window is the Tauri shell's job.
+from pathlib import Path
+
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+
+ROOT = Path(SPECPATH).parent
+
+datas = [
+    (str(ROOT / "cuse" / "app" / "ui"), "cuse/app/ui"),
+    (str(ROOT / "cuse.toml"), "defaults"),
+    (str(ROOT / "policy.toml"), "defaults"),
+    (str(ROOT / "skills"), "defaults/skills"),
+]
+datas += [(str(p), "agent/web") for p in (ROOT / "agent" / "web").glob("*.js")]
+datas += collect_data_files("uiautomation")        # its UIAutomationCore helper DLLs
+datas += collect_data_files("winocr")
+
+hidden = (collect_submodules("cuse") + collect_submodules("agent")
+          + collect_submodules("uiautomation") + collect_submodules("winocr")
+          + collect_submodules("comtypes") + ["winrt"])
+hidden = [m for m in hidden if not m.startswith(("cuse.app.window", "agent.panel", "tests"))]
+
+excludes = ["webview", "pywebview", "laya", "torch", "langgraph", "pytest", "_pytest",
+            "tkinter", "matplotlib", "IPython", "jupyter", "notebook", "legacy", "tests",
+            "cuse.app.window", "agent.panel"]
+
+a = Analysis(
+    [str(ROOT / "packaging" / "server_entry.py")],
+    pathex=[str(ROOT)],
+    datas=datas,
+    hiddenimports=hidden,
+    excludes=excludes,
+    noarchive=False,
+)
+pyz = PYZ(a.pure)
+exe = EXE(
+    pyz, a.scripts, [],
+    exclude_binaries=True,
+    name="cuse-server",
+    console=False,            # no console window; stdout/stderr are pipes from the shell
+    upx=False,
+    icon=str(ROOT / "desktop" / "src-tauri" / "icons" / "icon.ico"),
+)
+coll = COLLECT(exe, a.binaries, a.datas, name="cuse-server", upx=False)

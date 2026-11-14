@@ -14,3 +14,10 @@ runs/
 # the desktop app (cuse/app): DPAPI-encrypted keys, the default working folder
 keys.dat
 work/
+
+# desktop app build output (desktop/build.ps1, packaging/)
+/dist/
+/build/
+desktop/node_modules/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/

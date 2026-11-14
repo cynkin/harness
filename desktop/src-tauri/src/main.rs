@@ -1,0 +1,140 @@
+// The cuse desktop shell: start the frozen server (resources/server/cuse-server.exe) with
+// `--no-window --parent-pid <our pid>`, wait for its ready line {"port", "token"}, and open one
+// window on http://127.0.0.1:<port>/?token=<token>. The page gets no Tauri IPC (no capabilities),
+// may navigate only within that origin, and other links open in the default browser.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::io::{BufRead, BufReader};
+use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::{mpsc, Mutex};
+use std::time::Duration;
+
+use tauri::{Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder};
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const READY_TIMEOUT: Duration = Duration::from_secs(30);
+
+struct Server(Mutex<Option<Child>>);
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn error_box(text: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+    let (t, c) = (wide(text), wide("cuse"));
+    unsafe { MessageBoxW(std::ptr::null_mut(), t.as_ptr(), c.as_ptr(), MB_OK | MB_ICONERROR) };
+}
+
+fn open_in_browser(url: &Url) {
+    if !matches!(url.scheme(), "http" | "https" | "mailto") {
+        return;
+    }
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let (verb, file) = (wide("open"), wide(url.as_str()));
+    unsafe {
+        ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(),
+                      std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
+    }
+}
+
+fn kill(child: &mut Option<Child>) {
+    if let Some(mut c) = child.take() {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+}
+
+/// Start the server, returning the child and its (port, token), or a message for the person.
+fn start_server(exe: PathBuf, log: PathBuf) -> Result<(Child, u16, String), String> {
+    if let Some(dir) = log.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let stderr = std::fs::File::create(&log)
+        .map(Stdio::from)
+        .unwrap_or_else(|_| Stdio::null());
+    let mut child = Command::new(&exe)
+        .args(["--no-window", "--parent-pid", &std::process::id().to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(stderr)
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("The cuse server could not be started ({}): {e}", exe.display()))?;
+
+    let stdout = child.stdout.take().expect("piped stdout");
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim()) {
+                if let (Some(port), Some(token)) = (v["port"].as_u64(), v["token"].as_str()) {
+                    let _ = tx.send((port as u16, token.to_string()));
+                    break;
+                }
+            }
+        }
+        // Keep reading so the server never blocks on a full pipe.
+    });
+    match rx.recv_timeout(READY_TIMEOUT) {
+        Ok((port, token)) => Ok((child, port, token)),
+        Err(_) => {
+            let _ = child.kill();
+            Err(format!("The cuse server did not start within 30 seconds.\n\nIts log is at:\n{}",
+                        log.display()))
+        }
+    }
+}
+
+fn main() {
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        }))
+        .manage(Server(Mutex::new(None)))
+        .setup(|app| {
+            let exe = app.path().resource_dir()?.join("server").join("cuse-server.exe");
+            let log = app.path().app_log_dir()?.join("server.log");
+            let (child, port, token) = match start_server(exe, log) {
+                Ok(v) => v,
+                Err(msg) => {
+                    error_box(&msg);
+                    std::process::exit(1);
+                }
+            };
+            *app.state::<Server>().0.lock().unwrap() = Some(child);
+
+            let origin = format!("http://127.0.0.1:{port}");
+            let url: Url = format!("{origin}/?token={token}").parse()?;
+            WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+                .title("cuse")
+                .inner_size(1280.0, 820.0)
+                .min_inner_size(960.0, 600.0)
+                .decorations(true)
+                .on_navigation(move |u: &Url| {
+                    let same = u.scheme() == "http"
+                        && u.host_str() == Some("127.0.0.1")
+                        && u.port() == Some(port);
+                    if !same {
+                        open_in_browser(u);
+                    }
+                    same
+                })
+                .build()?;
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building the cuse shell");
+
+    app.run(|handle, event| {
+        if let RunEvent::Exit = event {
+            kill(&mut handle.state::<Server>().0.lock().unwrap());
+        }
+    });
+}

@@ -1,0 +1,67 @@
+# Building the desktop app
+
+The app is two pieces: the cuse server (Python, frozen with PyInstaller into one folder) and a
+small native window (Tauri 2, in `desktop/`). The window starts the server with
+`--no-window --parent-pid <its pid>`, reads its `{"port", "token"}` line, and loads
+`http://127.0.0.1:<port>/?token=...`. The server exits when the window's process is gone.
+
+## Needs
+
+- Python venv in `.venv` (PyInstaller is installed into it by the build).
+- Node 22 + npm, Rust (rustup, MSVC toolchain).
+- **Visual Studio Build Tools with the "Desktop development with C++" workload** (MSVC v143 and a
+  Windows 10/11 SDK). Rust links with MSVC's `link.exe`; without it `cargo build` fails with
+  "linker `link.exe` not found".
+- WebView2 runtime (in Windows 11 already).
+
+## Build (three commands)
+
+    cd desktop
+    npm install
+    powershell -ExecutionPolicy Bypass -File build.ps1
+
+`build.ps1` freezes the server (`packaging/build_server.ps1`, output `dist/cuse-server/`), then runs
+`npm run tauri build`, which also downloads NSIS and WiX the first time. At the end it prints each
+file with its size and SHA-256.
+
+## What is produced
+
+- `desktop/src-tauri/target/release/cuse.exe` — the shell, runnable in place (it finds the server in
+  `target/release/server/`).
+- `desktop/src-tauri/target/release/bundle/nsis/cuse_<version>_x64-setup.exe` — installer,
+  per-machine (asks for admin), Start-menu shortcut, uninstaller in Apps.
+- `desktop/src-tauri/target/release/bundle/msi/cuse_<version>_x64_en-US.msi` — the same as an MSI.
+
+The installed app keeps its settings, keys and runs in `%APPDATA%\cuse`; the server's log is in
+`%LOCALAPPDATA%\dev.cuse.app\logs\server.log`.
+
+The server folder is bundled as a Tauri *resource* (`server/`), not a sidecar ("external binary"):
+a sidecar is one file, and a one-folder PyInstaller build is a folder (it starts faster and draws
+fewer antivirus false alarms than one-file).
+
+## Development window
+
+    .venv\Scripts\python.exe -m cuse.app
+
+That opens the interface in a pywebview window over the same server, with no build.
+
+## Unsigned
+
+Nothing is code-signed. On first run of the installer, SmartScreen shows "Windows protected your
+PC" with an unknown publisher; "More info" then "Run anyway" continues. Signing needs a code-signing
+certificate (set `bundle.windows.certificateThumbprint` or a `signCommand` in
+`desktop/src-tauri/tauri.conf.json`); reputation then builds over downloads.
+
+## Making a release
+
+1. Bump `version` in `pyproject.toml` (the build passes it to Tauri; the shell's `Cargo.toml`
+   version is cosmetic).
+2. Run `desktop/build.ps1`.
+3. Publish the `.exe` and `.msi` with the SHA-256 lines it printed.
+
+## An updater, later
+
+Tauri's updater plugin would need: a signing key pair (`tauri signer generate`, public key in
+`tauri.conf.json`, private key kept off the repo), `createUpdaterArtifacts` turned on in the bundle
+config, an HTTPS place that serves a small JSON (version, notes, URL and signature per platform),
+and the updater permission given to the shell, not to the page.
