@@ -23,7 +23,7 @@ import tomllib
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 from urllib.request import url2pathname
 
 from agent import commands
@@ -42,13 +42,18 @@ DEFAULT = {
     "purchase": "ask", "delete": "ask", "account": "ask", "install": "ask", "system": "ask",
     "unasked_change": "ask",    # the checker thinks a click or command does what was not asked
     "local_file": "ask",        # browser_open on a file outside the work folder
+    "outside_workdir": "goal",  # a write outside the work and session folders: goal mode only when
+                                # the request itself names that place
+    "private_read": "ask",      # reading keys, a browser profile, a credential store, a stray .env
+    "credentials": "ask",       # a shell or web call that sends a password, token or code
     "secret": "deny",           # a placeholder typed into a password field: only a rule allows it
 }
 KINDS = ("purchase", "message", "delete", "overwrite", "account", "install", "system",
-         "leave_site", "download", "local_file")
+         "leave_site", "download", "local_file", "outside_workdir", "private_read", "credentials")
 # Which kind names the decision when a call is several (a shell line that deletes and copies).
-SEVERITY = ["secret", "system", "install", "delete", "purchase", "account", "unasked_change",
-            "message", "overwrite", "local_file", "leave_site", "download", "create", "read", ""]
+SEVERITY = ["secret", "system", "install", "credentials", "delete", "purchase", "account",
+            "private_read", "unasked_change", "message", "outside_workdir", "overwrite", "local_file",
+            "leave_site", "download", "create", "read", ""]
 RANK = {"allow": 0, "ask": 1, "deny": 2}
 
 # The yes/no question put to the checker in `goal` mode, once per run and kind.
@@ -57,7 +62,11 @@ GOAL_QUESTIONS = {
     "overwrite": "Does the request ask to change, replace, move or rename files that already exist?",
     "download": "Does the request ask to download a file or save one from the web?",
     "leave_site": "Does the request name the website {host}, or ask to go to it?",
+    "outside_workdir": ("Does the request itself name the folder {place}, or a file in it, as a place to "
+                        "save, change or put something?"),
 }
+KEEP = "; keep scratch files in the working folder"
+SECRET_MOVE = "; if a site needs a password or code, call ask_user so the person types it themself"
 GOAL_SURE = 0.7     # lowering ask to allow needs a surer yes than raising does
 RAISE_AT = 0.5      # the checker's yes at this confidence raises allow to ask
 
@@ -93,7 +102,9 @@ INSTALL = re.compile(
     r"\b(?:winget|choco|scoop)\s+(?:install|uninstall|upgrade)|\bmsiexec\b|\bpip3?\s+(?:install|uninstall)\b"
     r"|\bnpm\s+(?:install|uninstall|i)\s+-g\b|\bInstall-(?:Module|Package|Script)\b"
     r"|\bapt(?:-get)?\s+install\b|\bbrew\s+install\b|\buv\s+(?:pip|tool)\s+install\b", re.I)
-DOWNLOAD = re.compile(r"\b(?:curl|wget|Invoke-WebRequest|iwr|Start-BitsTransfer)\b", re.I)
+# Code fetched from the web and run at once: it installs whatever the page serves.
+RUNS_FETCHED = re.compile(r"\b(?:curl|wget|Invoke-WebRequest|iwr|Invoke-RestMethod|irm)\b[^\n;]*\|\s*"
+                          r"(?:iex|Invoke-Expression|sh|bash|zsh|python3?|py|pwsh|powershell|cmd)\b", re.I)
 FIELD_ROLES = {"fill", "textbox", "searchbox", "textarea", "combobox", "select", "spinbutton",
                "slider", "listbox"}
 
@@ -188,6 +199,242 @@ def is_card(text: str) -> bool:
     return False
 
 
+# ---------------------------------------------------------------- the run's own folders
+
+# Reading is free, except what holds keys, passwords or a browser's saved sign-ins.
+PRIVATE_PARTS = {".ssh", ".gnupg", ".aws",      # keys
+                 "user data"}                   # Chromium-family browser profiles (Chrome, Edge, ...)
+PRIVATE_PATHS = ("mozilla/firefox/profiles",) + CREDENTIAL_STORES
+
+
+def _resolved(p) -> Path:
+    try:
+        return Path(p).resolve(strict=False)
+    except (OSError, ValueError):
+        return Path(p)
+
+
+def own_folders(ctx) -> list[Path]:
+    """The folders that are the run's own: the work folder and the session folder. The system
+    temp folder is not among them, so scratch files in %TEMP% are asked like any outside write."""
+    roots = [getattr(ctx, "workdir", "") or os.getcwd()]
+    if d := getattr(getattr(ctx, "session", None), "dir", None):
+        roots.append(d)
+    return [_resolved(r) for r in roots]
+
+
+def inside(p: Path, roots: list[Path]) -> bool:
+    p = _resolved(p)
+    return any(p == r or r in p.parents for r in roots)
+
+
+def private_path(p: Path, roots: list[Path]) -> str:
+    """Why reading `p` is the person's private business, or ""."""
+    parts = {s.lower() for s in p.parts}
+    name, posix = p.name.lower(), p.as_posix().lower()
+    if parts & PRIVATE_PARTS:
+        return f"{p}, which holds keys or a browser profile"
+    if (name in SECRET_NAMES - {".env"} or p.suffix.lower() in SECRET_SUFFIXES
+            or any(s in posix for s in PRIVATE_PATHS)):
+        return f"{p}, a credential store"
+    if (name == ".env" or (name.startswith(".env.") and name.split(".")[-1] not in SECRET_TEMPLATES)) \
+            and not inside(p, roots):
+        return f"{p}, a secrets file outside the working folder"
+    return ""
+
+
+def _created(ctx) -> set:
+    """Files this run created (normalised paths): changing or deleting them loses nobody's data."""
+    return ctx.state.setdefault("gate_created", set()) if ctx is not None else set()
+
+
+def _key(p) -> str:
+    return _norm(_resolved(p))
+
+
+# ---------------------------------------------------------------- what a shell line writes
+
+# Commands that write, and where the target is: (named parameters that hold it, which positional
+# argument it is: an index, or "all"). Short flags match exactly (curl -o is not -O), long ones
+# in any case. A copy's target is its last argument only when it has two or more.
+WRITERS = {
+    **dict.fromkeys(("set-content", "sc", "add-content", "ac", "out-file", "tee", "tee-object",
+                     "export-csv", "export-clixml", "new-item", "ni"),
+                    (("-path", "-literalpath", "-filepath"), 0)),
+    **dict.fromkeys(("mkdir", "md", "touch"), (("-path",), "all")),
+    **dict.fromkeys(("copy-item", "cpi", "copy", "cp", "xcopy", "scp", "rsync"), (("-destination",), -1)),
+    "robocopy": ((), 1),
+    **dict.fromkeys(("move-item", "mi", "move", "mv", "rename-item", "rni", "ren", "rename"),
+                    (("-path", "-literalpath", "-destination"), "all")),     # the source changes too
+    **dict.fromkeys(("invoke-webrequest", "iwr", "invoke-restmethod", "irm"), (("-outfile",), None)),
+    "curl": (("-o", "--output", "-outfile"), None),
+    "wget": (("-O", "--output-document", "-o", "--output-file", "-outfile"), None),
+    "start-bitstransfer": (("-destination",), -1),
+}
+DELETERS = {"rm", "rmdir", "rd", "del", "erase", "unlink", "shred", "remove-item", "ri", "clear-content",
+            "clc"}
+FETCHERS = {"curl", "wget", "invoke-webrequest", "iwr", "invoke-restmethod", "irm", "start-bitstransfer"}
+CHANGE_DIR = {"cd", "chdir", "set-location", "sl", "pushd", "push-location"}
+CMD_STYLE = {"del", "erase", "rd", "rmdir", "copy", "move", "xcopy", "robocopy", "md", "mkdir", "ren", "rename"}
+# Parameters that take a value, so the word after them is not a positional argument.
+VALUE_PARAMS = {"-path", "-literalpath", "-destination", "-filepath", "-outfile", "-name", "-itemtype",
+                "-value", "-encoding", "-filter", "-include", "-exclude", "-uri", "-method", "-body",
+                "-headers", "-contenttype", "-infile", "-credential", "-form", "-delimiter", "-source",
+                "-d", "-H", "-X", "-u", "-F", "-A", "-T", "--data", "--data-raw", "--data-binary",
+                "--data-urlencode", "--json", "--header", "--request", "--user", "--form", "--user-agent",
+                "--upload-file", "--post-data", "--post-file"}
+WRITE_KINDS = {"overwrite", "move", "rename", "copy", "create", "delete"}
+WORD = re.compile(r"""(?P<redir>(?:\d|\*)?>>?(?!&))|'(?P<sq>[^']*)'|"(?P<dq>[^"]*)"|(?P<bare>[^\s'"<>]+)""")
+ENV = re.compile(r"\$env:(\w+)|%(\w+)%", re.I)
+# A word that could be a path: an optional drive, then no colon, pipe, quote or unexpanded variable.
+PLAUSIBLE = re.compile(r"(?:[A-Za-z]:)?[^:<>|\"$\r\n\t]*")
+
+
+@dataclass
+class Segment:
+    """One command of a shell line, split outside quotes, and the paths it writes and deletes."""
+    text: str
+    cmd: str
+    cwd: str
+    writes: list = field(default_factory=list)      # paths written or changed; <cwd>/* = a name not known
+    deletes: list = field(default_factory=list)
+    words: list = field(default_factory=list)       # every word that is a plausible path, resolved
+
+
+def _split(command: str) -> list[str]:
+    """The commands of a line, split on ; & | and line ends outside quotes, so code inside
+    python -c "..." stays part of its own command. 2>&1 is not a split."""
+    out, buf, quote = [], [], ""
+    for ch in command:
+        if quote:
+            quote = "" if ch == quote else quote
+        elif ch in "'\"":
+            quote = ch
+        elif ch in ";|\n" or (ch == "&" and not (buf and buf[-1] == ">")):
+            out.append("".join(buf))
+            buf = []
+            continue
+        buf.append(ch)
+    out.append("".join(buf))
+    return [s.strip() for s in out if s.strip()]
+
+
+def path_of(word: str, cwd: str) -> Path | None:
+    """`word` as an absolute path, or None when it is not a plausible path (a bare ':' from
+    Python code, a URL, an unexpanded $variable)."""
+    w = ENV.sub(lambda m: os.environ.get(m.group(1) or m.group(2)) or m.group(0), (word or "").strip())
+    w = re.sub(r"^(~|\$HOME)(?=[\\/]|$)", lambda _: str(HOME), w, flags=re.I)
+    if not w or not PLAUSIBLE.fullmatch(w) or not re.search(r"[\w.~\\/*]", w):
+        return None
+    return _expand(w, cwd)
+
+
+def _args(words: list[str], params: tuple, cmd_style: bool) -> tuple[dict, list]:
+    """({parameter: value}, positional words). Short flags keep their case."""
+    takes = VALUE_PARAMS | set(params)
+    named, positional, i = {}, [], 0
+    while i < len(words):
+        w = words[i]
+        if len(w) > 1 and w[0] == "-" and not w[1:2].isdigit():
+            name, _, value = w.partition(":") if w.startswith("-") and not w.startswith("--") else (w, "", "")
+            key = name if len(name) <= 2 else name.lower()
+            if value:
+                named[key] = value
+            elif key in takes and i + 1 < len(words):
+                named[key] = words[i + 1]
+                i += 1
+            else:
+                named[key] = ""
+        elif not (cmd_style and re.fullmatch(r"/[A-Za-z?]{1,8}(?::\S*)?", w)):
+            positional.append(w)
+        i += 1
+    return named, positional
+
+
+def segments(command: str, cwd: str) -> list[Segment]:
+    """Each command of the line with what it writes and deletes, following cd between them."""
+    out = []
+    for text in _split(command):
+        words, targets, redirect = [], [], False
+        for m in WORD.finditer(text):
+            if m.group("redir"):
+                redirect = True
+                continue
+            w = next(g for g in (m.group("sq"), m.group("dq"), m.group("bare")) if g is not None)
+            (targets if redirect else words).append(w)
+            redirect = False
+        cmd = re.sub(r"\.exe$", "", Path(words[0]).name.lower()) if words else ""
+        seg = Segment(text, cmd, cwd)
+        for w in words + targets:
+            if (p := path_of(w, cwd)) is not None:
+                seg.words.append(p)
+        seg.writes = [p for t in targets if not commands.NULL_DEVICE.match(t) and (p := path_of(t, cwd))]
+        params, at = WRITERS.get(cmd, ((), None))
+        named, positional = _args(words[1:], params, cmd in CMD_STYLE)
+        if cmd in CHANGE_DIR:
+            if (there := path_of(named.get("-path") or (positional or [""])[0], cwd)) is not None:
+                cwd = str(there)
+        elif cmd in DELETERS:
+            chosen = [v for k, v in named.items() if k in ("-path", "-literalpath") and v] + positional
+            seg.deletes = [p for w in chosen if (p := path_of(w, cwd)) is not None]
+        elif cmd in WRITERS:
+            chosen = [v for k, v in named.items() if k in params and v]
+            if at == "all":
+                chosen += positional
+            elif isinstance(at, int) and len(positional) > (1 if at == -1 else at):
+                chosen.append(positional[at])
+            if cmd in ("new-item", "ni") and named.get("-name"):
+                chosen = [str(Path(c) / named["-name"]) for c in chosen or ["."]]
+            seg.writes += [p for w in chosen if not commands.NULL_DEVICE.match(w) and (p := path_of(w, cwd))]
+            remote_name = cmd == "curl" and re.search(r"(?<!\S)(?:-O|--remote-name)\b", text)
+            if (cmd == "wget" and not chosen) or remote_name or (cmd == "start-bitstransfer" and not chosen):
+                seg.writes.append(Path(cwd) / "*")      # saved under the server's name, here
+        out.append(seg)
+    return out
+
+
+# ---------------------------------------------------------------- credentials sent from a shell or a fetch
+
+# Sending data with a fetch: curl/wget/Invoke-WebRequest flags. Short flags match their case only.
+SENDS = re.compile(r"(?<!\S)(?:(?-i:-d|-F|-T)|--data[\w-]*|--form[\w-]*|--json|--upload-file|--post-data"
+                   r"|--post-file|-Body|-InFile|-Form)(?=[\s=:]|$)"
+                   r"|(?<!\S)(?:(?-i:-X)|--request|-Method)[\s:]*['\"]?(?:POST|PUT|PATCH)\b", re.I)
+# A field named like a secret, given a value: password=..., "token": ..., -Body @{otp='...'}.
+CRED_FIELD = re.compile(r"[\w-]*(?:passw(?:or)?d|pwd|token|otp|secret)[\w-]*['\"]?\s*[=:]", re.I)
+CRED_NAME = re.compile(r"passw(?:or)?d|pwd|token|otp|secret", re.I)
+# A user and password on the command line: curl -u user:pass, --user, wget --password, -Credential.
+CRED_USER = re.compile(r"(?<!\S)(?:(?-i:-u)\s+\S|--user\b|--password\b|--http-password\b|-Credential\b)", re.I)
+USERINFO = re.compile(r"\b[a-z][\w+.-]*://[^/\s@'\"]+:[^/\s@'\"]*@", re.I)
+URL = re.compile(r"\bhttps?://[^\s'\"<>|;)]+", re.I)
+
+
+def same_site(a: str, b: str) -> bool:
+    """Hosts of one site: equal, one under the other, or the same last two labels."""
+    a, b = a.lower().strip("."), b.lower().strip(".")
+    return bool(a and b) and (a == b or a.endswith("." + b) or b.endswith("." + a)
+                              or (a.count(".") >= 1 and a.split(".")[-2:] == b.split(".")[-2:]))
+
+
+def _refused_host(url: str, ctx) -> str:
+    """The host of `url` when typing a secret on that site was refused earlier in this run."""
+    host = urlparse(url).hostname or ""
+    refused = ctx.state.get("gate_secret_hosts") or () if ctx is not None else ()
+    return host if any(same_site(host, h) for h in refused) else ""
+
+
+def _query_has_secret(url: str) -> bool:
+    return any(CRED_NAME.search(k) for k in parse_qs(urlparse(url).query))
+
+
+def _url_credentials(call, url: str, ctx) -> None:
+    """A web tool's address: a password in it, or credentials for a site whose secret was refused."""
+    if USERINFO.search(url):
+        call.add("credentials", "the address carries a user name and password" + SECRET_MOVE)
+    elif (host := _refused_host(url, ctx)) and _query_has_secret(url):
+        call.add("credentials", f"it sends a secret to {host}, where typing one was refused earlier in "
+                                f"this run" + SECRET_MOVE)
+
+
 # ---------------------------------------------------------------- classification
 
 @dataclass
@@ -203,6 +450,9 @@ class Call:
     question: tuple | None = None                    # (cache key, question, facts) to raise with
     no_checker: str = "allow"                        # the raise step's verdict with no checker
     checker_down: str = "ask"                        # and with a checker that did not answer
+    places: list = field(default_factory=list)       # folders outside the run's own it writes in
+    creates: list = field(default_factory=list)      # new files it makes, kept once it is allowed
+    secret_host: str = ""                            # a page where a secret was refused, kept on deny
 
     def add(self, kind: str, why: str) -> None:
         self.kinds.setdefault(kind, why)
@@ -220,6 +470,23 @@ def _expand(word: str, cwd: str) -> Path:
         return p.resolve(strict=False)
     except (OSError, ValueError):
         return p
+
+
+def _shell_credentials(call: Call, segs: list[Segment], ctx) -> None:
+    """A fetch that sends a password, token or code; or sends anything to a site where typing a
+    secret was refused earlier this run. By the command's syntax only, never by the site."""
+    for s in segs:
+        if s.cmd not in FETCHERS:
+            continue
+        sends = bool(SENDS.search(s.text))
+        if (sends and CRED_FIELD.search(s.text)) or CRED_USER.search(s.text) or USERINFO.search(s.text):
+            call.add("credentials", "it sends a password, token or code from the command line" + SECRET_MOVE)
+            return
+        for url in URL.findall(s.text):
+            if (host := _refused_host(url, ctx)) and (sends or _query_has_secret(url)):
+                call.add("credentials", f"it sends data to {host}, where typing a secret was refused "
+                                        f"earlier in this run" + SECRET_MOVE)
+                return
 
 
 SECRET_WRITE = re.compile(r">|\b(?:Add-Content|ac|New-Item|ni|ssh-keygen|ssh-copy-id)\b", re.I)
@@ -240,69 +507,119 @@ def _shell(call: Call, command: str, cwd: str, ctx) -> None:
             if why := secret_path(_expand(w, cwd)):
                 call.hard = f"it writes {why}"
                 return
-    if "delete" in found:
-        for w in words:
-            if why := protected_root(_expand(w, cwd)):
-                call.hard = f"it deletes {why}"
-                return
+    segs = segments(command, cwd)
+    # A root folder is looked for only among a delete command's own arguments, in its own segment.
+    for p in (p for s in segs for p in s.deletes):
+        if why := protected_root(p):
+            call.hard = f"it deletes {why}"
+            return
+    roots, created = own_folders(ctx), _created(ctx)
+    # Files this run created are its own: changing or deleting them is allowed, with no copy kept.
+    # Only when every target is one of them and the rest of the line neither deletes nor overwrites.
+    deletes = [p for s in segs for p in s.deletes]
+    changed = [p for s in segs for p in s.writes if p.exists() or "*" in p.name]
+    rest_kinds = lambda attr: set(commands.kinds("; ".join(s.text for s in segs if not getattr(s, attr))))
+    own_deletes = bool(deletes) and all(_key(p) in created for p in deletes) and "delete" not in rest_kinds("deletes")
+    own_writes = (bool(changed) and all(_key(p) in created for p in changed)
+                  and not {"overwrite", "move", "rename"} & rest_kinds("writes"))
     started = {int(p) for p in (ctx.state.get("started_pids") or ())} if ctx is not None else set()
     for kind in found:
         if kind == "kill":
             pids = {int(p) for p in re.findall(r"\b\d{2,7}\b", command)}
             if pids and pids <= started:
                 continue                    # a process this run started: its own to stop
+        if (kind == "delete" and own_deletes) or (kind in ("overwrite", "move", "rename") and own_writes):
+            call.add("", "it changes only files this run created")
+            continue
         if mapped := SHELL_KINDS[kind]:
             call.add(mapped, f"it {commands.WHY[kind]}")
     if INSTALL.search(command):
         call.add("install", "it installs or removes software")
     elif risk.SYSTEM.search(command):
         call.add("system", "it changes Windows' settings, installed software or the disk")
+    if RUNS_FETCHED.search(command):
+        call.add("install", "it runs code fetched from the web")
     there = risk.paths(command, cwd)
     if same := risk.emptied(command, there):
         call.add("delete", f"it writes {same} while reading it, which empties it")
-    for m in risk.WRITES.finditer(command):     # commands' patterns miss the sc alias
-        name = m.group(2) or m.group(4)
-        if name in there:
-            call.add("overwrite", f"it writes {name}, which is there")
-    if (copy := risk.COPY_ONTO.search(command)) and copy.group(2).strip("'\"") in there:
-        call.add("overwrite", f"it copies over {copy.group(2)}, which is there")
-    if DOWNLOAD.search(command):
-        call.add("download", "it downloads from the web")
+    if not own_writes:
+        for m in risk.WRITES.finditer(command):     # commands' patterns miss the sc alias
+            name = m.group(2) or m.group(4)
+            if name in there:
+                call.add("overwrite", f"it writes {name}, which is there")
+        if (copy := risk.COPY_ONTO.search(command)) and copy.group(2).strip("'\"") in there:
+            call.add("overwrite", f"it copies over {copy.group(2)}, which is there")
+    # Outside the run's own folders: by each target, and by a cd elsewhere before a write.
+    places = []
+    for s in segs:
+        places += [p.parent for p in s.writes + s.deletes if not inside(p, roots)]
+        if not (s.writes or s.deletes) and not inside(Path(s.cwd), roots) \
+                and WRITE_KINDS & set(commands.kinds(s.text)):
+            places.append(_resolved(s.cwd))
+    if places:
+        call.places = list(dict.fromkeys(places))
+        call.add("outside_workdir", f"it writes outside the working folder, in "
+                                    f"{', '.join(map(str, call.places))}" + KEEP)
+    # Reading is free, apart from keys, profiles and credential stores.
+    for p in (p for s in segs for p in s.words):
+        if why := private_path(p, roots):
+            call.add("private_read", f"it reads {why}")
+            break
+    _shell_credentials(call, segs, ctx)
+    call.creates = [p for s in segs for p in s.writes if not p.exists() and "*" not in p.name]
     if {"overwrite", "delete"} & set(call.kinds):
-        call.backup = [str(Path(cwd, w).resolve()) for w in there if Path(cwd, w).is_file()]
+        call.backup = [str(Path(cwd, w).resolve()) for w in there
+                       if Path(cwd, w).is_file() and _key(Path(cwd, w)) not in created]
     # Rules found nothing that asks: the checker may still raise it. Down, it is asked (design 4).
     if all(DEFAULT.get(k) == "allow" for k in call.kinds):
+        mine = [str(p) for p in map(Path, created) if any(_key(p) == _key(q) for q in deletes + changed)]
         facts = (f"Request: {getattr(ctx, 'goal', '')}\nCommand: {command}\nFolder: {cwd}\n"
-                 f"Existing paths it names: {there or 'none'}")
+                 f"Existing paths it names: {there or 'none'}"
+                 + (f"\nFiles this run created itself earlier (not the person's): {mine}" if mine else ""))
         call.question = (("shell", command, cwd), SHELL_QUESTION, facts)
         call.no_checker, call.checker_down = "allow", "ask"
 
 
-def _file(call: Call, tool, f: dict) -> None:
+def _file(call: Call, tool, f: dict, ctx) -> None:
     p = Path(f.get("path") or "")
     call.subject = str(p)
+    roots = own_folders(ctx)
     if tool.effect == "read" and not f.get("deletes"):
+        if why := private_path(p, roots):
+            call.add("private_read", f"it reads {why}")
         return
     exists = bool(f.get("exists", p.exists()))
     if why := secret_path(p):
         call.hard = f"it writes {why}"
         return
+    mine = _key(p) in _created(ctx)              # made by this run: its own to change, no copy
     if f.get("deletes"):
         if why := protected_root(p):
             call.hard = f"it deletes {why}"
             return
-        call.add("delete", f"it deletes {p}")
+        call.add("", f"it deletes {p}, which this run created") if mine else call.add("delete", f"it deletes {p}")
     elif exists:
-        call.add("overwrite", f"it changes {p}, which is there (a copy is kept first)")
+        if mine:
+            call.add("", f"it changes {p}, which this run created")
+        else:
+            call.add("overwrite", f"it changes {p}, which is there (a copy is kept first)")
     else:
         call.add("create", f"it writes a new file {p}")
+        call.creates = [p]
+    if not inside(p, roots):
+        call.places = [_resolved(p).parent]
+        call.add("outside_workdir", f"it writes {p}, outside the working folder" + KEEP)
     if any(d == p or d in p.parents for d in risk.SYSTEM_DIRS):
         call.add("system", "the file is in a Windows or program folder")
-    if exists and p.is_file():
+    if exists and p.is_file() and not mine:
         call.backup = [str(p)]
 
 
 HAND_OVER = "; call ask_user so the person types it themself"
+# Refusals that hold for the whole run and every tool: they name the one right move.
+NEVER_CARD = "a card number is never typed or sent, by any tool, in this whole run" + HAND_OVER
+NEVER_SECRET = ("a password, code or other secret is never typed or sent, by any tool (shell and web "
+                "included), in this whole run" + HAND_OVER)
 
 
 def _browser(call: Call, tool, args: dict, f: dict, ctx) -> None:
@@ -315,19 +632,20 @@ def _browser(call: Call, tool, args: dict, f: dict, ctx) -> None:
     page = f"{f.get('title') or '(no title)'} at {host or url}"
     if action == "dialog":                          # OK on the page's own confirm box is a click
         if is_card(str(text or "")):
-            call.hard = "a card number is never typed" + HAND_OVER
+            call.hard, call.secret_host = NEVER_CARD, host
         elif args.get("accept"):
             call.question = (("dialog", host, label), CLICK_QUESTION,
                              f"Request: {goal}\nPage: {page}\nPressing OK on the page's box: \"{label}\"")
         return
     if isinstance(text, str):                       # typing alone never goes to the checker
         if is_card(text):
-            call.hard = "a card number is never typed" + HAND_OVER
+            call.hard, call.secret_host = NEVER_CARD, host
             return
         if f.get("secret") and not PLACEHOLDER.match(text):
-            call.hard = "a password, code or other secret is never typed" + HAND_OVER
+            call.hard, call.secret_host = NEVER_SECRET, host
             return
         if f.get("secret"):
+            call.secret_host = host                 # kept only if this ends in a refusal
             call.add("secret", "it types into a password or code field" + HAND_OVER)
             return
     if f.get("leaves_site"):
@@ -392,15 +710,18 @@ def classify(tool, args: dict, ctx) -> Call:
     elif "role" in f or "label" in f:
         _browser(call, tool, args, f, ctx)
     elif "path" in f:
-        _file(call, tool, f)
-        if f.get("url") and tool.effect == "external" and not call.hard:
-            call.kinds = {"download": f"it downloads {f['url']}", **call.kinds}
+        # A download that names its file is judged by that file: new in the work folder is a create.
+        _file(call, tool, f, ctx)
+        if f.get("url") and not call.hard:
+            _url_credentials(call, str(f["url"]), ctx)
     elif "url" in f:
         call.subject = str(f["url"])
         if f.get("opens"):
             _open(call, str(f["url"]), workdir)
-        elif tool.effect == "external":
-            call.add("download", f"it downloads {f['url']}")
+        else:
+            _url_credentials(call, str(f["url"]), ctx)
+            if tool.effect == "external":
+                call.add("download", f"it downloads {f['url']}")
     # A tool whose whole job is one kind says so itself (a send_email tool: "message").
     if f.get("kind") in DEFAULT and not call.hard:
         call.add(f["kind"], str(f.get("why") or f"it is a {f['kind']} action"))
@@ -493,7 +814,13 @@ class Gate:
 
     def check(self, tool, args: dict, ctx) -> Decision:
         try:
-            decision, confidence = self._check(tool, args or {}, ctx)
+            call = classify(tool, args or {}, ctx)
+            decision, confidence = self._check(tool, call, ctx)
+            if decision.verdict == "allow":
+                _keep_created(call, ctx)
+            elif decision.verdict == "deny" and call.secret_host and ctx is not None:
+                # A refused secret: a later shell or web call that sends data to this site asks.
+                ctx.state.setdefault("gate_secret_hosts", set()).add(call.secret_host)
         except Exception as e:                       # the gate failing is a no, never a silent yes
             decision, confidence = Decision("deny", "error", f"the gate failed ({type(e).__name__}: "
                                                              f"{str(e)[:200]}), so it is not run"), None
@@ -501,8 +828,11 @@ class Gate:
              reason=decision.reason, confidence=confidence)
         return decision
 
-    def _check(self, tool, args, ctx):
-        call = classify(tool, args, ctx)
+    def approved(self, tool, args: dict, ctx) -> None:
+        """The person said yes to an asked call: the files it creates become the run's own."""
+        _keep_created(classify(tool, args or {}, ctx), ctx)
+
+    def _check(self, tool, call, ctx):
         kinds = _kinds(call)
         primary = min(kinds, key=SEVERITY.index) if kinds else ""
         if call.hard:
@@ -526,7 +856,7 @@ class Gate:
         verdicts, confidence = {}, None
         for kind in kinds:
             verdict, conf = self._by_mode(kind, call, ctx)
-            if verdict == "ask" and (tool.name, kind) in session:
+            if verdict == "ask" and _remembered(tool, kind, call, ctx):
                 verdict = "allow"
             verdicts[kind] = verdict
             confidence = conf if conf is not None else confidence
@@ -564,17 +894,23 @@ class Gate:
             return default, None
         if self.config.mode != "goal" or self.checker is None:
             return "ask", None
-        host = call.host if kind == "leave_site" else ""
-        question = GOAL_QUESTIONS[kind].format(host=host or "it leads to")
+        # One question per run and kind; per site for a link, per folder for an outside write.
+        subjects = ([call.host] if kind == "leave_site" else
+                    [str(p) for p in call.places] or [""] if kind == "outside_workdir" else [""])
         cache = ctx.state.setdefault("gate_goal", {})
-        key = (kind, host)
-        if key not in cache:
-            try:
-                cache[key] = self.checker.yes_no(question, f"Request: {ctx.goal}")
-            except Exception:
-                return "ask", None                   # not cached: the next call asks again
-        answer, conf, _ = cache[key]
-        return ("allow" if answer and conf >= GOAL_SURE else "ask"), conf
+        conf = None
+        for subject in subjects:
+            key = (kind, subject)
+            if key not in cache:
+                question = GOAL_QUESTIONS[kind].format(host=subject or "it leads to", place=subject)
+                try:
+                    cache[key] = self.checker.yes_no(question, f"Request: {ctx.goal}")
+                except Exception:
+                    return "ask", None               # not cached: the next call asks again
+            answer, conf, _ = cache[key]
+            if not (answer and conf >= GOAL_SURE):
+                return "ask", conf
+        return "allow", conf
 
     def _raise(self, call, ctx):
         """(raise to ask?, confidence, why) from the checker's one yes/no about this call."""
@@ -625,7 +961,10 @@ class Gate:
         call = classify(tool, args, ctx)
         session = _session(ctx)
         for kind in [k for k in _kinds(call) if DEFAULT.get(k) != "allow"] + [decision.kind]:
-            session.add((tool.name, kind))
+            if kind == "outside_workdir":            # remembered per folder, not for every outside path
+                _folders(ctx).update(_norm(p) for p in call.places)
+            else:
+                session.add((tool.name, kind))
         if answer != "always" or decision.kind == "hard_deny":
             return ""
         rule = self.always_rule(tool, args, ctx, call)
@@ -645,6 +984,23 @@ class Gate:
 
 def _session(ctx) -> set:
     return ctx.state.setdefault("gate_session", set()) if ctx is not None else set()
+
+
+def _folders(ctx) -> set:
+    """Outside folders the person said "session" to (normalised paths)."""
+    return ctx.state.setdefault("gate_folders", set()) if ctx is not None else set()
+
+
+def _remembered(tool, kind: str, call: Call, ctx) -> bool:
+    """A "session" answer covers this kind: per folder for an outside write, else per tool."""
+    if kind == "outside_workdir":
+        return bool(call.places) and all(_norm(p) in _folders(ctx) for p in call.places)
+    return (tool.name, kind) in _session(ctx)
+
+
+def _keep_created(call: Call, ctx) -> None:
+    if ctx is not None and call.creates:
+        _created(ctx).update(_key(p) for p in call.creates)
 
 
 def _log(ctx, type_, **fields) -> None:

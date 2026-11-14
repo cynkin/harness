@@ -120,6 +120,22 @@ class TerminalApprover(Approver):
         return normalise(line)
 
 
+# A refusal must not invite a way around it: it holds for the whole run and every tool, and it
+# names the one right move. "Find another way" is only for an ordinary "the person said no".
+REFUSED = ("Not run: {reason}. This is refused for the whole run, whatever tool tries it (shell, web, "
+           "files or browser); do not retry it or route around it.")
+WITHOUT_IT = " Do the rest of the goal without it, or finish with \"cannot\" and say why."
+# Kinds where a "no" must not be answered by trying another tool: the secret stays with the person.
+NO_WORKAROUND = {"credentials", "secret", "private_read"}
+
+
+def _refusal(decision: Decision) -> str:
+    if decision.kind == "error":                     # the gate itself failed: nothing to route around
+        return f"Not run: {decision.reason}. Tell the person."
+    move = "" if "ask_user" in decision.reason else WITHOUT_IT
+    return REFUSED.format(reason=decision.reason) + move
+
+
 def decide(gate, approver, tool, args: dict, ctx) -> tuple[bool, str]:
     """gate.check, then the approver on "ask"; records the answer, applies session/always, and
     copies the files an allowed call overwrites or deletes. (allowed, message for the model)."""
@@ -128,8 +144,7 @@ def decide(gate, approver, tool, args: dict, ctx) -> tuple[bool, str]:
     approver = approver if approver is not None else getattr(ctx, "approver", None)
     answer = "once" if decision.verdict == "allow" else "no"
     if decision.verdict == "deny":
-        return False, (f"Not run: {decision.reason}. This is refused by the gate; do not retry it, "
-                       f"find another way or tell the person.")
+        return False, _refusal(decision)
     if decision.verdict == "ask":
         if approver is None:
             answer, why = "no", "there is no one to ask"
@@ -151,8 +166,14 @@ def decide(gate, approver, tool, args: dict, ctx) -> tuple[bool, str]:
             except Exception:
                 pass
         if answer == "no":
-            return False, (f"Not run: the person said no ({decision.kind or 'action'}: {decision.reason})"
-                           f"{'; ' + why if why else ''}. Do not retry it; take another way or ask_user.")
+            said = (f"Not run: the person said no ({decision.kind or 'action'}: {decision.reason})"
+                    f"{'; ' + why if why else ''}. Do not retry it")
+            if decision.kind in NO_WORKAROUND:
+                return False, said + ", and do not send or read it with another tool." + (
+                    "" if "ask_user" in decision.reason else WITHOUT_IT)
+            return False, said + "; take another way or ask_user."
+        if hasattr(gate, "approved"):
+            gate.approved(tool, args, ctx)           # files it creates become the run's own
     message = ""
     paths = gate.backup_paths(tool, args, ctx)
     if paths and session is not None and getattr(session, "dir", None):
@@ -161,8 +182,8 @@ def decide(gate, approver, tool, args: dict, ctx) -> tuple[bool, str]:
                              reason=decision.reason, answer=answer)
         except Exception as e:                       # no copy, no change
             return False, f"Not run: the files it changes could not be copied first ({str(e)[:120]})."
-        if n is not None:
-            message = f"Copies of {len(paths)} file(s) kept as change {n}; `cuse undo` puts them back."
+        if n is not None:                            # only when a copy was really made
+            message = f"Backed up first as change {n} (`cuse undo` restores it)."
             try:
                 session.append("change", n=n, tool=tool.name, paths=paths)
             except Exception:

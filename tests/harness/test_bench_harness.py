@@ -265,10 +265,12 @@ def test_a_crash_is_recorded_and_the_bench_goes_on(tasks, tmp_path, monkeypatch)
         raise RuntimeError("model down")
     monkeypatch.setattr(loop, "run", boom)
     monkeypatch.setattr(bench, "OUT", tmp_path)
-    monkeypatch.setattr(bench, "_close_browser_too", lambda: None)
+    slept = []
+    monkeypatch.setattr(bench.time, "sleep", slept.append)
     args = type("A", (), {"browser": "headless", "driver": None})()
     row = bench.run_task(tasks["files-tidy"], tmp_path / "t", args, 1)
     assert row["status"] == "crash" and "model down" in row["reason"] and not row["passed"]
-    assert bench.main(["--only", "files-tidy,files-bugfix", "--max-cost", "1"]) == 1
+    assert bench.main(["--only", "files-tidy,files-bugfix", "--max-cost", "1", "--pause", "2"]) == 1
+    assert slept == [2.0]                               # between the two tasks, not before the first
     results = list(tmp_path.glob("*/results.jsonl"))
     assert len(results) == 1 and len(results[0].read_text().splitlines()) == 2

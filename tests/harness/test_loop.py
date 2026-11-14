@@ -5,8 +5,9 @@ import threading
 import time
 
 import pytest
+from pathlib import Path
 
-from cuse import context, loop, prompts
+from cuse import context, loop, prompts, verify
 from cuse.config import Config
 from cuse.session import Session
 from cuse.tools import registry
@@ -135,7 +136,7 @@ def test_a_run_plans_acts_and_finishes_verified(tmp_path):
     assert "Goal: find the answer" in checker.asked[0] and "[>] look" in checker.asked[0]
     first = driver.seen[0]
     assert first["messages"][0] == {"role": "system", "content": prompts.SYSTEM}
-    assert first["messages"][1]["content"] == "Goal: find the answer"
+    assert first["messages"][1]["content"] == f"Goal: find the answer\n\nWorking folder: {Path.cwd()}"
     assert [t["function"]["name"] for t in first["tools"]] == ["ask_user", "echo", "finish", "note", "update_plan"]
     assert all(seen["tools"] == first["tools"] for seen in driver.seen)      # a fixed prefix
     assert s.events()[-1]["type"] == "end"
@@ -492,3 +493,76 @@ def test_compaction_runs_when_the_prompt_grows_too_big(tmp_path):
     assert out.status == "done"
     stages = [e["stage"] for e in s.events() if e["type"] == "compaction"]
     assert 1 in stages
+
+
+# ---- the finish check's two stages, the plan reminder, argument hints ----------------------------
+
+class TwoStage:
+    """A checker with Jev's p(yes) and a chat model's verdict, each scripted in call order."""
+
+    def __init__(self, jev, chats):
+        self.jev, self.chats, self.asked = list(jev), list(chats), []
+
+    def jev_p(self, question, facts):
+        self.asked.append(("jev", question))
+        return self.jev.pop(0)
+
+    def second_opinion(self, question, facts):
+        self.asked.append(("chat", question))
+        return self.chats.pop(0)
+
+
+def test_a_refusal_names_the_fault_and_the_same_answer_is_rechecked(tmp_path):
+    checker = TwoStage([0.05], [(False, 0.9, "the answer gives no unit."), (True, 0.9, "the unit is there")])
+    out, _, s = go(tmp_path, reply(PLAN), reply(done("42")), reply(done("42", "echo said 42 metres")),
+                   checker=checker)
+    refusal = results(s)[1]["content"]
+    assert "the answer gives no unit." in refusal and "Do not change values or formatting" in refusal
+    assert checker.asked == [("jev", verify.QUESTION), ("chat", verify.QUESTION), ("chat", verify.RECHECK)]
+    checks = [e for e in s.events() if e["type"] == "verify"]
+    assert [c["recheck"] for c in checks] == [False, True]
+    assert checks[0]["models"] == {"jev": 0.05, "chat": [False, 0.9, "the answer gives no unit."]}
+    assert (out.status, out.verified) == ("done", "yes")
+
+
+def test_an_unsure_jev_no_is_not_a_refusal(tmp_path):
+    checker = TwoStage([0.35], [])
+    out, _, _ = go(tmp_path, reply(PLAN), reply(done()), checker=checker)
+    assert (out.status, out.verified) == ("done", "yes") and checker.asked == [("jev", verify.QUESTION)]
+
+
+def test_a_finished_plan_gets_one_finish_reminder_and_no_plan_reminders(tmp_path):
+    finished = ("update_plan", {"steps": [{"text": "look", "status": "done"}]})
+    script = [reply(PLAN), reply(finished, ("echo", {"text": "x"}))]
+    script += [reply(("echo", {"text": str(n)})) for n in range(loop.PLAN_EVERY + 1)] + [reply(done())]
+    out, _, s = go(tmp_path, *script)
+    assert out.status == "done"
+    assert [r["kinds"] for r in reminders(s)] == [["finish"]]
+    assert reminders(s)[0]["content"] == prompts.FINISH_NOW
+
+
+def test_an_unfinished_plan_still_comes_back(tmp_path):
+    script = [reply(PLAN)] + [reply(("echo", {"text": str(n)})) for n in range(loop.PLAN_EVERY)] + [reply(done())]
+    _, _, s = go(tmp_path, *script)
+    assert [r["kinds"] for r in reminders(s)] == [["plan"]]
+
+
+def test_a_plan_update_never_skips_the_rest_of_its_reply(tmp_path):
+    ran = []
+    add("click", run=lambda a, c: ran.append(a["text"]) or ToolResult("clicked"), effect="act")
+    bad_plan = ("update_plan", {"steps": [{"text": "a", "status": "pending"}]})     # no step in progress
+    out, _, s = go(tmp_path, reply(PLAN, ("click", {"text": "first"})),
+                   reply(bad_plan, ("click", {"text": "second"})), reply(done()))
+    assert ran == ["first", "second"] and out.status == "done"
+    assert not results(s)[2]["ok"] and "clicked" in results(s)[3]["content"]
+
+
+def test_an_unknown_argument_close_to_a_real_one_is_named():
+    schema = {"type": "object", "properties": {"path": {"type": "string"}, "old": {"type": "string"},
+                                               "new": {"type": "string"}},
+              "required": ["path", "old", "new"], "additionalProperties": False}
+    fault = loop.schema_fault(schema, {"path": "a", "old": "b", "new_string": "c"})
+    assert fault == "'new' is missing (you sent 'new_string': it is probably 'new')"
+    fault = loop.schema_fault(schema, {"path": "a", "old": "b", "new": "c", "odl": "d"})
+    assert "'odl' is not a parameter" in fault and "probably" not in fault      # old is already there
+    assert "probably" not in loop.schema_fault(schema, {"path": "a", "old": "b", "new": "c", "zzz": 1})

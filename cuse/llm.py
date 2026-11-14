@@ -376,7 +376,7 @@ QUESTION: {question}
 FACTS:
 {facts}
 
-Reply with JSON only: {{"answer": true or false, "confidence": 0.0 to 1.0, "reason": "one short sentence"}}"""
+Reply with JSON only: {{"answer": true or false, "confidence": 0.0 to 1.0, "reason": "one short sentence; when the answer is no, name exactly what is missing or contradicted"}}"""
 
 
 class Checker:
@@ -397,8 +397,35 @@ class Checker:
                 failures.append(str(e))
         raise ProviderError("no checker answered: " + " | ".join(failures or ["none set"]))
 
+    def jev_p(self, question: str, facts: str) -> float | None:
+        """Jev's probability of yes, or None when the chain has no Jev or it failed. The finish
+        check weighs it itself: a p just under 0.5 is not a no worth sending the driver back for."""
+        for m in self.models:
+            if m.kind == "jev":
+                try:
+                    return self._jev_p(m, question, facts)
+                except (_Failed, ProviderError):
+                    return None
+        return None
+
+    def second_opinion(self, question: str, facts: str) -> tuple[bool, float, str] | None:
+        """The first chat model's verdict with its one-sentence reason (Jev gives no words), or
+        None when no chat model answered."""
+        for m in self.models:
+            if m.kind != "jev":
+                try:
+                    return self._chat(m, question, facts)
+                except (_Failed, ProviderError):
+                    continue
+        return None
+
+    @classmethod
+    def _jev(cls, m: Model, question: str, facts: str) -> tuple[bool, float, str]:
+        p = cls._jev_p(m, question, facts)
+        return p >= 0.5, float(max(p, 1 - p)), ""
+
     @staticmethod
-    def _jev(m: Model, question: str, facts: str) -> tuple[bool, float, str]:
+    def _jev_p(m: Model, question: str, facts: str) -> float:
         # A noul question as agent/decide.py builds it; the API wants instructions or criteria.
         body = {"model": m.model, "state": {"question": question, "facts": facts},
                 "questions": {"q": {"type": "noul", "instructions": question,
@@ -412,7 +439,7 @@ class Checker:
         p = ((data.get("answers") or {}).get("q") or {}).get("noul")
         if not isinstance(p, (int, float)) or not 0 <= p <= 1:
             raise _Failed(f"{m.spec}: no noul in the answer: {str(data)[:200]}")
-        return p >= 0.5, float(max(p, 1 - p)), ""
+        return float(p)
 
     @staticmethod
     def _chat(m: Model, question: str, facts: str) -> tuple[bool, float, str]:

@@ -13,6 +13,7 @@ docs/designs/harness.md, "The loop":
 """
 from __future__ import annotations
 
+import difflib
 import json
 import threading
 import time
@@ -93,6 +94,8 @@ class Run:
         self.warned: set[str] = set()   # budgets already at 80%
         self.silent = 0                 # replies in a row without a tool call
         self.refusals = 0               # finish calls the verifier turned down
+        self.refused = ("", "")         # (answer, reason) of the last refused finish
+        self.told_to_finish = False     # the "every step is done: finish" reminder went out
         self.verified = ""
         self.planned = False
         self.allowed: set[tuple[str, str]] = set()   # (tool, kind) the person allowed for the session
@@ -144,7 +147,7 @@ class Run:
         events = self.session.events()
         if not any(e["type"] == "system" for e in events):
             self.session.append("system", content=prompts.SYSTEM)
-            self.session.append("user", content=prompts.goal_message(self.ctx.goal, extra))
+            self.session.append("user", content=prompts.goal_message(self.ctx.goal, extra, str(self.ctx.workdir)))
             return
         for e in events:
             if e["type"] == "tool" and e.get("ok") and e.get("name") == "update_plan":
@@ -335,13 +338,18 @@ class Run:
         if status == "cannot":
             self.record(call, ToolResult(prompts.FINISH_ACCEPTED))
             return self.end("gave_up", answer)
-        ok, reason = verify.check(self.ctx.goal, answer, evidence, self.ctx, self.checker)
-        self.session.append("verify", ok=ok, reason=reason)
+        # The same answer again: the checker rechecks the point it refused, not the whole thing.
+        same = " ".join(answer.split()) == self.refused[0]
+        ok, reason = verify.check(self.ctx.goal, answer, evidence, self.ctx, self.checker,
+                                  earlier=self.refused[1] if same else "")
+        self.session.append("verify", ok=ok, reason=reason, recheck=same,
+                            models=self.ctx.state.pop("last_check", None))
         if ok or self.refusals >= MAX_REFUSALS:
             self.verified = ("unverified" if reason == verify.UNVERIFIED else "yes") if ok else f"doubted: {reason}"
             self.record(call, ToolResult(prompts.FINISH_ACCEPTED))
             return self.end("done", answer)
         self.refusals += 1
+        self.refused = (" ".join(answer.split()), reason)
         return ToolResult(prompts.FINISH_REFUSED.format(reason=reason), ok=False)
 
     # ---- after each reply: stalls and the plan ------------------------------------------------
@@ -379,6 +387,11 @@ class Run:
             self.views.clear()
             if self.stalls == 2:
                 self.advise(plan)
+        elif self.ctx.state.get("plan") and all(s.get("status") == "done" for s in self.ctx.state["plan"]):
+            # Showing a finished plan again only invites another update_plan; say what is left.
+            if not self.told_to_finish:
+                self.told_to_finish = True
+                self.remind("finish", prompts.FINISH_NOW)
         elif self.steps % PLAN_EVERY == 0 and self.ctx.state.get("plan"):
             self.remind("plan", prompts.PLAN_NOW.format(plan=plan))
 
@@ -513,6 +526,18 @@ def _is(value, kind: str) -> bool:
     return isinstance(value, _TYPES.get(kind, object))
 
 
+def _meant(unknown: list[str], names: list[str]) -> str:
+    """A hint like "(you sent 'new_string': it is probably 'new')" when an unknown key is close
+    to a real one; a model that guessed a name from habit fixes it in one try."""
+    for key in unknown:
+        close = difflib.get_close_matches(key, names, n=1, cutoff=0.5)
+        if not close:                   # new_string for new: a prefix is as telling as a near spelling
+            close = [n for n in names if key.startswith(n) or n.startswith(key)][:1]
+        if close:
+            return f" (you sent {key!r}: it is probably {close[0]!r})"
+    return ""
+
+
 def schema_fault(schema: dict, value, where: str = "") -> str:
     """What is wrong with `value` against a JSON schema (type, required, enum, unknown keys,
     nested items and properties), or "" when nothing is. Enough for flat tool schemas."""
@@ -526,13 +551,14 @@ def schema_fault(schema: dict, value, where: str = "") -> str:
         return f"{name} must be one of {', '.join(map(str, schema['enum']))}, not {value!r:.60}"
     if isinstance(value, dict):
         props = schema.get("properties") or {}
+        unknown = [k for k in value if k not in props] if schema.get("additionalProperties") is False else []
         for key in schema.get("required") or []:
             if key not in value:
-                return f"{name} lacks {key!r}" if where else f"{key!r} is missing"
-        if schema.get("additionalProperties") is False:
-            unknown = [k for k in value if k not in props]
-            if unknown:
-                return f"{unknown[0]!r} is not a parameter{f' of {where}' if where else ''}; the parameters are {', '.join(props)}"
+                fault = f"{name} lacks {key!r}" if where else f"{key!r} is missing"
+                return fault + _meant(unknown, [key])
+        if unknown:
+            return (f"{unknown[0]!r} is not a parameter{f' of {where}' if where else ''}; the parameters "
+                    f"are {', '.join(props)}" + _meant(unknown[:1], [k for k in props if k not in value]))
         for key, sub in props.items():
             if key in value:
                 fault = schema_fault(sub, value[key], f"{where}.{key}" if where else key)

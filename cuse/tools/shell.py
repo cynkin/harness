@@ -162,8 +162,8 @@ def close(ctx: Context) -> None:
 
 register(Tool(
     name="shell_run",
-    description="Run one command in PowerShell 5.1 or Git bash, in the working folder, and get its exit "
-                "code and output. A server, a watcher or anything longer than the timeout: "
+    description="Run one command in PowerShell 5.1 or Git bash and get its exit code and output. "
+                "Commands already start in the working folder: no cd needed. A server, a watcher or anything longer than the timeout: "
                 "background=true, then read it with shell_output.",
     parameters=params({
         "command": {"type": "string", "description": "The command; a pipeline or a few joined with ; is one."},

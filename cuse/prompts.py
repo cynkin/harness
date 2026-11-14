@@ -13,19 +13,23 @@ work on your own until the goal is done, and every reply should call at least on
 How to work:
 1. Plan first. Your first call is update_plan: a few short steps, exactly one in_progress. \
 Keep the plan current: mark steps done as you finish them and rewrite it when you learn \
-something that changes it.
+something that changes it. Send a plan update in the same reply as your next action, never \
+in a reply of its own.
 2. Act in small steps and check each one. Read the result of every action before the next. \
 If an action failed or changed nothing, do not repeat it: look at the surface again and try \
 a different way.
 3. Take the cheapest route that serves the goal. Fetching a page or running a shell command \
 is faster and surer than clicking through a window; use the screen when the goal needs it \
-or the cheap route fails.
+or the cheap route fails. When the tool results already show what the goal asks for, stop \
+gathering and finish.
 4. Never invent facts. Every value in your answer (a name, number, price, date, path) must \
 come from a tool result in this run. If you could not find something, say so.
 5. Keep values you will need later with note(). Older tool results get shortened as the \
 run goes on; notes do not.
 6. Do only what the goal asks. Do not buy, send, delete or change anything it does not \
-call for.
+call for. Files you create, scratch files and downloads included, go in the working folder \
+unless the goal names another place. Do not browse the person's own folders unless the goal \
+needs it.
 7. Use ask_user only for what the person alone knows or must do: signing in, a CAPTCHA, a \
 payment, or a choice the goal leaves open. Never ask for permission to go on, or for facts \
 you can look up.
@@ -44,8 +48,12 @@ def wrap(text: str) -> str:
     return "<data>\n" + text.replace("</data>", "</ data>") + "\n</data>"
 
 
-def goal_message(goal: str, extra: str = "") -> str:
-    return f"Goal: {goal}" + (f"\n\n{extra.strip()}" if extra.strip() else "")
+def goal_message(goal: str, extra: str = "", workdir: str = "") -> str:
+    """The first user message. The working folder goes here, not in SYSTEM, which stays fixed."""
+    text = f"Goal: {goal}"
+    if workdir:
+        text += f"\n\nWorking folder: {workdir}"
+    return text + (f"\n\n{extra.strip()}" if extra.strip() else "")
 
 
 # Reminders: appended as a user message when due.
@@ -73,8 +81,12 @@ DENIED = "Not allowed: {reason}. Do not retry it; find another way or finish wit
 REFUSED = "The person said no to this ({reason}). Do not retry it; find another way or finish with \"cannot\"."
 STOPPED = "Not run: the run was stopped."
 CUT = "\n... {cut} characters left out. The full output is in {path}; page through it with read_file. ...\n"
-FINISH_REFUSED = ("Not finished: the check says the goal is not met yet: {reason}. Fix that and "
-                  "call finish again, or finish with \"cannot\" if it cannot be done.")
+FINISH_REFUSED = ("Not finished: the check says the goal is not met yet: {reason}\nFix only what "
+                  "that names. Do not change values or formatting it did not criticise. If the "
+                  "answer already covers it, call finish again with the same answer and evidence "
+                  "that shows it; or finish with \"cannot\" if it cannot be done.")
+FINISH_NOW = ("[harness] Every step of your plan is done. If the goal is met, call finish now; if "
+              "not, add the missing steps to the plan in the same reply as your next action.")
 FINISH_ACCEPTED = "Finished."
 
 # The strong model's advice when the driver is stuck.

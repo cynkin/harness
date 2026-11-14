@@ -35,11 +35,12 @@ def test_the_file_the_goal_names_is_shown(tmp_path):
     assert len(text) < verify.QUESTION_CHARS
 
 
-def test_without_a_named_file_the_last_three_results(tmp_path):
+def test_without_a_named_file_or_a_value_found_the_last_four_results(tmp_path):
     events = [tool_event("echo", f"result {n}") for n in range(5)] + [{"type": "reminder", "content": "x"}]
     ctx = ctx_with(tmp_path, "find the price", events)
     text = verify.facts(ctx.goal, "9.99", "", ctx)
-    assert "result 2" in text and "result 4" in text and "result 1" not in text
+    assert "result 1" in text and "result 4" in text and "result 0" not in text
+    assert "no tool result holds as written" in text and "9.99" in text.split("as written")[1]
 
 
 def test_every_part_is_capped(tmp_path):

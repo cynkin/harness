@@ -13,6 +13,7 @@ import uuid
 from urllib.parse import unquote, urlparse
 
 from ..types import Context, Tool, ToolResult
+from .browser_render import clean
 from .files import resolve, safe
 from .registry import params, register
 
@@ -50,7 +51,8 @@ def web_search(args: dict, ctx: Context) -> ToolResult:
     found = webtools.search(query)
     if not found:
         return ToolResult(f"no results for {query!r}. Try other or fewer words.", ok=False)
-    lines = [f"{n}. {title}\n   {url}\n   {snippet[:240]}" for n, (title, url, snippet) in enumerate(found, 1)]
+    # Text aimed at AI agents is cut out, as in the browser tools; no model is asked.
+    lines = [f"{n}. {clean(title)}\n   {url}\n   {clean(snippet[:240])}" for n, (title, url, snippet) in enumerate(found, 1)]
     return ToolResult(f"results for {query!r}:\n" + "\n".join(lines) + "\nRead one with web_fetch.",
                       data={"urls": [u for _, u, _ in found]})
 
@@ -74,7 +76,7 @@ def _fetch(url: str) -> tuple[str, str, str, list]:
             meta = re.search(rb"<meta[^>]+charset=[\"']?([\w-]+)", r.content[:4096], re.I)
             r.encoding = meta.group(1).decode() if meta else "utf-8"
         if "html" not in kind and kind:
-            return "text", "", r.text, []
+            return "text", "", clean(r.text), []
         source, base = r.text, r.url
     except requests.RequestException as e:
         if getattr(e.response, "status_code", None) not in (401, 403, 429, 503):
@@ -87,7 +89,7 @@ def _fetch(url: str) -> tuple[str, str, str, list]:
         elif source is None:
             return ("refused" if refused else "empty"), "", "", []
     title, _, links = webtools.read(source, base)
-    return "page", title, readable(source), links
+    return "page", clean(title), clean(readable(source)), links
 
 
 @safe("Check the address; for a page that needs a browser, use browser_open.")
@@ -186,5 +188,5 @@ register(Tool(
     description="Save the file at a web address to a path (a folder keeps the file's own name). The "
                 "address must be the file itself, not a page about it.",
     parameters=params({"url": {"type": "string", "description": "Full http(s) address of the file."},
-                       "path": {"type": "string", "description": "File or folder to save into, e.g. Downloads."}}),
+                       "path": {"type": "string", "description": "File or folder to save into; a relative path is in the working folder."}}),
     run=download, toolset="web", effect="external", facts=download_facts))

@@ -54,9 +54,26 @@ sign-in walls, no shopping sites and no native apps.
 - Runs long enough to compact (over 60,000 tokens of context).
 - The terminal approver with a person answering.
 
+## Fixed after the first bench (14 Nov)
+
+- The agent stays in its working folder: a write outside it asks (`outside_workdir`), and reading
+  keys, browser profiles and `.env` files elsewhere asks (`private_read`).
+- A password the browser refused to type can no longer go out through the shell without a
+  question (`credentials`). Refusals of "never" rules no longer say "find another way".
+- No prompt for a read-only `curl`, or for overwriting a file the run itself made.
+- The verifier is shown the proof (the files the goal names, the results holding the answer's
+  values). On ten recorded cases it went from 5 right answers refused to none, and from one wrong
+  answer accepted to none. A refusal needs Jev and the chat model to agree, and gives the reason.
+- Throwaway browser profiles are seeded, so they no longer cost a failed Windows sign-in.
+
 ## Known issues
 
-See the fixes in progress in the commit log. Open after them:
-
+- The gate reads shell syntax. A write or a password sent from inside Python code
+  (`python -c`, `requests.post`), or to a path held in a `$variable`, is not seen. The real answer
+  is an OS-level sandbox for the shell.
+- About a third of steps are still `update_plan` sent alone, despite the prompt asking for it in
+  the same reply as the next action.
+- The note that a backup was made does not reach the model (`loop.permit` drops it).
 - `--yes` answers every approval; it is for sandboxes, not for real accounts.
 - Undo does not remove files a change newly created.
+- `scripts/bench.py` `open_page` still starts an unseeded browser profile on every run.

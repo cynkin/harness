@@ -209,25 +209,6 @@ def record(task: Task, outcome, seconds: float, passed: bool, reason: str, workd
     }
 
 
-def _close_browser_too():
-    """The loop closes the run's shell processes but not its browser (a headless Chrome per task
-    would pile up until exit). Close it as well; a no-op once the loop does it itself."""
-    from cuse import loop
-    if getattr(loop.Run.close, "_bench", False):
-        return
-    original = loop.Run.close
-
-    def close(self):
-        original(self)
-        try:
-            from cuse.tools import browser
-            browser.close(self.ctx)
-        except Exception:
-            pass
-    close._bench = True
-    loop.Run.close = close
-
-
 def run_task(task: Task, workdir: Path, args, rep: int) -> dict:
     from cuse import config as config_module
     from cuse import loop
@@ -305,6 +286,8 @@ def main(argv=None) -> int:
     ap.add_argument("--driver", metavar="PROVIDER:MODEL")
     ap.add_argument("--browser", default="headless", choices=("headless", "own"))
     ap.add_argument("--max-cost", type=float, default=0.60, help="stop the bench once this many USD are spent")
+    ap.add_argument("--pause", type=float, default=5.0, metavar="SECONDS",
+                    help="wait between tasks, so browsers started one after another do not pile up")
     ap.add_argument("--list", action="store_true")
     args = ap.parse_args(argv)
 
@@ -323,7 +306,6 @@ def main(argv=None) -> int:
         print(f"{len(tasks)} tasks")
         return 0
 
-    _close_browser_too()
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     out = OUT / stamp
     out.mkdir(parents=True, exist_ok=True)
@@ -336,6 +318,8 @@ def main(argv=None) -> int:
                 print(f"stopped: ${spent:.4f} spent, over --max-cost ${args.max_cost:.2f}")
                 break
             name = task.id if args.repeat == 1 else f"{task.id}-r{rep}"
+            if rows and args.pause > 0:
+                time.sleep(args.pause)
             print(f"-> {name} ...", flush=True)
             row = run_task(task, out / name, args, rep)
             rows.append(row)
