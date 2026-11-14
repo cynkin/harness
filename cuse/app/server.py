@@ -282,8 +282,35 @@ def _providers(cfg) -> list[dict]:
 def state(app, **_):
     cfg = app.config()
     return {"version": app.version, "home": str(cfg.root), "workdir": str(app.runs.workdir(cfg)),
+            "first_run": first_run(cfg),
             "config": {**store.settings(cfg), "max_running": app.runs.max_running},
             "providers": _providers(cfg)}
+
+
+_first = {"at": -1e9, "value": None, "key": None}
+
+
+def first_run(cfg) -> bool:
+    """True when no provider that needs a key has one and no Ollama answers. Kept a minute."""
+    key = (str(cfg.root), json.dumps(cfg.providers, sort_keys=True, default=str))
+    if _first["key"] == key and time.monotonic() - _first["at"] < 60:
+        return _first["value"]
+    value = not any(store.provider_has_key(n, p, cfg.root) for n, p in cfg.providers.items() if p.get("key_env"))         and not any(_ollama_answers(p) for p in cfg.providers.values() if p.get("kind") == "ollama"
+                    or ":11434" in str(p.get("url", "")))
+    _first.update(at=time.monotonic(), value=value, key=key)
+    return value
+
+
+def _ollama_answers(p: dict) -> bool:
+    from .. import llm
+    try:
+        url = str(p.get("url", "")).rstrip("/")
+        if "{host}" in url:
+            url = url.replace("{host}", llm._ollama_host())
+        llm._HTTP.get(re.sub(r"/v1$", "", url) + "/api/tags", timeout=1).raise_for_status()
+        return True
+    except Exception:
+        return False
 
 
 @route("GET", "/api/sessions")
@@ -304,8 +331,10 @@ def events(app, sid, query, **_):
     except ValueError:
         raise ApiError(400, "after must be a number.") from None
     app.runs.dir(sid)
-    return {"events": [e for e in app.runs.events(sid) if e.get("seq", 0) > after],
-            "status": app.runs.status(sid), "pending": app.runs.requests.pending(sid)}
+    events = app.runs.events(sid)
+    return {"events": [e for e in events if e.get("seq", 0) > after],
+            "status": app.runs.status(sid), "pending": app.runs.requests.pending(sid),
+            **app.runs.details(sid, events[0] if events else {})}
 
 
 @route("POST", "/api/sessions/{sid}/stop")
@@ -473,15 +502,19 @@ def delete_skill(app, name, **_):
     return {"ok": True}
 
 
+POLICY_NOTE = ("These are the rules in policy.toml [harness], with the saved \"always\" answers. "
+               "The older [sites], [apps] and [approval] tables belong to the retired engine; the harness does not use them.")
+
+
 @route("GET", "/api/policy")
 def get_policy(app, **_):
-    return store.policy(app.config().policy_path)
+    return {**store.policy(app.config().policy_path), "note": POLICY_NOTE}
 
 
 @route("PUT", "/api/policy")
 def put_policy(app, body, **_):
     store.save_policy(app.config().policy_path, body)
-    return store.policy(app.config().policy_path)
+    return get_policy(app)
 
 
 @route("POST", "/api/reveal")

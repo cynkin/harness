@@ -100,8 +100,8 @@ def what(tool, args: dict) -> str:
 
 
 def why(decision) -> str:
-    kind = (decision.kind or "action").replace("_", " ")
-    return _short(f"{kind}: {decision.reason}" if decision.reason else kind, WHAT_CHARS)
+    """The gate's reason is already a short sentence for the person (cuse/gate.py, plain)."""
+    return _short(decision.reason or (decision.kind or "action").replace("_", " "), WHAT_CHARS)
 
 
 class AppApprover(Approver):

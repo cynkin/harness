@@ -933,3 +933,17 @@ def test_backup_note_only_when_a_copy_is_made(make):
     (ctx.workdir / "old.txt").write_text("old")
     allowed, message = decide(gate, AutoApprover("once"), file_tool(), {"path": "old.txt"}, ctx)
     assert allowed and message.startswith("Backed up") and "\n" not in message and len(message) < 80
+
+
+def test_the_reason_the_person_reads_is_short_and_names_the_file():
+    from cuse.gate import Call, plain
+    from cuse.types import Decision
+    call = Call(subject=r"E:\PROJECTS\work\scrape.py")
+    said = plain(Decision("ask", "overwrite", r"it changes E:\PROJECTS\work\scrape.py, which is there"), call, "goal")
+    assert said == "Overwrites scrape.py, which existed before this run. A copy is kept. The task did not ask."
+    hard = plain(Decision("deny", "hard_deny", r"it reads a credential store or saved-login data "
+                          r"(C:\Users\x\AppData\Local\Google\Chrome\User Data\Default\Login Data)"
+                          "; call ask_user so the person provides any login themself"), Call())
+    assert "credential store" in hard and "AppData" not in hard and "ask_user" in hard
+    for text in (said, hard):
+        assert len(text.split()) <= 16

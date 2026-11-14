@@ -220,7 +220,9 @@ function fatal(text) {
   clear($('run-view'), h('div', { class: 'column fatal' }, errorBox(text, () => location.reload())));
 }
 
-// For poking at the app from the developer tools; nothing in the app depends on it.
-window.cuseDebug = { state, set };
+// Under 1100 px the inspector floats over the run: a click on the dimmed run closes it.
+document.addEventListener('click', (ev) => {
+  if (window.innerWidth < 1100 && state.panels.right && ev.target.classList?.contains('frame')) togglePanel('right');
+});
 
 boot();

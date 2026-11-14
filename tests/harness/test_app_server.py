@@ -167,6 +167,11 @@ def test_create_stream_events_and_finish(make):
     assert any(m["type"] == "event" and m["event"]["type"] == "end" for m in stream.messages)
     rows = c.call("GET", "/api/sessions?q=answer")[1]
     assert rows[0]["id"] == sid and rows[0]["status"] == "done"
+    assert rows[0]["mode"] == "ask" and rows[0]["model"] == "fake:m" and rows[0]["toolsets"]
+    assert rows[0]["folder"] == str(c.h.runs.dir(sid)) and rows[0]["workdir"] == events["workdir"]
+    assert isinstance(rows[0]["started"], float) and rows[0]["started"] > 1.7e9
+    state = c.call("GET", "/api/state")[1]
+    assert state["first_run"] is True                  # the fake provider needs no key; no Ollama
     assert c.call("DELETE", f"/api/sessions/{sid}")[0] == 200
     assert c.call("GET", f"/api/sessions/{sid}/events")[0] == 404
     stream.close()
@@ -389,9 +394,10 @@ def test_policy_over_http(make, tmp_path):
     pytest.importorskip("cuse.gate")
     c = make()
     (tmp_path / "policy.toml").write_text(store.DEFAULT_POLICY, encoding="utf-8")
-    assert c.call("GET", "/api/policy")[1] == {"deny": [], "ask": [], "allow": []}
+    body = c.call("GET", "/api/policy")[1]
+    assert (body["deny"], body["ask"], body["allow"]) == ([], [], []) and "[sites]" in body["note"]
     status, body, _ = c.call("PUT", "/api/policy", {"deny": ["purchase"], "ask": [], "allow": ["web_fetch"]})
-    assert status == 200 and body == {"deny": ["purchase"], "ask": [], "allow": ["web_fetch"]}
+    assert status == 200 and (body["deny"], body["allow"]) == (["purchase"], ["web_fetch"])
 
 
 def test_the_server_prints_one_ready_line_and_exits_with_its_parent(tmp_path):

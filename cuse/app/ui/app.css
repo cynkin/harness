@@ -210,6 +210,7 @@ select.input { padding-right: 4px; }
 .column { width: 100%; max-width: var(--col); margin: 0 auto; padding: 0 32px; }
 @media (max-width: 1099px) {
   .side.right { position: absolute; right: 0; top: 0; bottom: 0; z-index: 20; box-shadow: var(--shadow); }
+  .app.right-open .frame::after { content: ''; position: absolute; inset: 0; z-index: 19; background: var(--scrim); cursor: default; }
 }
 
 /* --- sessions panel --- */

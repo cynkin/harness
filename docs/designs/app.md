@@ -44,7 +44,7 @@ packaging/        cuse-server.spec (PyInstaller, the sidecar)
 | Method and path | Does |
 |---|---|
 | `GET /api/state` | `{version, home, workdir, config: {mode, toolsets, limits, browser, memory, models: {role: [..]}}, providers: [{name, kind, url, has_key}]}` |
-| `GET /api/sessions?q=` | newest first: `[{id, goal, status, started, ended, steps, seconds, cost, verified}]`. status: `running`, `waiting` (on the person), `done`, `gave_up`, `stopped`, `error`, `out_of_budget` |
+| `GET /api/sessions?q=` | newest first: `[{id, goal, status, started, ended, steps, seconds, cost, verified, folder, mode, workdir, toolsets, model}]`; `started`/`ended` are seconds since the epoch (as is every event's `t`). status: `running`, `waiting` (on the person), `done`, `gave_up`, `stopped`, `error`, `out_of_budget` |
 | `POST /api/sessions` | `{goal, mode?, driver?, workdir?, toolsets?, browser?}` → `{id}`; the run starts |
 | `GET /api/sessions/{id}/events?after=seq` | `{events: [...], status, pending: [...]}`: the session log as written |
 | `POST /api/sessions/{id}/stop` | stops the run |

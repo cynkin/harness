@@ -134,7 +134,7 @@ def test_approval_answered_yes_and_no(tmp_path):
         req = wait_for(lambda: h.runs.requests.pending(sid))[0]
         assert h.runs.status(sid) == "waiting"
         assert req["kind"] == "approval" and req["tool"] == "act" and req["what"] == "act: send it"
-        assert req["why"] == "message: it sends something"
+        assert req["why"] == "it sends something"
         assert h.runs.requests.answer(req["id"], {"answer": answer})
         assert h.finished(sid) == "done"
         tool = [e for e in h.runs.events(sid) if e["type"] == "tool" and e["name"] == "act"][0]
@@ -224,7 +224,7 @@ def test_what_and_why_say_it_in_plain_words():
     tool = Tool("shell_run", "", {}, lambda a, c: None, "shell")
     assert what(tool, {"command": "git push " + "x" * 500}).startswith("shell run: git push")
     assert len(what(tool, {"command": "y" * 1000})) <= 300
-    assert why(Decision("ask", "delete", "it removes files")) == "delete: it removes files"
+    assert why(Decision("ask", "delete", "it removes files")) == "it removes files"
 
 
 def test_requests_cancelled_when_a_run_stops():

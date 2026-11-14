@@ -117,6 +117,7 @@ class Runs:
             self._room()
             session = Session.new(goal, root=Path(cfg.root) / "runs" / "sessions")
             (session.dir / "app.json").write_text(json.dumps(options), encoding="utf-8")
+            self._describe(session, cfg, options)
             self._launch(session, cfg, options)
         return session.id
 
@@ -193,6 +194,16 @@ class Runs:
             raise Refused("The working folder does not exist.", 400)
         return cfg
 
+    def _describe(self, session: Session, cfg: Config, options: dict) -> None:
+        """Put the run's choices (mode, working folder, tool sets, model) into its `start` event.
+        Only a session nothing else has written to yet: its log is the start line alone."""
+        workdir = Path(options["workdir"]).resolve() if options.get("workdir") else self.workdir(cfg)
+        start = {**session._events[0], "mode": cfg.mode, "workdir": str(workdir),
+                 "toolsets": list(cfg.toolsets), "model": (cfg.chain("driver") or [None])[0]}
+        line = json.dumps(start, ensure_ascii=False, default=str)
+        (session.dir / "events.jsonl").write_text(line + "\n", encoding="utf-8")
+        session._events[0] = json.loads(line)
+
     def _launch(self, session: Session, cfg: Config, options: dict) -> None:
         sid = session.id
         live = Live(session, threading.Event(), queue.Queue(), options=options)
@@ -265,11 +276,19 @@ class Runs:
         start = events[0] if events else {}
         end = next((e for e in reversed(events) if e["type"] == "end"), None) if not self.running(sid) else None
         return {"id": sid, "goal": start.get("goal", ""), "status": self.status(sid),
+                **self.details(sid, start),
                 "started": start.get("t"), "ended": end and end.get("t"),
                 "steps": end.get("steps") if end else sum(e["type"] == "assistant" for e in events),
                 "seconds": end.get("seconds") if end else None,
                 "cost": ((end or {}).get("usage") or {}).get("cost"),
                 "verified": (end or {}).get("verified", "")}
+
+    def details(self, sid: str, start: dict | None = None) -> dict:
+        """folder, mode, workdir, toolsets, model: from the start event (None for older sessions)."""
+        if start is None:
+            events = self.events(sid)
+            start = events[0] if events else {}
+        return {"folder": str(self.dir(sid)), **{k: start.get(k) for k in ("mode", "workdir", "toolsets", "model")}}
 
     def list(self, q: str = "") -> list[dict]:
         root = self.root
@@ -310,6 +329,6 @@ class Runs:
         """The session's folder and its working folder: the places /file may read."""
         options = self._options(sid)
         folders = [self.dir(sid)]
-        work = options.get("workdir")
+        work = options.get("workdir") or self.details(sid).get("workdir")
         folders.append(Path(work).resolve() if work else (Path(self.config().root) / "work").resolve())
         return folders

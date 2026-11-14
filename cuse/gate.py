@@ -987,6 +987,74 @@ def save_allow(path: Path, rule: str, kind: str) -> None:
     path.write_text(new, encoding="utf-8")
 
 
+# ---------------------------------------------------------------- the reason, for the person
+
+WORDS = 14              # a reason the person reads at a glance; the full path is in the request
+PLAIN = {
+    "overwrite": "Overwrites {name}, which existed before this run. A copy is kept.",
+    "delete": "Deletes {name}. A copy is kept first.",
+    "purchase": "Spends money ({name}).",
+    "message": "Sends, posts or submits something ({name}).",
+    "account": "Changes an account or its settings ({name}).",
+    "install": "Installs software on this PC ({name}).",
+    "system": "Changes Windows itself: admin rights, scheduled tasks or closing programs.",
+    "credentials": "Sends a password, token or code; refused unless you allow it.",
+    "private_read": "Reads {name}, a secrets file outside the working folder.",
+    "outside_workdir": "Writes {name}, outside the working folder.",
+    "outside_read": "Reads {name}, in your own folders.",
+    "local_file": "Opens {name}, a file outside the working folder.",
+    "leave_site": "Goes to {name}, a site the task did not name.",
+    "download": "Downloads a file ({name}).",
+    "secret": "Types a secret into a password field.",
+}
+_PATH = re.compile(r"[A-Za-z]:[\\/][^\s,;()'\"]*|~?/[^\s,;()'\"]*/[^\s,;()'\"]+")
+
+
+def _short_paths(text: str) -> str:
+    """Paths cut to their last part: the person reads a name, the request carries the path."""
+    return _PATH.sub(lambda m: Path(m.group(0).rstrip("\\/")).name or m.group(0), text)
+
+
+def _cap(text: str, words: int = WORDS) -> str:
+    parts = text.split()
+    return " ".join(parts[:words]).rstrip(",;:") + ("…" if len(parts) > words else "")
+
+
+def _name(call) -> str:
+    subject = (call.subject or "").strip() if call is not None else ""
+    if not subject:
+        return "this call"
+    if _PATH.fullmatch(subject):
+        return Path(subject.rstrip("\\/")).name or subject
+    return _cap(_short_paths(subject), 5)
+
+
+def plain(decision: Decision, call, mode: str = "ask") -> str:
+    """One short sentence on what the call does and why it is asked or refused (at most ~WORDS
+    words, a file by its name). The model reads the same sentence when it is refused."""
+    reason, kind = decision.reason or "", decision.kind
+    if kind == "error":
+        return "The gate failed, so it is not run."
+    if kind == "hard_deny":
+        what = re.sub(r"\s*\([^)]*\)", "", _short_paths(reason.split(";")[0])).removeprefix("it ")
+        text = "Never allowed: " + _cap(what, WORDS - 4).rstrip(".") + "."      # (the details) are in the request
+        return text + (" Use ask_user." if "ask_user" in reason else "")
+    if reason.startswith("policy.toml") or reason.startswith("plan mode"):
+        return _cap(_short_paths(reason.replace("policy.toml [harness]", "Your rule")))
+    if reason.startswith("the checker thinks"):     # its own words say what the call does
+        said = reason.split("): ", 1)[1] if "): " in reason else KIND_WHY.get(kind, "does something")
+        return _cap("Not asked for: " + _short_paths(said)) + "."
+    if kind in ("overwrite", "delete") and call is not None and call.subject and not _PATH.fullmatch(call.subject.strip()):
+        verb = "deletes" if kind == "delete" else "changes"      # a command, not one file
+        return f"Runs a command that {verb} existing files: {_name(call)}. Copies are kept."
+    if kind in PLAIN:
+        text = PLAIN[kind].format(name=_name(call))
+        if decision.verdict == "ask" and DEFAULT.get(kind) == "goal":
+            text += " The task did not ask." if mode == "goal" else ""
+        return text
+    return _cap(_short_paths(reason)) or "It needs your yes."
+
+
 # ---------------------------------------------------------------- the gate
 
 class Gate:
@@ -1015,6 +1083,8 @@ class Gate:
                                             f"{str(e)[:200]}), so it is not run"), None
         # Keep the log readable: an ask or a deny, and an allow that a rule or a remembered answer
         # made; a plain allow (nothing to ask) is not an approval event.
+        if decision.verdict != "allow":
+            decision = Decision(decision.verdict, decision.kind, plain(decision, call, self.config.mode))
         if self._loggable(decision, call, tool, ctx):
             _log(ctx, "approval", tool=tool.name, kind=decision.kind, verdict=decision.verdict,
                  reason=decision.reason, confidence=confidence)
