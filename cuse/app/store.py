@@ -1,0 +1,344 @@
+"""The home folder: settings (cuse.toml), the gate's rules (policy.toml) and keys (keys.dat).
+
+Where the home is: cuse.config.home() (CUSE_HOME, else the repo in a checkout, else
+%APPDATA%\\cuse). A new home gets a default cuse.toml and policy.toml on first use.
+
+Keys are a JSON map provider -> key, encrypted with Windows DPAPI for the current user, so
+only this Windows account can read them. No function here returns a key except get_key, which
+only cuse.llm calls; nothing the server answers carries one.
+
+Settings are written by editing the file in place: only the `key = value` lines the app owns
+are replaced (or added at the end of their table), so comments and everything else stay.
+"""
+from __future__ import annotations
+
+import ctypes
+import json
+import os
+import re
+import threading
+import tomllib
+from ctypes import wintypes
+from pathlib import Path
+
+from .. import config as config_module
+
+_lock = threading.Lock()
+KEYS_FILE = "keys.dat"
+NAME = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")      # a provider or role name
+
+DEFAULT_TOML = """\
+# cuse's settings, written by the desktop app. Comments and lines you add are kept.
+
+mode = "ask"            # ask | goal (the goal's own words are the yes) | plan (read-only)
+memory = true           # read memory/MEMORY.md into the first message
+toolsets = ["core", "browser", "app", "shell", "files", "web", "system", "agents", "memory"]
+
+# Each role is a chain, tried in order: "provider:model".
+[models.driver]
+chain = ["deepseek:deepseek-flash"]
+
+[models.strong]
+chain = ["deepseek:deepseek-v4-pro"]
+
+[models.helper]
+chain = ["deepseek:deepseek-flash"]
+
+[models.checker]
+chain = ["deepseek:deepseek-flash"]
+
+[providers.deepseek]
+kind = "openai"
+url = "https://api.deepseek.com"
+key_env = "DEEPSEEK_API_KEY"
+timeout = 120
+
+[providers.ollama]
+kind = "ollama"
+url = "http://localhost:11434"
+key_env = ""
+timeout = 300
+
+[limits]
+steps = 60
+seconds = 900
+tokens = 2000000
+result_chars = 6000
+context_tokens = 60000
+approval_seconds = 300
+
+[browser]
+use = "own"             # own | everyday | headless
+"""
+
+DEFAULT_POLICY = """\
+[harness]
+# The gate's rules (docs/designs/harness.md, "The gate"): deny, then ask, then allow; the first
+# match wins and an allow never beats a deny. A rule is a kind ("purchase", "delete"...), a tool
+# ("browser_click") or a tool(glob) ("shell_run(git status*)"). "Always" answers are appended
+# below as [[harness.allowed]].
+deny = []
+ask = []
+allow = []
+"""
+
+
+def home() -> Path:
+    return config_module.ROOT
+
+
+def ensure_home(root: Path | None = None) -> Path:
+    """Make the home and write the defaults a new home lacks. Existing files are never touched."""
+    root = Path(root or home())
+    root.mkdir(parents=True, exist_ok=True)
+    for name, text in (("cuse.toml", DEFAULT_TOML), ("policy.toml", DEFAULT_POLICY)):
+        if not (root / name).exists():
+            (root / name).write_text(text, encoding="utf-8")
+    return root
+
+
+# ---------------------------------------------------------------- DPAPI
+
+class _Blob(ctypes.Structure):
+    _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+
+def _crypt(data: bytes, protect: bool) -> bytes:
+    """CryptProtectData / CryptUnprotectData, current-user scope, never showing a prompt."""
+    crypt32, kernel32 = ctypes.windll.crypt32, ctypes.windll.kernel32
+    buf = ctypes.create_string_buffer(data, len(data))
+    blob_in, blob_out = _Blob(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char))), _Blob()
+    fn = crypt32.CryptProtectData if protect else crypt32.CryptUnprotectData
+    ok = fn(ctypes.byref(blob_in), None, None, None, None, 0x1, ctypes.byref(blob_out))  # UI_FORBIDDEN
+    if not ok:
+        raise OSError("Windows could not " + ("protect" if protect else "unprotect") + " the keys file")
+    try:
+        return ctypes.string_at(blob_out.pbData, blob_out.cbData)
+    finally:
+        kernel32.LocalFree(blob_out.pbData)
+
+
+def _keys_path(root: Path | None) -> Path:
+    return Path(root or home()) / KEYS_FILE
+
+
+def _read_keys(root: Path | None = None) -> dict[str, str]:
+    path = _keys_path(root)
+    if not path.is_file():
+        return {}
+    try:
+        return dict(json.loads(_crypt(path.read_bytes(), protect=False).decode("utf-8")))
+    except Exception:                   # another user's file, or damaged: no keys, and no detail
+        return {}
+
+
+def _write_keys(keys: dict[str, str], root: Path | None = None) -> None:
+    path = _keys_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_bytes(_crypt(json.dumps(keys).encode("utf-8"), protect=True))
+    os.replace(tmp, path)
+
+
+def set_key(provider: str, key: str, root: Path | None = None) -> None:
+    if not NAME.match(provider or ""):
+        raise ValueError("A provider name is letters, digits, dots, dashes and underscores.")
+    key = str(key or "").strip()
+    if not key or len(key) > 4096 or any(c.isspace() for c in key):
+        raise ValueError("The key is empty or not a single line of text.")
+    with _lock:
+        keys = _read_keys(root)
+        keys[provider] = key
+        _write_keys(keys, root)
+
+
+def delete_key(provider: str, root: Path | None = None) -> bool:
+    with _lock:
+        keys = _read_keys(root)
+        found = keys.pop(provider, None) is not None
+        if found:
+            _write_keys(keys, root)
+    return found
+
+
+def has_key(provider: str, root: Path | None = None) -> bool:
+    return bool(_read_keys(root).get(provider))
+
+
+def get_key(provider: str, root: Path | None = None) -> str | None:
+    """The stored key, for cuse.llm only. Never put its value in an answer, a log or an error."""
+    return _read_keys(root).get(provider) or None
+
+
+def provider_has_key(name: str, settings: dict, root: Path | None = None) -> bool:
+    """A key from the environment or the store."""
+    env = settings.get("key_env") or ""
+    return bool((env and os.getenv(env)) or has_key(name, root))
+
+
+# ---------------------------------------------------------------- editing TOML in place
+
+_HEADER = re.compile(r"^\s*\[\[?\s*([^\]]+?)\s*\]\]?\s*(#.*)?$")
+
+
+def _value(v) -> str:
+    """A TOML value from a str, bool, int, float or a list of them (JSON's spelling suits)."""
+    if isinstance(v, (list, tuple)):
+        return "[" + ", ".join(_value(x) for x in v) + "]"
+    if isinstance(v, (bool, int, float, str)):
+        return json.dumps(v, ensure_ascii=False)
+    raise ValueError(f"cannot write {type(v).__name__} to cuse.toml")
+
+
+def _sections(lines: list[str]) -> list[tuple[str, int, int]]:
+    """(table name, first line, end line) for the top level ("") and every table header."""
+    out, name, start = [], "", 0
+    for i, line in enumerate(lines):
+        m = _HEADER.match(line)
+        if m:
+            out.append((name, start, i))
+            name, start = ("[[" if line.strip().startswith("[[") else "") + m.group(1), i + 1
+    out.append((name, start, len(lines)))
+    return out
+
+
+def set_value(text: str, table: str, key: str, value) -> str:
+    """`text` with `key = value` in [table] ("" = the top level). The line's own comment stays;
+    a missing key goes after the table's last line; a missing table is added at the end."""
+    lines = text.splitlines()
+    new = f"{key} = {_value(value)}"
+    pattern = re.compile(rf"^\s*{re.escape(key)}\s*=")
+    for name, lo, hi in _sections(lines):
+        if name != table:
+            continue
+        for i in range(lo, hi):
+            if pattern.match(lines[i]):
+                comment = re.search(r"(\s+#[^\"\]]*)$", lines[i])
+                lines[i] = new + (comment.group(1) if comment else "")
+                return "\n".join(lines) + "\n"
+        at = hi
+        while at > lo and not lines[at - 1].strip():
+            at -= 1
+        if table == "" and at == lo:
+            at = 0
+        lines.insert(at, new)
+        return "\n".join(lines) + "\n"
+    return text.rstrip("\n") + f"\n\n[{table}]\n{new}\n"
+
+
+def _save_toml(path: Path, text: str) -> None:
+    tomllib.loads(text)                 # never write a file that does not parse
+    path.write_text(text, encoding="utf-8")
+
+
+# ---------------------------------------------------------------- settings
+
+MODES = ("ask", "goal", "plan")
+BROWSER_USE = ("own", "everyday", "headless")
+PROVIDER_FIELDS = {"kind": str, "url": str, "key_env": str, "timeout": (int, float), "num_ctx": int}
+
+
+def settings(cfg) -> dict:
+    return {"mode": cfg.mode, "toolsets": list(cfg.toolsets), "limits": dict(cfg.limits),
+            "browser": dict(cfg.browser), "memory": cfg.memory,
+            "models": {role: list(chain) for role, chain in cfg.models.items()}}
+
+
+def _check_settings(body: dict, cfg) -> list[tuple[str, str, object]]:
+    """(table, key, value) edits for a settings body; ValueError says what is wrong."""
+    edits = []
+    if "mode" in body:
+        if body["mode"] not in MODES:
+            raise ValueError(f"mode must be one of {', '.join(MODES)}")
+        edits.append(("", "mode", body["mode"]))
+    if "memory" in body:
+        if not isinstance(body["memory"], bool):
+            raise ValueError("memory must be true or false")
+        edits.append(("", "memory", body["memory"]))
+    if "toolsets" in body:
+        sets = body["toolsets"]
+        known = set(config_module.DEFAULT_TOOLSETS)
+        if not isinstance(sets, list) or not all(isinstance(s, str) and s in known for s in sets):
+            raise ValueError(f"toolsets must be a list drawn from {', '.join(sorted(known))}")
+        edits.append(("", "toolsets", sorted(set(sets) | {"core"}, key=config_module.DEFAULT_TOOLSETS.index)))
+    for name, value in (body.get("limits") or {}).items():
+        if name not in config_module.DEFAULT_LIMITS or not isinstance(value, int) or isinstance(value, bool) \
+                or value <= 0:
+            raise ValueError(f"limits.{name}: a known limit with a whole number above 0")
+        edits.append(("limits", name, value))
+    for name, value in (body.get("browser") or {}).items():
+        if name == "use" and value not in BROWSER_USE:
+            raise ValueError(f"browser.use must be one of {', '.join(BROWSER_USE)}")
+        if not NAME.match(name) or not isinstance(value, (str, bool, int)):
+            raise ValueError(f"browser.{name}: a plain value")
+        edits.append(("browser", name, value))
+    for name, fields in (body.get("providers") or {}).items():
+        if not NAME.match(name) or not isinstance(fields, dict):
+            raise ValueError(f"providers.{name}: a name and its fields")
+        for key, value in fields.items():
+            kind = PROVIDER_FIELDS.get(key)
+            if kind is None or not isinstance(value, kind) or isinstance(value, bool):
+                raise ValueError(f"providers.{name}.{key}: one of {', '.join(PROVIDER_FIELDS)}, as text or a number")
+            edits.append((f"providers.{name}", key, value))
+    providers = set(cfg.providers) | set(body.get("providers") or {})
+    for role, chain in (body.get("models") or {}).items():
+        if not NAME.match(role) or not isinstance(chain, list) or not all(isinstance(m, str) for m in chain):
+            raise ValueError(f"models.{role}: a list of \"provider:model\"")
+        for spec in chain:
+            provider, _, model = spec.partition(":")
+            if provider not in providers or not model:
+                raise ValueError(f"models.{role}: {spec!r} names no known provider")
+        edits.append((f"models.{role}", "chain", chain))
+    return edits
+
+
+def save_settings(body: dict, cfg, path: Path | None = None) -> None:
+    """Apply a settings body to cuse.toml, in place. Nothing is written when any part is wrong."""
+    if not isinstance(body, dict):
+        raise ValueError("settings must be an object")
+    path = Path(path or Path(cfg.root) / "cuse.toml")
+    edits = _check_settings(body, cfg)
+    with _lock:
+        text = path.read_text(encoding="utf-8") if path.exists() else ""
+        for table, key, value in edits:
+            text = set_value(text, table, key, value)
+        _save_toml(path, text)
+
+
+# ---------------------------------------------------------------- the gate's rules
+
+def policy(path: Path) -> dict:
+    """{deny, ask, allow}; allow includes the "always" answers kept as [[harness.allowed]]."""
+    from ..gate import load_rules
+    return load_rules(path)
+
+
+def save_policy(path: Path, body: dict) -> None:
+    """Write [harness] deny/ask/allow in place. An "always" answer left out of `allow` is
+    removed (its [[harness.allowed]] block goes); one still there stays where it is."""
+    rules = {}
+    for verdict in ("deny", "ask", "allow"):
+        value = body.get(verdict, [])
+        if not isinstance(value, list) or not all(isinstance(r, str) and r.strip() for r in value):
+            raise ValueError(f"{verdict} must be a list of rules")
+        rules[verdict] = [r.strip() for r in value]
+    path = Path(path)
+    with _lock:
+        text = path.read_text(encoding="utf-8") if path.exists() else ""
+        lines, kept, saved = text.splitlines(), [], set()
+        for name, lo, hi in reversed(_sections(lines)):
+            if name != "[[harness.allowed":
+                continue
+            try:
+                rule = str(tomllib.loads("\n".join(lines[lo:hi])).get("rule", ""))
+            except tomllib.TOMLDecodeError:
+                continue
+            if rule in rules["allow"]:
+                saved.add(rule)
+            else:
+                del lines[lo - 1:hi]                 # the header line and its block
+        text = "\n".join(lines) + "\n"
+        text = set_value(text, "harness", "deny", rules["deny"])
+        text = set_value(text, "harness", "ask", rules["ask"])
+        text = set_value(text, "harness", "allow", [r for r in rules["allow"] if r not in saved])
+        _save_toml(path, text)

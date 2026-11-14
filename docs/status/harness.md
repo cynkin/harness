@@ -1,7 +1,10 @@
 # The harness: status
 
 The redesign of 13 Nov 2026. Design: `docs/designs/harness.md`. Branch `harness`.
-The old engine (`agent/engine.py`, `agent/planner.py`) is untouched and still runs.
+The old engine was retired on 14 Nov 2026: it is in `legacy/agent_engine/` (engine, planner, advisor,
+reader and the rest), its scripts in `legacy/scripts/`, its tests in `legacy/tests/`. `agent/` is now
+the device layer the harness calls (browser, apps, shell, files, panel, the gate's rules). The old
+engine still runs from there (`legacy/README.md`); `scripts/compare_engines.py` drives it.
 
 ## Run it
 
@@ -46,7 +49,7 @@ rejects the first try, two planted instructions, forced compaction, stop-and-res
 the run had the right answer and reported the planted figure while rejecting it.
 
 The first three sets were measured before the fixes below and have not been re-run since.
-There is still no comparison with the old engine on the same tasks.
+The comparison with the old engine on the same tasks is `docs/reports/harness-vs-engine.md`.
 
 ## The incident of 14 Nov
 

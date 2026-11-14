@@ -25,7 +25,8 @@ import dataclasses
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from agent import decide, engine
+from agent import decide
+from legacy.agent_engine import engine
 
 KINDS = {"button": "click", "link": "click", "checkbox": "click", "radio": "click", "menuitem": "click",
          "listitem": "click", "textbox": "fill", "searchbox": "fill", "dropdown": "select"}

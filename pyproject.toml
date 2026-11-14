@@ -5,18 +5,17 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "cuse"
 version = "0.1.0"
-description = "A local-first computer-use agent: a VLM reads the screen, an LLM plans, pyautogui acts."
+description = "A general agent harness for a Windows PC: a hosted model drives typed tools for the browser, apps, files and the shell, behind a policy gate."
 requires-python = ">=3.10"
 dependencies = [
     "pillow",
     "pyautogui",
     "python-dotenv",
     "requests",
-    "uiautomation ; sys_platform == 'win32'",   # set-of-marks grounding
-    "langgraph",                                # the graph engine in agent/graph.py
-    "websockets",                               # the browser engine's CDP link, agent/web
+    "uiautomation ; sys_platform == 'win32'",   # Windows apps over UI Automation (agent/native)
+    "websockets",                               # the browser's CDP link, agent/web
     "winocr ; sys_platform == 'win32'",         # text UIA leaves unnamed, agent/native/ocr.py
-    "pypdf",                                    # a PDF the goal names, read as data (agent/files.py)
+    "pypdf",                                    # a PDF read as data (agent/files.py)
     "pywebview ; sys_platform == 'win32'",      # the cuse panel's window (agent/panel), WebView2
     "psutil",                                   # processes and connections, read-only (agent/investigate)
     "mcp>=2.3",                                 # the investigator's live channel (agent/investigate/server.py)
@@ -24,12 +23,22 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest"]
-# The second decision model, run on this machine (agent/laya.py). Kept optional
-# because it pulls torch and downloads weights; CUSE_DECIDER=jev never needs it.
+# The second decision model, run on this machine (agent/laya.py, behind
+# agent/decide.py). Kept optional because it pulls torch and downloads weights;
+# CUSE_DECIDER=jev never needs it.
 laya = ["laya>=0.3.5"]
+# The retired engine under legacy/ (legacy/README.md): its LangGraph graph.
+legacy = ["langgraph"]
 
-[tool.setuptools]
-packages = ["agent"]
+[project.scripts]
+cuse = "cuse.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["agent", "agent.*", "cuse", "cuse.*"]
+
+[tool.setuptools.package-data]
+agent = ["web/*.js", "panel/ui/*"]
+cuse = ["app/ui/*", "app/ui/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

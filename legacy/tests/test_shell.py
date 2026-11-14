@@ -10,7 +10,9 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from agent import commands, planner, sandbox, shell
+from agent import commands
+from legacy.agent_engine import shell_agent as shell
+from legacy.agent_engine import planner, sandbox
 
 
 @pytest.fixture(autouse=True)

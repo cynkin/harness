@@ -1,5 +1,6 @@
 """agent/decide.py: Jev alone decides the moves (the owner, 28 Sept)."""
-from agent import decide, jev
+from agent import decide
+from agent import jev
 
 QUESTIONS = {"operation": decide.choice({"question": "which?"}, {"CLICK": "x", "WAIT": "y"})}
 

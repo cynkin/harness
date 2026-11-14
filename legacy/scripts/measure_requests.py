@@ -18,10 +18,11 @@ import statistics
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "legacy" / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
+sys.path.insert(0, str(ROOT / "legacy" / "tests"))
 
 import os  # noqa: E402
 
@@ -29,7 +30,8 @@ os.environ.setdefault("CUSE_ADVISOR", "off")
 os.environ.setdefault("CUSE_LEDGER", "0")
 os.environ.setdefault("CUSE_PANEL", "0")
 
-from agent import config, decide, engine  # noqa: E402
+from agent import config, decide
+from legacy.agent_engine import engine  # noqa: E402
 from agent.web.page import Page  # noqa: E402
 
 import bench  # noqa: E402

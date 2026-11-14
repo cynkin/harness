@@ -1,6 +1,7 @@
 """A question marked safe_default takes its default when unanswered for 10 s;
 any other question waits for the person (the owner, 1 Oct)."""
-from agent import engine_graph, panel
+from agent import panel
+from legacy.agent_engine import engine_graph
 
 
 def _no_panel(monkeypatch, typed):
@@ -68,7 +69,7 @@ def test_nothing_is_handed_over_when_cuse_itself_is_elevated(monkeypatch):
 def test_a_value_the_advisor_names_is_typed_into_a_plain_field(monkeypatch):
     # Issue 50: "Type 'Registry Editor' into the search box" was asked about,
     # and the question's safe default left the box empty.
-    from agent import engine
+    from legacy.agent_engine import engine
     run = engine.Run.__new__(engine.Run)
     run.goal, run.read, run.from_files, run.said = "open the registry tool", [], [], []
     run.focus = "Type 'Registry Editor' into 'Search'"

@@ -21,7 +21,7 @@ import uiautomation as auto
 
 from agent import config
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
+ROOT = pathlib.Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "tests" / "fixtures"
 
 # Every fixture page's title starts with this, so the bench can find its own

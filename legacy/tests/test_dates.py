@@ -1,7 +1,7 @@
 """Dates with how far away they are (agent/dates.py, typesafe's dates.py)."""
 import datetime as dt
 
-from agent import dates, engine
+from legacy.agent_engine import dates, engine
 
 NOW = dt.date(2026, 9, 24)
 

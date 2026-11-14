@@ -34,8 +34,13 @@ import argparse
 import os
 import sys
 import time
+from pathlib import Path
 
-from agent import engine_graph, panel, planner, sandbox, shell
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))     # the repository, for legacy/
+
+from agent import panel  # noqa: E402
+from legacy.agent_engine import engine_graph, planner, sandbox  # noqa: E402
+from legacy.agent_engine import shell_agent as shell  # noqa: E402
 
 # A goal or an answer can hold ₹ or é; the Windows console codepage cannot.
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")

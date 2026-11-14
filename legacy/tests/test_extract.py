@@ -1,7 +1,7 @@
 """What a goal asks for as rows (advisor.extract), into a run's data and a .csv or .json file."""
 import json
 
-from agent import advisor, engine
+from legacy.agent_engine import advisor, engine
 
 PAGE = """Plans
 Basic  $8.25 a month

@@ -3,8 +3,8 @@ import importlib.util
 import json
 import pathlib
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
-_spec = importlib.util.spec_from_file_location("view_run", ROOT / "scripts" / "view_run.py")
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+_spec = importlib.util.spec_from_file_location("view_run", ROOT / "legacy" / "scripts" / "view_run.py")
 view_run = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(view_run)
 

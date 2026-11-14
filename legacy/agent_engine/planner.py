@@ -46,8 +46,8 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from . import (advisor, clipboard, config, engine, guard, ledger, panel, passwords, policy, primitives, reader,
-               steer, surface, timing, usage)
+from agent import clipboard, config, ledger, panel, policy, primitives, surface, timing, usage
+from . import advisor, engine, guard, passwords, reader, steer
 
 TOOLS = ("app", "read", "scrape", "search", "write", "shell", "copy", "save")
 MAX_SEARCHES = 8            # a search step looks up this many items at most
@@ -757,7 +757,7 @@ def read_off_the_web(what, goal, log=print):
 
     Live, 28 Sept: the noon temperature in Tiruchirapalli took 12 decisions,
     two questions and 38 s of clicking around a weather site in Edge."""
-    from . import webtools
+    from agent import webtools
     if sort_goal(goal)["answer_from"] != "anywhere":
         return None
     with timing.timed("web lookups"):
@@ -1349,8 +1349,8 @@ def _which_tab(step, rows):
 def admin_window_text(page):
     """What an app run as administrator shows, read off its pixels (OCR): UI
     Automation from cuse reads nothing of it. None for any other surface."""
-    from . import primitives
-    from .native import ocr
+    from agent import primitives
+    from agent.native import ocr
     hwnd, pid = getattr(page, "anchor", None), getattr(page, "pid", None)
     if not hwnd or not pid or not primitives._elevated(pid):
         return None
@@ -1369,7 +1369,8 @@ def admin_window_text(page):
 def admin_in_front():
     """Why the window in front is the person's: a UAC prompt, or an app run as
     administrator; None when neither."""
-    from . import engine, primitives
+    from agent import primitives
+    from . import engine
     if (title := primitives.elevated_in_front()):
         return engine.ELEVATED_WHY.format(title=title)
     if primitives.secure_desktop():
@@ -1379,7 +1380,7 @@ def admin_in_front():
 
 def app_of(page):
     """The program a desktop window belongs to ("calculatorapp"), or ""."""
-    from .native import window as native
+    from agent.native import window as native
     try:
         return native.process_name(page.pid) or ""
     except Exception:
@@ -1402,7 +1403,7 @@ def in_front(window):
     is there to take keys: keys typed anywhere else are not."""
     import ctypes
     import time
-    from .native import window as native
+    from agent.native import window as native
     if not hasattr(window, "show"):
         return False
     user32 = ctypes.windll.user32
@@ -1427,7 +1428,7 @@ def calculate(window, keys):
     posted to the app where it is, and kept when the app shows them; only if it
     did nothing are they typed for real, borrowed, the person's window given back."""
     import time
-    from . import primitives
+    from agent import primitives
     if primitives.screen_locked():
         return False
     if getattr(window, "background", False) and hasattr(window, "post_chars"):
@@ -1447,7 +1448,7 @@ def calculate(window, keys):
 
 def _typed_sum(window, keys):
     import time
-    from . import primitives
+    from agent import primitives
     if not in_front(window):
         return False
     try:
@@ -1464,7 +1465,7 @@ def write_into(window, text):
     person would (Ctrl+A, Ctrl+V). Notepad's undo gets the old text back. True
     if the editor was in front to take it."""
     import time
-    from . import primitives
+    from agent import primitives
     # Windows line ends: bare LFs pasted into Notepad showed no break (live, 28 Sept).
     text = "\r\n".join(text.splitlines())
     if primitives.screen_locked() or not clipboard.write(text):
@@ -1740,7 +1741,7 @@ def replan_problems(new, done, failed, later=()):
 def carry_out(found, goal, page, max_steps, log, ask=None, home=None, tabs=None):
     """The plan's steps, in order. Returns (claimed, why, values)."""
     from . import engine_graph
-    from .native.window import Window
+    from agent.native.window import Window
     values, seen, carried = {}, [], None
     said = [None]       # an engine's answer kept whole: said as it is, not in the plan's words
     said_by_step = None     # the last app step's own answer, for a read right after it
@@ -1915,7 +1916,7 @@ def carry_out(found, goal, page, max_steps, log, ask=None, home=None, tabs=None)
                     raise StepFailed(f"step {n}: there is no editor in front to write into")
                 log(f"  wrote {len(text)} characters into it (pasted over its text; Ctrl+Z brings it back)")
             elif step["tool"] == "shell":
-                from . import shell
+                from . import shell_agent as shell
                 # The gate hears the person's own words, never the plan's: a
                 # planner that wrote "move" into a step would say the yes itself.
                 if step["keep"]:

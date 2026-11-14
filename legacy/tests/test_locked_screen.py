@@ -7,7 +7,8 @@ run waits for the person to unlock and carries on, never signs in; and the
 display is kept on while a run works."""
 import pytest
 
-from agent import engine, engine_graph, primitives
+from agent import primitives
+from legacy.agent_engine import engine, engine_graph
 
 
 def test_no_real_key_or_click_is_sent_while_locked(monkeypatch):
@@ -55,7 +56,7 @@ def test_the_run_waits_for_the_unlock_and_carries_on(monkeypatch):
 
 
 def test_a_screen_that_stays_locked_ends_the_run_and_is_never_replanned(monkeypatch):
-    from agent import planner
+    from legacy.agent_engine import planner
     monkeypatch.setattr(engine_graph.primitives, "screen_locked", lambda: True)
     monkeypatch.setattr(engine_graph.panel, "stopped", lambda: False)
     monkeypatch.setattr(engine_graph, "_notify", lambda: None)

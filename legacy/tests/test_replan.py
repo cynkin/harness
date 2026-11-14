@@ -10,10 +10,11 @@ from pathlib import Path
 
 import pytest
 
-from agent import advisor, config, engine, engine_graph, planner, primitives
+from agent import config, primitives
+from legacy.agent_engine import advisor, engine, engine_graph, planner
 from test_planner import FakePage, FakeRun, plan_of, step
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 WEATHER_GOAL = "Find the weather in Paris and save it to a text file on the desktop"
 
 

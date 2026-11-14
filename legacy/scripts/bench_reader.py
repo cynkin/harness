@@ -25,9 +25,10 @@ import sys
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from agent import advisor, prices, reader, usage  # noqa: E402
+from agent import prices, usage
+from legacy.agent_engine import advisor, reader  # noqa: E402
 
 # (goal, the words a right answer has: a regular expression)
 READS = [

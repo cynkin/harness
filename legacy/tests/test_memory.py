@@ -1,5 +1,6 @@
 """Memory across runs: which site a page is, what is kept, and what never is."""
-from agent import config, loop, memory
+from agent import config, loop
+from legacy.agent_engine import memory
 
 
 def test_a_site_is_its_host_or_a_local_file():

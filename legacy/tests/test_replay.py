@@ -90,7 +90,7 @@ def test_prompt_sizes_script_reads_a_trajectory(tmp_path, monkeypatch, capsys):
 
 
 _refusals_spec = importlib.util.spec_from_file_location(
-    "replay_refusals", ROOT / "scripts" / "replay_refusals.py")
+    "replay_refusals", ROOT / "legacy" / "scripts" / "replay_refusals.py")
 replay_refusals = importlib.util.module_from_spec(_refusals_spec)
 _refusals_spec.loader.exec_module(replay_refusals)
 

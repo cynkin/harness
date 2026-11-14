@@ -44,7 +44,7 @@ from legacy import loop_engine as loop
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SCREENS = ROOT / "tests" / "fixtures" / "screens"
 
-_spec = importlib.util.spec_from_file_location("bench", ROOT / "scripts" / "bench.py")
+_spec = importlib.util.spec_from_file_location("bench", ROOT / "legacy" / "scripts" / "bench.py")
 bench = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(bench)
 

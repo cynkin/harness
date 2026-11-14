@@ -6,12 +6,12 @@ from pathlib import Path
 
 import pytest
 
-from agent import advisor, planner, scraper
+from legacy.agent_engine import advisor, planner, scraper
 from agent.web.page import Page
 
 import web_chrome
 
-FIXTURES = Path(__file__).parent / "fixtures"
+FIXTURES = Path(__file__).resolve().parents[2] / "tests" / "fixtures"
 pytestmark = pytest.mark.skipif(web_chrome.find() is None, reason="Chrome is not installed")
 
 

@@ -87,15 +87,15 @@ def rendered(url, timeout=60):
 
     Headless Edge's --dump-dom stopped printing anything (9 Oct); the page is
     read over CDP instead."""
-    from . import reader
+    from ._shared import FAILED_HIDDEN, hidden_browsers
     from .web import hidden
-    for name, program in reader.hidden_browsers():
-        if name == "moli" or program in reader._failed:
+    for name, program in hidden_browsers():
+        if name == "moli" or program in FAILED_HIDDEN:
             continue
         try:
             return hidden.read(url, program, timeout=timeout)[2] or None
         except hidden.NotStarted:
-            reader._failed.add(program)
+            FAILED_HIDDEN.add(program)
         except Exception:
             return None
     return None

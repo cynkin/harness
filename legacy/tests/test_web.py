@@ -12,13 +12,15 @@ from pathlib import Path
 
 import pytest
 
-from agent import planner, config, profile
-from agent import decide, engine
+from agent import config, profile
+from legacy.agent_engine import planner
+from agent import decide
+from legacy.agent_engine import engine
 from agent.web.page import Page
 
 import web_chrome
 
-FIXTURES = Path(__file__).parent / "fixtures"
+FIXTURES = Path(__file__).resolve().parents[2] / "tests" / "fixtures"
 
 pytestmark = pytest.mark.skipif(web_chrome.find() is None, reason="Chrome is not installed")
 
@@ -68,7 +70,7 @@ def unattended(monkeypatch):
     # Nobody at the keyboard, whatever the machine running the tests is doing,
     # and no model asked whether a profile value might differ.
     monkeypatch.setattr(engine.primitives, "person_input_at", lambda: None)
-    monkeypatch.setattr(engine.loop, "might_differ", lambda *a, **k: False)
+    monkeypatch.setattr(engine.differ, "might_differ", lambda *a, **k: False)
     return fake
 
 
@@ -668,7 +670,7 @@ def test_a_stopped_run_takes_the_advisors_move_and_jev_still_chooses(open_page, 
     The advisor only writes a sentence: the click is still a row Jev chose from
     the table, and it is refused like any other when the page does not offer it.
     """
-    from agent import advisor
+    from legacy.agent_engine import advisor
     monkeypatch.setenv("CUSE_ADVISOR", "on")
     asked = []
     monkeypatch.setattr(advisor, "advise",
@@ -687,7 +689,7 @@ def test_a_stopped_run_takes_the_advisors_move_and_jev_still_chooses(open_page, 
 
 
 def test_advice_that_does_not_help_is_not_asked_for_again_on_the_same_page(open_page, monkeypatch):
-    from agent import advisor
+    from legacy.agent_engine import advisor
     monkeypatch.setenv("CUSE_ADVISOR", "on")
     asked = []
     monkeypatch.setattr(advisor, "advise",
@@ -1181,7 +1183,8 @@ def test_a_typing_test_with_no_text_box_is_typed_onto_the_page(open_page, monkey
 
 def test_a_note_from_the_person_rewrites_the_goal_and_jev_decides_on(open_page, monkeypatch):
     """Steering (the owner, 29 Sept): "use the Downloads folder instead" while it works."""
-    from agent import panel, steer
+    from agent import panel
+    from legacy.agent_engine import steer
     notes = []
     monkeypatch.setattr(panel, "notes", lambda: list(notes))
     monkeypatch.setattr(steer, "goal", lambda goal, heard: goal.replace("'Ana'", "'Bea'"))

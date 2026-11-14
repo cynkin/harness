@@ -4,7 +4,8 @@ Jev judges the button against the goal before it is clicked: no word list."""
 import conftest
 import pytest
 
-from agent import decide, engine
+from agent import decide
+from legacy.agent_engine import engine
 
 
 class View:

@@ -1,7 +1,7 @@
 """A verdict on a finished run from its last page (agent/judge.py, browser-use's judge)."""
 import json
 
-from agent import judge
+from legacy.agent_engine import judge
 
 END = {"title": "Checkout", "url": "https://tickets.example/checkout", "text": "Total: $120"}
 HISTORY = [{"action": "CLICK", "control": "Cheapest", "result": "done"}]

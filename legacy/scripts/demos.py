@@ -29,10 +29,11 @@ import sys
 import time
 import traceback
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
+ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from agent import config, engine_graph, judge, surface  # noqa: E402
+from agent import config, surface
+from legacy.agent_engine import engine_graph, judge  # noqa: E402
 
 OUT = config.RUNS_DIR / "demos"
 

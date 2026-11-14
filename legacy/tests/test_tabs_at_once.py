@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from agent import advisor, planner
+from legacy.agent_engine import advisor, planner
 
 OPEN_FIRST = planner.open_first
 
@@ -98,7 +98,7 @@ def test_a_tab_the_model_says_is_none_of_them_is_no_tab(asked):
 
 
 def test_the_plan_hands_each_step_the_tabs_of_the_steps_before(monkeypatch):
-    from agent import engine_graph
+    from legacy.agent_engine import engine_graph
     amazon, flipkart = shops()
     handed = []
 
@@ -202,7 +202,7 @@ def test_a_replan_may_search_a_site_again():
 def test_a_read_on_a_site_the_goal_names_is_not_looked_up_on_the_web(monkeypatch):
     # Live, 8 Oct: neither shop showed the AirPods Pro 2, and a web search gave
     # one ₹21,989 for amazon.in and for flipkart.
-    from agent import engine_graph
+    from legacy.agent_engine import engine_graph
     monkeypatch.setattr(planner, "open_first", lambda text, log=print, tabs=(): (None, text))
     monkeypatch.setattr(planner, "admin_in_front", lambda: None)
     monkeypatch.setattr(planner, "wait_while_busy", lambda page, most=None: None)
@@ -243,7 +243,7 @@ def test_a_step_on_a_browser_tab_goes_on_behind_a_locked_screen(monkeypatch):
     # Live, 8 Oct: "Sort the results by price" was handed over as an
     # administrator prompt because the screen had locked; a tab over CDP
     # takes no input from the OS.
-    from agent import engine_graph
+    from legacy.agent_engine import engine_graph
     handed = []
     monkeypatch.setattr(planner, "open_first", lambda text, log=print, tabs=(): (None, text))
     monkeypatch.setattr(planner, "admin_in_front", lambda: "the screen is locked")

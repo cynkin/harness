@@ -17,9 +17,9 @@ import sys
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from agent import advisor, planner  # noqa: E402
+from legacy.agent_engine import advisor, planner  # noqa: E402
 
 # A goal or an answer can hold ₹ or é; the Windows console codepage cannot.
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")

@@ -7,7 +7,9 @@ back unchanged so the engine can act on them.
 """
 import pytest
 
-from agent import decide, engine, laya
+from agent import decide
+from agent import laya
+from legacy.agent_engine import engine
 
 
 def test_instructions_keep_the_question_and_drop_what_cannot_fit():

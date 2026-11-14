@@ -7,6 +7,7 @@ import pytest
 from PIL import Image
 
 from agent import loop, primitives
+from legacy.agent_engine import differ
 from legacy.loop_engine import parse_action, changed
 from agent.primitives import to_click_space, SCREEN_W, SCREEN_H
 from agent.vision import _extract_xy
@@ -261,11 +262,11 @@ def test_every_planner_call_uses_one_context_size(monkeypatch):
         return '{"verb": "done", "arg": "ok", "steps": ["x"], "likely_different": false}'
 
     monkeypatch.setattr(loop.ollama, "generate", fake)
-    loop.might_differ.cache_clear()
+    differ.might_differ.cache_clear()
     loop.plan("goal", "screen", [])
     loop.decompose("goal")
-    loop.might_differ("bio", "x", "the Bio field", "goal")
-    loop.might_differ.cache_clear()
+    differ.might_differ("bio", "x", "the Bio field", "goal")
+    differ.might_differ.cache_clear()
     assert len(sizes) == 3 and len(set(sizes)) == 1, sizes
 
 

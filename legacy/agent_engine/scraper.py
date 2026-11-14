@@ -30,7 +30,7 @@ from pathlib import Path
 
 from . import advisor
 
-JS = (Path(__file__).parent / "web" / "scrape.js").read_text(encoding="utf-8")
+JS = (Path(__file__).parent / "scrape.js").read_text(encoding="utf-8")
 MOST_LISTS = 6          # repeated blocks shown to the model
 FILLED = 0.5            # a field must be found in at least half the rows, and a row half its fields
 WHOLE = "__whole__"     # web/scrape.js's: an item's whole text, to tell a wrong selector by
@@ -186,7 +186,7 @@ def hidden(url, what, goal, log=print, timeout=30):
     """scrape() on `url` in a hidden browser (web/hidden.py): nothing opens,
     nothing of the person's is used. None when no hidden browser starts."""
     from . import reader
-    from .web import hidden as hidden_web
+    from agent.web import hidden as hidden_web
     for name, program in reader.hidden_browsers():
         if name == "moli" or program in reader._failed:
             continue                    # moli's CLI runs no script in the page

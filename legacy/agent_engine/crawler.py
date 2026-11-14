@@ -28,7 +28,8 @@ from urllib.parse import urlparse
 
 import requests
 
-from . import advisor, policy
+from agent import policy
+from . import advisor
 
 DEFAULTS = {"max_pages": 20, "max_depth": 2, "delay_seconds": 1.0, "robots": True, "links_per_page": 3}
 UA = "cuse"
@@ -142,7 +143,7 @@ def find(url, goal, log=print, timeout=30):
     page; a model picks which links to read next."""
     from . import engine, reader
     from .scraper import _call
-    from .web import hidden as hidden_web
+    from agent.web import hidden as hidden_web
     if advisor.name() is None:
         return None
     s = settings()

@@ -8,7 +8,7 @@ import time
 import psutil
 import pytest
 
-from agent import planner
+from legacy.agent_engine import planner
 from agent.web import hidden
 
 import web_chrome

@@ -39,7 +39,8 @@ import re
 
 import requests
 
-from . import config, guard, ledger, ollama, qwen, timing, usage
+from agent import config, ledger, ollama, timing, usage
+from . import guard, qwen
 
 SCHEMA = {"type": "object",
           "properties": {
@@ -204,7 +205,7 @@ def _qwen_advice(goal):
 
 
 def _deepseek(prompt, max_tokens=600):
-    from . import profile
+    from agent import profile
     prompt = profile.mask(prompt)           # hosted: the person's details stay here
     r = requests.post(
         os.getenv("CUSE_ADVISOR_URL", "https://api.deepseek.com/v1") + "/chat/completions",

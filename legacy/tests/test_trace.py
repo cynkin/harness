@@ -3,10 +3,10 @@ import importlib.util
 import json
 import pathlib
 
-from agent import trace
+from legacy.agent_engine import trace
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
-_spec = importlib.util.spec_from_file_location("make_dataset", ROOT / "scripts" / "make_dataset.py")
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+_spec = importlib.util.spec_from_file_location("make_dataset", ROOT / "legacy" / "scripts" / "make_dataset.py")
 make_dataset = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(make_dataset)
 

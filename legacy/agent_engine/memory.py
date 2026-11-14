@@ -29,22 +29,14 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from . import config, loop
+from agent import _shared, config, loop
 
 
 def _path(path=None):
     return path or config.MEMORY_PATH or config.RUNS_DIR / "memory.json"
 
 
-def site_key(address):
-    """The site a page belongs to: its host, or a local file's path. "" when unknown."""
-    parts = urllib.parse.urlparse(address or "")
-    if parts.scheme in ("http", "https") and parts.hostname:
-        host = parts.hostname.lower()
-        return host[4:] if host.startswith("www.") else host
-    if parts.scheme == "file":
-        return urllib.parse.unquote(parts.path).lower()
-    return ""
+site_key = _shared.site_key     # agent/_shared.py: the device layer uses it too
 
 
 # A web address or an email, anywhere in a lesson.

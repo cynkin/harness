@@ -17,9 +17,10 @@ import sys
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from agent import sandbox, shell  # noqa: E402
+from legacy.agent_engine import shell_agent as shell
+from legacy.agent_engine import sandbox  # noqa: E402
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 

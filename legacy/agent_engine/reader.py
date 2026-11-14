@@ -36,7 +36,8 @@ from urllib.parse import parse_qs, urlparse
 
 import requests
 
-from . import advisor, policy
+from agent import _shared, policy
+from . import advisor
 
 JINA = "https://r.jina.ai/"
 URL = re.compile(r"\bhttps?://[^\s\"'<>]+|(?<![@\w.-])(?:[a-z0-9-]+\.)+(?:com|org|net|io|ai|co|dev|edu|gov"
@@ -123,10 +124,8 @@ def gives_it(found, goal, text):
 
 
 def settings():
-    """policy.toml [reader]: the order the sources are tried in, and the hidden
-    browsers, first found first used."""
-    return {"sources": ["api", "site", "hidden", "jina", "crawl"], "browsers": ["moli", "edge", "chrome"],
-            "moli": "", **(policy.POLICY.get("reader") or {})}
+    """policy.toml [reader] (agent/_shared.py)."""
+    return _shared.reader_settings()
 
 
 def sources(url):
@@ -152,22 +151,11 @@ def sources(url):
 
 
 def hidden_browsers():
-    """[(name, program)] of the hidden browsers in [reader] browsers that are
-    here, in that order: moli from [reader] moli or the PATH; Edge and Chrome
-    where Windows says they are installed."""
-    import shutil
-    from . import surface
-    found = []
-    for name in settings()["browsers"]:
-        program = (settings()["moli"] or shutil.which("moli")) if name == "moli" else surface.browser_exe(name)
-        if program and not os.path.isabs(program):     # a path in policy.toml: from the repository
-            program = str(policy.path().parent / program)
-        if program and os.path.exists(program):
-            found.append((name, program))
-    return found
+    """[(name, program)] of the hidden browsers here (agent/_shared.py)."""
+    return _shared.hidden_browsers(settings())
 
 
-_failed = set()                 # programs that would not start hidden, this process
+_failed = _shared.FAILED_HIDDEN     # programs that would not start hidden, this process
 
 
 def hidden(url, timeout):
@@ -177,7 +165,7 @@ def hidden(url, timeout):
     to start headless on 9 Oct: it hands itself to a second process and exits,
     and that copy was left running; web/hidden.py waits for it since 15 Oct.)"""
     import subprocess
-    from .web import hidden as hidden_web
+    from agent.web import hidden as hidden_web
     for name, program in hidden_browsers():
         if program in _failed:
             continue

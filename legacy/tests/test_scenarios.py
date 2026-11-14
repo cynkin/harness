@@ -179,7 +179,7 @@ def test_pages_that_never_end_stop_the_run_unclaimed_within_its_steps(monkeypatc
 def test_a_hint_naming_a_dropdowns_option_as_a_control_is_said_as_its_choice():
     # Issue 55, live 8 Oct: the advisor said "Click 'Sort by: Price: Low to
     # High'" twice; no control has that name, and Jev never sorted.
-    from agent import engine
+    from legacy.agent_engine import engine
     state = World([Screen("results", "usb c hub", "Results", [
         Control("Sort by:", "dropdown", options=("Featured", "Price: Low to High", "Price: High to Low")),
         Control("ZEBRONICS TA210U", "link", href="https://shop.example/zeb")])]).observe()
@@ -192,7 +192,7 @@ def test_a_hint_naming_a_dropdowns_option_as_a_control_is_said_as_its_choice():
 def test_a_hint_for_a_control_on_another_page_waits_for_that_page(monkeypatch):
     # Issue 55, live 8 Oct: the advisor said to sort while a product page was in
     # front; back on the results, the hint had gone and Jev opened a product again.
-    from agent import advisor
+    from legacy.agent_engine import advisor
     pages = [Screen("product", "STRIFF hub", "STRIFF 4in1 hub Rs.179", [Control("Back to results")],
                     on={"click:Back to results": "results"}),
              Screen("results", "usb c hub", "Results", [

@@ -1,5 +1,6 @@
 """`python -m agent.doctor` (Agent-Reach's doctor): every piece checked before a run."""
-from agent import config, doctor
+from agent import config
+from legacy.agent_engine import doctor
 
 
 def test_a_check_that_breaks_is_itself_a_failure():

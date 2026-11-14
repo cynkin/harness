@@ -36,8 +36,9 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from . import advisor, clipboard, commands, config, dates, decide, effects, files, keys, ledger, loop, ollama, panel, passwords, policy, primitives, profile, steer, vision, websearch
-from .web.page import PageChanged
+from agent import _shared, clipboard, commands, config, decide, effects, files, keys, ledger, loop, ollama, panel, policy, primitives, profile, vision
+from . import advisor, dates, differ, goal_commands, passwords, steer, websearch
+from agent.web.page import PageChanged
 
 OPERATIONS = {
     "CLICK": "Click one offered control: a button, link, checkbox, radio button, tab or list option.",
@@ -333,34 +334,8 @@ def goal_file_name(goal):
     return path if path.is_absolute() else config.WRITE_DIR / path.name
 
 
-LIST_HEAD = "THE PAGE'S MAIN LIST, top first (each row's fields marked [a], [b], ...):"
-
-
-def page_text(state):
-    """A page's text, with what its fields and documents hold that the text does
-    not show: a desktop app's text is its labels, and a live run that opened a
-    note to say what it held was never given the note's words."""
-    text, _ = loop.strip_addressed(state.get("text") or "", rest=False)
-    # Cut as the text is: a notice to the agent in a block is not read either.
-    held = [t for b in state.get("blocks") or ()
-            if (t := loop.strip_addressed(b.get("text") or "", rest=False)[0].strip()) and t not in text]
-    text = "\n".join([text, *held]).strip() if held else text
-    # The page's main list, its rows in order (observe.js): "the top 3 mails"
-    # are its first rows, not the lines of text above them. Each row's fields
-    # (a mail's sender, subject, snippet, time) are lettered: a reader names
-    # rows and a field, and code takes the text (planner.from_list). Asked to
-    # copy, qwen3:4b copied whole rows for their subjects (28 Sept).
-    rows = []
-    for row in state.get("list") or ():
-        fields = [f for x in ([row] if isinstance(row, str) else row)
-                  if (f := loop.strip_addressed(x, rest=False)[0].strip())]
-        if fields:
-            rows.append(fields)
-    if rows:
-        text = LIST_HEAD + "\n" + "\n".join(
-            f"{i}. " + " ".join(f"[{'abcdefgh'[j]}] {f}" for j, f in enumerate(fields[:8]))
-            for i, fields in enumerate(rows, 1)) + "\n\n" + text
-    return text
+LIST_HEAD = _shared.LIST_HEAD       # agent/_shared.py: the device layer reads pages with it too
+page_text = _shared.page_text
 
 
 def recent(history, n):
@@ -603,7 +578,7 @@ def value_candidates(control, goal):
     if control.get("secret") == "a password":
         values = [passwords.PLACEHOLDER]         # the real one is put in only as it is typed
     elif control.get("role") == "terminal":
-        values = commands.next_of(goal)         # "ssh into wdesktop": ssh wdesktop, first
+        values = goal_commands.next_of(goal)         # "ssh into wdesktop": ssh wdesktop, first
     elif control.get("format") == "YYYY-MM-DD":
         values = iso_dates(goal)
     elif control.get("role") == "slider":
@@ -1164,7 +1139,7 @@ class Run:
     def __init__(self, page, goal, max_steps=20, max_decisions=None, log=print,
                  handover=hand_over, apps=None):
         self.page, self.goal, self.log = page, goal, log
-        commands.start(goal)
+        goal_commands.start(goal)
         self.handover = handover
         self.dry = False            # one decision, said and not done (engine_graph.run(dry=True))
         self.first_url = {}         # id(page) -> the address the run found it on (GO_BACK)
@@ -1329,7 +1304,7 @@ class Run:
             time.sleep(0.15)
         if not found:
             return False
-        from .native.window import Window
+        from agent.native.window import Window
         hwnd, name = found
         pid = ctypes.c_ulong()
         ctypes.windll.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
@@ -1528,7 +1503,7 @@ class Run:
         own = profile_value(label)
         if own:
             key, value = own
-            if loop.might_differ(key, value, label, self.goal):
+            if differ.might_differ(key, value, label, self.goal):
                 shown = value if len(value) <= 80 else value[:77] + "..."
                 return None, f"the person's {key}", {
                     "kind": "choice", "question": f"The form asks for: {label}",
@@ -1567,7 +1542,7 @@ class Run:
             if source != "nowhere":
                 return str(value), f"the {source}", None
             if self.focus and str(value).strip().lower() in self.focus.lower() \
-                    and not loop.private_field(label, self.goal) and not loop.PLAIN_FACTS.search(label):
+                    and not loop.private_field(label, self.goal) and not differ.PLAIN_FACTS.search(label):
                 # The advisor's move names it ("Type 'Registry Editor' into the
                 # search box"): not the person's details, so not theirs to give
                 # (issue 50: the question's safe default left it empty, stuck).
@@ -3068,7 +3043,7 @@ class Run:
                         result=f"the click downloaded it to {config.DOWNLOADS}", done=True, step=False)
         if op == "TYPE_TEXT" and control["role"] == "terminal":
             # A command's effect is what the terminal printed, not the line.
-            commands.ran(self.goal, text)
+            goal_commands.ran(self.goal, text)
             last = " / ".join((detail.get("value") or "").splitlines()[-4:])
             self.record(op, label, text, result=f"ran it; the terminal now ends with: {last}",
                         done=True, effect=effects.effect(True, False))

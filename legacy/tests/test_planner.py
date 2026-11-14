@@ -4,7 +4,8 @@ import json
 
 import pytest
 
-from agent import advisor, config, engine_graph, passwords, planner
+from agent import config
+from legacy.agent_engine import advisor, engine_graph, passwords, planner
 
 OPEN_FIRST = planner.open_first
 
@@ -531,7 +532,7 @@ def test_the_value_check_sees_the_lines_the_value_came_from(monkeypatch):
 
 def test_a_value_in_the_pages_list_is_picked_by_row_and_field_and_taken_in_code(models, monkeypatch):
     """Asked to copy, qwen3:4b copied whole rows for their subjects (28 Sept)."""
-    from agent import engine
+    from legacy.agent_engine import engine
     text = engine.page_text({"text": "Inbox", "list": [["Reddit", "What's new?", "19:25"],
                                                       ["Vikram", "7 Ways Python", "18:25"],
                                                       ["Nora", "I Tested Opus", "18:05"]]})
@@ -544,7 +545,7 @@ def test_a_value_in_the_pages_list_is_picked_by_row_and_field_and_taken_in_code(
 
 def test_a_note_rewrites_the_steps_still_to_do(monkeypatch):
     """Steering a plan (the owner, 29 Sept): the text model rewrites what is left."""
-    from agent import advisor, steer
+    from legacy.agent_engine import advisor, steer
     steps = [{"tool": "app", "do": "Open Notepad and type '{summary}'", "keep": None, "file": None},
              {"tool": "save", "do": "Save it as report.txt in Documents", "keep": None, "file": "report.txt"}]
     seen = []

@@ -12,13 +12,13 @@ import sys
 
 import requests
 
-from . import config
+from agent import config
 
 OK, WARN, FAIL = "ok", "warn", "FAIL"
 
 
 def _ollama():
-    from . import ollama
+    from agent import ollama
     try:
         url = ollama.base()
         have = ollama.installed_models()
@@ -40,7 +40,7 @@ def _decider():
         except ImportError:
             return FAIL, "CUSE_DECIDER=laya, but laya is not installed", "pip install -e .[laya]"
         return OK, "laya, on this machine", ""
-    from . import jev
+    from agent import jev
     if not (os.getenv("TYPESAFE_API_KEY") or os.getenv("JEV_API_KEY")):
         return FAIL, "no TypeSafe key", "set TYPESAFE_API_KEY in .env"
     try:
@@ -68,7 +68,7 @@ def _advisor():
 
 
 def _browser(browser):
-    from .web import bridge, everyday
+    from agent.web import bridge, everyday
     routes = []
     if everyday.endpoint(browser):
         routes.append("CDP (debugging port open)")
@@ -96,7 +96,7 @@ def _ocr():
 
 
 def _screen():
-    from . import primitives
+    from agent import primitives
     if primitives.screen_locked():
         return FAIL, "the screen is locked: no input can reach an app", "unlock it"
     return OK, "unlocked", ""

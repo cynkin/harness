@@ -5,49 +5,8 @@ agent/loop.py and is imported from there."""
 import functools, json, re, time, urllib.parse
 from PIL import ImageChops
 from agent import config, ollama, primitives, profile, vision
-from agent.loop import (  # noqa: F401  what stayed with the Jev engine
-    ADDRESSED,
-    BLOCKED,
-    CONSENT,
-    DIFFER_SCHEMA,
-    GOAL_CAN_ALLOW,
-    LEAVES_WINDOW,
-    MENTIONS_AGENTS,
-    PRIVATE_FIELD,
-    REMOVED,
-    RISKY,
-    RISKY_TICK,
-    SIGN_IN,
-    SITE_IN_GOAL,
-    TICK_KINDS,
-    _CLOSES,
-    _GENERAL_CONSENT,
-    _LAUNCH_VAGUE,
-    _MONTHS,
-    _OPENS,
-    _TICKABLE,
-    _VAGUE,
-    _dates_in,
-    _laid_out,
-    _letters,
-    _norm,
-    _site,
-    _spelled_out,
-    consent_target,
-    control_gate,
-    goal_asks_for,
-    is_blocked,
-    launch_named,
-    leaves_site,
-    might_differ,
-    named_in_goal,
-    needs_approval,
-    off_limits,
-    private_field,
-    profile_says,
-    strip_addressed,
-    value_source,
-)
+from legacy.agent_engine.differ import DIFFER_SCHEMA, might_differ  # noqa: F401  split out of agent/loop.py
+from agent.loop import ADDRESSED, BLOCKED, CONSENT, GOAL_CAN_ALLOW, LEAVES_WINDOW, MENTIONS_AGENTS, PRIVATE_FIELD, REMOVED, RISKY, RISKY_TICK, SIGN_IN, SITE_IN_GOAL, TICK_KINDS, _CLOSES, _GENERAL_CONSENT, _LAUNCH_VAGUE, _MONTHS, _OPENS, _TICKABLE, _VAGUE, _dates_in, _laid_out, _letters, _norm, _site, _spelled_out, consent_target, control_gate, goal_asks_for, is_blocked, launch_named, leaves_site, named_in_goal, needs_approval, off_limits, private_field, profile_says, strip_addressed, value_source
 
 
 VERBS = ("look", "note", "click", "fill", "select", "type", "key", "clear", "scroll",

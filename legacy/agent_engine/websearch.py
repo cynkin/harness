@@ -18,7 +18,7 @@ import re
 
 import requests
 
-from . import profile
+from agent import profile
 
 URL = "https://html.duckduckgo.com/html/"
 SNIPPET = re.compile(r'class="result__snippet"[^>]*>(.*?)</a>', re.S)

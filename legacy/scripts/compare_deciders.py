@@ -22,13 +22,16 @@ import pathlib
 import sys
 import time
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
+sys.path.insert(0, str(ROOT / "legacy" / "tests"))
 
 import web_chrome                                    # noqa: E402
 
-from agent import decide, engine                     # noqa: E402
-from agent.web.page import Page                      # noqa: E402
+from agent import decide
+from legacy.agent_engine import engine  # noqa: E402
+from agent.web.page import Page  # noqa: E402
 
 from bench import TASKS                              # noqa: E402
 

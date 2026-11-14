@@ -1,5 +1,6 @@
 """agent/guard.py: page lines Jev takes for orders to the agent are cut before the advisor reads them."""
-from agent import decide, guard
+from agent import decide
+from legacy.agent_engine import guard
 
 
 def test_lines_jev_is_sure_of_are_cut_and_each_is_asked_once(monkeypatch):

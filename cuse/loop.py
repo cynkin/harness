@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import queue
 import threading
 import time
 from collections import deque
@@ -41,6 +42,8 @@ RETRIES = 3             # a model call that could not reach any model is tried a
 RETRY_WAIT = 30         # seconds between those tries
 # A sub-agent cannot spawn its own, cannot ask the person, and leaves memory and skills alone.
 PARENT_ONLY = {"delegate", "ask_user", "remember", "memory_rewrite", "skill_save"}
+# A note the person sent while the run works (the desktop app puts it in ctx.state["inbox"]).
+PERSON_NOTE = "A note from the person, sent while you work (it may change or add to the task):\n{text}"
 
 
 @dataclass
@@ -230,6 +233,7 @@ class Run:
         """One driver call. Returns None if the run was stopped meanwhile: the reply is dropped
         and nothing of it enters the log. A model that cannot be reached (a network blip the
         chain's own retries did not outlast) is asked again, RETRIES times, RETRY_WAIT apart."""
+        self.read_inbox()
         self.flush()
         messages = self.session.messages()
         for attempt in range(RETRIES + 1):
@@ -492,6 +496,18 @@ class Run:
 
     def remind(self, kind: str, text: str) -> None:
         self.pending.append((kind, text))
+
+    def read_inbox(self) -> None:
+        """The person's notes (ctx.state["inbox"], a queue.Queue another thread fills), each
+        appended as a user event at the end of the history, so the cached prefix is untouched."""
+        inbox = self.ctx.state.get("inbox")
+        while inbox is not None:
+            try:
+                text = str(inbox.get_nowait() or "").strip()
+            except queue.Empty:
+                return
+            if text:
+                self.session.append("user", content=PERSON_NOTE.format(text=text), from_person=True)
 
     def flush(self) -> None:
         """The reminders due, as one user message at the end of the history."""

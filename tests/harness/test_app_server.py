@@ -1,0 +1,419 @@
+"""cuse/app/server.py over real HTTP on a free port: the checks, the routes, the stream."""
+import http.client
+import json
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from cuse import undo
+from cuse.app import server as server_module
+from cuse.app import store
+from cuse.app.server import App, serve, shutdown
+from tests.harness.test_app_runs import Harness, blocking, only_core_and_test_tools, wait_for  # noqa: F401
+from tests.harness.test_loop import PLAN, Gate, done, reply
+
+
+class Client:
+    def __init__(self, port, token):
+        self.port, self.token = port, token
+
+    def call(self, method, path, body=None, headers=None, token=True):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        h = {"Host": f"127.0.0.1:{self.port}"}
+        if token:
+            h["X-Cuse-Token"] = self.token
+        h.update(headers or {})
+        data = None if body is None else json.dumps(body).encode()
+        if data is not None:
+            h["Content-Type"] = "application/json"
+        conn.request(method, path, body=data, headers=h)
+        r = conn.getresponse()
+        raw = r.read()
+        conn.close()
+        kind = r.getheader("Content-Type") or ""
+        return r.status, (json.loads(raw) if kind.startswith("application/json") else raw), r
+
+
+class Stream:
+    """The event stream read on a thread; `messages` fills as events come."""
+
+    def __init__(self, port, path):
+        self.conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        self.conn.request("GET", path, headers={"Host": f"127.0.0.1:{port}"})
+        self.sock = self.conn.sock
+        self.response = self.conn.getresponse()
+        self.messages, self.comments = [], []
+        threading.Thread(target=self.read, daemon=True).start()
+
+    def read(self):
+        try:
+            for line in self.response:
+                line = line.decode().rstrip("\n")
+                if line.startswith("data: "):
+                    self.messages.append(json.loads(line[6:]))
+                elif line.startswith(":"):
+                    self.comments.append(line)
+        except Exception:
+            pass
+
+    def close(self):
+        """Hang up for real, as a closed window does."""
+        import socket
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        self.sock.close()
+        self.conn.close()
+
+
+@pytest.fixture
+def make(tmp_path):
+    made = []
+
+    def start(*scripts, gate=None, limits=None, ui=None, keepalive=15.0):
+        ui = ui or tmp_path / "ui"
+        ui.mkdir(exist_ok=True)
+        (ui / "index.html").write_text("<!doctype html><title>cuse</title>", encoding="utf-8")
+        (ui / "app.js").write_text("export {}", encoding="utf-8")
+        h = Harness(tmp_path, *scripts, gate=gate, limits=limits)
+        revealed = []
+        app = App(h.runs, h.hub, token="t0ken", dev=True, keepalive=keepalive, ui=ui, reveal=revealed.append)
+        srv = serve(app)
+        made.append((app, srv))
+        c = Client(app.port, app.token)
+        c.h, c.app, c.revealed = h, app, revealed
+        return c
+    yield start
+    for app, srv in made:
+        shutdown(app, srv, wait=2)
+
+
+# ---- the checks --------------------------------------------------------------------------------
+
+def test_the_token_is_required_on_every_api_route(make):
+    c = make()
+    for method, path in [("GET", "/api/state"), ("GET", "/api/sessions"), ("POST", "/api/sessions"),
+                         ("PUT", "/api/keys/deepseek"), ("GET", "/api/stream")]:
+        status, body, _ = c.call(method, path, body={} if method != "GET" else None, token=False)
+        assert status == 401 and body == {"error": "Missing or wrong token."}
+    status, _, _ = c.call("GET", "/api/state", headers={"X-Cuse-Token": "wrong"}, token=False)
+    assert status == 401
+    status, _, _ = c.call("GET", "/api/state?token=t0ken", token=False)       # only the stream takes it
+    assert status == 401
+    assert c.call("GET", "/api/state")[0] == 200
+
+
+@pytest.mark.parametrize("headers", [
+    {"Host": "evil.example:80"}, {"Host": "127.0.0.1"}, {"Origin": "http://evil.example"},
+    {"Origin": "null"}, {"Origin": "http://127.0.0.1:1"},
+])
+def test_another_host_or_origin_is_refused(make, headers):
+    c = make()
+    status, body, _ = c.call("GET", "/api/state", headers=headers)
+    assert status == 403
+    assert c.call("GET", "/", headers=headers, token=False)[0] == 403
+
+
+def test_the_apps_own_origin_is_answered(make):
+    c = make()
+    assert c.call("GET", "/api/state", headers={"Origin": f"http://127.0.0.1:{c.port}"})[0] == 200
+    assert c.call("GET", "/api/state", headers={"Host": f"localhost:{c.port}"})[0] == 200
+
+
+def test_static_files_are_served_without_escape(make, tmp_path):
+    (tmp_path / "secret.txt").write_text("no", encoding="utf-8")
+    c = make()
+    status, body, r = c.call("GET", "/", token=False)
+    assert status == 200 and b"<title>cuse" in body and r.getheader("Content-Type").startswith("text/html")
+    assert r.getheader("Cache-Control") == "no-store"
+    status, _, r = c.call("GET", "/app.js", token=False)
+    assert status == 200 and r.getheader("Content-Type").startswith("text/javascript")
+    for bad in ("/../secret.txt", "/%2e%2e/secret.txt", "/..%2fsecret.txt", "/..\\secret.txt",
+                "/%5c..%5csecret.txt", "/C:/Windows/win.ini", "/.", "/nothing.js"):
+        assert c.call("GET", bad, token=False)[0] == 404, bad
+    (tmp_path / "ui" / "sub").mkdir()
+    assert c.call("GET", "/sub", token=False)[0] == 404       # no listing
+
+
+def test_unknown_routes_and_bad_bodies(make):
+    c = make()
+    assert c.call("GET", "/api/nothing")[0] == 404
+    conn = http.client.HTTPConnection("127.0.0.1", c.port, timeout=5)
+    conn.request("POST", "/api/sessions", body=b"{nope",
+                 headers={"Host": f"127.0.0.1:{c.port}", "X-Cuse-Token": c.token})
+    r = conn.getresponse()
+    assert r.status == 400 and "not JSON" in json.loads(r.read())["error"]
+    assert c.call("POST", "/api/sessions", {"goal": ""})[0] == 400
+
+
+# ---- runs over HTTP ----------------------------------------------------------------------------
+
+def test_create_stream_events_and_finish(make):
+    c = make([reply(PLAN), reply(("echo", {"text": "hi"})), reply(done())])
+    stream = Stream(c.port, "/api/stream?token=t0ken")
+    wait_for(lambda: stream.comments)
+    status, body, _ = c.call("POST", "/api/sessions", {"goal": "find the answer"})
+    assert status == 201
+    sid = body["id"]
+    wait_for(lambda: c.call("GET", f"/api/sessions/{sid}/events")[1]["status"] == "done")
+    events = c.call("GET", f"/api/sessions/{sid}/events")[1]
+    assert events["events"][0]["type"] == "start" and events["events"][-1]["type"] == "end"
+    after = c.call("GET", f"/api/sessions/{sid}/events?after=3")[1]["events"]
+    assert after[0]["seq"] == 4
+    wait_for(lambda: {"type": "status", "session": sid, "status": "done"} in stream.messages)
+    assert any(m["type"] == "event" and m["event"]["type"] == "end" for m in stream.messages)
+    rows = c.call("GET", "/api/sessions?q=answer")[1]
+    assert rows[0]["id"] == sid and rows[0]["status"] == "done"
+    assert c.call("DELETE", f"/api/sessions/{sid}")[0] == 200
+    assert c.call("GET", f"/api/sessions/{sid}/events")[0] == 404
+    stream.close()
+
+
+def test_the_stream_carries_a_request_and_its_settlement(make):
+    c = make([reply(PLAN), reply(("act", {"text": "go"})), reply(done())],
+             [reply(PLAN), reply(("act", {"text": "go"})), reply(done())], gate=Gate({"act": "ask"}))
+    stream = Stream(c.port, "/api/stream?token=t0ken")
+    wait_for(lambda: stream.comments)
+    for answer in ("always", "no"):
+        sid = c.call("POST", "/api/sessions", {"goal": "act"})[1]["id"]
+        req = wait_for(lambda: next((m["request"] for m in stream.messages
+                                     if m["type"] == "request" and m["session"] == sid), None))
+        assert req["kind"] == "approval" and req["what"] == "act: go" and "why" in req
+        pending = c.call("GET", f"/api/sessions/{sid}/events")[1]
+        assert pending["status"] == "waiting" and pending["pending"][0]["id"] == req["id"]
+        assert c.call("POST", f"/api/requests/{req['id']}", {"answer": answer})[0] == 200
+        assert c.call("POST", f"/api/requests/{req['id']}", {"answer": answer})[0] == 404     # once only
+        wait_for(lambda: {"type": "settled", "session": sid, "id": req["id"]} in stream.messages)
+        wait_for(lambda: c.call("GET", f"/api/sessions/{sid}/events")[1]["status"] == "done")
+        act = [e for e in c.call("GET", f"/api/sessions/{sid}/events")[1]["events"]
+               if e["type"] == "tool" and e["name"] == "act"][0]
+        assert act["ok"] is (answer == "always")
+    assert c.call("POST", "/api/requests/abc", {"answer": "maybe"})[0] == 400
+    stream.close()
+
+
+def test_a_question_answered_over_http(make):
+    def check(messages, tools):
+        assert "Tuesday" in messages[-1]["content"]
+        return reply(done())
+    c = make([reply(PLAN), reply(("ask_user", {"question": "Which day?"})), check])
+    sid = c.call("POST", "/api/sessions", {"goal": "book"})[1]["id"]
+    req = wait_for(lambda: c.call("GET", f"/api/sessions/{sid}/events")[1]["pending"])[0]
+    assert req["kind"] == "question" and req["question"] == "Which day?"
+    c.call("POST", f"/api/requests/{req['id']}", {"text": "Tuesday"})
+    wait_for(lambda: c.call("GET", f"/api/sessions/{sid}/events")[1]["status"] == "done")
+
+
+def test_stop_message_and_resume_over_http(make):
+    hold = threading.Event()
+    seen = []
+
+    def check(messages, tools):
+        seen.append(messages[-1]["content"])
+        return reply(done())
+    c = make([reply(PLAN), blocking(hold)], [check])
+    sid = c.call("POST", "/api/sessions", {"goal": "job"})[1]["id"]
+    wait_for(lambda: len(c.h.drivers[0].seen) == 2)
+    assert c.call("POST", f"/api/sessions/{sid}/stop")[0] == 200
+    wait_for(lambda: c.call("GET", f"/api/sessions/{sid}/events")[1]["status"] == "stopped")
+    hold.set()
+    assert c.call("POST", f"/api/sessions/{sid}/stop")[0] == 409
+    assert c.call("POST", f"/api/sessions/{sid}/message", {"text": "x"})[0] == 409
+    assert c.call("POST", f"/api/sessions/{sid}/resume")[0] == 200
+    wait_for(lambda: c.call("GET", f"/api/sessions/{sid}/events")[1]["status"] == "done")
+
+
+def test_a_message_reaches_the_model_over_http(make):
+    hold = threading.Event()
+    seen = []
+
+    def held(messages, tools):
+        hold.wait(5)
+        return reply(("echo", {"text": "x"}))
+
+    def check(messages, tools):
+        seen.append(messages[-1]["content"])
+        return reply(done())
+    c = make([reply(PLAN), held, check])
+    sid = c.call("POST", "/api/sessions", {"goal": "job"})[1]["id"]
+    wait_for(lambda: len(c.h.drivers[0].seen) == 2)
+    assert c.call("POST", f"/api/sessions/{sid}/message", {"text": "use the blue one"})[0] == 200
+    hold.set()
+    wait_for(lambda: seen)
+    assert "A note from the person" in seen[0] and "use the blue one" in seen[0]
+
+
+def test_the_cap_on_running_tasks(make):
+    hold = threading.Event()
+    c = make(*[[blocking(hold)] for _ in range(3)])
+    for i in range(3):
+        assert c.call("POST", "/api/sessions", {"goal": f"job {i}"})[0] == 201
+    status, body, _ = c.call("POST", "/api/sessions", {"goal": "job 4"})
+    assert status == 429 and "3 tasks are already running" in body["error"]
+    c.app.runs.stop_all(5)
+    hold.set()
+
+
+def test_undo_through_the_api(make, tmp_path):
+    c = make([reply(PLAN), reply(done())])
+    sid = c.call("POST", "/api/sessions", {"goal": "edit"})[1]["id"]
+    wait_for(lambda: c.call("GET", f"/api/sessions/{sid}/events")[1]["status"] == "done")
+    target = tmp_path / "notes.txt"
+    target.write_text("before", encoding="utf-8")
+    undo.back_up(c.h.runs.dir(sid), [str(target)], tool="write_file", args={"path": str(target)})
+    target.write_text("after", encoding="utf-8")
+    changes = c.call("GET", f"/api/sessions/{sid}/changes")[1]
+    assert changes[0]["n"] == 1 and changes[0]["tool"] == "write_file" and str(target.resolve()) in changes[0]["paths"]
+    status, body, _ = c.call("POST", f"/api/sessions/{sid}/undo", {"n": 1})
+    assert status == 200 and body["restored"] == [str(target.resolve())]
+    assert target.read_text(encoding="utf-8") == "before"
+    assert c.call("POST", f"/api/sessions/{sid}/undo", {"n": 9})[0] == 404
+
+
+def test_file_reads_stay_in_the_session_and_working_folders(make, tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "out.txt").write_text("result", encoding="utf-8")
+    (work / ".env").write_text("KEY=1", encoding="utf-8")
+    (tmp_path / "outside.txt").write_text("no", encoding="utf-8")
+    c = make([reply(PLAN), reply(done())])
+    sid = c.call("POST", "/api/sessions", {"goal": "x", "workdir": str(work)})[1]["id"]
+    wait_for(lambda: c.call("GET", f"/api/sessions/{sid}/events")[1]["status"] == "done")
+    q = lambda p: f"/api/sessions/{sid}/file?path={__import__('urllib.parse').parse.quote(str(p))}"
+    status, body, _ = c.call("GET", q(work / "out.txt"))
+    assert status == 200 and body["content"] == "result" and not body["truncated"]
+    assert c.call("GET", q("events.jsonl"))[0] == 200                              # relative: the session folder
+    for bad in (tmp_path / "outside.txt", "../../outside.txt", work / ".." / "outside.txt"):
+        assert c.call("GET", q(bad))[0] == 403, bad
+    assert c.call("GET", q(work / ".env"))[0] == 403
+    assert c.call("GET", f"/api/sessions/..%2f..%2f/file?path=x")[0] == 404
+
+
+def test_keys_never_appear_in_answers(make, tmp_path, monkeypatch):
+    monkeypatch.delenv("FAKE_ENV_KEY", raising=False)
+    c = make()
+    secret = "sk-very-secret-123456"
+    status, body, _ = c.call("PUT", "/api/keys/fake", {"key": secret})
+    assert status == 200 and body == {"provider": "fake", "has_key": True}
+    assert store.get_key("fake", tmp_path) == secret
+    for path in ("/api/state", "/api/settings", "/api/sessions"):
+        status, body, r = c.call("GET", path)
+        assert secret not in json.dumps(body)
+    state = c.call("GET", "/api/state")[1]
+    assert state["providers"] == [{"name": "fake", "kind": "openai", "url": "http://x", "has_key": True,
+                                   "needs_key": False}]
+    assert c.call("PUT", "/api/keys/fake", {"key": "two words"})[0] == 400
+    assert c.call("DELETE", "/api/keys/fake")[1] == {"provider": "fake", "has_key": False}
+
+
+def test_the_provider_test_scrubs_the_key(make, tmp_path, monkeypatch):
+    c = make()
+    store.set_key("fake", "sk-secret-abcdef", tmp_path)
+    from cuse import llm
+
+    def failing(self, messages, tools=None, **kw):
+        raise llm.ProviderError("HTTP 401: invalid key sk-secret-abcdef")
+    monkeypatch.setattr(llm.Chain, "chat", failing)
+    body = c.call("POST", "/api/providers/fake/test")[1]
+    assert body["ok"] is False and "sk-secret-abcdef" not in body["detail"] and "[key]" in body["detail"]
+    monkeypatch.setattr(llm.Chain, "chat", lambda self, m, t=None, **kw: type("R", (), {"content": "ok"})())
+    body = c.call("POST", "/api/providers/fake/test")[1]
+    assert body["ok"] is True and body["detail"] == "fake:m answered: ok" and body["seconds"] >= 0
+    assert c.call("POST", "/api/providers/nobody/test")[0] == 404
+
+
+def test_settings_round_trip_over_http(make, tmp_path, monkeypatch):
+    c = make()
+    (tmp_path / "cuse.toml").write_text('# mine\nmode = "ask"\n[limits]\nsteps = 60\n', encoding="utf-8")
+    c.app.runs.config = lambda: _load(tmp_path)
+    status, body, _ = c.call("PUT", "/api/settings", {"mode": "plan", "limits": {"steps": 12}})
+    assert status == 200 and body["mode"] == "plan" and body["limits"]["steps"] == 12
+    assert "# mine" in (tmp_path / "cuse.toml").read_text(encoding="utf-8")
+    assert c.call("GET", "/api/settings")[1]["mode"] == "plan"
+    assert c.call("PUT", "/api/settings", {"mode": "nope"})[0] == 400
+
+
+def _load(root):
+    from cuse import config as config_module
+    cfg = config_module.load(root / "cuse.toml")
+    cfg.root, cfg.policy_path = root, root / "policy.toml"
+    return cfg
+
+
+def test_memory_and_skills(make):
+    c = make()
+    assert c.call("GET", "/api/memory")[1] == {"content": ""}
+    assert c.call("PUT", "/api/memory", {"content": "- likes tea"})[1] == {"content": "- likes tea\n"}
+    assert c.call("PUT", "/api/memory", {"content": "x" * 3000})[0] == 400
+    assert c.call("GET", "/api/skills")[1] == []
+    body = "## When to use\na\n## Procedure\nb\n## Pitfalls\nc\n## Verification\nd"
+    status, skill, _ = c.call("PUT", "/api/skills/save-pdf", {"description": "Saving as PDF", "body": body})
+    assert status == 200 and skill["content"].startswith("---\nname: save-pdf")
+    edited = skill["content"].replace("description: Saving as PDF", "description: Saving a page as PDF")
+    assert c.call("PUT", "/api/skills/save-pdf", {"content": edited})[0] == 200
+    assert c.call("GET", "/api/skills")[1] == [{"name": "save-pdf", "description": "Saving a page as PDF"}]
+    assert c.call("PUT", "/api/skills/Bad..Name", {"description": "x", "body": body})[0] == 400
+    assert c.call("PUT", "/api/skills/other", {"description": "x", "body": "no headings"})[0] == 400
+    assert c.call("DELETE", "/api/skills/save-pdf")[0] == 200
+    assert c.call("GET", "/api/skills/save-pdf")[0] == 404
+
+
+def test_reveal_shows_only_session_and_working_folders(make, tmp_path):
+    c = make([reply(PLAN), reply(done())])
+    sid = c.call("POST", "/api/sessions", {"goal": "x"})[1]["id"]
+    wait_for(lambda: c.call("GET", f"/api/sessions/{sid}/events")[1]["status"] == "done")
+    folder = c.h.runs.dir(sid)
+    assert c.call("POST", "/api/reveal", {"path": str(folder)})[0] == 200
+    assert c.call("POST", "/api/reveal", {"path": str(tmp_path / "work")})[0] == 200
+    for bad in (str(tmp_path), "C:\\Windows", str(folder / "events.jsonl")):
+        assert c.call("POST", "/api/reveal", {"path": bad})[0] == 403
+    assert c.revealed == [folder, (tmp_path / "work").resolve()]
+
+
+def test_the_stream_sends_keep_alives_and_survives_a_closed_client(make):
+    c = make(keepalive=0.1)
+    s1 = Stream(c.port, "/api/stream?token=t0ken")
+    wait_for(lambda: len(s1.comments) >= 3)
+    assert ": keep-alive" in s1.comments
+    s1.close()
+    wait_for(lambda: len(c.h.hub.queues) == 1, 3)      # the harness's own subscriber is left
+    s2 = Stream(c.port, "/api/stream?token=t0ken")
+    wait_for(lambda: s2.comments)
+    s2.close()
+
+
+def test_policy_over_http(make, tmp_path):
+    pytest.importorskip("cuse.gate")
+    c = make()
+    (tmp_path / "policy.toml").write_text(store.DEFAULT_POLICY, encoding="utf-8")
+    assert c.call("GET", "/api/policy")[1] == {"deny": [], "ask": [], "allow": []}
+    status, body, _ = c.call("PUT", "/api/policy", {"deny": ["purchase"], "ask": [], "allow": ["web_fetch"]})
+    assert status == 200 and body == {"deny": ["purchase"], "ask": [], "allow": ["web_fetch"]}
+
+
+def test_the_server_prints_one_ready_line_and_exits_with_its_parent(tmp_path):
+    """What the Tauri shell relies on: {"port", "token"} on stdout, and no server left behind."""
+    import os
+    import subprocess
+    import sys
+    parent = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    env = {**os.environ, "CUSE_HOME": str(tmp_path / "home")}
+    server = subprocess.Popen([sys.executable, "-m", "cuse.app", "--no-window", "--parent-pid", str(parent.pid)],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=Path(__file__).parents[2])
+    try:
+        ready = json.loads(server.stdout.readline())
+        assert set(ready) == {"port", "token"}
+        c = Client(ready["port"], ready["token"])
+        state = c.call("GET", "/api/state")[1]
+        assert Path(state["home"]) == (tmp_path / "home").resolve()
+        assert (tmp_path / "home" / "cuse.toml").is_file() and (tmp_path / "home" / "policy.toml").is_file()
+        parent.kill()
+        assert server.wait(10) == 0
+        assert server.stdout.read() == b""                  # nothing else on stdout
+    finally:
+        parent.kill()
+        if server.poll() is None:
+            server.kill()

@@ -1,4 +1,5 @@
-"""What every test shares: no advisor, so no test ever asks a text model, and
+"""What every test shares (the old engine's own stand-ins are in
+legacy/tests/conftest.py): no advisor, so no test ever asks a text model, and
 typing only into windows the tests opened themselves.
 
 Typing into real windows is what cuse is for, and the tests may do it; what
@@ -78,30 +79,6 @@ def no_advisor(monkeypatch):
     # test opens is a plain one unless the test says otherwise.
     from agent import surface
     monkeypatch.setattr(surface, "chromium_exe", lambda name: None)
-    # Nor Jev, for what a goal is (engine.goal_traits): a stand-in that reads
-    # the goal's words, as a test's model may. cuse itself asks Jev; the words
-    # are the test's, so a fixture's goal reads as it always has.
-    from agent import engine
-    monkeypatch.setattr(engine, "goal_traits", read_goal)
-
-
-# The stand-in's reading of a goal. Tests only: in cuse a model judges these.
-_WORDS = {
-    "keyboard_only": re.compile(r"\bwithout (clicking(?!\s+(on\s+)?(the|a|an|those|these|other|unrelated)\b)"
-                                r"|the mouse|using the mouse)|\b(with|using|by) the keyboard( only)?\b"
-                                r"|\bkeyboard only\b", re.I),
-    "saves_file": re.compile(r"\bsav(e|ed|ing)\b", re.I),
-    "types_shown_text": re.compile(r"\btyp(e|es|ing) (test|the (words|text) (shown|on))|typing test", re.I),
-    "asks_to_know": re.compile(r"\b(find|what|which|who|when|where|how (many|much|long|far)|look up|"
-                               r"check|tell me|number of|price of|list|summari[sz]e|sum up)\b", re.I),
-    "wants_rows": re.compile(r"\b(list|table|spreadsheet|csv|json|rows?|each of|every|all the|"
-                             r"top \d+|\d+ (cheapest|best|first|latest|newest|highest|lowest))\b", re.I),
-    "moves_text": re.compile(r"\b(cop(y|ies|ied)|paste[sd]?|clipboard)\b", re.I),
-}
-
-
-def read_goal(goal):
-    return {k: bool(w.search(goal)) for k, w in _WORDS.items()}
 
 
 @pytest.fixture(autouse=True)
@@ -129,30 +106,6 @@ def unlocked(monkeypatch):
     from agent import primitives
     monkeypatch.setattr(primitives, "screen_locked", lambda: False)
     monkeypatch.setattr(primitives, "stop_asked", lambda: False)     # nor where the pointer is
-    # Nor what runs as administrator here, or a UAC prompt (planner.admin_in_front).
-    from agent import planner
-    monkeypatch.setattr(planner, "admin_in_front", lambda: None)
-
-
-from agent import engine as _engine
-REAL_UNASKED_CHANGE = _engine.Run.unasked_change
-
-
-@pytest.fixture(autouse=True)
-def no_button_judged(monkeypatch):
-    """Jev's judgement of a button for a change the goal does not ask for is a
-    request of its own; the stand-in deciders script the move requests only.
-    tests/test_unasked_change.py tests it."""
-    monkeypatch.setattr(_engine.Run, "unasked_change", lambda self, view, index, control: None)
-
-
-@pytest.fixture(autouse=True)
-def no_browser_opened_for_a_site(monkeypatch):
-    """A goal naming a website opens Edge when no browser is in front
-    (engine_graph._open_named_site): never from a test, whatever is in front here."""
-    from agent import engine_graph
-    monkeypatch.setattr(engine_graph, "OPEN_NAMED_SITES", False)
-
 
 
 @pytest.fixture(autouse=True)

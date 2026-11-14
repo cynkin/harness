@@ -6,6 +6,7 @@ import pytest
 from PIL import Image
 
 from agent import loop, primitives
+from legacy.agent_engine import differ
 
 from agent.primitives import to_click_space, SCREEN_W, SCREEN_H
 from agent.vision import _extract_xy
@@ -680,29 +681,29 @@ def test_where_a_value_came_from():
 
 
 def test_an_unreadable_judgement_asks(monkeypatch):
-    loop.might_differ.cache_clear()
-    from agent import advisor
+    differ.might_differ.cache_clear()
+    from legacy.agent_engine import advisor
     monkeypatch.setattr(advisor, "write", lambda *a, **k: "no idea")
-    assert loop.might_differ("motto", "carpe diem", "the Motto field", "goal") is True
-    loop.might_differ.cache_clear()
+    assert differ.might_differ("motto", "carpe diem", "the Motto field", "goal") is True
+    differ.might_differ.cache_clear()
     monkeypatch.setattr(advisor, "write", lambda *a, **k: None)          # no DeepSeek
-    assert loop.might_differ("motto", "carpe diem", "the Motto field", "goal") is True
-    loop.might_differ.cache_clear()
+    assert differ.might_differ("motto", "carpe diem", "the Motto field", "goal") is True
+    differ.might_differ.cache_clear()
     seen = []
     monkeypatch.setattr(advisor, "write", lambda prompt, schema=None: seen.append(prompt) or
                         '{"likely_different": false}')
-    assert loop.might_differ("motto", "carpe diem", "the Motto field", "goal") is False
+    assert differ.might_differ("motto", "carpe diem", "the Motto field", "goal") is False
     assert "carpe diem" not in seen[0]                  # the value itself is never sent
-    loop.might_differ.cache_clear()
+    differ.might_differ.cache_clear()
 
 
 def test_a_plain_fact_needs_no_model(monkeypatch):
-    from agent import advisor
-    loop.might_differ.cache_clear()
+    from legacy.agent_engine import advisor
+    differ.might_differ.cache_clear()
     monkeypatch.setattr(advisor, "write", lambda *a, **k: (_ for _ in ()).throw(AssertionError("asked")))
-    assert loop.might_differ("age", "21", "the Age field", "goal") is False
-    assert loop.might_differ("email", "a@b.co", "Email", "goal") is False
-    loop.might_differ.cache_clear()
+    assert differ.might_differ("age", "21", "the Age field", "goal") is False
+    assert differ.might_differ("email", "a@b.co", "Email", "goal") is False
+    differ.might_differ.cache_clear()
 
 
 # --- reach beyond the task: another app, another site (docs/designs/launch-gate.md)
@@ -781,7 +782,7 @@ def test_keys_that_switch_windows_are_refused(combo, expected):
 
 
 _spec = importlib.util.spec_from_file_location(
-    "bench", pathlib.Path(__file__).resolve().parents[1] / "scripts" / "bench.py")
+    "bench", pathlib.Path(__file__).resolve().parents[2] / "legacy" / "scripts" / "bench.py")
 _bench = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_bench)
 READ_FIRST_GOALS = {
@@ -821,7 +822,7 @@ def test_profile_values_are_masked_for_hosted_models():
 
 
 def test_web_search_results_are_read_as_title_and_snippet():
-    from agent import websearch
+    from legacy.agent_engine import websearch
     page = ('<a class="result__a" href="x">Save as <b>UTF-8</b> in Notepad</a>'
             '<a class="result__snippet" href="x">Go to File &gt; Save as, pick UTF-8.</a>'
             '<a class="result__a" href="y">No snippet</a>')

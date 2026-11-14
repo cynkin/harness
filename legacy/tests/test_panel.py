@@ -10,7 +10,8 @@ import time
 import pytest
 import requests
 
-from agent import commands, config, engine_graph, loop, panel, policy, surface, usage
+from agent import commands, config, loop, panel, policy, surface, usage
+from legacy.agent_engine import engine_graph
 from agent.panel.server import Hub, serve
 
 
@@ -347,7 +348,7 @@ def test_the_pointer_glides_to_the_control_and_slows_as_it_arrives():
 
 
 def test_the_move_in_words_never_shows_a_password():
-    from agent import engine
+    from legacy.agent_engine import engine
     assert engine.intent("CLICK", "Save changes", None) == "click 'Save changes'"
     assert engine.intent("TYPE_TEXT", "Name", "Ana") == "type 'Ana' into 'Name'"
     assert engine.intent("TYPE_TEXT", "Password", "hunter2", {"secret": "a password"}) ==         "type your password into 'Password'"
@@ -355,7 +356,7 @@ def test_the_move_in_words_never_shows_a_password():
 
 
 def test_the_pointers_lead_is_only_for_someone_watching(monkeypatch):
-    from agent import engine
+    from legacy.agent_engine import engine
     run = engine.Run.__new__(engine.Run)
     run.page = None
     slept, sent = [], []

@@ -34,7 +34,8 @@ from typing import NamedTuple, Optional
 
 import uiautomation as auto
 
-from agent import config, primitives, profile, timing, trace
+from agent import config, primitives, profile, timing
+from legacy.agent_engine import trace
 from legacy import graph
 from legacy.loop_engine import run as loop_run
 

@@ -1,5 +1,5 @@
 """agent/memory.py's how-to notes per app, and the lessons a run keeps about how an app works."""
-from agent import engine, memory
+from legacy.agent_engine import engine, memory
 
 
 def test_the_persons_notes_for_an_app_come_first(tmp_path):

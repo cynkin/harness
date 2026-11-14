@@ -20,11 +20,11 @@ import pytest
 
 from agent import profile
 from agent.native.window import Window
-from agent import engine
+from legacy.agent_engine import engine
 
 from test_web import oracle, run, scripted, unattended  # noqa: F401  (autouse)
 
-DESKTOP = Path(__file__).parent / "fixtures" / "desktop"
+DESKTOP = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "desktop"
 
 desktop = pytest.mark.skipif(not os.getenv("CUSE_DESKTOP_TESTS"),
                              reason="opens windows on the screen; set CUSE_DESKTOP_TESTS=1")

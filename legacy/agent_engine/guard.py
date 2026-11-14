@@ -16,7 +16,7 @@ turns it off.
 import os
 import re
 
-from . import decide
+from agent import decide
 
 # Lines worth a question: long enough to say something, and in words an order
 # to an agent uses. A price, a heading or a label is never one.

@@ -9,7 +9,8 @@ from urllib.parse import quote
 
 import pytest
 
-from agent import config, engine, engine_graph, loop, profile, surface
+from agent import config, loop, profile, surface
+from legacy.agent_engine import engine, engine_graph
 from agent.web.page import Page
 
 import web_chrome
@@ -507,7 +508,7 @@ CHECKED_SIGN_IN = """<title>[cuse] Sign in</title>
 
 def test_a_goal_that_says_to_log_in_types_its_password_and_no_model_sees_it(open_page, monkeypatch):
     # The owner's rule (26 Sept): typed when the goal says to sign in or log in.
-    from tests.test_web import oracle
+    from test_web import oracle
     calls = []
     monkeypatch.setattr(engine_graph, "_handover", lambda r: pytest.fail("handed over"))
     claimed, why, run, title = go(
@@ -524,8 +525,8 @@ def test_a_goal_that_says_to_log_in_types_its_password_and_no_model_sees_it(open
 
 
 def test_a_password_is_never_typed_when_the_goal_says_nothing_of_signing_in(open_page, monkeypatch):
-    from tests.test_web import oracle
-    from agent import passwords
+    from test_web import oracle
+    from legacy.agent_engine import passwords
     handed = []
     monkeypatch.setattr(engine_graph, "_handover", lambda r: handed.append(r["why"]) or False)
     passwords.take("fill the email as 'x', password 'hunter2'")   # left over: never used
@@ -536,7 +537,7 @@ def test_a_password_is_never_typed_when_the_goal_says_nothing_of_signing_in(open
 
 
 def test_the_password_is_taken_out_of_the_goal():
-    from agent import passwords
+    from legacy.agent_engine import passwords
     for goal, left in [("log in with password 'p@ss w0rd'", "log in with password '<your password>'"),
                        ('sign in, password is "abc"', "sign in, password is '<your password>'"),
                        ("login as ana, password: s3cret.", "login as ana, password: '<your password>'."),
@@ -664,7 +665,7 @@ def test_the_chat_notes_bench_task_expects_what_the_chat_replies():
     # The bench judges chat-notes by the file saved: it must hold what the
     # fixture writes, and the goal must reach Notes and nothing else.
     import sys
-    sys.path.insert(0, str(FIXTURES.parents[1] / "scripts"))
+    sys.path.insert(0, str(FIXTURES.parents[1] / "legacy" / "scripts"))
     import bench_engines
     task = bench_engines.CHAT_NOTES
     assert bench_engines.PROMPT == PROMPT and task.expect_file == ("answer.txt", REPLY)

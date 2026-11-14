@@ -46,7 +46,8 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 from langchain_core.runnables import RunnableConfig
 
-from agent import config, marks, memory, primitives, timing, trace, vision
+from agent import config, marks, primitives, timing, vision
+from legacy.agent_engine import memory, trace
 from legacy import loop_engine as loop
 
 

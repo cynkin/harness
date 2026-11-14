@@ -10,3 +10,7 @@ __pycache__/
 runs/
 *.egg-info/
 .pytest_cache/
+
+# the desktop app (cuse/app): DPAPI-encrypted keys, the default working folder
+keys.dat
+work/

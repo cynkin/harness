@@ -1,5 +1,6 @@
 """agent/advisor.py: which model advises, and that a bad answer never breaks a run."""
-from agent import advisor, config
+from agent import config
+from legacy.agent_engine import advisor
 
 
 def test_off_means_no_advisor(monkeypatch):

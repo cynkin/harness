@@ -175,11 +175,11 @@ def page(url, program, timeout=30):
 
 def read(url, program, timeout=30):
     """(title, text, html) of `url` once its scripts ran, in a hidden `program`."""
-    from .. import engine
+    from .._shared import page_text
     with page(url, program, timeout) as found:
         state = found.observe()
         html = found.evaluate("document.documentElement.outerHTML") or ""
-        return state.get("title") or "", whole_text(found) or engine.page_text(state), html
+        return state.get("title") or "", whole_text(found) or page_text(state), html
 
 
 def whole_text(found):

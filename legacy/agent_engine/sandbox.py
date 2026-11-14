@@ -21,7 +21,7 @@ import shutil
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from . import config
+from agent import config
 
 ROOT = config.RUNS_DIR / "sandbox"
 FOLDERS = ("Desktop", "Documents", "Downloads", "Pictures", "Music", "Videos")
@@ -218,6 +218,6 @@ def snapshot(folders):
 
 def real_folders():
     """The person's own folders that the sandbox stands in for."""
-    from . import shell
+    from agent import shell
     return [p for p in shell.known_folders().values() if p.exists()]
 

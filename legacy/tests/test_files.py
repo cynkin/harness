@@ -4,7 +4,8 @@ import zipfile
 
 import pytest
 
-from agent import engine, files, profile
+from agent import files, profile
+from legacy.agent_engine import engine
 
 
 def _pdf(path, text):

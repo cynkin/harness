@@ -10,7 +10,7 @@ model; DeepSeek the heavyweight one for what qwen cannot do.
 
 No key, no per-call cost, and nothing leaves the machines.
 """
-from . import ollama
+from agent import ollama
 
 MODEL = "qwen3:4b"
 # Kept small: the host also holds MAI-UI, and a bigger context would push it out.

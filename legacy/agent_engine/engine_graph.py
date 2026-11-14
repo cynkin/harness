@@ -34,9 +34,9 @@ from langgraph.types import Command, interrupt
 
 import json
 
-from . import config as settings  # nodes take LangGraph's `config`
-from . import (advisor, engine, memory, notify, panel, passwords, policy, primitives, reader, surface,
-               timing, usage)
+from agent import config as settings  # nodes take LangGraph's `config`
+from agent import notify, panel, policy, primitives, surface, timing, usage
+from . import advisor, engine, memory, passwords, reader
 
 
 class State(TypedDict, total=False):

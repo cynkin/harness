@@ -7,13 +7,13 @@ from pathlib import Path
 
 import pytest
 
-from agent import advisor, crawler, scraper
+from legacy.agent_engine import advisor, crawler, scraper
 from agent.web import hidden
 from agent.web.page import Page
 
 import web_chrome
 
-SITE = Path(__file__).parent / "fixtures" / "crawlsite"
+SITE = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "crawlsite"
 pytestmark = pytest.mark.skipif(web_chrome.find() is None, reason="Chrome is not installed")
 
 
@@ -96,7 +96,7 @@ def test_a_question_is_answered_on_a_page_the_model_picks_and_never_another_site
         page.close()
     monkeypatch.setattr(hidden, "page", opened)
     monkeypatch.setattr(crawler, "allowed", lambda url: True)
-    from agent import reader
+    from legacy.agent_engine import reader
     monkeypatch.setattr(reader, "hidden_browsers", lambda: [("chrome", "chrome.exe")])
     said = []
     found = crawler.find((SITE / "index.html").as_uri(), "what email does the shop give?", log=said.append)

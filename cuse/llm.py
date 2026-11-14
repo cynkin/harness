@@ -186,6 +186,8 @@ class Model(Provider):
     def _key(self) -> str | None:
         env = self.settings.get("key_env") or ""
         key = os.getenv(env) if env else None
+        if not key:
+            key = _stored_key(self.provider_name)
         if env and not key and self.kind == "jev":
             key = os.getenv("TYPESAFE_API_KEY")
         if env and not key:
@@ -317,6 +319,16 @@ class Model(Provider):
         usage = Usage(prompt=data.get("prompt_eval_count") or 0, cached=data.get("prompt_eval_cached_count") or 0,
                       completion=data.get("eval_count") or 0)
         return Reply(content=message["content"], tool_calls=calls, usage=usage, message=message, model=self.spec)
+
+
+def _stored_key(provider: str) -> str | None:
+    """A key the desktop app stored (keys.dat, DPAPI), used when the environment has none.
+    Any failure to read it is just "no key": the error then names the variable to set."""
+    try:
+        from .app import store
+        return store.get_key(provider)
+    except Exception:
+        return None
 
 
 def _to_ollama(messages: list[dict]) -> list[dict]:

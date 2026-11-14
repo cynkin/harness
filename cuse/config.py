@@ -8,7 +8,23 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-ROOT = Path(__file__).resolve().parents[1]
+CODE = Path(__file__).resolve().parents[1]     # where the package lives
+
+
+def home() -> Path:
+    """The folder that holds cuse.toml, policy.toml, keys.dat, runs/, memory/ and skills/.
+
+    CUSE_HOME when set; a git checkout with its cuse.toml keeps using the repo; an installed
+    copy uses %APPDATA%\\cuse (the desktop app writes its defaults there on first use)."""
+    if os.getenv("CUSE_HOME"):
+        return Path(os.environ["CUSE_HOME"]).expanduser().resolve()
+    if (CODE / "cuse.toml").exists() and (CODE / ".git").exists():
+        return CODE
+    base = os.getenv("APPDATA") or str(Path.home() / "AppData" / "Roaming")
+    return Path(base) / "cuse"
+
+
+ROOT = home()                                   # every path below resolves from the home
 load_dotenv(ROOT / ".env")
 
 DEFAULT_LIMITS = {

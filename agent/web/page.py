@@ -346,9 +346,9 @@ class Dom:
 
     def site(self):
         """What memory files this page's lessons under: its host."""
-        from .. import memory
+        from .._shared import site_key
         try:
-            return memory.site_key(self.run("href"))
+            return site_key(self.run("href"))
         except PageChanged:
             return ""
 

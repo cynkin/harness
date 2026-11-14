@@ -14,10 +14,10 @@ Goal text is identical for both engines. Everything lands in runs/compare/<stamp
 The harness: bench_harness.run_task, exactly as `bench_harness.py --set ...` runs it (headless browser,
 memory off, the bench approver).
 
-The old engine: planner.run(goal, home=<scratch>), as `scripts/demo.py --plan --sandbox --no-panel`
+The old engine: planner.run(goal, home=<scratch>), as `legacy/scripts/demo.py --plan --sandbox --no-panel`
 would, in a subprocess killed (by its own process id, with its children) after --timeout seconds.
 It is pointed at the scratch folder the way its own --sandbox points it at runs/sandbox/home:
-    - home=<scratch>: its shell steps start there with HOME/USERPROFILE/TEMP there (agent/sandbox.py env)
+    - home=<scratch>: its shell steps start there with HOME/USERPROFILE/TEMP there (legacy/agent_engine/sandbox.py env)
       and its path fence keeps commands inside it;
     - config.WRITE_DIR, config.DOWNLOADS and planner.desktop() point there, so a plan's `save` step
       (normally ~/Documents or the Desktop) writes into the scratch folder;
@@ -96,7 +96,7 @@ def keep_display_on() -> None:
 
 
 def real_snapshot() -> dict:
-    from agent import sandbox
+    from legacy.agent_engine import sandbox
     return sandbox.snapshot(sandbox.real_folders())
 
 
@@ -111,7 +111,9 @@ def old_child(goal: str, workdir: str, steps: int, mode: str = "plan") -> None:
     mode "plan": planner.run (demo.py --plan --sandbox); "shell": shell.run (demo.py --shell --sandbox)."""
     os.environ["CUSE_PANEL"] = "0"
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    from agent import config, engine_graph, planner, shell
+    from agent import config
+    from legacy.agent_engine import engine_graph, planner
+    from legacy.agent_engine import shell_agent as shell
     wd = Path(workdir).resolve()
     config.UNATTENDED = True
     config.WRITE_DIR = wd

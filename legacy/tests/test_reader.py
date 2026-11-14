@@ -1,7 +1,7 @@
 """The invisible reader: a question about one named page, answered from its text."""
 import pytest
 
-from agent import advisor, engine_graph, planner, reader
+from legacy.agent_engine import advisor, engine_graph, planner, reader
 
 
 READS = {"asks": True, "steps": False, "web": False, "rows": False, "only_reads": True,

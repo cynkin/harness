@@ -15,7 +15,7 @@ import time
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-from agent import config, panel, usage          # noqa: E402
+from agent import config, panel, usage  # noqa: E402
 
 p = argparse.ArgumentParser()
 p.add_argument("--serve", action="store_true", help="a bare server, no window; open the URL it prints")

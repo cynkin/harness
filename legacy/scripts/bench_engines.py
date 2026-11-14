@@ -49,10 +49,11 @@ import time
 import traceback
 from typing import NamedTuple, Optional
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
+ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "legacy" / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
+sys.path.insert(0, str(ROOT / "legacy" / "tests"))
 
 from agent import config, primitives, profile, timing  # noqa: E402
 
@@ -209,7 +210,8 @@ def through_graph(page, task, stand_in=None, apps=None, allow=()):
     apps the run may open — the goal's words are matched against these names
     alone, and nothing on this machine's Start menu is ever started.
     """
-    from agent import engine_graph, surface
+    from agent import surface
+    from legacy.agent_engine import engine_graph
     apps = apps or {}
     saved = (engine_graph._handover, engine_graph._choose, engine_graph._answer,
              engine_graph._approve, surface.apps_named, surface.apps_mentioned, surface.open_app)
