@@ -138,6 +138,9 @@ def start_debug_chrome(chrome):
     import urllib.request
     folder = config.RUNS_DIR / "chrome-engine-cdp"
     shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(parents=True, exist_ok=True)
+    from agent.web import hidden
+    hidden.seed_profile(folder)     # a new profile costs one failed Windows sign-in otherwise
     process = subprocess.Popen(
         [chrome, f"--user-data-dir={folder}", f"--remote-debugging-port={DEBUG_PORT}",
          "--no-first-run", "--no-default-browser-check",

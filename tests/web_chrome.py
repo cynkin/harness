@@ -12,7 +12,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from agent.web import cdp
+from agent.web import cdp, hidden
 
 CHROMES = (r"C:\Program Files\Google\Chrome\Application\chrome.exe",
            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
@@ -87,6 +87,7 @@ def headless(*flags, show=False, any_port=False):
     chrome://inspect.
     """
     folder = tempfile.mkdtemp(prefix="cuse-chrome-")
+    hidden.seed_profile(folder)     # or each test Chrome costs the person one failed Windows sign-in
     port = 0 if any_port else _free_port()
     process = subprocess.Popen(
         [find(), *([] if show else ["--headless=new"]), f"--remote-debugging-port={port}",

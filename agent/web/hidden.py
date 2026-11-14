@@ -12,6 +12,8 @@ left the shell's `fetch` and the reader with no rendered page: a page read
 over CDP does not depend on it.
 """
 import contextlib
+import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -86,6 +88,39 @@ def sweep():
     return len(old)
 
 
+# Where a Chrome or Edge that has run before keeps what it learned about the Windows account.
+_LOCAL = Path(os.environ.get("LOCALAPPDATA", ""))
+DONORS = (Path(__file__).resolve().parents[2] / "runs" / "chrome-profile" / "Local State",
+          Path(__file__).resolve().parents[2] / "runs" / "edge-profile" / "Local State",
+          _LOCAL / "Google" / "Chrome" / "User Data" / "Local State",
+          _LOCAL / "Microsoft" / "Edge" / "User Data" / "Local State")
+
+
+def seed_profile(folder):
+    """Give a new throwaway profile what an old one knows about the Windows password.
+
+    A Chrome or Edge with a new profile asks Windows whether the account's password is
+    blank by trying to log on with an empty one. Windows counts that as a failed sign-in:
+    ten throwaway browsers in ten minutes locked the person out of their own PC (Security
+    log, 14 Nov: every failed logon came from chrome.exe or msedge.exe, Advapi, type 2).
+    The browser keeps the answer in Local State (password_manager.os_password_blank and
+    os_password_last_changed) and does not ask again until the password changes, so a new
+    profile is started with the answer an older profile already has. Only those two
+    values are copied. True when the profile was seeded.
+    """
+    for donor in DONORS:
+        try:
+            known = json.loads(donor.read_text(encoding="utf-8")).get("password_manager") or {}
+        except (OSError, ValueError):
+            continue
+        if "os_password_blank" in known and "os_password_last_changed" in known:
+            state = {"password_manager": {"os_password_blank": known["os_password_blank"],
+                                          "os_password_last_changed": known["os_password_last_changed"]}}
+            Path(folder, "Local State").write_text(json.dumps(state), encoding="utf-8")
+            return True
+    return False
+
+
 @contextlib.contextmanager
 def browser(program, start_timeout=20):
     """A CDP connection to `program` (Edge or Chrome) started headless.
@@ -96,6 +131,7 @@ def browser(program, start_timeout=20):
     every run that tried Edge (live, 15 Oct: the laptop ran out of memory)."""
     sweep()
     folder = tempfile.mkdtemp(prefix=PREFIX)
+    seed_profile(folder)
     process = subprocess.Popen(
         [program, "--headless=new", "--remote-debugging-port=0", f"--user-data-dir={folder}",
          "--no-first-run", "--no-default-browser-check", "--disable-gpu", "about:blank"],
