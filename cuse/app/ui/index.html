@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>cuse</title>
+<link rel="stylesheet" href="app.css">
+<script src="theme.js"></script>
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<a class="skip" href="#composer">Skip to the task field</a>
+<div id="app" class="app left-open">
+  <header class="topbar" data-tauri-drag-region>
+    <div class="topbar-left" id="topbar-left"></div>
+    <div class="topbar-title" data-tauri-drag-region><span id="title" class="ell" data-tauri-drag-region></span></div>
+    <div class="topbar-right" id="topbar-right"></div>
+  </header>
+  <div class="frame">
+    <aside id="left" class="side left" aria-label="Runs"></aside>
+    <div id="strip" class="strip" hidden></div>
+    <main id="main" class="main">
+      <div id="conn" class="conn"></div>
+      <div id="run-view" class="run-view"></div>
+    </main>
+    <aside id="right" class="side right" aria-label="Inspector" hidden></aside>
+  </div>
+</div>
+<div id="layer"></div>
+<div id="toasts" class="toasts" aria-live="polite"></div>
+</body>
+</html>

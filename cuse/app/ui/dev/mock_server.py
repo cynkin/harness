@@ -1,0 +1,664 @@
+"""A stand-alone mock of the desktop app's API and event stream, for developing the UI.
+
+    .venv/Scripts/python.exe cuse/app/ui/dev/mock_server.py [--port 8770] [--first-run]
+
+Serves the files in cuse/app/ui/ and answers the API in docs/designs/app.md with canned data:
+a finished run, a long run (600 steps), a running one that replays a real session log (or a
+made-up one), one waiting on an approval, one waiting on a question, a failed one and a few
+more. Open http://127.0.0.1:8770/?token=dev. Standard library only; nothing is persisted.
+
+Mock-only: POST /dev/first-run {"on": true|false} forgets or restores the keys, so the
+first-run sheet can be seen without restarting.
+"""
+import argparse
+import itertools
+import json
+import mimetypes
+import queue
+import random
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlparse
+
+UI = Path(__file__).resolve().parents[1]
+REPO = UI.parents[2]
+TOKEN = "dev"
+WORKDIR = r"C:\Users\you\AppData\Roaming\cuse\work"
+LOCK = threading.RLock()
+CLIENTS = []                # one queue per open event stream
+REQ_IDS = itertools.count(1)
+
+# ----------------------------------------------------------------------------- canned config
+
+STATE = {
+    "version": "0.9.0-dev",
+    "home": r"C:\Users\you\AppData\Roaming\cuse",
+    "workdir": WORKDIR,
+    "config": {
+        "mode": "ask",
+        "toolsets": ["core", "browser", "app", "shell", "files", "web", "system", "agents", "memory"],
+        "limits": {"steps": 60, "seconds": 900, "tokens": 2000000, "result_chars": 6000,
+                   "context_tokens": 60000, "approval_seconds": 300},
+        "browser": {"visible": False},
+        "memory": True,
+        "models": {"driver": ["deepseek:deepseek-flash"], "strong": ["deepseek:deepseek-v4-pro"],
+                   "helper": ["deepseek:deepseek-flash", "ollama:qwen3:14b"],
+                   "checker": ["deepseek:deepseek-flash"], "vision": []},
+    },
+    "providers": [
+        {"name": "deepseek", "kind": "openai", "url": "https://api.deepseek.com", "has_key": True, "needs_key": True},
+        {"name": "openai", "kind": "openai", "url": "https://api.openai.com/v1", "has_key": False, "needs_key": True},
+        {"name": "anthropic", "kind": "anthropic", "url": "https://api.anthropic.com", "has_key": False, "needs_key": True},
+        {"name": "ollama", "kind": "ollama", "url": "http://127.0.0.1:11434", "has_key": False, "needs_key": False},
+    ],
+}
+SAVED_KEYS = {"deepseek"}
+MEMORY = {"content": "# Memory\n\n- The person's name is Sam; he/him.\n- Reports go to Documents\\Reports as .txt.\n"
+                     "- Prefer the hidden browser unless a site needs a login.\n"}
+SKILLS = {
+    "weekly-report": {"description": "Collect the week's files from Downloads into a dated folder and list them.",
+                      "body": "1. List Downloads for files changed in the last 7 days.\n2. Make a folder named for the week.\n3. Move them in and write index.txt."},
+    "price-check": {"description": "Compare a product's price on three shops and write the cheapest.",
+                    "body": "Open each shop's search, read the first result's price, write a table."},
+    "tidy-desktop": {"description": "Sort desktop files into folders by type.", "body": "Images, documents, archives, other."},
+}
+POLICY = {"deny": ["shell: format *", "shell: Remove-Item -Recurse C:\\*", "site: *.bank.*"],
+          "ask": ["shell: * -Force", "app: whatsapp", "app: settings", "download: *"],
+          "allow": ["site: books.toscrape.com", "shell: Get-ChildItem *", "files: ~/Documents/**"]}
+
+# ----------------------------------------------------------------------------- canned sessions
+
+SESSIONS = {}               # id -> dict(meta..., events, pending, changes)
+
+
+def _ev(s, type_, **kw):
+    e = {"seq": len(s["events"]), "t": round(s["clock"], 3), "type": type_, **kw}
+    s["events"].append(e)
+    return e
+
+
+def _assistant(s, text, model="deepseek:deepseek-flash", secs=1.4):
+    s["clock"] += secs
+    _ev(s, "assistant", message={"role": "assistant", "content": text}, model=model, seconds=secs,
+        usage={"prompt": random.randint(3000, 9000), "completion": random.randint(60, 400)})
+
+
+def _tool(s, name, args, content, ok=True, changed=None, secs=0.0):
+    s["clock"] += secs + 0.05
+    _ev(s, "tool", call_id=f"call_{len(s['events'])}", name=name, args=args, content=content, ok=ok,
+        changed=changed, seconds=secs, data={})
+
+
+def _plan(s, steps):
+    marks = {"done": "[x]", "in_progress": "[>]", "pending": "[ ]"}
+    _tool(s, "update_plan", {"steps": [{"text": t, "status": st} for t, st in steps]},
+          "Plan saved:\n" + "\n".join(f"{marks[st]} {t}" for t, st in steps))
+
+
+def new_session(sid, goal, started, status="done", **meta):
+    s = {"id": sid, "goal": goal, "status": status, "started": started, "ended": None, "steps": 0,
+         "seconds": 0, "cost": 0.0, "verified": None, "events": [], "pending": [], "changes": [],
+         "clock": started, "mode": meta.get("mode", "ask"), "workdir": meta.get("workdir", WORKDIR),
+         "toolsets": meta.get("toolsets", STATE["config"]["toolsets"]), "model": "deepseek:deepseek-flash"}
+    _ev(s, "start", goal=goal)
+    _ev(s, "system", content="You are an agent that completes a person's goal on their Windows PC by calling tools. "
+                             "You work on your own until the goal is done.\n\n(1,840 more characters)")
+    _ev(s, "user", content=f"Goal: {goal}")
+    SESSIONS[sid] = s
+    return s
+
+
+def finish(s, status, answer, verified="yes", cost=0.0041):
+    if status == "done":
+        _ev(s, "verify", ok=verified == "yes", reason="the checker agrees the goal is met" if verified == "yes"
+            else "the checker does not find the goal met by this answer and evidence")
+        _tool(s, "finish", {"status": "done", "answer": answer}, "Finished.")
+    s["clock"] += 0.2
+    steps = sum(1 for e in s["events"] if e["type"] == "assistant")
+    secs = round(s["clock"] - s["started"], 1)
+    _ev(s, "end", status=status, answer=answer, steps=steps, seconds=secs, verified=verified,
+        usage={"prompt": 48210, "cached": 40100, "completion": 2630, "reasoning": 610, "calls": steps, "cost": cost})
+    s.update(status=status, ended=s["clock"], steps=steps, seconds=secs, cost=cost,
+             verified=verified if status == "done" else None)
+
+
+BOOK_PAGE = ('<data>\nURL https://books.toscrape.com/catalogue/category/books/travel_2/index.html | TITLE Travel | '
+             'Books to Scrape - Sandbox | more below\n[1] link "Books to Scrape"\n[2] link "Home"\n[3] link "Books"\n'
+             '[4] link "Travel"\n[5] link "It\'s Only the Himalayas" (row: £45.17 · In stock)\n'
+             '[6] link "Full Moon over Noah’s Ark" (row: £49.43 · In stock)\n'
+             '[7] link "See America: A Celebration of Our National Parks" (row: £48.87 · In stock)\n'
+             '[8] link "<script>alert(1)</script> Vagabonding" (row: £36.94 · In stock)\n</data>')
+
+
+def build_done(sid, started):
+    s = new_session(sid, "Find the cheapest and the most expensive travel book on books.toscrape.com and "
+                         "write both titles with prices to travel.txt in my working folder.", started)
+    _assistant(s, "I'll plan first, then open the Travel category.")
+    _plan(s, [("Open books.toscrape.com and go to Travel", "in_progress"),
+              ("Collect every Travel title and price", "pending"),
+              ("Find the cheapest and the most expensive", "pending"), ("Write travel.txt", "pending")])
+    _tool(s, "browser_open", {"url": "https://books.toscrape.com/"},
+          '<data>\nURL https://books.toscrape.com/ | TITLE All products | Books to Scrape - Sandbox\n[1] link "Home"\n[2] link "Travel"\n</data>', secs=1.82)
+    _assistant(s, "The home page lists the categories. Opening Travel.")
+    _tool(s, "browser_click", {"id": 2}, '<data>\nclicked [2] link "Travel": it took effect.\n\n' + BOOK_PAGE[7:], changed=True, secs=0.94)
+    _ev(s, "reminder", kinds=["plan"], content="[harness] Your plan as it stands. Update it if it no longer fits:\n"
+                                               "[>] Open books.toscrape.com and go to Travel\n[ ] Collect every Travel title and price")
+    _plan(s, [("Open books.toscrape.com and go to Travel", "done"), ("Collect every Travel title and price", "in_progress"),
+              ("Find the cheapest and the most expensive", "pending"), ("Write travel.txt", "pending")])
+    _tool(s, "browser_read", {"mode": "text"}, "<data>\nTEXT\nTravel\n11 results.\nIt's Only the Himalayas £45.17\n"
+                                              "Full Moon over Noah’s Ark £49.43\n…\n</data>", secs=0.31)
+    _tool(s, "browser_scroll", {"direction": "down", "id": 0}, "<data>\nscrolled the page down: nothing on the page changed.\nThis is the bottom of the page.\n</data>", changed=False, secs=0.17)
+    _assistant(s, "All 11 books are on one page. Fetching it as text to read the prices exactly.")
+    _tool(s, "web_fetch", {"url": "https://books.toscrape.com/catalogue/category/books/travel_2/index.html", "offset": 0},
+          "<data>\nPAGE: Travel | Books to Scrape\n" + "\n".join(f"Book {i} £{20 + i * 3.17:.2f}" for i in range(11)) + "\n</data>", secs=0.62)
+    _tool(s, "note", {"text": "Travel: 11 books. Cheapest The Road to Little Dribbling £23.21; dearest A Year in Provence £56.88."}, "Noted (1 notes kept).")
+    _tool(s, "browser_find", {"text": "A Year in Provence"}, "<data>\nfound \"A Year in Provence\" at [76]\n</data>", secs=0.12)
+    _tool(s, "browser_click", {"id": 76}, '<data>\nclicked [76] link "A Year in Provence (Provence #1)": it took effect.\n</data>', changed=True, secs=1.1)
+    _tool(s, "browser_key", {"keys": "End"}, "<data>\npressed end: nothing on the page changed.\n</data>", changed=False, secs=0.8)
+    _plan(s, [("Open books.toscrape.com and go to Travel", "done"), ("Collect every Travel title and price", "done"),
+              ("Find the cheapest and the most expensive", "done"), ("Write travel.txt", "in_progress")])
+    _assistant(s, "Writing the two books to travel.txt.")
+    _tool(s, "list_dir", {"path": WORKDIR}, "<data>\nnotes.md\nreports\\\n</data>")
+    _tool(s, "write_file", {"path": WORKDIR + r"\travel.txt", "content": "Cheapest: The Road to Little Dribbling - £23.21\nMost expensive: A Year in Provence - £56.88\n"},
+          "Wrote 96 characters to travel.txt.", changed=True, secs=0.01)
+    _ev(s, "change", n=1, tool="write_file", paths=[WORKDIR + r"\travel.txt"])
+    _tool(s, "read_file", {"path": WORKDIR + r"\travel.txt"}, "Cheapest: The Road to Little Dribbling - £23.21\nMost expensive: A Year in Provence - £56.88")
+    _tool(s, "shell_run", {"command": "Get-Content travel.txt | Measure-Object -Line", "shell": "powershell", "timeout": 60},
+          "<data>\nexit 0\nLines\n-----\n    2\n</data>", secs=1.21)
+    _tool(s, "find_files", {"path": WORKDIR, "pattern": "*.txt"}, "travel.txt")
+    _tool(s, "search_text", {"path": WORKDIR, "pattern": "Provence"}, "travel.txt:2: Most expensive: A Year in Provence - £56.88")
+    _tool(s, "edit_file", {"path": WORKDIR + r"\travel.txt", "old": " - ", "new": ": "}, "Edited travel.txt (2 replacements).", changed=True)
+    _ev(s, "change", n=2, tool="edit_file", paths=[WORKDIR + r"\travel.txt"])
+    _tool(s, "delegate", {"task": "Check the two prices on the product pages and report any difference.", "toolsets": ["browser"], "model": "helper"},
+          "Both prices match the product pages.", secs=6.4)
+    _tool(s, "skill_view", {"name": "price-check"}, "Open each shop's search, read the first result's price, write a table.")
+    _ev(s, "compaction", stage=1, stubs={"7": "[browser_open result of 495 characters, shortened to save room]"})
+    _plan(s, [("Open books.toscrape.com and go to Travel", "done"), ("Collect every Travel title and price", "done"),
+              ("Find the cheapest and the most expensive", "done"), ("Write travel.txt", "done")])
+    s["changes"] = [{"n": 1, "tool": "write_file", "paths": [WORKDIR + r"\travel.txt"], "when": started + 30},
+                    {"n": 2, "tool": "edit_file", "paths": [WORKDIR + r"\travel.txt"], "when": started + 41}]
+    finish(s, "done", "Travel has 11 books. The cheapest is \"The Road to Little Dribbling\" at £23.21 and the most expensive is "
+                      "\"A Year in Provence (Provence #1)\" at £56.88. Both are in travel.txt in your working folder.")
+    return s
+
+
+def build_long(sid, started, n=600):
+    s = new_session(sid, "Go through every page of quotes.toscrape.com and count the quotes per author; write the top ten to authors.csv.", started)
+    _plan(s, [("Read each page of quotes", "in_progress"), ("Count per author", "pending"), ("Write authors.csv", "pending")])
+    for i in range(n):
+        if i % 6 == 0:
+            _assistant(s, f"Page {i // 6 + 1} read; moving to the next one.")
+        kind = i % 4
+        if kind == 0:
+            _tool(s, "web_fetch", {"url": f"https://quotes.toscrape.com/page/{i // 4 + 1}/", "offset": 0}, f"<data>\nPAGE {i // 4 + 1}\n“A quote” by Someone\n</data>", secs=0.4)
+        elif kind == 1:
+            _tool(s, "note", {"text": f"Page {i // 4 + 1}: Einstein 3, Rowling 2, Twain 1."}, "Noted.")
+        elif kind == 2:
+            _tool(s, "browser_click", {"id": 12}, '<data>\nclicked [12] link "Next →": it took effect.\n</data>', changed=True, secs=0.7)
+        else:
+            _tool(s, "browser_read", {"mode": "text"}, "<data>\nTEXT\n…\n</data>", ok=(i % 37 != 3), secs=0.2)
+    finish(s, "done", "authors.csv holds the top ten authors; Albert Einstein leads with 10 quotes.", cost=0.0612)
+    return s
+
+
+def build_failed(sid, started):
+    s = new_session(sid, "Fix the failing test in stats.py and run the tests until they pass.", started)
+    _plan(s, [("Run the tests", "in_progress"), ("Fix median()", "pending")])
+    _tool(s, "shell_run", {"command": "python test_stats.py", "shell": "powershell"},
+          "<data>\nexit 1\nTraceback (most recent call last):\n  File \"test_stats.py\", line 5, in <module>\n    assert median([4, 1, 3, 2]) == 2.5\nAssertionError\n</data>", ok=False, secs=1.04)
+    _assistant(s, "median() does not sort first. Reading it.")
+    _tool(s, "read_file", {"path": "stats.py"}, "def median(xs):\n    m = len(xs) // 2\n    return xs[m]\n")
+    s["clock"] += 30
+    _ev(s, "retry", attempt=1, reason="the model provider answered 503 Service Unavailable", seconds=4)
+    _ev(s, "retry", attempt=2, reason="the model provider answered 503 Service Unavailable", seconds=8)
+    s["clock"] += 0.2
+    _ev(s, "end", status="error", answer="", error="The model provider kept answering 503 Service Unavailable after 3 tries.",
+        steps=2, seconds=round(s["clock"] - started, 1), verified=None, usage={"prompt": 9100, "completion": 320, "cost": 0.0009})
+    s.update(status="error", ended=s["clock"], steps=2, seconds=round(s["clock"] - started, 1), cost=0.0009)
+    return s
+
+
+def build_waiting_approval(sid, started):
+    s = new_session(sid, "Download the latest Python installer for Windows to my Downloads folder.", started, status="waiting")
+    _plan(s, [("Find the latest version on python.org", "done"), ("Download the installer", "in_progress")])
+    _tool(s, "web_fetch", {"url": "https://www.python.org/downloads/windows/"}, "<data>\nLatest Python 3 Release - Python 3.14.1\n</data>", secs=0.8)
+    _assistant(s, "The latest release is 3.14.1. Downloading the 64-bit installer.")
+    args = {"command": "Invoke-WebRequest https://www.python.org/ftp/python/3.14.1/python-3.14.1-amd64.exe -OutFile $HOME\\Downloads\\python-3.14.1-amd64.exe", "shell": "powershell"}
+    _ev(s, "approval", tool="shell_run", kind="download", verdict="ask", reason="it downloads from the web", confidence=0.97)
+    s["pending"] = [{"id": f"r{next(REQ_IDS)}", "kind": "approval", "decision": "download", "tool": "shell_run", "args": args,
+                     "why": "It downloads a file from the web, and your mode asks before downloads.",
+                     "what": "Download python-3.14.1-amd64.exe (27 MB) from python.org into Downloads"}]
+    s["after_answer"] = ("shell_run", args, "<data>\nexit 0\n</data>")
+    s.update(steps=3, seconds=round(s["clock"] - started, 1), cost=0.0011)
+    return s
+
+
+def build_waiting_question(sid, started):
+    s = new_session(sid, "Book the Saturday rowing session on the Riverside club site.", started, status="waiting")
+    _plan(s, [("Open the club's booking page", "done"), ("Sign in", "in_progress"), ("Book Saturday", "pending")])
+    _tool(s, "browser_open", {"url": "https://riverside-rowing.example/members"}, "<data>\nURL https://riverside-rowing.example/members | TITLE Members sign in\n[1] fill \"Username\"\n[2] fill \"Password\"\n</data>", secs=2.1)
+    _tool(s, "browser_fill", {"id": 1, "text": "sam.r", "submit": False}, "<data>\nfilled [1] fill \"Username\": it took effect.\n</data>", changed=True, secs=0.5)
+    _ev(s, "approval", tool="browser_fill", kind="hard_deny", verdict="deny", reason="a password is never typed; ask the person to type it")
+    _assistant(s, "I can't type passwords. Asking you to sign in.")
+    s["pending"] = [{"id": f"r{next(REQ_IDS)}", "kind": "question",
+                     "question": "The booking page needs your members sign-in. Please type your password into the Password box in the browser window and press Sign in, then tell me here when you're done."}]
+    s["after_answer"] = ("browser_read", {"mode": "text"}, "<data>\nTEXT\nWelcome back, Sam\n</data>")
+    s.update(steps=3, seconds=round(s["clock"] - started, 1), cost=0.0008)
+    return s
+
+
+def build_short(sid, started, goal, status, answer):
+    s = new_session(sid, goal, started)
+    _plan(s, [("Look", "in_progress")])
+    _tool(s, "list_dir", {"path": WORKDIR}, "a.txt\nb.txt", secs=0.01)
+    _assistant(s, "Looking at the folder.")
+    _tool(s, "shell_run", {"command": "Get-ChildItem -Recurse | Measure-Object", "shell": "powershell"}, "<data>\nexit 0\nCount : 214\n</data>", secs=1.3)
+    finish(s, status, answer, verified="no" if status == "gave_up" else "yes", cost=0.0021)
+    return s
+
+
+def real_log():
+    """The longest real session log in runs/sessions with browser steps, or None."""
+    best = None
+    for f in (REPO / "runs" / "sessions").glob("*/events.jsonl"):
+        try:
+            text = f.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        if '"browser_' in text and (best is None or len(text) > best[0]):
+            best = (len(text), text)
+    if not best:
+        return None
+    events = []
+    for line in best[1].splitlines():
+        try:
+            events.append(json.loads(line))
+        except ValueError:
+            pass
+    return events if events and events[0].get("type") == "start" else None
+
+
+def synthetic_script(goal):
+    tmp = {"events": [], "clock": time.time()}
+    tmp["events"].append({"seq": 0, "t": 0, "type": "start", "goal": goal})
+    tmp["events"].append({"seq": 1, "t": 0, "type": "user", "content": f"Goal: {goal}"})
+    _assistant(tmp, "Planning first.")
+    _plan(tmp, [("Look at the working folder", "in_progress"), ("Do the work", "pending"), ("Check it", "pending")])
+    _tool(tmp, "list_dir", {"path": WORKDIR}, "notes.md\nreports\\", secs=0.01)
+    _assistant(tmp, "Reading the notes before acting.")
+    _tool(tmp, "read_file", {"path": WORKDIR + r"\notes.md"}, "# Notes\n- nothing urgent")
+    _plan(tmp, [("Look at the working folder", "done"), ("Do the work", "in_progress"), ("Check it", "pending")])
+    _tool(tmp, "web_search", {"query": goal[:60]}, "1. Example result\n2. Another result", secs=1.2)
+    _tool(tmp, "browser_open", {"url": "https://example.com/"}, "<data>\nURL https://example.com/ | TITLE Example Domain\n</data>", secs=1.5)
+    _tool(tmp, "write_file", {"path": WORKDIR + r"\result.txt", "content": "Done."}, "Wrote 5 characters.", changed=True)
+    _plan(tmp, [("Look at the working folder", "done"), ("Do the work", "done"), ("Check it", "in_progress")])
+    _tool(tmp, "shell_run", {"command": "Get-Content result.txt"}, "<data>\nexit 0\nDone.\n</data>", secs=0.9)
+    _ev(tmp, "verify", ok=True, reason="the checker agrees the goal is met")
+    _tool(tmp, "finish", {"status": "done", "answer": "Done: result.txt is in your working folder."}, "Finished.")
+    _ev(tmp, "end", status="done", answer="Done: result.txt is in your working folder.", steps=4, seconds=12.0,
+        verified="yes", usage={"prompt": 12000, "completion": 800, "cost": 0.0016})
+    return tmp["events"]
+
+
+# ----------------------------------------------------------------------------- live behaviour
+
+def broadcast(msg):
+    data = json.dumps(msg, ensure_ascii=False)
+    with LOCK:
+        for q in list(CLIENTS):
+            q.put(data)
+
+
+def append(s, event):
+    with LOCK:
+        event = {k: v for k, v in event.items() if k not in ("seq", "t")}
+        e = {"seq": len(s["events"]), "t": round(time.time(), 3), **event}
+        s["events"].append(e)
+        if e["type"] == "assistant":
+            s["steps"] += 1
+        if e["type"] == "change":
+            s["changes"].append({"n": e["n"], "tool": e["tool"], "paths": e["paths"], "when": e["t"]})
+        s["seconds"] = round(time.time() - s["started"], 1)
+        s["cost"] = round(s["cost"] + (0.0003 if e["type"] == "assistant" else 0), 5)
+    broadcast({"type": "event", "session": s["id"], "event": e})
+    return e
+
+
+def set_status(s, status):
+    s["status"] = status
+    if status not in ("running", "waiting"):
+        s["ended"] = time.time()
+    broadcast({"type": "status", "session": s["id"], "status": status})
+
+
+def replay(s, script, pace=1.0):
+    """Feed `script`'s events (after start) into `s` over time, as a run would write them."""
+    def go():
+        for e in script:
+            if e["type"] in ("start", "system"):
+                continue
+            while s.get("paused"):
+                if s.get("stopped"):
+                    return
+                time.sleep(0.2)
+            if s.get("stopped"):
+                return
+            time.sleep(min(2.5, max(0.35, (e.get("seconds") or 0.6))) * pace)
+            if e["type"] == "approval" and e.get("verdict") == "ask" and "answer" not in e:
+                continue
+            if e["type"] == "end":
+                append(s, e)
+                s["verified"] = e.get("verified")
+                set_status(s, e.get("status", "done"))
+                return
+            append(s, e)
+        set_status(s, "done")
+    threading.Thread(target=go, daemon=True).start()
+
+
+def answer_request(rid, body):
+    for s in SESSIONS.values():
+        for r in s["pending"]:
+            if r["id"] == rid:
+                s["pending"].remove(r)
+                broadcast({"type": "settled", "session": s["id"], "id": rid})
+                if r["kind"] == "approval":
+                    ans = body.get("answer", "no")
+                    append(s, {"type": "approval", "tool": r["tool"], "kind": "download", "verdict": "ask",
+                               "reason": r["why"], "answer": ans, "saved": "always" if ans == "always" else "", "note": ""})
+                else:
+                    append(s, {"type": "user", "content": body.get("text", "")})
+                set_status(s, "running")
+
+                def after(s=s, r=r, body=body):
+                    time.sleep(1.0)
+                    name, args, content = s.get("after_answer", ("note", {"text": "ok"}, "Noted."))
+                    if r["kind"] == "approval" and body.get("answer") == "no":
+                        append(s, {"type": "tool", "name": name, "args": args, "content": "The person said no.", "ok": False,
+                                   "changed": None, "seconds": 0.0})
+                    else:
+                        append(s, {"type": "tool", "name": name, "args": args, "content": content, "ok": True,
+                                   "changed": True, "seconds": 2.4})
+                    time.sleep(1.2)
+                    append(s, {"type": "assistant", "message": {"role": "assistant", "content": "That worked. Wrapping up."},
+                               "model": "deepseek:deepseek-flash", "seconds": 1.1})
+                    time.sleep(1.0)
+                    append(s, {"type": "end", "status": "done", "answer": "Done.", "steps": s["steps"],
+                               "seconds": round(time.time() - s["started"], 1), "verified": "yes",
+                               "usage": {"prompt": 15000, "completion": 900, "cost": s["cost"]}})
+                    s["verified"] = "yes"
+                    set_status(s, "done")
+                threading.Thread(target=after, daemon=True).start()
+                return True
+    return False
+
+
+def meta(s):
+    return {k: s[k] for k in ("id", "goal", "status", "started", "ended", "steps", "seconds", "cost", "verified",
+                              "mode", "workdir", "toolsets", "model")}
+
+
+def seed():
+    now = time.time()
+    day = 86400
+    build_waiting_approval("20261114-171005-aa01", now - 300)
+    build_waiting_question("20261114-165012-aa02", now - 1500)
+    build_done("20261114-150210-aa03", now - 3 * 3600)
+    build_failed("20261114-120000-aa04", now - 6 * 3600)
+    build_long("20261113-201500-aa05", now - day - 3600)
+    build_short("20261113-101500-aa06", now - day - 9 * 3600, "Count the files in my Documents folder, sub-folders included.", "done", "Documents holds 214 files.")
+    build_short("20261111-093000-aa07", now - 3 * day, "Find a train from Leeds to York tomorrow before 9 and write the times to trains.txt.", "gave_up", "No site answered without a sign-in.")
+    st = build_short("20261105-093000-aa08", now - 9 * day, "Tidy my desktop into folders by file type.", "stopped", "")
+    st["events"] = [e for e in st["events"] if e["type"] not in ("verify", "end")]
+    st.update(status="stopped", verified=None)
+    ob = build_short("20261020-180000-aa09", now - 25 * day, "Summarise every PDF in Reports into one page.", "out_of_budget", "Stopped at the step limit after 60 steps.")
+    ob["status"] = "out_of_budget"
+    # The running one: a real log replayed, or a made-up one.
+    script = real_log()
+    goal = script[0]["goal"] if script else "Compare the price of the Kindle Paperwhite on three shops."
+    run = new_session("20261114-172000-aa00", goal, now - 4, status="running")
+    run["clock"] = now
+    replay(run, script or synthetic_script(goal), pace=3.0)
+
+
+# ----------------------------------------------------------------------------- HTTP
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def _send(self, code, body=b"", ctype="application/json; charset=utf-8"):
+        if isinstance(body, (dict, list)):
+            body = json.dumps(body, ensure_ascii=False).encode()
+        elif isinstance(body, str):
+            body = body.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _err(self, code, msg):
+        self._send(code, {"error": msg})
+
+    def _body(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        if not n:
+            return {}
+        try:
+            return json.loads(self.rfile.read(n))
+        except ValueError:
+            return {}
+
+    def _authed(self, qs):
+        return self.headers.get("X-Cuse-Token") == TOKEN or qs.get("token", [""])[0] == TOKEN
+
+    def do_GET(self):
+        self.route("GET")
+
+    def do_POST(self):
+        self.route("POST")
+
+    def do_PUT(self):
+        self.route("PUT")
+
+    def do_DELETE(self):
+        self.route("DELETE")
+
+    def route(self, method):
+        u = urlparse(self.path)
+        path, qs = unquote(u.path), parse_qs(u.query)
+        if not path.startswith("/api/") and not path.startswith("/dev/"):
+            return self.static(path) if method == "GET" else self._err(405, "not allowed")
+        if not self._authed(qs):
+            return self._err(401, "missing or wrong token")
+        if random.random() < 0.0:          # raise to test error states
+            return self._err(500, "mock failure")
+        parts = path.strip("/").split("/")[1:]
+        body = self._body() if method in ("POST", "PUT") else {}
+        time.sleep(0.05)
+        if parts == ["stream"] and method == "GET":
+            return self.stream()
+        with LOCK:
+            return self.api(method, parts, qs, body)
+
+    def static(self, path):
+        f = (UI / (path.lstrip("/") or "index.html")).resolve()
+        if UI not in f.parents and f != UI or not f.is_file() or "dev" in f.relative_to(UI).parts:
+            return self._err(404, "not found")
+        ctype = mimetypes.guess_type(f.name)[0] or "application/octet-stream"
+        if f.suffix == ".js":
+            ctype = "text/javascript"
+        self._send(200, f.read_bytes(), ctype + ("; charset=utf-8" if ctype.startswith("text") else ""))
+
+    def api(self, method, p, qs, body):
+        if not p:
+            return self._err(404, "no such endpoint")
+        key = (method, p[0])
+        if p == ["first-run"] and method == "POST":
+            for pr in STATE["providers"]:
+                pr["has_key"] = (not body.get("on")) and pr["name"] in SAVED_KEYS
+            return self._send(200, {"ok": True})
+        if key == ("GET", "state"):
+            return self._send(200, STATE)
+        if p[0] == "sessions":
+            return self.sessions(method, p[1:], qs, body)
+        if key == ("POST", "requests") and len(p) == 2:
+            return self._send(200, {"ok": True}) if answer_request(p[1], body) else self._err(404, "that request is no longer waiting")
+        if key == ("GET", "stream"):
+            return self.stream()
+        if p[0] == "settings":
+            if method == "PUT":
+                STATE["config"].update({k: v for k, v in body.items() if k in STATE["config"]})
+                for name, conf in (body.get("providers") or {}).items():
+                    pr = next((x for x in STATE["providers"] if x["name"] == name), None)
+                    if pr and conf.get("url"):
+                        pr["url"] = conf["url"]
+            return self._send(200, STATE["config"])
+        if p[0] == "keys" and len(p) == 2:
+            pr = next((x for x in STATE["providers"] if x["name"] == p[1]), None)
+            if not pr:
+                return self._err(404, f"no provider named {p[1]}")
+            pr["has_key"] = method == "PUT" and bool(body.get("key"))
+            (SAVED_KEYS.add if pr["has_key"] else SAVED_KEYS.discard)(p[1])
+            return self._send(200, {"ok": True, "has_key": pr["has_key"]})
+        if p[0] == "providers" and len(p) == 3 and p[2] == "test":
+            pr = next((x for x in STATE["providers"] if x["name"] == p[1]), None)
+            time.sleep(0.7)
+            if pr and (pr["has_key"] or pr["kind"] == "ollama"):
+                if pr["kind"] == "ollama" and "11434" in pr["url"] and "127.0.0.1" in pr["url"]:
+                    return self._send(200, {"ok": False, "detail": "Nothing answered at http://127.0.0.1:11434. Is Ollama running?", "seconds": 2.0})
+                return self._send(200, {"ok": True, "detail": "deepseek-flash answered in 0.6 s", "seconds": 0.62})
+            return self._send(200, {"ok": False, "detail": "No key is saved for this provider.", "seconds": 0.0})
+        if p[0] == "memory":
+            if method == "PUT":
+                MEMORY["content"] = body.get("content", "")
+            return self._send(200, MEMORY)
+        if p[0] == "skills":
+            if len(p) == 1:
+                return self._send(200, [{"name": n, "description": v["description"]} for n, v in sorted(SKILLS.items())])
+            name = p[1]
+            if method == "GET":
+                return self._send(200, {"name": name, **SKILLS[name]}) if name in SKILLS else self._err(404, "no such skill")
+            if method == "PUT":
+                SKILLS[name] = {"description": body.get("description", ""), "body": body.get("body", "")}
+                return self._send(200, {"ok": True})
+            if method == "DELETE":
+                SKILLS.pop(name, None)
+                return self._send(200, {"ok": True})
+        if p[0] == "policy":
+            if method == "PUT":
+                POLICY.update({k: list(body.get(k, [])) for k in ("deny", "ask", "allow")})
+            return self._send(200, POLICY)
+        if key == ("POST", "reveal"):
+            return self._send(200, {"ok": True})
+        return self._err(404, "no such endpoint")
+
+    def sessions(self, method, p, qs, body):
+        if not p:
+            if method == "GET":
+                q = qs.get("q", [""])[0].lower()
+                rows = [meta(s) for s in SESSIONS.values() if q in s["goal"].lower()]
+                return self._send(200, sorted(rows, key=lambda r: -r["started"]))
+            goal = (body.get("goal") or "").strip()
+            if not goal:
+                return self._err(400, "the goal is empty")
+            if sum(1 for x in SESSIONS.values() if x["status"] == "running") >= 3:
+                return self._err(429, "three runs are already going; stop one or wait for one to finish")
+            sid = time.strftime("%Y%m%d-%H%M%S-") + f"{random.randint(0, 0xffff):04x}"
+            s = new_session(sid, goal, time.time(), status="running", mode=body.get("mode", "ask"),
+                            workdir=body.get("workdir") or WORKDIR, toolsets=body.get("toolsets") or STATE["config"]["toolsets"])
+            s["events"] = s["events"][:1]
+            broadcast({"type": "status", "session": sid, "status": "running"})
+            replay(s, synthetic_script(goal))
+            return self._send(201, {"id": sid})
+        s = SESSIONS.get(p[0])
+        if not s:
+            return self._err(404, "no such session")
+        sub = p[1] if len(p) > 1 else ""
+        if method == "GET" and sub == "events":
+            after = int(qs.get("after", ["-1"])[0])
+            return self._send(200, {"events": [e for e in s["events"] if e["seq"] > after], "status": s["status"],
+                                    "pending": s["pending"]})
+        if method == "POST" and sub == "stop":
+            s["stopped"] = True
+            set_status(s, "stopped")
+            return self._send(200, {"ok": True})
+        if method == "POST" and sub == "resume":
+            s["stopped"] = False
+            set_status(s, "running")
+            replay(s, synthetic_script(s["goal"])[2:])
+            return self._send(200, {"ok": True})
+        if method == "POST" and sub == "message":
+            append(s, {"type": "user", "content": body.get("text", "")})
+            return self._send(200, {"ok": True})
+        if method == "DELETE" and not sub:
+            if s["status"] in ("running", "waiting"):
+                return self._err(409, "stop the run before removing it")
+            del SESSIONS[p[0]]
+            return self._send(200, {"ok": True})
+        if method == "GET" and sub == "changes":
+            return self._send(200, s["changes"])
+        if method == "POST" and sub == "undo":
+            n = body.get("n")
+            undone = [c for c in s["changes"] if not c.get("undone") and (n is None or c["n"] == n)]
+            for c in undone:
+                c["undone"] = True
+            return self._send(200, {"restored": [x for c in undone for x in c["paths"]]})
+        if method == "GET" and sub == "file":
+            text = "Cheapest: The Road to Little Dribbling: £23.21\n"
+            return self._send(200, {"path": qs.get("path", [""])[0], "size": len(text.encode()), "truncated": False, "content": text})
+        return self._err(404, "no such endpoint")
+
+    def stream(self):
+        q = queue.Queue()
+        with LOCK:
+            CLIENTS.append(q)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "keep-alive")
+        self.end_headers()
+        self.close_connection = True
+        try:
+            self.wfile.write(b": hello\n\n")
+            self.wfile.flush()
+            while True:
+                try:
+                    data = q.get(timeout=15)
+                    self.wfile.write(f"data: {data}\n\n".encode())
+                except queue.Empty:
+                    self.wfile.write(b": ping\n\n")
+                self.wfile.flush()
+        except (OSError, ValueError):
+            pass
+        finally:
+            with LOCK:
+                CLIENTS.remove(q)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--port", type=int, default=8770)
+    ap.add_argument("--first-run", action="store_true", help="start with no keys saved")
+    a = ap.parse_args()
+    seed()
+    if a.first_run:
+        for pr in STATE["providers"]:
+            pr["has_key"] = False
+    srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
+    srv.daemon_threads = True
+    print(f"mock: http://127.0.0.1:{a.port}/?token={TOKEN}", flush=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

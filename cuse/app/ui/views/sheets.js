@@ -1,0 +1,208 @@
+// Centred sheets: New task, first run, the command palette. One at a time.
+import { h, clear, button, iconButton, statusDot, STATUS, shortDate } from '../dom.js';
+import { icon } from '../icons.js';
+import { state, set } from '../store.js';
+import { get, post, put, enc } from '../api.js';
+import { startTask, openSettings, togglePanel, setTheme, toast, refreshInfo } from '../app.js';
+import { stopCurrent } from './run.js';
+import { focusSearch } from './sessions.js';
+
+let open = null;   // { root, close }
+
+export const sheetOpen = () => !!open;
+
+export function closeSheet() { open?.close(); }
+
+function sheet({ title, label, cls = '', body, wide = false, onClose }) {
+  closeSheet();
+  const before = document.activeElement;
+  const box = h('div', { class: `sheet ${cls}${wide ? ' wide' : ''}`, role: 'dialog', 'aria-modal': 'true', 'aria-label': label || title },
+    title ? h('div', { class: 'sheet-head' }, h('h2', null, title), iconButton('x', 'Close (Esc)', () => close())) : null,
+    body);
+  const scrim = h('div', { class: 'scrim', onmousedown: (ev) => { if (ev.target === scrim) close(); } }, box);
+  scrim.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); close(); }
+    if (ev.key === 'Tab') trap(ev, box);
+  });
+  document.getElementById('layer').append(scrim);
+  document.getElementById('app').setAttribute('inert', '');
+  function close() {
+    if (!open || open.root !== scrim) return;
+    scrim.remove(); open = null;
+    document.getElementById('app').removeAttribute('inert');
+    onClose?.();
+    if (before && document.contains(before)) before.focus();
+  }
+  open = { root: scrim, close };
+  setTimeout(() => (box.querySelector('[autofocus]') || box.querySelector('.sheet-body input:not([disabled]), .sheet-body textarea, .sheet-body select')
+    || box.querySelector('input,textarea,select,button'))?.focus(), 0);
+  return { box, close };
+}
+
+function trap(ev, box) {
+  const f = [...box.querySelectorAll('button,input,textarea,select,[tabindex]:not([tabindex="-1"])')].filter((x) => !x.disabled && x.offsetParent);
+  if (!f.length) return;
+  const first = f[0], last = f[f.length - 1];
+  if (ev.shiftKey && document.activeElement === first) { ev.preventDefault(); last.focus(); }
+  else if (!ev.shiftKey && document.activeElement === last) { ev.preventDefault(); first.focus(); }
+}
+
+// --- New task ---
+
+const MODES = [['ask', 'Ask before risky actions'], ['goal', 'Follow the goal'], ['plan', 'Plan only']];
+const TOOLSETS = { core: 'Core', browser: 'Browser', app: 'Apps', shell: 'Shell', files: 'Files', web: 'Web', system: 'System', agents: 'Sub-agents', memory: 'Memory' };
+
+export function openNewTask(goal = '') {
+  const cfg = state.info?.config || {};
+  const models = [...new Set(Object.values(cfg.models || {}).flat())];
+  const goalEl = h('textarea', { class: 'input goal-input', rows: 4, placeholder: 'For example: find the cheapest flight from Leeds to Lisbon next Friday and write the options to flights.txt', 'aria-label': 'Goal', autofocus: true }, goal);
+  goalEl.value = goal;
+  const mode = select('Mode', MODES, cfg.mode || 'ask');
+  const folder = h('input', { class: 'input', type: 'text', value: state.info?.workdir || '', 'aria-label': 'Working folder', spellcheck: 'false' });
+  const model = select('Model', [['', `Default${cfg.models?.driver?.[0] ? ` (${cfg.models.driver[0]})` : ''}`], ...models.map((m) => [m, m])], '');
+  const browser = select('Browser', [['hidden', 'Hidden browser'], ['visible', 'Visible browser']], cfg.browser?.visible ? 'visible' : 'hidden');
+  const on = new Set(cfg.toolsets || Object.keys(TOOLSETS));
+  const chips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Tool sets' }, Object.entries(TOOLSETS).map(([k, label]) =>
+    h('label', { class: 'chip' }, h('input', { type: 'checkbox', checked: on.has(k), value: k, disabled: k === 'core' }), h('span', null, label))));
+  const err = h('p', { class: 'error-text', role: 'alert', hidden: true });
+  const startBtn = button('Start task', () => go(), { kind: 'primary' });
+  const go = async () => {
+    const text = goalEl.value.trim();
+    if (!text) { err.textContent = 'Write what the PC should do first.'; err.hidden = false; goalEl.focus(); return; }
+    startBtn.disabled = true;
+    try {
+      await startTask({
+        goal: text, mode: mode.value, workdir: folder.value.trim() || undefined, driver: model.value || undefined,
+        browser: browser.value, toolsets: [...chips.querySelectorAll('input:checked')].map((x) => x.value),
+      });
+      s.close();
+    } catch (e) { err.textContent = e.message; err.hidden = false; startBtn.disabled = false; }
+  };
+  goalEl.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); go(); } });
+  const s = sheet({
+    title: 'New task', wide: true, body: h('div', { class: 'sheet-body' },
+      goalEl,
+      h('div', { class: 'choices' },
+        field('Mode', mode), field('Model', model), field('Browser', browser),
+        h('label', { class: 'field grow' }, h('span', { class: 'field-label' }, 'Working folder'), folder)),
+      h('div', { class: 'field' }, h('span', { class: 'field-label' }, 'Tool sets'), chips),
+      err,
+      h('div', { class: 'sheet-foot' }, h('span', { class: 'small muted' }, 'Ctrl+Enter to start'), h('span', { class: 'spacer' }),
+        button('Cancel', () => s.close(), { kind: 'quiet' }), startBtn)),
+  });
+}
+
+function select(label, options, value) {
+  return h('select', { class: 'input', 'aria-label': label }, options.map(([v, t]) => h('option', { value: v, selected: v === value }, t)));
+}
+const field = (label, control) => h('label', { class: 'field' }, h('span', { class: 'field-label' }, label), control);
+
+// --- First run ---
+
+export function openFirstRun() {
+  const providers = state.info?.providers || [];
+  const hosted = providers.filter((p) => p.needs_key ?? p.kind !== 'ollama');
+  const local = providers.find((p) => p.kind === 'ollama');
+  let kind = hosted.length ? 'hosted' : 'local';
+  const seg = h('div', { class: 'segmented', role: 'radiogroup', 'aria-label': 'Kind of model' });
+  const pane = h('div', { class: 'fr-pane' });
+  const status = h('div', { class: 'test-result', role: 'status' });
+  const done = button('Start using the app', () => s.close(), { kind: 'primary', hidden: true });
+
+  const draw = () => {
+    clear(seg, [['hosted', 'A hosted model (key)'], ['local', 'A local model (Ollama)']].map(([k, t]) =>
+      h('button', { type: 'button', role: 'radio', 'aria-checked': String(kind === k), class: `seg${kind === k ? ' on' : ''}`, onclick: () => { kind = k; draw(); } }, t)));
+    clear(status);
+    if (kind === 'hosted') {
+      const prov = h('select', { class: 'input', 'aria-label': 'Provider' }, hosted.map((p) => h('option', { value: p.name }, `${p.name} — ${p.url}`)));
+      const key = h('input', { class: 'input', type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: 'Paste the API key', 'aria-label': 'API key' });
+      const go = button('Save and test', async (ev) => {
+        if (!key.value.trim()) { showResult(status, { ok: false, detail: 'Paste a key first.' }); key.focus(); return; }
+        ev.currentTarget.disabled = true;
+        showResult(status, null);
+        try {
+          await put(`/api/keys/${enc(prov.value)}`, { key: key.value.trim() });
+          key.value = '';
+          const r = await post(`/api/providers/${enc(prov.value)}/test`);
+          showResult(status, r);
+          if (r.ok) { done.hidden = false; refreshInfo(); }
+        } catch (e) { showResult(status, { ok: false, detail: e.message }); }
+        ev.currentTarget.disabled = false;
+      }, { kind: 'primary' });
+      clear(pane, field('Provider', prov), field('Key', key), h('p', { class: 'small muted' }, 'The key is stored encrypted for your Windows account and never shown again.'), h('div', { class: 'row' }, go));
+    } else {
+      const url = h('input', { class: 'input mono', type: 'text', value: local?.url || 'http://127.0.0.1:11434', 'aria-label': 'Ollama address', spellcheck: 'false' });
+      const go = button('Test', async (ev) => {
+        ev.currentTarget.disabled = true; showResult(status, null);
+        const name = local?.name || 'ollama';
+        try {
+          await put('/api/settings', { providers: { [name]: { kind: 'ollama', url: url.value.trim() } } });
+          const r = await post(`/api/providers/${enc(name)}/test`);
+          showResult(status, r);
+          if (r.ok) { done.hidden = false; refreshInfo(); }
+        }
+        catch (e) { showResult(status, { ok: false, detail: e.message }); }
+        ev.currentTarget.disabled = false;
+      }, { kind: 'primary' });
+      clear(pane, field('Ollama address', url), h('p', { class: 'small muted' }, 'Ollama must be running on this PC or your network.'), h('div', { class: 'row' }, go));
+    }
+  };
+  draw();
+  const s = sheet({
+    title: 'Add a model', body: h('div', { class: 'sheet-body' },
+      h('p', null, 'The app needs one model to work with. You can add more later in Settings.'),
+      seg, pane, status, h('div', { class: 'sheet-foot' }, h('span', { class: 'spacer' }), done)),
+  });
+}
+
+export function showResult(el, r) {
+  if (!r) return clear(el, h('span', { class: 'muted' }, 'Testing…'));
+  clear(el, h('span', { class: r.ok ? 'ok-text' : 'error-text' }, icon(r.ok ? 'check' : 'alert'),
+    h('span', null, r.ok ? `Works. ${r.detail || ''}` : `Did not work. ${r.detail || ''}`)),
+  r.seconds ? h('span', { class: 'muted small' }, ` ${r.seconds.toFixed(1)} s`) : null);
+}
+
+// --- Command palette ---
+
+export function openPalette() {
+  const actions = [
+    ['New task', 'Ctrl N', () => openNewTask()],
+    ['Search runs', 'Ctrl F', () => { if (!state.panels.left) togglePanel('left'); focusSearch(); }],
+    ['Show or hide runs', 'Ctrl B', () => togglePanel('left')],
+    ['Show or hide the inspector', 'Ctrl I', () => togglePanel('right')],
+    ['Stop the run', 'Ctrl .', () => stopCurrent()],
+    ['Settings', '', () => openSettings()],
+    ['Settings: models and keys', '', () => openSettings('models')],
+    ['Settings: permissions', '', () => openSettings('permissions')],
+    ['Theme: follow the system', '', () => setTheme('system')],
+    ['Theme: light', '', () => setTheme('light')],
+    ['Theme: dark', '', () => setTheme('dark')],
+  ];
+  const input = h('input', { class: 'palette-input', type: 'text', placeholder: 'Type a command or a run', 'aria-label': 'Command', role: 'combobox', 'aria-expanded': 'true', 'aria-controls': 'palette-list', autofocus: true });
+  const list = h('ul', { class: 'palette-list', id: 'palette-list', role: 'listbox', 'aria-label': 'Results' });
+  let items = [], sel = 0;
+  const draw = () => {
+    const q = input.value.trim().toLowerCase();
+    const acts = actions.filter(([t]) => !q || t.toLowerCase().includes(q)).map(([t, k, fn]) => ({ t, k, fn, kind: 'action' }));
+    const runs = state.sessions.filter((s) => !q || s.goal.toLowerCase().includes(q)).slice(0, q ? 20 : 6)
+      .map((s) => ({ t: s.goal, k: shortDate(s.started), s, fn: () => set({ current: s.id, view: 'run' }), kind: 'run' }));
+    items = [...acts, ...runs];
+    sel = Math.min(sel, Math.max(0, items.length - 1));
+    clear(list, items.length ? items.map((it, i) => h('li', {
+      id: `pal-${i}`, role: 'option', 'aria-selected': String(i === sel), class: `pal-item${i === sel ? ' on' : ''}`,
+      onmousemove: () => { if (sel !== i) { sel = i; mark(); } }, onclick: () => choose(i),
+    }, it.kind === 'run' ? statusDot(it.s.status) : icon('chevronRight'), h('span', { class: 'ell' }, it.t), it.k ? h('span', { class: 'pal-key' }, it.k) : null))
+      : h('li', { class: 'empty' }, 'Nothing matches.'));
+    input.setAttribute('aria-activedescendant', items.length ? `pal-${sel}` : '');
+  };
+  const mark = () => list.querySelectorAll('.pal-item').forEach((li, i) => { li.classList.toggle('on', i === sel); li.setAttribute('aria-selected', String(i === sel)); if (i === sel) li.scrollIntoView({ block: 'nearest' }); });
+  const choose = (i) => { const it = items[i]; if (!it) return; s.close(); it.fn(); };
+  input.addEventListener('input', () => { sel = 0; draw(); });
+  input.addEventListener('keydown', (ev) => {
+    if (ev.key === 'ArrowDown') { ev.preventDefault(); sel = Math.min(items.length - 1, sel + 1); mark(); input.setAttribute('aria-activedescendant', `pal-${sel}`); }
+    if (ev.key === 'ArrowUp') { ev.preventDefault(); sel = Math.max(0, sel - 1); mark(); input.setAttribute('aria-activedescendant', `pal-${sel}`); }
+    if (ev.key === 'Enter') { ev.preventDefault(); choose(sel); }
+  });
+  draw();
+  const s = sheet({ label: 'Command palette', cls: 'palette', body: h('div', null, h('div', { class: 'palette-top' }, icon('search'), input), list) });
+}

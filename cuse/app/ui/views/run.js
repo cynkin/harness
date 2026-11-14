@@ -1,0 +1,433 @@
+// The centre: one run's header, transcript, waiting cards, and the composer.
+import { h, clear, button, iconButton, duration, money, count, clockTime, clip, prose, STATUS, statusDot, isLive, toMs } from '../dom.js';
+import { icon } from '../icons.js';
+import { state, set, on, run as runOf, currentSession, touch } from '../store.js';
+import { get, post, del, enc } from '../api.js';
+import { summarize, noteText, ANSWER } from '../summary.js';
+import { toast, openNewTask, startTask, loadRun, refreshSessions } from '../app.js';
+
+const PAGE = 300;                  // rows rendered at once; earlier ones on request
+const NOTES = new Set(['reminder', 'compaction', 'compaction_short', 'retry']);
+
+let el = {};                       // the parts of the view
+let shown = null;                  // the session id the transcript shows
+let firstShown = 0;                // index into events of the first rendered event
+let rendered = 0;                  // events consumed so far (index into events)
+let atBottom = true, unseen = 0;
+
+export function mountRun(main) {
+  el.main = main;
+  el.scroller = h('div', { class: 'scroller', onscroll: onScroll });
+  el.column = h('div', { class: 'column' });
+  el.scroller.append(el.column);
+  el.jump = h('button', { class: 'jump', type: 'button', hidden: true, onclick: () => scrollToEnd(true) }, icon('arrowDown'), h('span', null, 'Jump to latest'));
+  el.live = h('div', { class: 'sr-only', 'aria-live': 'polite', 'aria-atomic': 'true' });
+  el.planLine = h('div', { class: 'plan-line', hidden: true });
+  el.composer = composer();
+  el.bottom = h('div', { class: 'bottom' }, h('div', { class: 'column' }, el.planLine, el.composer.root));
+  main.append(el.scroller, el.jump, el.bottom, el.live);
+  // Pinned to the bottom while the person is there, whatever changes the height
+  // (new rows, rows measured late by content-visibility, a card appearing).
+  new ResizeObserver(() => { if (atBottom) el.scroller.scrollTop = el.scroller.scrollHeight; }).observe(el.column);
+
+  on(['current', 'view'], render);
+  on(['events'], () => appendNew());
+  on(['pending'], () => renderPending());
+  on(['sessions', 'runstatus'], () => { renderHeader(); el.composer.update(); renderPlanLine(); });
+  on(['panels'], renderPlanLine);
+  setInterval(() => { const s = currentSession(); if (s && isLive(s.status)) renderHeader(); }, 1000);
+}
+
+function render() {
+  if (state.view !== 'run') return;
+  shown = state.current;
+  atBottom = true; unseen = 0; el.jump.hidden = true;
+  el.composer.update();
+  if (!shown) return renderHome();
+  const r = runOf(shown);
+  el.header = h('header', { class: 'run-head' });
+  el.log = h('div', { class: 'transcript', role: 'log', 'aria-label': 'Steps of this run' });
+  el.more = h('div', { class: 'more-slot' });
+  el.pending = h('div', { class: 'pending' });
+  clear(el.column, el.header, el.more, el.log, el.pending);
+  renderHeader();
+  if (r.load === 'idle' || r.load === 'loading') {
+    el.log.append(skeleton());
+    if (r.load === 'idle') loadRun(shown);
+    return;
+  }
+  if (r.load === 'error') {
+    el.log.append(errorBox(`The steps of this run could not be loaded. ${r.error}`, () => { r.load = 'idle'; render(); }));
+    return;
+  }
+  firstShown = Math.max(0, r.events.length - PAGE);
+  rendered = firstShown;
+  renderMore();
+  appendNew(true);
+  renderPending();
+  renderPlanLine();
+  requestAnimationFrame(() => scrollToEnd(false));
+}
+
+function renderHome() {
+  el.header = null;
+  const recent = state.sessions.slice(0, 5);
+  clear(el.column, h('div', { class: 'home' },
+    h('h1', { class: 'home-title' }, 'What should this PC do?'),
+    h('p', { class: 'muted' }, 'Describe a task below. It runs on this PC and asks before anything risky.'),
+    recent.length ? h('div', { class: 'home-recent' },
+      h('h2', { class: 'label' }, 'Recent'),
+      recent.map((s) => h('button', { class: 'home-row', type: 'button', onclick: () => set({ current: s.id }) },
+        statusDot(s.status), h('span', { class: 'ell' }, s.goal), h('span', { class: 'muted small' }, STATUS[s.status] || '')))) : null));
+  el.planLine.hidden = true;
+}
+
+// --- header ---
+
+function renderHeader() {
+  if (!el.header || !shown) return;
+  const s = currentSession();
+  const r = runOf(shown);
+  const goal = s?.goal || r.events.find((e) => e.type === 'start')?.goal || 'Untitled run';
+  const status = r.status || s?.status;
+  const started = toMs(s?.started);
+  const secs = isLive(status) && started ? (Date.now() - started) / 1000 : s?.seconds;
+  const facts = [
+    h('span', { class: 'status' }, statusDot(status), STATUS[status] || status || ''),
+    secs != null ? h('span', null, duration(secs)) : null,
+    s?.steps ? h('span', null, `${s.steps} steps`) : null,
+    s?.cost != null ? h('span', null, money(s.cost)) : null,
+    started ? h('span', null, `Started ${clockTime(started)}`) : null,
+  ].filter(Boolean);
+  const actions = [];
+  if (status === 'stopped') actions.push(button('Resume', () => act('resume'), { icon: 'play' }));
+  if (s?.workdir || s?.folder) actions.push(button('Show folder', () => post('/api/reveal', { path: s.folder || s.workdir }).catch(fail), { icon: 'folder', kind: 'quiet' }));
+  if (status && !isLive(status)) actions.push(removeButton());
+  clear(el.header,
+    h('h1', { class: 'goal' }, goal),
+    h('div', { class: 'facts' }, facts.flatMap((f, i) => (i ? [h('span', { class: 'sep', 'aria-hidden': 'true' }, '·'), f] : [f])),
+      h('span', { class: 'spacer' }), actions));
+}
+
+function removeButton() {
+  let armed = false;
+  const b = button('Remove', async () => {
+    if (!armed) { armed = true; b.lastChild.textContent = 'Remove for good'; b.classList.add('danger'); setTimeout(() => { armed = false; b.lastChild.textContent = 'Remove'; b.classList.remove('danger'); }, 4000); return; }
+    try {
+      await del(`/api/sessions/${enc(shown)}`);
+      state.runs.delete(shown);
+      set({ current: null, sessions: state.sessions.filter((x) => x.id !== shown) });
+      toast('Run removed.');
+    } catch (e) { fail(e); }
+  }, { icon: 'trash', kind: 'quiet' });
+  return b;
+}
+
+async function act(what) {
+  try { await post(`/api/sessions/${enc(shown)}/${what}`); refreshSessions(); }
+  catch (e) { fail(e); }
+}
+
+const fail = (e) => toast(e.message, 'error');
+
+// --- transcript ---
+
+function renderMore() {
+  clear(el.more);
+  if (firstShown > 0) {
+    el.more.append(h('button', { class: 'more', type: 'button', onclick: showEarlier }, `Show ${Math.min(PAGE, firstShown)} earlier events (${firstShown} hidden)`));
+  }
+}
+
+function showEarlier() {
+  const r = runOf(shown);
+  const from = Math.max(0, firstShown - PAGE);
+  const frag = document.createDocumentFragment();
+  const ctx = context(r, from);
+  for (let i = from; i < firstShown; i++) { const row = rowFor(r.events[i], ctx, r); if (row) frag.append(row); }
+  const before = el.scroller.scrollHeight;
+  el.log.prepend(frag);
+  el.scroller.scrollTop += el.scroller.scrollHeight - before;
+  firstShown = from;
+  renderMore();
+}
+
+function context(r, upto) {
+  // What rows need from earlier events: the last verify before the end card.
+  let verify = null;
+  for (let i = upto - 1; i >= 0 && i >= upto - 50; i--) if (r.events[i].type === 'verify') { verify = r.events[i]; break; }
+  return { verify };
+}
+
+function appendNew(initial = false) {
+  if (!shown || state.view !== 'run' || !el.log) return;
+  const r = runOf(shown);
+  if (r.load !== 'ready') { if (!initial) render(); return; }
+  if (rendered >= r.events.length) return;
+  const frag = document.createDocumentFragment();
+  const ctx = context(r, rendered);
+  let last = null, added = 0;
+  for (; rendered < r.events.length; rendered++) {
+    const row = rowFor(r.events[rendered], ctx, r);
+    if (row) { frag.append(row); last = row; added++; }
+  }
+  el.log.append(frag);
+  if (initial) return;
+  if (last) el.live.textContent = last.dataset.say || '';
+  if (atBottom) requestAnimationFrame(() => scrollToEnd(false));
+  else if (added) { unseen += added; el.jump.hidden = false; el.jump.lastChild.textContent = `${unseen} new · Jump to latest`; }
+  renderPlanLine();
+  touch('plan');
+}
+
+function onScroll() {
+  const s = el.scroller;
+  atBottom = s.scrollHeight - s.scrollTop - s.clientHeight < 48;
+  if (atBottom) { unseen = 0; el.jump.hidden = true; }
+}
+
+function scrollToEnd() {
+  // Instant on purpose: a smooth scroll over a long log fights rows being measured on the way.
+  el.scroller.scrollTop = el.scroller.scrollHeight;
+  atBottom = true; unseen = 0; el.jump.hidden = true;
+}
+
+function rowFor(e, ctx, r) {
+  switch (e.type) {
+    case 'tool': return e.name === 'finish' ? null : toolRow(e);
+    case 'assistant': {
+      const text = (e.message?.content || '').trim();
+      return text ? h('div', { class: 'say', dataset: { say: clip(text, 200) } }, prose(text)) : null;
+    }
+    case 'user': {
+      if (e.seq <= 3 && /^Goal: /.test(e.content || '')) return null;   // the goal itself
+      return h('div', { class: 'you', dataset: { say: 'Your note was added.' } }, h('span', { class: 'you-label' }, 'You'), h('div', { class: 'you-text' }, e.content || ''));
+    }
+    case 'approval': return approvalLine(e);
+    case 'verify': ctx.verify = e; return e.ok ? null : noteRow(e);
+    case 'end': return endCard(e, ctx.verify);
+    case 'change': case 'start': case 'system': return null;
+    default: return NOTES.has(e.type) ? noteRow(e) : noteRow(e);
+  }
+}
+
+function toolRow(e) {
+  const s = summarize(e.name, e.args, e.content);
+  const failed = e.ok === false, nochange = e.changed === false;
+  const body = h('div', { class: 'step-body', hidden: true });
+  const line = h('button', { class: 'step-line', type: 'button', 'aria-expanded': 'false' },
+    h('span', { class: 'chev' }, icon('chevronRight')),
+    h('span', { class: `kind${failed ? ' bad' : ''}` }, icon(s.icon)),
+    h('span', { class: 'step-text' }, h('span', { class: 'what' }, s.text), s.detail ? h('span', { class: 'detail mono' }, s.detail) : null),
+    failed ? h('span', { class: 'tag bad' }, icon('alert'), 'Failed') : null,
+    !failed && nochange ? h('span', { class: 'tag' }, 'No change') : null,
+    e.seconds >= 0.05 ? h('span', { class: 'secs' }, duration(e.seconds)) : h('span', { class: 'secs' }));
+  line.addEventListener('click', () => {
+    const open = line.getAttribute('aria-expanded') !== 'true';
+    line.setAttribute('aria-expanded', String(open));
+    if (open && !body.firstChild) fillBody(body, e);
+    body.hidden = !open;
+  });
+  return h('div', { class: `step${failed ? ' failed' : ''}`, dataset: { say: `${s.text}${failed ? ', failed' : ''}` } }, line, body);
+}
+
+function fillBody(body, e) {
+  const args = e.args && Object.keys(e.args).length ? JSON.stringify(e.args, null, 2) : '';
+  const content = typeof e.content === 'string' ? e.content : JSON.stringify(e.content, null, 2);
+  body.append(
+    args ? block('Arguments', args) : null,
+    block(e.ok === false ? 'Result (failed)' : 'Result', content || '(nothing returned)'),
+  );
+}
+
+function block(title, text) {
+  const CAP = 20000;
+  const pre = h('pre', { class: 'mono code' }, text.length > CAP ? text.slice(0, CAP) : text);
+  const wrap = h('div', { class: 'block' },
+    h('div', { class: 'block-head' }, h('span', { class: 'label' }, title), iconButton('copy', `Copy ${title.toLowerCase()}`, () => copy(text))),
+    pre);
+  if (text.length > CAP) wrap.append(button(`Show all ${count(text.length)} characters`, (ev) => { pre.textContent = text; ev.currentTarget.remove(); }, { kind: 'quiet small' }));
+  return wrap;
+}
+
+function copy(text) {
+  navigator.clipboard?.writeText(text).then(() => toast('Copied.'), () => toast('Copying is not allowed here.', 'error'));
+}
+
+function noteRow(e) {
+  const text = noteText(e);
+  const detail = e.content || e.summary || e.note || (e.stubs ? Object.values(e.stubs).join('\n') : '') || e.reason || '';
+  const body = h('pre', { class: 'mono note-body', hidden: true }, detail);
+  const btn = h('button', { class: 'hnote-line', type: 'button', 'aria-expanded': 'false', disabled: !detail },
+    h('span', { class: 'chev' }, icon(detail ? 'chevronRight' : 'dot')), h('span', null, text));
+  btn.addEventListener('click', () => { const o = body.hidden; body.hidden = !o; btn.setAttribute('aria-expanded', String(o)); });
+  return h('div', { class: 'hnote', dataset: { say: text } }, btn, body);
+}
+
+function approvalLine(e) {
+  if (e.verdict === 'allow') return null;
+  if (e.verdict === 'deny') {
+    return h('div', { class: 'gate deny', dataset: { say: 'An action was blocked.' } }, icon('shield'),
+      h('span', null, h('strong', null, 'Blocked: '), e.reason || 'the rules do not allow this'));
+  }
+  if (!e.answer) return null;
+  const no = e.answer === 'no';
+  return h('div', { class: `gate${no ? ' deny' : ''}`, dataset: { say: ANSWER[e.answer] } }, icon('shield'),
+    h('span', null, h('strong', null, `${ANSWER[e.answer] || e.answer}: `), e.reason || e.tool || ''));
+}
+
+function endCard(e, verify) {
+  const usage = e.usage || {};
+  const tokens = (usage.prompt || 0) + (usage.completion || 0);
+  const check = e.verified === 'yes' || verify?.ok ? 'Agreed' : e.verified === 'no' || verify?.ok === false ? 'Did not agree' : 'Not checked';
+  const ok = e.status === 'done';
+  return h('section', { class: `end-card ${ok ? 'ok' : 'notok'}`, 'aria-label': 'Result', dataset: { say: `Run ended: ${STATUS[e.status] || e.status}` } },
+    h('div', { class: 'end-head' }, statusDot(e.status), h('h2', null, ok ? 'Done' : STATUS[e.status] || e.status)),
+    e.answer ? h('div', { class: 'answer' }, prose(e.answer)) : null,
+    e.error ? h('p', { class: 'error-text' }, e.error) : null,
+    !e.answer && !e.error ? h('p', { class: 'muted' }, 'The run ended without an answer.') : null,
+    h('dl', { class: 'end-facts' },
+      fact('Check', check, check === 'Did not agree' ? 'warn' : ''), fact('Steps', e.steps ?? '—'), fact('Time', duration(e.seconds) || '—'),
+      fact('Tokens', tokens ? count(tokens) : '—'), fact('Cost', usage.cost != null ? money(usage.cost) : '—')));
+}
+
+const fact = (k, v, cls = '') => h('div', { class: `fact ${cls}` }, h('dt', null, k), h('dd', null, String(v)));
+
+// --- waiting cards ---
+
+function renderPending() {
+  if (!el.pending || !shown) return;
+  const r = runOf(shown);
+  clear(el.pending, r.pending.map((q) => (q.kind === 'question' ? questionCard(q) : approvalCard(q))));
+  if (r.pending.length && atBottom) requestAnimationFrame(() => scrollToEnd(false));
+  if (r.pending.length) el.live.textContent = r.pending[0].kind === 'question' ? 'The agent asked you a question.' : 'The agent is waiting for your permission.';
+}
+
+export function answer(rid, body) {
+  return post(`/api/requests/${enc(rid)}`, body).then(() => {
+    for (const r of state.runs.values()) r.pending = r.pending.filter((p) => p.id !== rid);
+    touch('pending');
+  }, fail);
+}
+
+const CHOICES = [['once', 'Allow once'], ['session', 'Allow for this run'], ['always', 'Always allow'], ['no', "Don't allow"]];
+
+function approvalCard(q) {
+  const s = summarize(q.tool, q.args, '');
+  const secs = state.info?.config?.limits?.approval_seconds;
+  const details = h('pre', { class: 'mono code', hidden: true }, JSON.stringify(q.args ?? {}, null, 2));
+  const toggle = h('button', { class: 'link', type: 'button', 'aria-expanded': 'false', onclick: () => { details.hidden = !details.hidden; toggle.setAttribute('aria-expanded', String(!details.hidden)); } }, 'Show the exact action');
+  return h('section', { class: 'card ask', role: 'group', 'aria-label': 'Permission needed', dataset: { rid: q.id } },
+    h('div', { class: 'card-head' }, icon('shield'), h('h2', null, 'Allow this action?')),
+    h('p', { class: 'what' }, q.what || s.text),
+    q.why ? h('p', { class: 'muted' }, q.why) : null,
+    h('div', { class: 'card-tool' }, icon(s.icon), h('span', { class: 'mono' }, q.tool || ''), s.detail ? h('span', { class: 'mono muted ell' }, s.detail) : null, h('span', { class: 'spacer' }), toggle),
+    details,
+    h('div', { class: 'card-actions' }, CHOICES.map(([a, label], i) =>
+      h('button', { class: `btn ${i === 0 ? 'primary' : ''} ${a === 'no' ? 'deny' : ''}`, type: 'button', onclick: () => answer(q.id, { answer: a }), 'aria-keyshortcuts': String(i + 1) },
+        h('kbd', null, String(i + 1)), h('span', null, label)))),
+    secs ? h('p', { class: 'small muted' }, `No answer in ${duration(secs)} counts as don't allow.`) : null);
+}
+
+function questionCard(q) {
+  const ta = h('textarea', { class: 'input', rows: 3, 'aria-label': 'Your answer', placeholder: 'Type your answer' });
+  const send = () => { const text = ta.value.trim(); if (text) answer(q.id, { text }); else ta.focus(); };
+  ta.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); send(); } });
+  const card = h('section', { class: 'card ask', role: 'group', 'aria-label': 'Question from the agent', dataset: { rid: q.id } },
+    h('div', { class: 'card-head' }, icon('question'), h('h2', null, 'The agent asks')),
+    h('p', { class: 'what' }, q.question || ''),
+    ta,
+    h('div', { class: 'card-actions' }, h('span', { class: 'small muted' }, 'Ctrl+Enter to send'), h('span', { class: 'spacer' }),
+      button("Don't answer", () => answer(q.id, { text: '' , answer: 'no' }), { kind: 'quiet' }),
+      button('Send answer', send, { kind: 'primary' })));
+  if (!document.activeElement || document.activeElement === document.body) setTimeout(() => ta.focus(), 0);
+  return card;
+}
+
+// --- plan line (when the inspector is hidden) ---
+
+export function planOf(id) {
+  const r = runOf(id);
+  for (let i = r.events.length - 1; i >= 0; i--) {
+    const e = r.events[i];
+    if (e.type === 'tool' && e.name === 'update_plan' && Array.isArray(e.args?.steps)) return e.args.steps;
+  }
+  return null;
+}
+
+function renderPlanLine() {
+  const s = currentSession();
+  const steps = shown && state.view === 'run' ? planOf(shown) : null;
+  const live = s && isLive(runOf(shown).status || s.status);
+  if (!steps || !live || state.panels.right) { el.planLine.hidden = true; return; }
+  const i = steps.findIndex((x) => x.status === 'in_progress');
+  if (i < 0) { el.planLine.hidden = true; return; }
+  el.planLine.hidden = false;
+  clear(el.planLine, icon('list'), h('span', { class: 'muted' }, `Step ${i + 1} of ${steps.length}`), h('span', { class: 'ell' }, steps[i].text));
+}
+
+// --- composer ---
+
+function composer() {
+  const ta = h('textarea', { class: 'composer-input', rows: 1, id: 'composer', 'aria-label': 'Task' });
+  const hint = h('span', { class: 'small muted hint' });
+  const stop = button('Stop', () => stopCurrent(), { icon: 'stop', kind: 'quiet', 'aria-keyshortcuts': 'Control+.' });
+  const options = button('Options', () => openNewTask(ta.value), { kind: 'quiet' });
+  const send = button('Start task', () => submit(), { kind: 'primary', 'aria-keyshortcuts': 'Control+Enter' });
+  const root = h('div', { class: 'composer' }, ta, h('div', { class: 'composer-bar' }, hint, h('span', { class: 'spacer' }), options, stop, send));
+  const grow = () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 200) + 'px'; };
+  ta.addEventListener('input', grow);
+  ta.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); submit(); } });
+  let busy = false;
+
+  function live() {
+    const s = currentSession();
+    return !!(s && state.view === 'run' && isLive(runOf(s.id).status || s.status));
+  }
+
+  async function submit() {
+    const text = ta.value.trim();
+    if (!text || busy) { ta.focus(); return; }
+    busy = true; send.disabled = true;
+    try {
+      if (live()) {
+        await post(`/api/sessions/${enc(state.current)}/message`, { text });
+        toast('Note sent. The agent reads it before its next step.');
+      } else {
+        await startTask({ goal: text });
+      }
+      ta.value = ''; grow();
+    } catch (e) { fail(e); }
+    finally { busy = false; send.disabled = false; }
+  }
+
+  function update() {
+    const l = live();
+    ta.placeholder = l ? 'Add a note for the agent' : 'Describe a task for this PC';
+    ta.setAttribute('aria-label', l ? 'Note for the agent' : 'New task');
+    send.lastChild.textContent = l ? 'Send note' : 'Start task';
+    stop.hidden = !l; options.hidden = l;
+    hint.textContent = l ? 'The agent reads notes before its next step' : 'Ctrl+Enter to start';
+  }
+  return { root, update, input: ta };
+}
+
+export async function stopCurrent() {
+  const s = currentSession();
+  if (!s || !isLive(runOf(s.id).status || s.status)) return;
+  try { await post(`/api/sessions/${enc(s.id)}/stop`); toast('Stopping the run.'); refreshSessions(); }
+  catch (e) { fail(e); }
+}
+
+export const focusComposer = () => el.composer?.input.focus();
+
+// --- shared bits ---
+
+export function skeleton(n = 8) {
+  return h('div', { class: 'skeleton', 'aria-busy': 'true', 'aria-label': 'Loading' },
+    Array.from({ length: n }, (_, i) => h('div', { class: 'sk-row', style: `width:${40 + ((i * 37) % 50)}%` })));
+}
+
+export function errorBox(text, retry) {
+  return h('div', { class: 'error-box', role: 'alert' }, icon('alert'), h('span', null, text), retry ? button('Try again', retry, { kind: 'quiet' }) : null);
+}

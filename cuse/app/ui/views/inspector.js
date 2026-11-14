@@ -1,0 +1,127 @@
+// The right panel: Plan, Changes (with Undo), Details.
+import { h, clear, button, iconButton, basename, clockTime, duration, money, count, STATUS, isLive, toMs } from '../dom.js';
+import { icon } from '../icons.js';
+import { state, set, on, run as runOf, currentSession } from '../store.js';
+import { get, post, enc } from '../api.js';
+import { planOf, skeleton, errorBox } from './run.js';
+import { toast, togglePanel } from '../app.js';
+
+const TOOL_WORD = { write_file: 'Written', edit_file: 'Edited', shell_run: 'Changed by a command', download: 'Downloaded' };
+const TABS =[['plan', 'Plan'], ['changes', 'Changes'], ['details', 'Details']];
+let el = {};
+
+export function mountInspector(panel) {
+  el.tabs = h('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Inspector' });
+  el.body = h('div', { class: 'insp-body', role: 'tabpanel' });
+  clear(panel, h('div', { class: 'insp-head' }, el.tabs, iconButton('x', 'Hide the inspector (Ctrl+I)', () => togglePanel('right'))), el.body);
+  el.tabs.addEventListener('keydown', (ev) => {
+    const i = TABS.findIndex(([k]) => k === state.inspectorTab);
+    if (ev.key === 'ArrowRight' || ev.key === 'ArrowLeft') {
+      const n = TABS[(i + (ev.key === 'ArrowRight' ? 1 : TABS.length - 1)) % TABS.length][0];
+      set({ inspectorTab: n });
+      requestAnimationFrame(() => el.tabs.querySelector(`[data-tab="${n}"]`)?.focus());
+    }
+  });
+  on(['inspectorTab', 'current', 'panels', 'view'], render);
+  on(['plan', 'sessions', 'runstatus'], () => { if (state.inspectorTab !== 'changes') render(); });
+  on(['changes'], () => { if (state.inspectorTab === 'changes') render(); });
+}
+
+function render() {
+  if (!state.panels.right) return;
+  clear(el.tabs, TABS.map(([k, label]) => h('button', {
+    class: `tab${state.inspectorTab === k ? ' on' : ''}`, type: 'button', role: 'tab', id: `tab-${k}`, dataset: { tab: k },
+    'aria-selected': String(state.inspectorTab === k), tabindex: state.inspectorTab === k ? '0' : '-1',
+    onclick: () => set({ inspectorTab: k }),
+  }, label)));
+  el.body.setAttribute('aria-labelledby', `tab-${state.inspectorTab}`);
+  if (!state.current || state.view !== 'run') return clear(el.body, h('p', { class: 'empty' }, 'Open a run to see its plan, changes and details.'));
+  ({ plan, changes, details })[state.inspectorTab]();
+}
+
+function plan() {
+  const steps = planOf(state.current);
+  const r = runOf(state.current);
+  if (r.load !== 'ready') return clear(el.body, skeleton(4));
+  if (!steps) return clear(el.body, h('p', { class: 'empty' }, 'No plan yet. The agent writes one as its first step.'));
+  const done = steps.filter((s) => s.status === 'done' || s.status === 'completed').length;
+  clear(el.body,
+    h('p', { class: 'small muted' }, `${done} of ${steps.length} done`),
+    h('ol', { class: 'plan' }, steps.map((s) => {
+      const st = s.status === 'completed' ? 'done' : s.status;
+      return h('li', { class: `plan-step ${st}` },
+        h('span', { class: 'plan-mark', 'aria-label': st === 'done' ? 'Done' : st === 'in_progress' ? 'In progress' : 'Not started', role: 'img' }, st === 'done' ? icon('check') : null),
+        h('span', null, s.text || ''));
+    })));
+}
+
+async function changes() {
+  const id = state.current;
+  const r = runOf(id);
+  if (r.changes === null) {
+    clear(el.body, skeleton(3));
+    try { r.changes = await get(`/api/sessions/${enc(id)}/changes`); r.changesError = ''; }
+    catch (e) { r.changes = []; r.changesError = e.message; }
+    if (state.current !== id || state.inspectorTab !== 'changes') return;
+  }
+  if (r.changesError) return clear(el.body, errorBox(`Changes could not be loaded. ${r.changesError}`, () => { r.changes = null; changes(); }));
+  if (!r.changes.length) return clear(el.body, h('p', { class: 'empty' }, 'This run has not changed any files.'));
+  const undo = async (n, btn) => {
+    btn.disabled = true;
+    try {
+      const res = await post(`/api/sessions/${enc(id)}/undo`, n == null ? {} : { n });
+      const restored = res?.restored || [];
+      toast(restored.length ? `Restored ${restored.length === 1 ? basename(restored[0]) : `${restored.length} files`}.` : 'Nothing needed restoring.');
+      r.changes = null; changes();
+    } catch (e) { btn.disabled = false; toast(e.message, 'error'); }
+  };
+  const list = [...r.changes].sort((a, b) => b.n - a.n);
+  const open = list.filter((c) => !c.undone).length;
+  clear(el.body,
+    h('div', { class: 'insp-row' }, h('span', { class: 'small muted' }, `${list.length} change${list.length === 1 ? '' : 's'}, newest first`), h('span', { class: 'spacer' }),
+      open > 1 ? button('Undo all', (ev) => undo(null, ev.currentTarget), { kind: 'quiet small', icon: 'undo' }) : null),
+    h('ul', { class: 'changes' }, list.map((c) => h('li', { class: `change${c.undone ? ' undone' : ''}` },
+      h('div', { class: 'change-files' }, (c.paths || []).map((p) => h('div', { class: 'change-file', title: p }, icon('file'), h('span', { class: 'ell' }, basename(p))))),
+      h('div', { class: 'change-meta' }, h('span', { class: 'small muted' }, `${TOOL_WORD[c.tool] || c.tool || 'Changed'} · ${clockTime(c.when)}`), h('span', { class: 'spacer' }),
+        c.undone ? h('span', { class: 'small muted' }, 'Undone')
+          : button('Undo', (ev) => undo(c.n, ev.currentTarget), { kind: 'quiet small', icon: 'undo', 'aria-label': `Undo change ${c.n} to ${(c.paths || []).map(basename).join(', ')}` }))))));
+}
+
+function details() {
+  const s = currentSession() || {};
+  const r = runOf(state.current);
+  const cfg = state.info?.config || {};
+  const lim = cfg.limits || {};
+  const model = s.model || [...r.events].reverse().find((e) => e.type === 'assistant' && e.model)?.model || (cfg.models?.driver || [])[0] || '—';
+  const end = [...r.events].reverse().find((e) => e.type === 'end');
+  let tokens = end?.usage ? (end.usage.prompt || 0) + (end.usage.completion || 0) : 0;
+  if (!tokens) for (const e of r.events) if (e.type === 'assistant' && e.usage) tokens += (e.usage.prompt || 0) + (e.usage.completion || 0);
+  const status = r.status || s.status;
+  const secs = isLive(status) && s.started ? (Date.now() - toMs(s.started)) / 1000 : s.seconds;
+  const MODES = { ask: 'Ask before risky actions', goal: 'Follow the goal', plan: 'Plan only' };
+  const folder = s.workdir || state.info?.workdir;
+  clear(el.body, h('dl', { class: 'details' },
+    row('Status', STATUS[status] || status || '—'),
+    row('Model', model, 'mono'),
+    row('Mode', MODES[s.mode || cfg.mode] || s.mode || cfg.mode || '—'),
+    h('div', { class: 'drow' }, h('dt', null, 'Working folder'), h('dd', null,
+      h('span', { class: 'mono wrap' }, folder || '—'),
+      folder ? button('Show in Explorer', () => post('/api/reveal', { path: folder }).catch((e) => toast(e.message, 'error')), { kind: 'link' }) : null)),
+    row('Tools', (s.toolsets || cfg.toolsets || []).join(', ') || '—'),
+    h('div', { class: 'drow' }, h('dt', null, 'Budget used'), h('dd', null,
+      meter('Steps', s.steps || 0, lim.steps, (v) => String(v)),
+      meter('Time', secs || 0, lim.seconds, (v) => duration(v)),
+      meter('Tokens', tokens, lim.tokens, count))),
+    row('Cost', s.cost != null ? money(s.cost) : '—'),
+    row('Run', s.id || state.current, 'mono small')));
+}
+
+const row = (k, v, cls = '') => h('div', { class: 'drow' }, h('dt', null, k), h('dd', { class: cls }, String(v)));
+
+function meter(label, value, max, fmt) {
+  const pct = max ? Math.min(100, (value / max) * 100) : 0;
+  return h('div', { class: 'meter' },
+    h('div', { class: 'meter-text' }, h('span', null, label), h('span', { class: 'muted' }, max ? `${fmt(value)} of ${fmt(max)}` : fmt(value))),
+    h('div', { class: `meter-bar${pct > 85 ? ' high' : ''}`, role: 'progressbar', 'aria-label': label, 'aria-valuemin': '0', 'aria-valuemax': String(max || 0), 'aria-valuenow': String(Math.round(value)) },
+      h('span', { style: `width:${pct.toFixed(1)}%` })));
+}

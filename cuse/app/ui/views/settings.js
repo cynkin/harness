@@ -1,0 +1,247 @@
+// Settings: a page with sections. Models and keys, Permissions, Limits, Memory, Skills, About.
+import { h, clear, button, iconButton } from '../dom.js';
+import { icon } from '../icons.js';
+import { state, set, on } from '../store.js';
+import { get, put, post, del, enc } from '../api.js';
+import { toast, refreshInfo, closeSettings } from '../app.js';
+import { skeleton, errorBox } from './run.js';
+import { showResult } from './sheets.js';
+
+const SECTIONS = [
+  ['models', 'Models and keys', 'cpu'], ['permissions', 'Permissions', 'shield'], ['limits', 'Limits', 'gauge'],
+  ['memory', 'Memory', 'bookmark'], ['skills', 'Skills', 'book'], ['about', 'About', 'info'],
+];
+const ROLES = { driver: 'Main model', strong: 'For hard steps', helper: 'Sub-agents', checker: 'Checks the result', vision: 'Reads the screen' };
+
+let el = {};
+
+export function mountSettings(main) {
+  el.root = h('div', { class: 'settings', hidden: true });
+  main.append(el.root);
+  on(['view', 'section'], render);
+  on(['info'], () => { if (state.view === 'settings' && ['models', 'permissions', 'limits', 'about'].includes(state.section)) render(); });
+}
+
+function render() {
+  el.root.hidden = state.view !== 'settings';
+  if (state.view !== 'settings') return;
+  const nav = h('nav', { class: 'set-nav', 'aria-label': 'Settings sections' },
+    h('button', { class: 'btn quiet back', type: 'button', onclick: closeSettings }, icon('chevronRight', 'flip'), h('span', null, 'Back to runs')),
+    SECTIONS.map(([k, label, ic]) => h('button', {
+      class: `set-link${state.section === k ? ' on' : ''}`, type: 'button', 'aria-current': state.section === k ? 'true' : null,
+      onclick: () => set({ section: k }),
+    }, icon(ic), h('span', null, label))));
+  el.page = h('div', { class: 'set-page' });
+  clear(el.root, nav, h('div', { class: 'set-scroll' }, el.page));
+  const title = SECTIONS.find(([k]) => k === state.section)?.[1] || '';
+  el.page.append(h('h1', { class: 'set-title' }, title));
+  ({ models, permissions, limits, memory, skills, about })[state.section]?.();
+}
+
+const section = (title, ...kids) => h('section', { class: 'set-section' }, title ? h('h2', null, title) : null, kids);
+const field = (label, control, hint) => h('label', { class: 'field' }, h('span', { class: 'field-label' }, label), control, hint ? h('span', { class: 'small muted' }, hint) : null);
+const fail = (e) => toast(e.message, 'error');
+
+async function saveSettings(patch, what) {
+  try { await put('/api/settings', patch); await refreshInfo(); toast(`${what} saved.`); }
+  catch (e) { fail(e); }
+}
+
+// --- Models and keys ---
+
+function models() {
+  const info = state.info;
+  if (!info) return el.page.append(skeleton(5));
+  el.page.append(h('p', { class: 'muted' }, 'Keys are stored encrypted for your Windows account. The app only knows whether one is saved.'));
+  el.page.append(section('Providers', h('div', { class: 'providers' }, info.providers.map(providerCard))));
+  const cfg = info.config.models || {};
+  const inputs = {};
+  const rows = Object.keys({ ...ROLES, ...cfg }).map((role) => {
+    inputs[role] = h('input', { class: 'input mono', type: 'text', value: (cfg[role] || []).join(', '), spellcheck: 'false', 'aria-label': `${ROLES[role] || role} models` });
+    return h('div', { class: 'role-row' }, h('div', null, h('div', null, ROLES[role] || role), h('div', { class: 'small muted mono' }, role)), inputs[role]);
+  });
+  el.page.append(section('Model for each role',
+    h('p', { class: 'small muted' }, 'As provider:model. List more than one, separated by commas, to fall back in order.'),
+    h('div', { class: 'roles' }, rows),
+    h('div', { class: 'row' }, button('Save models', () => {
+      const m = {};
+      for (const [r, i] of Object.entries(inputs)) m[r] = i.value.split(',').map((x) => x.trim()).filter(Boolean);
+      saveSettings({ models: m }, 'Models');
+    }, { kind: 'primary' }))));
+}
+
+function providerCard(p) {
+  const result = h('div', { class: 'test-result', role: 'status' });
+  let addr;
+  const needsKey = p.needs_key ?? p.kind !== 'ollama';
+  const key = needsKey ? h('input', { class: 'input', type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: p.has_key ? 'Paste a new key to replace it' : 'Paste the API key', 'aria-label': `${p.name} API key` }) : null;
+  const test = button('Test', async (ev) => {
+    ev.currentTarget.disabled = true; showResult(result, null);
+    try { showResult(result, await post(`/api/providers/${enc(p.name)}/test`)); } catch (e) { showResult(result, { ok: false, detail: e.message }); }
+    ev.currentTarget.disabled = false;
+  }, { kind: 'quiet' });
+  return h('div', { class: 'provider' },
+    h('div', { class: 'provider-head' },
+      h('div', null, h('div', { class: 'provider-name' }, p.name), h('div', { class: 'small muted mono' }, p.url)),
+      h('span', { class: 'spacer' }),
+      needsKey ? h('span', { class: `pill${p.has_key ? ' ok' : ''}` }, p.has_key ? 'Key saved' : 'No key') : h('span', { class: 'pill' }, 'Local, no key')),
+    needsKey ? h('div', { class: 'row' }, key,
+      button('Save key', async () => {
+        if (!key.value.trim()) return key.focus();
+        try { await put(`/api/keys/${enc(p.name)}`, { key: key.value.trim() }); key.value = ''; await refreshInfo(); toast(`Key for ${p.name} saved.`); } catch (e) { fail(e); }
+      }),
+      p.has_key ? button('Remove key', async () => {
+        try { await del(`/api/keys/${enc(p.name)}`); await refreshInfo(); toast(`Key for ${p.name} removed.`); } catch (e) { fail(e); }
+      }, { kind: 'quiet' }) : null,
+      test) : h('div', { class: 'row' }, addr = h('input', { class: 'input mono', type: 'text', value: p.url, spellcheck: 'false', 'aria-label': `${p.name} address` }),
+      button('Save address', async () => {
+        try { await put('/api/settings', { providers: { [p.name]: { kind: p.kind, url: addr.value.trim() } } }); await refreshInfo(); toast(`Address for ${p.name} saved.`); } catch (e) { fail(e); }
+      }), test),
+    result);
+}
+
+// --- Permissions ---
+
+const MODE_INFO = [
+  ['ask', 'Ask before risky actions', 'Downloads, sending, deleting and risky apps wait for your yes.'],
+  ['goal', 'Follow the goal', 'What the goal asks for counts as your yes. Anything beyond it is still asked.'],
+  ['plan', 'Plan only', 'Reads and plans; changes nothing on this PC.'],
+];
+const LISTS = [['deny', 'Never allow', 'Blocked whatever the goal says.'], ['ask', 'Ask first', 'Always waits for your answer.'], ['allow', 'Allow', 'Never asked about.']];
+
+async function permissions() {
+  const cfg = state.info?.config || {};
+  const radios = h('div', { class: 'radios', role: 'radiogroup', 'aria-label': 'Mode' }, MODE_INFO.map(([k, t, d]) =>
+    h('label', { class: 'radio' }, h('input', { type: 'radio', name: 'mode', value: k, checked: cfg.mode === k }),
+      h('span', null, h('span', { class: 'radio-title' }, t), h('span', { class: 'small muted' }, d)))));
+  el.page.append(section('Mode', radios, h('div', { class: 'row' }, button('Save mode', () => {
+    const v = radios.querySelector('input:checked')?.value; if (v) saveSettings({ mode: v }, 'Mode');
+  }, { kind: 'primary' }))));
+  const rules = h('div', null, skeleton(4));
+  el.page.append(section('Rules', h('p', { class: 'small muted' }, 'One rule per line, as kind: pattern — for example “site: *.bank.*” or “shell: Remove-Item *”. Never allow wins over the others.'), rules));
+  let policy;
+  try { policy = await get('/api/policy'); }
+  catch (e) { return clear(rules, errorBox(`The rules could not be loaded. ${e.message}`, () => render())); }
+  const editors = {};
+  clear(rules, h('div', { class: 'rule-lists' }, LISTS.map(([k, t, d]) => {
+    editors[k] = ruleList(policy[k] || [], t);
+    return h('div', { class: 'rule-list' }, h('h3', null, t), h('p', { class: 'small muted' }, d), editors[k].root);
+  })), h('div', { class: 'row' }, button('Save rules', async () => {
+    const body = {}; for (const k of Object.keys(editors)) body[k] = editors[k].values();
+    try { await put('/api/policy', body); toast('Rules saved.'); } catch (e) { fail(e); }
+  }, { kind: 'primary' })));
+}
+
+function ruleList(items, label) {
+  const list = h('ul', { class: 'rules' });
+  const add = (v = '', focus = false) => {
+    const input = h('input', { class: 'input mono', type: 'text', value: v, spellcheck: 'false', 'aria-label': `${label} rule` });
+    const li = h('li', null, input, iconButton('x', `Remove rule ${v}`, () => li.remove()));
+    list.append(li);
+    if (focus) input.focus();
+  };
+  items.forEach((v) => add(v));
+  return {
+    root: h('div', null, list, button('Add a rule', () => add('', true), { kind: 'quiet small', icon: 'plus' })),
+    values: () => [...list.querySelectorAll('input')].map((i) => i.value.trim()).filter(Boolean),
+  };
+}
+
+// --- Limits ---
+
+const LIMITS = [
+  ['steps', 'Steps per run', 'The most model calls one run may make.', 1],
+  ['seconds', 'Minutes per run', 'A run stops after this long.', 60],
+  ['tokens', 'Tokens per run', 'Prompt and reply tokens together.', 1],
+  ['approval_seconds', 'Seconds to answer a request', 'An unanswered request counts as no.', 1],
+  ['context_tokens', 'Context size', 'Older results are shortened above this.', 1],
+  ['result_chars', 'Characters kept per result', 'Longer tool results are cut to this.', 1],
+];
+
+function limits() {
+  const lim = state.info?.config?.limits || {};
+  const inputs = {};
+  el.page.append(section('', h('div', { class: 'limits' }, LIMITS.map(([k, t, d, scale]) => {
+    inputs[k] = h('input', { class: 'input num', type: 'number', min: '1', value: lim[k] != null ? String(Math.round(lim[k] / scale)) : '', 'aria-label': t });
+    return h('div', { class: 'limit-row' }, h('div', null, h('div', null, t), h('div', { class: 'small muted' }, d)), inputs[k]);
+  })), h('div', { class: 'row' }, button('Save limits', () => {
+    const out = { ...lim };
+    for (const [k, , , scale] of LIMITS) { const v = parseInt(inputs[k].value, 10); if (v > 0) out[k] = v * scale; }
+    saveSettings({ limits: out }, 'Limits');
+  }, { kind: 'primary' }))));
+}
+
+// --- Memory ---
+
+async function memory() {
+  const cfg = state.info?.config || {};
+  const toggle = h('input', { type: 'checkbox', checked: !!cfg.memory });
+  el.page.append(section('', h('label', { class: 'check' }, toggle, h('span', null, 'Read this memory at the start of every run')),
+    h('div', { class: 'row' }, button('Save', () => saveSettings({ memory: toggle.checked }, 'Memory setting'), { kind: 'quiet' }))));
+  const slot = h('div', null, skeleton(6));
+  el.page.append(section('What the agent remembers', h('p', { class: 'small muted' }, 'Plain text the agent reads before it starts. It may also add to it during a run.'), slot));
+  try {
+    const m = await get('/api/memory');
+    const ta = h('textarea', { class: 'input mono editor', rows: 16, spellcheck: 'false', 'aria-label': 'Memory' });
+    ta.value = m.content || '';
+    clear(slot, ta, h('div', { class: 'row' }, button('Save memory', async () => {
+      try { await put('/api/memory', { content: ta.value }); toast('Memory saved.'); } catch (e) { fail(e); }
+    }, { kind: 'primary' })));
+  } catch (e) { clear(slot, errorBox(`Memory could not be loaded. ${e.message}`, render)); }
+}
+
+// --- Skills ---
+
+async function skills() {
+  el.page.append(h('p', { class: 'muted' }, 'Skills are written instructions the agent can look up for a kind of task.'));
+  const slot = h('div', null, skeleton(4));
+  el.page.append(slot, h('div', { class: 'row' }, button('New skill', () => editSkill(slot, { name: '', description: '', body: '' }, true), { icon: 'plus' })));
+  let list;
+  try { list = await get('/api/skills'); } catch (e) { return clear(slot, errorBox(`Skills could not be loaded. ${e.message}`, render)); }
+  if (!list.length) return clear(slot, h('p', { class: 'empty' }, 'No skills yet. The agent saves one when it learns a task worth repeating.'));
+  clear(slot, h('ul', { class: 'skills' }, list.map((s) => {
+    let armed = false;
+    const delBtn = button('Delete', async () => {
+      if (!armed) { armed = true; delBtn.lastChild.textContent = 'Delete for good'; delBtn.classList.add('danger'); return; }
+      try { await del(`/api/skills/${enc(s.name)}`); toast(`Skill “${s.name}” deleted.`); render(); } catch (e) { fail(e); }
+    }, { kind: 'quiet small' });
+    return h('li', { class: 'skill' },
+      h('div', { class: 'skill-text' }, h('div', { class: 'mono' }, s.name), h('div', { class: 'small muted' }, s.description || '')),
+      button('View', () => openSkill(slot, s.name, false), { kind: 'quiet small' }),
+      button('Edit', () => openSkill(slot, s.name, true), { kind: 'quiet small' }), delBtn);
+  })));
+}
+
+async function openSkill(slot, name, edit) {
+  try { editSkill(slot, await get(`/api/skills/${enc(name)}`), edit); } catch (e) { fail(e); }
+}
+
+function editSkill(slot, s, edit) {
+  const name = h('input', { class: 'input mono', type: 'text', value: s.name, disabled: !!s.name, 'aria-label': 'Skill name', spellcheck: 'false' });
+  const desc = h('input', { class: 'input', type: 'text', value: s.description || '', disabled: !edit, 'aria-label': 'Description' });
+  const body = h('textarea', { class: 'input mono editor', rows: 14, disabled: !edit, 'aria-label': 'Instructions', spellcheck: 'false' });
+  body.value = s.body || s.content || '';
+  clear(slot, h('div', { class: 'skill-edit' },
+    field('Name', name), field('Description', desc), field('Instructions', body),
+    h('div', { class: 'row' },
+      button('Back to skills', render, { kind: 'quiet' }),
+      edit ? button('Save skill', async () => {
+        const n = name.value.trim();
+        if (!/^[\w.-]+$/.test(n)) return toast('Name the skill with letters, numbers, dots or dashes.', 'error');
+        try { await put(`/api/skills/${enc(n)}`, { description: desc.value, body: body.value }); toast(`Skill “${n}” saved.`); render(); } catch (e) { fail(e); }
+      }, { kind: 'primary' }) : null)));
+}
+
+// --- About ---
+
+function about() {
+  const i = state.info || {};
+  const keys = [['Ctrl+N', 'New task'], ['Ctrl+K', 'Command palette'], ['Ctrl+F', 'Search runs'], ['Ctrl+B', 'Show or hide runs'], ['Ctrl+I', 'Show or hide the inspector'],
+    ['Ctrl+Enter', 'Start a task or send a note'], ['Ctrl+.', 'Stop the run'], ['1 to 4', 'Answer a permission request'], ['Esc', 'Close a sheet or go back']];
+  el.page.append(
+    section('', h('dl', { class: 'details' },
+      h('div', { class: 'drow' }, h('dt', null, 'Version'), h('dd', { class: 'mono' }, i.version || '—')),
+      h('div', { class: 'drow' }, h('dt', null, 'Data folder'), h('dd', { class: 'mono wrap' }, i.home || '—')),
+      h('div', { class: 'drow' }, h('dt', null, 'Default working folder'), h('dd', { class: 'mono wrap' }, i.workdir || '—')))),
+    section('Keyboard', h('dl', { class: 'keys' }, keys.map(([k, t]) => h('div', { class: 'drow' }, h('dt', null, h('kbd', null, k)), h('dd', null, t))))));
+}

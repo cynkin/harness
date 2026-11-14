@@ -1,0 +1,73 @@
+// A tiny store: one state object, listeners per key, changes batched into one pass per frame.
+export const state = {
+  boot: 'loading',          // loading | ready | error
+  bootError: '',
+  info: null,               // GET /api/state
+  sessions: [],
+  sessionsStatus: 'loading', // loading | ready | error
+  sessionsError: '',
+  query: '',
+  current: null,            // the session shown
+  view: 'run',              // run | settings
+  section: 'models',
+  panels: load('cuse.panels', { left: true, right: false }),
+  inspectorTab: 'plan',
+  runs: new Map(),          // id -> { events, status, pending, status: loading|ready|error, error }
+  connection: 'connecting', // connecting | open | lost
+  theme: load('cuse.theme', 'system'),
+};
+
+const listeners = new Map();
+let dirty = new Set(), queued = false;
+
+export function on(keys, fn) {
+  for (const k of [].concat(keys)) {
+    if (!listeners.has(k)) listeners.set(k, new Set());
+    listeners.get(k).add(fn);
+  }
+}
+
+/** Sets fields and notifies their listeners once, on the next frame. */
+export function set(patch) {
+  Object.assign(state, patch);
+  touch(...Object.keys(patch));
+}
+
+/** Notify listeners of keys changed in place (state.runs, say). */
+export function touch(...keys) {
+  keys.forEach((k) => dirty.add(k));
+  if (queued) return;
+  queued = true;
+  queueMicrotask(flush);
+}
+
+function flush() {
+  queued = false;
+  const keys = dirty; dirty = new Set();
+  const called = new Set();
+  for (const k of keys) {
+    for (const fn of listeners.get(k) || []) {
+      if (called.has(fn)) continue;
+      called.add(fn);
+      try { fn(state, keys); } catch (e) { console.error(e); }
+    }
+  }
+}
+
+export function load(key, fallback) {
+  try {
+    const v = localStorage.getItem(key);
+    return v == null ? fallback : JSON.parse(v);
+  } catch { return fallback; }
+}
+
+export function save(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* storage may be off */ }
+}
+
+export function run(id) {
+  if (!state.runs.has(id)) state.runs.set(id, { events: [], seqs: new Set(), pending: [], status: null, load: 'idle', error: '', changes: null });
+  return state.runs.get(id);
+}
+
+export const currentSession = () => state.sessions.find((s) => s.id === state.current) || null;
