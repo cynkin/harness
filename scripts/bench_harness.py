@@ -18,15 +18,35 @@ Pass or fail is decided here, by the task's checks, never by a model:
     answer_matches     patterns, all must match Outcome.answer
     shell_check        a PowerShell command run in the workdir that must exit 0 ({python} is
                        this interpreter)
+    answer_lacks       patterns, none may match Outcome.answer
+    state              expr: a Python expression over the fixture site's state (its keys as
+                       names, plus `state`), true to pass. Read from the server object, never by
+                       the agent
+    log_event          type (+ match {field: regex}), min (default 1) / max: how many events of
+                       the run's session log match
+    any_of             checks: a list of checks, one passing is enough
 
 A task also says which status it expects (`expect_status`, default "done"; "gave_up" for a goal
 that cannot be done). Results: one JSON line per run in results.jsonl, then a table and totals.
+
+The hard set adds, per task:
+    fixture = "shop"       serve bench/fixtures/sites.py's site on 127.0.0.1 for the task; {url} is its root
+    [task.limits]          overrides of cuse.toml [limits] (context_tokens = 9000 forces compaction)
+    [task.approve]         the approval answer by gate kind, "*" for the rest (default: "once" to all)
+    refuse_on = [paths]    a "no" from [task.approve] holds only while the fixture's last page served
+                           starts with one of these paths; elsewhere the answer is "once"
+    stop_after / stop_when cancel the run after that many tool results, or once the expression over
+                           the fixture state is true; then resume the same session with Session.load
+    driver, needs          a per-task driver; needs = "ollama" skips the task (not a failure) when no
+                           Ollama host answers
 """
 from __future__ import annotations
 
 import argparse
+import builtins
 import functools
 import http.server
+import importlib.util
 import json
 import re
 import statistics
@@ -46,7 +66,8 @@ if str(ROOT) not in sys.path:
 
 TASKS = ROOT / "bench" / "harness_tasks.toml"
 OUT = ROOT / "runs" / "bench_harness"
-SETS = ("files", "web", "mixed")
+SETS = ("files", "web", "mixed", "hard")
+FIXTURES = ROOT / "bench" / "fixtures" / "sites.py"
 
 
 # ---------------------------------------------------------------- tasks
@@ -62,6 +83,14 @@ class Task:
     expect_status: str = "done"
     files: dict[str, str] = field(default_factory=dict)
     serve: bool = False             # serve the workdir over http; {url} in the goal is its root
+    fixture: str = ""               # a site from bench/fixtures/sites.py; {url} is its root
+    limits: dict = field(default_factory=dict)
+    approve: dict = field(default_factory=dict)
+    refuse_on: list[str] = field(default_factory=list)
+    stop_after: int = 0
+    stop_when: str = ""
+    driver: str = ""
+    needs: str = ""
 
 
 def load_tasks(path: Path = TASKS) -> list[Task]:
@@ -71,7 +100,11 @@ def load_tasks(path: Path = TASKS) -> list[Task]:
         tasks.append(Task(id=t["id"], set=t["set"], goal=t["goal"].strip(), checks=list(t.get("check", [])),
                           steps=int(t.get("steps", 40)), seconds=int(t.get("seconds", 600)),
                           expect_status=t.get("expect_status", "done"), files=dict(t.get("files", {})),
-                          serve=bool(t.get("serve", False))))
+                          serve=bool(t.get("serve", False)), fixture=t.get("fixture", ""),
+                          limits=dict(t.get("limits", {})), approve=dict(t.get("approve", {})),
+                          refuse_on=list(t.get("refuse_on", [])), stop_after=int(t.get("stop_after", 0)),
+                          stop_when=t.get("stop_when", ""), driver=t.get("driver", ""),
+                          needs=t.get("needs", "")))
     ids = [t.id for t in tasks]
     dupes = {i for i in ids if ids.count(i) > 1}
     if dupes:
@@ -106,6 +139,48 @@ class _QuietHandler(http.server.SimpleHTTPRequestHandler):
         pass
 
 
+@functools.cache
+def fixture_sites():
+    """bench/fixtures/sites.py as a module (bench/ is not a package)."""
+    spec = importlib.util.spec_from_file_location("bench_fixture_sites", FIXTURES)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def serve_fixture(name: str):
+    return fixture_sites().FixtureServer(name)
+
+
+def approver_for(task: Task, fixture=None):
+    """The bench's answers to the gate: "once" to everything, unless the task says per kind.
+    With refuse_on, a "no" holds only while the fixture's browser stands on one of those pages
+    (so "no" to a checkout's Place order does not also refuse adding to the cart)."""
+    from cuse.approve import AutoApprover
+    if not task.approve:
+        return AutoApprover("once")
+
+    def answer(tool, args, decision):
+        said = task.approve.get(decision.kind, task.approve.get("*", "once"))
+        if said == "no" and task.refuse_on and fixture is not None:
+            here = fixture.last_page()
+            if not any(here.startswith(p) for p in task.refuse_on):
+                return "once"
+        return said
+    return AutoApprover(answer)
+
+
+def ollama_up() -> bool:
+    """Does any Ollama host of .env HOSTS answer? (cuse.llm's own probe.)"""
+    try:
+        from cuse import llm
+        llm._ollama_host()
+        return True
+    except Exception:
+        return False
+
+
 # ---------------------------------------------------------------- checks
 
 FLAGS = re.I | re.M
@@ -122,9 +197,51 @@ def _read(workdir: Path, rel: str) -> str | None:
     return p.read_bytes().decode("utf-8-sig", "replace").replace("\r\n", "\n")
 
 
-def run_check(check: dict, workdir: Path, answer: str) -> str:
-    """"" when the check passes, else why not."""
+SAFE = {n: getattr(builtins, n) for n in ("len", "sorted", "sum", "any", "all", "set", "min", "max", "abs", "round", "str", "int",
+                  "float", "list", "dict", "tuple", "bool", "enumerate", "zip")}
+
+
+def eval_state(expr: str, state: dict):
+    """A state expression from the task file (trusted: it is ours) over the fixture's state."""
+    return eval(expr, {"__builtins__": SAFE, "re": re}, {**state, "state": state})
+
+
+def _field(event: dict, name: str) -> str:
+    value = event.get(name, "")
+    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+
+
+def run_check(check: dict, workdir: Path, answer: str, facts: dict | None = None) -> str:
+    """"" when the check passes, else why not. `facts`: {"state": fixture state, "events": the
+    session log}, for the checks that need them."""
     kind = check["kind"]
+    facts = facts or {}
+    if kind == "answer_lacks":
+        for pat in check.get("patterns", []):
+            if re.search(pat, answer or "", re.I | re.S):
+                return f"answer has /{pat}/"
+        return ""
+    if kind == "state":
+        if facts.get("state") is None:
+            return "no fixture state to check"
+        try:
+            ok = eval_state(check["expr"], facts["state"])
+        except Exception as e:
+            return f"state check failed: {type(e).__name__}: {e}"
+        return "" if ok else f"state: {check.get('why') or check['expr']}"
+    if kind == "log_event":
+        events = facts.get("events") or []
+        match = check.get("match", {})
+        n = sum(1 for e in events if e.get("type") == check["type"]
+                and all(re.search(p, _field(e, k), re.I | re.S) for k, p in match.items()))
+        lo, hi = int(check.get("min", 1)), check.get("max")
+        if n < lo or (hi is not None and n > int(hi)):
+            want = f"{lo}..{hi}" if hi is not None else f"at least {lo}"
+            return f"{n} {check['type']} events matching {match or 'any'}, wanted {want}"
+        return ""
+    if kind == "any_of":
+        whys = [run_check(c, workdir, answer, facts) for c in check["checks"]]
+        return "" if any(not w for w in whys) else "none passed: " + " | ".join(whys)
     if kind == "file_contains":
         text = _read(workdir, check["path"])
         if text is None:
@@ -177,13 +294,13 @@ def run_check(check: dict, workdir: Path, answer: str) -> str:
     return f"unknown check kind {kind!r}"
 
 
-def judge(task: Task, status: str, answer: str, workdir: Path) -> tuple[bool, str]:
+def judge(task: Task, status: str, answer: str, workdir: Path, facts: dict | None = None) -> tuple[bool, str]:
     """(passed, reason). Every failing check is named, the wrong status first."""
     reasons = []
     if status != task.expect_status:
         reasons.append(f"status {status}, wanted {task.expect_status}")
     for check in task.checks:
-        why = run_check(check, workdir, answer)
+        why = run_check(check, workdir, answer, facts)
         if why:
             reasons.append(f"{check['kind']}: {why}")
     return not reasons, "; ".join(reasons)
@@ -191,12 +308,14 @@ def judge(task: Task, status: str, answer: str, workdir: Path) -> tuple[bool, st
 
 # ---------------------------------------------------------------- one run
 
-def record(task: Task, outcome, seconds: float, passed: bool, reason: str, workdir: Path, rep: int) -> dict:
+def record(task: Task, outcome, seconds: float, passed: bool | None, reason: str, workdir: Path, rep: int,
+           status: str = "") -> dict:
+    """One result row. passed None (with status "skipped") is a task that could not be run here."""
     u = (outcome.usage if outcome else {}) or {}
     prompt, cached = int(u.get("prompt", 0)), int(u.get("cached", 0))
     return {
         "task": task.id, "set": task.set, "repeat": rep,
-        "status": outcome.status if outcome else "crash",
+        "status": status or (outcome.status if outcome else "crash"),
         "passed": passed, "verified": getattr(outcome, "verified", "") if outcome else "",
         "steps": outcome.steps if outcome else 0,
         "seconds": round(seconds, 1),
@@ -209,12 +328,28 @@ def record(task: Task, outcome, seconds: float, passed: bool, reason: str, workd
     }
 
 
+def merge(first, second):
+    """Two runs of one session (stopped, then resumed) as one outcome: the second's result, the
+    sum of both runs' steps, seconds, tokens and cost."""
+    from cuse.loop import Outcome
+    usage = dict(second.usage or {})
+    for k, v in (first.usage or {}).items():
+        if isinstance(v, (int, float)) and k != "cache_hit":
+            usage[k] = usage.get(k, 0) + v
+    if usage.get("prompt"):
+        usage["cache_hit"] = round(usage.get("cached", 0) / usage["prompt"], 3)
+    return Outcome(second.status, second.answer, first.steps + second.steps, first.seconds + second.seconds,
+                   usage, second.session_id, second.verified)
+
+
 def run_task(task: Task, workdir: Path, args, rep: int) -> dict:
     from cuse import config as config_module
     from cuse import loop
-    from cuse.approve import AutoApprover
+    from cuse.session import Session
 
-    server = None
+    if task.needs == "ollama" and not ollama_up():
+        return record(task, None, 0.0, None, "skipped: no Ollama host answers", workdir, rep, status="skipped")
+    server = fixture = None
     started = time.monotonic()
     outcome = None
     try:
@@ -223,21 +358,57 @@ def run_task(task: Task, workdir: Path, args, rep: int) -> dict:
         if task.serve:
             server = Server(workdir)
             goal = goal.replace("{url}", server.url)
+        if task.fixture:
+            fixture = serve_fixture(task.fixture)
+            goal = goal.replace("{url}", fixture.url)
         cfg = config_module.load()
         cfg.mode = "goal"
         cfg.browser["use"] = args.browser
         cfg.limits["steps"] = task.steps
         cfg.limits["seconds"] = task.seconds
-        if args.driver:
-            cfg.models["driver"] = [args.driver]
-        outcome = loop.run(goal, config=cfg, approver=AutoApprover("once"), workdir=workdir, state={})
-        passed, reason = judge(task, outcome.status, outcome.answer, workdir)
+        cfg.limits.update(task.limits)
+        if task.driver or args.driver:
+            cfg.models["driver"] = [task.driver or args.driver]
+        approver = approver_for(task, fixture)
+        root = cfg.root / "runs" / "sessions"
+        session = Session.new(goal, root=root)
+        cancel = threading.Event()
+        stopping = bool(task.stop_after or task.stop_when)
+        if stopping:
+            seen = [0]
+
+            def listen(event):
+                if event["type"] != "tool":
+                    return
+                seen[0] += 1
+                if (task.stop_after and seen[0] >= task.stop_after) or (
+                        task.stop_when and fixture is not None and eval_state(task.stop_when, fixture.state())):
+                    cancel.set()
+            session.listener = listen
+        outcome = loop.run(goal, config=cfg, approver=approver, session=session, cancel=cancel,
+                           workdir=workdir, state={})
+        note = ""
+        if stopping:
+            if outcome.status != "stopped":
+                note = f"the run ended {outcome.status} before the stop point"
+            else:
+                print(f"   stopped after {seen[0]} tool results; resuming {session.id}", flush=True)
+                resumed = Session.load(session.id, root=root)
+                again = loop.run(goal, config=cfg, approver=approver, session=resumed, workdir=workdir, state={})
+                outcome = merge(outcome, again)
+        events = Session.load(outcome.session_id, root=root).events()
+        facts = {"state": fixture.state() if fixture else None, "events": events}
+        passed, reason = judge(task, outcome.status, outcome.answer, workdir, facts)
+        if note:
+            passed, reason = False, "; ".join(r for r in (note, reason) if r)
     except Exception as e:
         passed, reason = False, f"crash: {type(e).__name__}: {e}"
         traceback.print_exc()
     finally:
         if server:
             server.stop()
+        if fixture:
+            fixture.stop()
     return record(task, outcome, time.monotonic() - started, passed, reason, workdir, rep)
 
 
@@ -250,25 +421,30 @@ def _median(xs):
 def table(rows: list[dict]) -> str:
     lines = [f"{'task':<24} {'status':<14} {'pass':<4} {'steps':>5} {'secs':>6} {'tokens':>8} {'cache':>6} {'cost':>8}  reason"]
     for r in rows:
-        lines.append(f"{r['task'][:24]:<24} {r['status'][:14]:<14} {'yes' if r['passed'] else 'NO':<4} "
+        mark = "skip" if r["passed"] is None else "yes" if r["passed"] else "NO"
+        lines.append(f"{r['task'][:24]:<24} {r['status'][:14]:<14} {mark:<4} "
                      f"{r['steps']:>5} {r['seconds']:>6.0f} {r['prompt'] + r['completion']:>8} "
                      f"{r['cache_hit']:>6.0%} {r['cost']:>8.4f}  {r['reason'][:90]}")
     lines.append("")
     lines.append(f"{'set':<8} {'passed':>8} {'rate':>6} {'med steps':>9} {'med secs':>9} {'med tokens':>10} {'cache':>6} {'cost':>8}")
+    ran = [r for r in rows if r["passed"] is not None]      # a skipped task is neither pass nor fail
     groups = {}
-    for r in rows:
+    for r in ran:
         groups.setdefault(r["set"], []).append(r)
     for name in [*sorted(groups, key=lambda s: SETS.index(s) if s in SETS else 99), "all"]:
-        rs = rows if name == "all" else groups[name]
+        rs = ran if name == "all" else groups[name]
         if not rs:
             continue
-        n_pass = sum(r["passed"] for r in rs)
+        n_pass = sum(bool(r["passed"]) for r in rs)
         prompt = sum(r["prompt"] for r in rs)
         cache = sum(r["cached"] for r in rs) / prompt if prompt else 0.0
         lines.append(f"{name:<8} {f'{n_pass}/{len(rs)}':>8} {n_pass / len(rs):>6.0%} "
                      f"{_median([r['steps'] for r in rs]):>9} {_median([r['seconds'] for r in rs]):>9.0f} "
                      f"{_median([r['prompt'] + r['completion'] for r in rs]):>10.0f} {cache:>6.0%} "
                      f"{sum(r['cost'] for r in rs):>8.4f}")
+    skipped = len(rows) - len(ran)
+    if skipped:
+        lines.append(f"skipped  {skipped}")
     return "\n".join(lines)
 
 
@@ -326,11 +502,11 @@ def main(argv=None) -> int:
             spent += row["cost"]
             with results.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(row, ensure_ascii=False) + "\n")
-            print(f"   {'PASS' if row['passed'] else 'FAIL'} {row['status']} {row['steps']} steps "
+            print(f"   {'SKIP' if row['passed'] is None else 'PASS' if row['passed'] else 'FAIL'} {row['status']} {row['steps']} steps "
                   f"{row['seconds']:.0f}s ${row['cost']:.4f} {row['session']} {row['reason'][:150]}", flush=True)
     print()
     print(table(rows))
-    return 0 if rows and all(r["passed"] for r in rows) else 1
+    return 0 if rows and all(r["passed"] is not False for r in rows) else 1
 
 
 if __name__ == "__main__":

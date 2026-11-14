@@ -391,15 +391,28 @@ class Window:
     # Clicks and keys go through the OS, as the person's do (Run.person_active).
     os_input = True
 
-    def __init__(self, pid, bring_to_front=True, anchor=None):
+    def __init__(self, pid, bring_to_front=True, anchor=None, only_anchor=None, quiet_read=False,
+                 patterns_first=False):
         self.pid = pid
         self.bring_to_front = bring_to_front
         self.background = config.BACKGROUND_INPUT
         # The window the run works in, when it is known. A browser's windows are
         # all one process, so without it a live run read three Edge windows as
         # one page: 196 controls, with another window's sign-in among them.
+        # only_anchor=True holds any app to its anchor and what it owns (the
+        # harness: Notepad's windows, and every Store app's frame, share one
+        # process with the person's own); None keeps it to browsers.
         self.anchor = anchor
-        self._only_anchor = bool(anchor) and _is_browser(anchor)
+        self._pinned = bool(anchor) and bool(only_anchor)
+        self._only_anchor = bool(anchor) and (_is_browser(anchor) if only_anchor is None else bool(only_anchor))
+        # quiet_read: a read sends no input and asks no model (the harness's
+        # app_read): a dropdown's options only as UI Automation lists them
+        # closed, and a region OCR finds empty stays empty.
+        self.quiet_read = quiet_read
+        # patterns_first: a press tries the control's own UI Automation pattern
+        # before a posted click (the harness's ladder: patterns, then window
+        # messages, then the real pointer).
+        self.patterns_first = patterns_first
         self.elements = {}          # control id -> UI Automation element
         self._read_as = {}          # control id -> (control type, name) as it was read
         self._options = {}          # (window, label) -> a dropdown's options, read once
@@ -598,6 +611,8 @@ class Window:
         if not self._only_anchor:
             return True
         if not user32.IsWindow(self.anchor):        # they closed it: read what is left
+            if getattr(self, "_pinned", False):
+                return False                        # pinned: the rest of the process is not ours
             self.anchor = self._only_anchor = None
             return True
         return hwnd == self.anchor or user32.GetAncestor(hwnd, GA_ROOTOWNER) == self.anchor
@@ -976,10 +991,15 @@ class Window:
         elif ct == "ComboBoxControl":
             value = _pattern(c, auto.PatternId.ValuePattern)
             control["value"] = value.Value if value is not None else ""
-            key = (window, label)
-            if key not in self._options:
-                self._options[key] = self._read_options(c)
-            control["options"] = [{"label": o} for o in self._options[key]]
+            if getattr(self, "quiet_read", False):
+                options = self._listed_options(c)
+                if options:
+                    control["options"] = [{"label": o} for o in options]
+            else:
+                key = (window, label)
+                if key not in self._options:
+                    self._options[key] = self._read_options(c)
+                control["options"] = [{"label": o} for o in self._options[key]]
         toggle = _pattern(c, auto.PatternId.TogglePattern)
         if toggle is not None and role in ("checkbox", "button"):
             control["checked"] = toggle.ToggleState == auto.ToggleState.On
@@ -1098,6 +1118,8 @@ class Window:
             found = ocr.items(image, origin=box[:2])
             if found:
                 self._seen[key] = [(text, _middle(at)) for text, at in found]
+            elif getattr(self, "quiet_read", False):
+                return []                   # no model asked during a read: `look` is the tool for it
             else:
                 name = _clean(element.Name)
                 what = f"a {role.replace('item', '')} called '{name}'" if name else "part of a window"
@@ -1121,6 +1143,15 @@ class Window:
                                             "point": point}
             rows.append(control)
         return rows
+
+    def _listed_options(self, combo):
+        """A dropdown's options as UI Automation lists them while it is closed
+        (a Win32 combo keeps its list in the tree), with no input; [] when it
+        lists none."""
+        try:
+            return [i.Name for i in self._list_items(combo) if i.Name]
+        except Exception:
+            return []
 
     def _read_options(self, combo):
         """A closed dropdown's options: opened, read, and closed again with Escape."""
@@ -1376,6 +1407,7 @@ class Window:
     def _select_from_list(self, combo, label):
         expand = _pattern(combo, auto.PatternId.ExpandCollapsePattern) if self.background else None
         item = None
+        listed = []                 # every option the open list showed, for a refusal
         for opener in ("pattern", "click") if expand is not None else ("click",):
             if opener == "pattern":
                 expand.Expand()
@@ -1387,13 +1419,15 @@ class Window:
             deadline = time.monotonic() + 1.5
             while time.monotonic() < deadline and item is None:
                 time.sleep(0.1)
-                item = next((i for i in self._list_items(combo) if i.Name == label), None)
+                items = self._list_items(combo)
+                listed = listed or [i.Name for i in items if i.Name]
+                item = next((i for i in items if i.Name == label), None)
             if item is not None:
                 break
             self._post_key(combo.NativeWindowHandle, "Escape")
             time.sleep(0.15)
         if item is None:
-            return False, {"why": f"the list has no {label!r}"}
+            return False, {"why": f"the list has no {label!r}", "options": listed}
         # Selected through UI Automation and committed with Enter. A posted
         # click on the item chose nothing: an open list follows the real cursor.
         item.GetSelectionItemPattern().Select()
@@ -1546,6 +1580,12 @@ class Window:
             if selection is not None:
                 selection.Select()
                 return True, {}
+        if getattr(self, "patterns_first", False) and self.background:
+            # The control's own pattern first, wherever the app is; a posted
+            # click only when it has none or it was refused.
+            pressed = self._pattern_press(element)
+            if pressed is not None and pressed[0]:
+                return pressed
         if not element.NativeWindowHandle and self._drops_posts(element):
             # A window that dropped a posted click earlier in this run (escalate):
             # some apps take pointer input only from the OS (Notepad's File menu,

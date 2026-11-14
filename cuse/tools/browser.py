@@ -125,6 +125,7 @@ def available() -> bool:
 def _open_link(ctx: Context, url: str) -> Page:
     """The run's one browser tab, opened at `url` the way cuse.toml says."""
     use = ((ctx.config.browser if ctx.config else None) or {}).get("use", "own")
+    front = getattr(ctx, "depth", 0) == 0      # a sub-agent's tab opens behind, not over the person's work
     if use == "headless":
         from agent import browser as chrome
         from agent.web import hidden
@@ -139,7 +140,7 @@ def _open_link(ctx: Context, url: str) -> Page:
         if cdp is None:
             raise RuntimeError("your Chrome does not allow cuse in: tick 'Allow remote debugging' at "
                                "chrome://inspect/#remote-debugging, or set [browser] use = \"own\"")
-        page = Page(cdp, url, visible=True)
+        page = Page(cdp, url, visible=front)
     else:
         from agent import browser as chrome
         from agent.web.cdp import CDP
@@ -147,7 +148,7 @@ def _open_link(ctx: Context, url: str) -> Page:
             ws = chrome.start()
         except SystemExit as e:                     # agent.browser says so with SystemExit
             raise RuntimeError(str(e)) from None
-        page = Page(CDP(ws), url, visible=True)
+        page = Page(CDP(ws), url, visible=front)
     ctx.state["browser"] = page
     return page
 

@@ -705,7 +705,11 @@ def classify(tool, args: dict, ctx) -> Call:
         elif tool.effect == "external":
             call.add("download", "it reaches outside this PC")
         return call
-    if "command" in f:
+    if "app" in f and "role" not in f:
+        # app_open: starting a program or opening a file in its app changes no file, so it is
+        # not judged as a write to that path. A risky app says so itself through facts["kind"].
+        call.subject = str(f.get("app") or "")
+    elif "command" in f:
         _shell(call, str(f.get("command") or ""), str(f.get("cwd") or workdir), ctx)
     elif "role" in f or "label" in f:
         _browser(call, tool, args, f, ctx)

@@ -1,0 +1,785 @@
+"""The app_* tools: unit tests over a stand-in desktop and Window, then live ones.
+
+The stand-ins play a small app (a counter, a name field, a size dropdown, a
+button that opens a dialog) the way agent.native.window.Window reports one:
+its own ids renumbered on every read, controls with UI Automation runtime ids,
+a fingerprint per read. No window, no mouse, no keyboard.
+
+The live tests (CUSE_DESKTOP_TESTS=1) open their own Notepad and Calculator,
+work them in the background, and close them by handle at the end. They never
+type into or close a window they did not open.
+"""
+import contextlib
+import hashlib
+import json
+import os
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from cuse.config import Config
+from cuse.tools import app
+from cuse.tools.registry import get
+from cuse.types import Context
+
+NAMES = ["app_list", "app_open", "app_read", "app_click", "app_fill", "app_select", "app_key",
+         "app_scroll", "app_click_at", "app_close"]
+
+
+# ------------------------------------------------------------------ stand-ins
+
+class El:
+    """A UI Automation element as far as the tools look at one."""
+
+    def __init__(self, rid, ct):
+        self.rid, self.ControlTypeName = rid, ct
+
+    def GetRuntimeId(self):
+        return [42, self.rid]
+
+
+CT = {"button": "ButtonControl", "fill": "EditControl", "select": "ComboBoxControl"}
+
+
+class Model:
+    """The app behind one window: rows of controls and lines of text."""
+
+    def __init__(self, title="Counter"):
+        self.title = title
+        self.count = 0
+        self.rows = [
+            {"rid": 1, "kind": "click", "role": "button", "label": "Add"},
+            {"rid": 2, "kind": "fill", "role": "textbox", "label": "Name", "value": ""},
+            {"rid": 3, "kind": "select", "role": "dropdown", "label": "Size", "value": "Small",
+             "options": [{"label": "Small"}, {"label": "Large"}]},
+            {"rid": 4, "kind": "click", "role": "button", "label": "Open dialog"},
+            {"rid": 5, "kind": "click", "role": "button", "label": "Nothing"},
+        ]
+        self.text = ["Count is 0"]
+
+
+class FakeWindow:
+    def __init__(self, hwnd, desk):
+        self.hwnd, self.desk = hwnd, desk
+        self.m = desk.models[hwnd]
+        self.elements = {}
+        self._no_posts = set()
+        self._scrolls = {}
+        self.calls = []
+        self.rung = "pattern"           # how act() says it pressed
+        self.escalated = []
+        self.snapshot = 0
+        self.quiet_read = True
+
+    # reading
+    def observe(self):
+        self.calls.append("observe")
+        self.elements = {}
+        controls = []
+        for n, r in enumerate(self.m.rows, 1):
+            c = {k: v for k, v in r.items() if k != "rid"}
+            c.update(id=str(n), where=c.get("where", "in view"), snap=self.snapshot + 1)
+            self.elements[c["id"]] = El(r["rid"], CT.get(r["kind"] if r["kind"] != "click" else "button"))
+            controls.append(c)
+        self.snapshot += 1
+        state = {"url": "", "title": self.m.title, "text": "\n".join(self.m.text), "controls": controls,
+                 "dialogs": [], "popups": [], "kept_local": [], "scrollables": [], "omitted": 0}
+        blob = json.dumps([state["title"], state["text"], [{k: c.get(k) for k in ("label", "value")}
+                                                           for c in controls]], sort_keys=True)
+        state["fingerprint"] = hashlib.sha256(blob.encode()).hexdigest()[:16]
+        return state
+
+    def _row(self, control):
+        el = self.elements.get(control["id"])
+        return next((r for r in self.m.rows if el and r["rid"] == el.rid), None)
+
+    def _element(self, control):
+        return self.elements.get(control["id"]), {}
+
+    def _stale(self, control, element, read_as=None):
+        row = self._row(control)
+        if row is None or row["label"] != control["label"]:
+            return {"why": "stale", "now": "renamed"}
+        return None
+
+    # acting
+    def act(self, control, text=None, option=None):
+        self.calls.append(("act", control["label"], text, option))
+        row = self._row(control)
+        if row is None or (stale := self._stale(control, None)):
+            return False, stale or {"why": "it is no longer there"}
+        if option is not None:
+            labels = [o["label"] for o in row.get("options") or ()] or self.desk.hidden_options
+            if option["label"] not in labels:
+                return False, {"why": "the list has no it", "options": labels}
+            row["value"] = option["label"]
+            return True, {"value": option["label"], "rung": "pattern"}
+        if row["label"] == "Add" and self.rung != "dead":
+            self.m.count += 1
+            self.m.text = [f"Count is {self.m.count}"]
+        if row["label"] == "Open dialog":
+            self.desk.add(77, "Settings", pid=self.desk.windows[self.hwnd]["pid"], owner=self.hwnd,
+                          model=Model("Settings"))
+        return True, {"rung": "posted" if self.rung in ("posted", "dead") else "pattern"}
+
+    def escalate(self, control):
+        self.escalated.append(control["label"])
+        if self._row(control)["label"] == "Add":
+            self.m.count += 1
+            self.m.text = [f"Count is {self.m.count}"]
+        return True, {"rung": "real"}
+
+    def _set_text(self, el, text):
+        row = next(r for r in self.m.rows if r["rid"] == el.rid)
+        row["value"] = self.desk.field_filter(text)
+        return True
+
+    @contextlib.contextmanager
+    def _front_kept(self, wait=0.0):
+        yield
+
+    @contextlib.contextmanager
+    def _borrowed(self):
+        self.calls.append("borrowed")
+        yield
+
+    def post_chars(self, text):
+        self.calls.append(("chars", text))
+        return True
+
+    def _focus(self, hwnd):
+        return hwnd
+
+    def _shortcut_of(self, keys):
+        return None
+
+    def scroll_in(self, panel, way):
+        return True
+
+    def _post_click_at(self, x, y):
+        self.calls.append(("post_at", x, y))
+        return True, {}
+
+    def _real_click_at(self, x, y):
+        self.calls.append(("real_at", x, y))
+        return True, {}
+
+    def give_front_back(self):
+        pass
+
+
+class FakeDesktop:
+    def __init__(self):
+        self.windows = {}       # hwnd -> {title, pid, owner, app}
+        self.models = {}
+        self.order = []
+        self.closed = []
+        self.made = []
+        self.surfaces = {}
+        self.elevated_pids = set()
+        self.is_locked = self.is_uac = False
+        self.launches = []
+        self.on_launch = None
+        self.pix = b"a"
+        self.hidden_options = []
+        self.field_filter = lambda t: t
+        self.user32 = None
+
+    def add(self, hwnd, title, pid=100, owner=0, app="counter", model=None):
+        self.windows[hwnd] = {"title": title, "pid": pid, "owner": owner, "app": app}
+        self.models[hwnd] = model or Model(title)
+        self.order.insert(0, hwnd)
+
+    def top_windows(self):
+        return [h for h in self.order if h in self.windows and not self.windows[h]["owner"]]
+
+    def windows_of(self, pid):
+        return [h for h in self.order if h in self.windows and self.windows[h]["pid"] == pid]
+
+    def title(self, h):
+        return self.windows.get(h, {}).get("title", "")
+
+    def pid(self, h):
+        return self.windows.get(h, {}).get("pid", 0)
+
+    def exists(self, h):
+        return h in self.windows
+
+    def framed(self, h):
+        return True
+
+    def cloaked(self, h):
+        return False
+
+    def owner(self, h):
+        return self.windows.get(h, {}).get("owner", 0)
+
+    def root_owner(self, h):
+        return self.owner(h) or h
+
+    def app_of(self, h):
+        return self.windows.get(h, {}).get("app", "")
+
+    def foreground(self):
+        return 0
+
+    def post_close(self, h):
+        self.closed.append(h)
+        self.windows.pop(h, None)
+
+    def rect(self, h):
+        return (100, 100, 500, 400)
+
+    def pixels(self, h):
+        return self.pix
+
+    def elevated(self, pid):
+        return pid in self.elevated_pids
+
+    def locked(self):
+        return self.is_locked
+
+    def uac(self):
+        return self.is_uac
+
+    def start_apps(self):
+        return {"Counter": "Fake.Counter_1!App", "Counter Pro": "Fake.CounterPro!App", "Notes": "Fake.Notes!App"}
+
+    def default_app(self, suffix):
+        return None
+
+    def expected(self, h, expect):
+        return True
+
+    def launch(self, spec):
+        self.launches.append(spec)
+        if self.on_launch:
+            self.on_launch(spec)
+
+    def window(self, h):
+        self.made.append(h)
+        w = self.surfaces[h] = FakeWindow(h, self)
+        return w
+
+
+@pytest.fixture
+def desk(monkeypatch):
+    d = FakeDesktop()
+    d.add(10, "Counter")
+    monkeypatch.setattr(app, "DESKTOP", d)
+    monkeypatch.setattr(app, "_sleep", lambda s: None)
+    monkeypatch.setattr(app, "UNCHANGED_WAIT", 0)
+    monkeypatch.setattr(app, "VALUE_WAIT", 0)
+    monkeypatch.setattr(app, "OPEN_WAIT", 0.05)
+    monkeypatch.setattr(app, "CLOSE_WAIT", 0)
+    monkeypatch.setattr(app, "_in_browser", lambda el: False)
+    monkeypatch.setattr(app, "_value_pattern", lambda el: None)
+
+    def read_field(el):
+        for m in d.models.values():
+            for r in m.rows:
+                if r["rid"] == el.rid and r["kind"] == "fill":
+                    return r.get("value") or ""
+        return ""
+    monkeypatch.setattr(app, "_read_field", read_field)
+    monkeypatch.setattr(app, "_type_real", lambda win, el, text: win.calls.append(("typed", text)))
+    monkeypatch.setattr(app, "_post_key", lambda hwnd, vk: d.surfaces[10].calls.append(("key", vk)))
+    monkeypatch.setattr(app, "_real_key", lambda win, combo: win.calls.append(("real_key", combo)))
+    return d
+
+
+def new_ctx(**config):
+    return Context(goal="", session=None, workdir=Path("."), config=Config(**config), cancel=threading.Event())
+
+
+@pytest.fixture
+def ctx(desk):
+    """A run that opened window 10 and has read it."""
+    c = new_ctx()
+    app._claim(c, 10)
+    app._touch(c, 10)
+    call(c, "app_read", window=0, mode="both")
+    return c
+
+
+def call(ctx, name, **args):
+    return get(name).run(args, ctx)
+
+
+def sid(ctx, label):
+    for c in ctx.state["app_seen"]["controls"].values():
+        if c["label"] == label:
+            return c["sid"]
+    raise AssertionError(f"no control {label!r}")
+
+
+# ------------------------------------------------------------------ registry and reading
+
+def test_ten_tools_registered_with_flat_schemas():
+    for n in NAMES:
+        t = get(n)
+        assert t and t.toolset == "app", n
+        p = t.parameters
+        assert p["required"] == list(p["properties"]) and p["additionalProperties"] is False
+    assert {n for n in NAMES if get(n).effect == "read"} == {"app_list", "app_read"}
+    assert all(get(n).facts for n in ("app_open", "app_click", "app_fill", "app_select", "app_key"))
+
+
+def test_read_is_the_compact_form(ctx):
+    r = call(ctx, "app_read", window=0, mode="both")
+    assert r.ok and r.signature
+    lines = r.text.splitlines()
+    assert lines[0] == 'WINDOW "Counter" (counter)'
+    assert '[1] button "Add"' in lines
+    assert '[3] select "Size" = "Small" {Small | Large}' in lines
+    assert lines[lines.index("TEXT") + 1] == "Count is 0"
+    assert ctx.state["surface_read"]().startswith('WINDOW "Counter"')
+
+
+def test_read_modes(ctx):
+    assert "TEXT" not in call(ctx, "app_read", window=0, mode="controls").text
+    text = call(ctx, "app_read", window=0, mode="text").text
+    assert "[1]" not in text and "Count is 0" in text
+    assert not call(ctx, "app_read", window=0, mode="all").ok
+
+
+def test_a_long_field_value_is_given_whole_in_text(ctx, desk):
+    desk.models[10].rows[1]["value"] = "line one\r\n" + "x" * 200
+    text = call(ctx, "app_read", window=0, mode="text").text
+    assert 'FIELD [2] "Name" holds:\nline one\n' + "x" * 200 in text
+
+
+def test_the_window_is_made_pinned_quiet_and_patterns_first(monkeypatch):
+    made = {}
+
+    class Recorder:
+        def __init__(self, pid, **kw):
+            made.update(kw, pid=pid)
+    monkeypatch.setattr(app, "Window", Recorder)
+    monkeypatch.setattr(app.native, "_pid", lambda h: 4242)
+    w = app.Desktop.window(app.DESKTOP, 5)
+    assert made == {"pid": 4242, "anchor": 5, "only_anchor": True, "quiet_read": True, "patterns_first": True}
+    assert w.background is True
+
+
+def test_a_quiet_read_opens_no_dropdown_and_asks_no_model(monkeypatch):
+    """The real Window, quiet: a closed dropdown's options come only from the tree, and a
+    region OCR finds empty is left empty, never sent to the vision model."""
+    from agent.native import window as native
+
+    class Combo:
+        ControlTypeName, Name = "ComboBoxControl", "Size"
+
+        def GetChildren(self):
+            return []
+
+    w = native.Window(0, quiet_read=True)
+    w._read_options = lambda c: (_ for _ in ()).throw(AssertionError("opened the dropdown"))
+    monkeypatch.setattr(native, "_pattern", lambda el, pid: None)
+    c = w._control(Combo(), "ComboBoxControl", "Size", None, None, "win")
+    assert c["kind"] == "select" and "options" not in c
+
+    class Gap:
+        Name = "Folders"
+
+        class BoundingRectangle:
+            left, top, right, bottom = 0, 0, 200, 200
+
+    from PIL import Image
+    w._pixels = lambda: Image.new("RGB", (400, 400))
+    monkeypatch.setattr(native.vision, "list_items",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("asked the vision model")))
+    assert w._fill_gap(Gap(), "listitem", None, None, start=0) == []
+
+
+def test_the_default_window_still_reads_options_by_opening(monkeypatch):
+    from agent.native import window as native
+    w = native.Window(0)
+    assert not w.quiet_read and not w.patterns_first
+    opened = []
+    w._read_options = lambda c: opened.append(c) or ["A"]
+    monkeypatch.setattr(native, "_pattern", lambda el, pid: None)
+
+    class Combo:
+        ControlTypeName = "ComboBoxControl"
+    assert w._control(Combo(), "ComboBoxControl", "Size", None, None, "win")["options"] == [{"label": "A"}]
+    assert opened
+
+
+def test_a_read_sends_no_input(ctx, desk):
+    w = desk.surfaces[10]
+    w.calls.clear()
+    call(ctx, "app_read", window=0, mode="both")
+    assert w.calls == ["observe"]
+
+
+# ------------------------------------------------------------------ ids
+
+def test_ids_stay_with_their_control_across_reads(ctx, desk):
+    add = sid(ctx, "Add")
+    desk.models[10].rows.insert(0, {"rid": 9, "kind": "click", "role": "button", "label": "New"})
+    r = call(ctx, "app_read", window=0, mode="controls")
+    assert f'[{add}] button "Add"' in r.text and '[6] button "New"' in r.text
+    assert call(ctx, "app_click", id=add).ok
+    assert desk.models[10].count == 1
+
+
+def test_a_control_gone_since_the_read_is_stale(ctx, desk):
+    add = sid(ctx, "Add")
+    desk.models[10].rows.pop(0)
+    call(ctx, "app_read", window=0, mode="controls")
+    r = call(ctx, "app_click", id=add)
+    assert not r.ok and "read the window again" in r.text
+
+
+def test_a_renamed_control_is_refused_not_misclicked(ctx, desk):
+    add = sid(ctx, "Add")
+    desk.models[10].rows[0]["label"] = "Delete everything"
+    r = call(ctx, "app_click", id=add)
+    assert not r.ok and r.changed is False and "changed since the window was read" in r.text
+    assert desk.models[10].count == 0
+
+
+def test_an_unknown_id_says_to_read(ctx):
+    r = call(ctx, "app_click", id=99)
+    assert not r.ok and "app_read" in r.text
+
+
+def test_acting_before_any_read_says_to_read(desk):
+    c = new_ctx()
+    app._touch(c, 10)
+    r = call(c, "app_click", id=1)
+    assert not r.ok and "app_read" in r.text
+
+
+# ------------------------------------------------------------------ click
+
+def test_click_that_took_effect(ctx, desk):
+    r = call(ctx, "app_click", id=sid(ctx, "Add"))
+    assert r.ok and r.changed is True and r.signature
+    assert "it took effect (through UI Automation)" in r.text
+    assert "the window now says 'Count is 1'" in r.text
+    assert "borrowed" not in r.text
+
+
+def test_a_blind_click_that_did_nothing_goes_up_the_ladder(ctx, desk):
+    w = desk.surfaces[10]
+    w.rung = "dead"                         # the posted click lands nowhere
+    r = call(ctx, "app_click", id=sid(ctx, "Add"))
+    assert w.escalated == ["Add"] and r.changed is True
+    assert "by a window message, then with the real pointer" in r.text
+    assert "pointer and keyboard were borrowed" in r.text
+
+
+def test_a_pattern_press_that_changed_nothing_is_not_repeated(ctx, desk):
+    w = desk.surfaces[10]
+    r = call(ctx, "app_click", id=sid(ctx, "Nothing"))
+    assert r.ok and r.changed is False and w.escalated == []
+    assert "The app took the input" in r.text
+
+
+def test_a_dropdown_or_field_is_not_clicked(ctx):
+    assert "app_select" in call(ctx, "app_click", id=sid(ctx, "Size")).text
+    assert "app_fill" in call(ctx, "app_click", id=sid(ctx, "Name")).text
+
+
+def test_a_dialog_the_click_opened_becomes_the_window_and_is_read(ctx, desk):
+    r = call(ctx, "app_click", id=sid(ctx, "Open dialog"))
+    assert r.ok and r.changed
+    assert 'It opened a dialog "Settings"' in r.text and 'WINDOW "Settings"' in r.text
+    assert ctx.state["app_current"] == 77 and 77 in ctx.state["app_windows"]
+    assert call(ctx, "app_read", window=0, mode="controls").text.startswith('WINDOW "Settings"')
+    desk.windows.pop(77)                    # it closed: back to the window it came from
+    assert call(ctx, "app_read", window=0, mode="controls").text.startswith('WINDOW "Counter"')
+
+
+def test_new_controls_are_capped_at_25(ctx, desk):
+    m = desk.models[10]
+
+    def add_many(*a, **k):
+        m.rows += [{"rid": 100 + n, "kind": "click", "role": "button", "label": f"B{n}"} for n in range(30)]
+        return True, {"rung": "pattern"}
+    desk.surfaces[10].act = add_many
+    r = call(ctx, "app_click", id=sid(ctx, "Nothing"))
+    rows = [l for l in r.text.splitlines() if l.startswith("[")]
+    assert "NEW CONTROLS" in r.text and len(rows) == 25 and "and 5 more" in r.text
+
+
+# ------------------------------------------------------------------ fill, select
+
+def test_fill_puts_the_text_and_says_the_field_holds_it(ctx, desk):
+    r = call(ctx, "app_fill", id=sid(ctx, "Name"), text="Ada")
+    assert r.ok and r.changed and 'The field holds "Ada" now.' in r.text
+    assert "by a window message" in r.text and desk.models[10].rows[1]["value"] == "Ada"
+
+
+def test_fill_says_when_the_field_changed_the_text(ctx, desk):
+    desk.field_filter = lambda t: t[:3]
+    r = call(ctx, "app_fill", id=sid(ctx, "Name"), text="Adalbert")
+    assert 'holds "Ada", not what was typed' in r.text
+    assert ("typed", "Adalbert") not in desk.surfaces[10].calls       # the keyboard would only do the same
+
+
+def test_fill_types_at_the_keyboard_only_when_nothing_else_kept_it(ctx, desk, monkeypatch):
+    w = desk.surfaces[10]
+    w._set_text = lambda el, text: False
+    call(ctx, "app_fill", id=sid(ctx, "Name"), text="Ada")
+    assert ("typed", "Ada") in w.calls
+
+
+def test_fill_refuses_a_password_and_a_terminal(ctx, desk):
+    desk.models[10].rows[1]["label"] = "Password"
+    call(ctx, "app_read", window=0, mode="controls")
+    r = call(ctx, "app_fill", id=sid(ctx, "Password"), text="hunter2")
+    assert not r.ok and "ask_user" in r.text
+    desk.models[10].rows[1].update(label="Shell", role="terminal")
+    call(ctx, "app_read", window=0, mode="controls")
+    assert "shell_run" in call(ctx, "app_fill", id=sid(ctx, "Shell"), text="dir").text
+
+
+def test_select_by_a_known_option(ctx, desk):
+    r = call(ctx, "app_select", id=sid(ctx, "Size"), option="large")
+    assert r.ok and r.changed and desk.models[10].rows[2]["value"] == "Large"
+
+
+def test_select_lists_the_options_when_none_matches(ctx):
+    r = call(ctx, "app_select", id=sid(ctx, "Size"), option="Huge")
+    assert not r.ok and "Small | Large" in r.text
+
+
+def test_select_with_options_unread_reports_what_the_list_showed(ctx, desk):
+    del desk.models[10].rows[2]["options"]
+    desk.hidden_options = ["Tiny", "Medium"]
+    call(ctx, "app_read", window=0, mode="controls")
+    r = call(ctx, "app_select", id=sid(ctx, "Size"), option="Huge")
+    assert not r.ok and "Tiny | Medium" in r.text
+    r = call(ctx, "app_select", id=sid(ctx, "Size"), option="med")
+    assert r.ok and desk.models[10].rows[2]["value"] == "Medium"
+
+
+# ------------------------------------------------------------------ keys, scroll, point
+
+def test_key_is_posted_in_the_background(ctx, desk, monkeypatch):
+    def enter(hwnd, vk):
+        desk.models[10].text = ["Entered"]
+    monkeypatch.setattr(app, "_post_key", enter)
+    r = call(ctx, "app_key", keys="Enter")
+    assert r.ok and r.changed and "by a window message" in r.text and "borrowed" not in r.text
+
+
+def test_posted_keys_that_did_nothing_go_to_the_real_keyboard(ctx, desk):
+    r = call(ctx, "app_key", keys="Escape")
+    w = desk.surfaces[10]
+    assert ("real_key", ["escape"]) in w.calls and 10 in w._no_posts
+    assert "borrowed" in r.text
+
+
+def test_characters_go_as_characters_and_bad_keys_are_refused(ctx, desk):
+    call(ctx, "app_key", keys="7 +")
+    assert ("chars", "7") in desk.surfaces[10].calls
+    assert not call(ctx, "app_key", keys="ctrl+blorp").ok
+    assert not call(ctx, "app_key", keys="win+r").ok
+    assert "app_close" in call(ctx, "app_key", keys="alt+F4").text
+
+
+def test_scroll_with_nothing_to_scroll(ctx):
+    r = call(ctx, "app_scroll", direction="down", id="0")
+    assert r.ok and r.changed is False and "Nothing in this window scrolls" in r.text
+
+
+def test_click_at_a_drawn_point_goes_by_message_first(ctx, desk):
+    w = desk.surfaces[10]
+    w._post_click_at = lambda x, y: (setattr(desk, "pix", b"b"), (True, {}))[1]
+    r = call(ctx, "app_click_at", x=10, y=20)
+    assert r.ok and r.changed and not any(c[0] == "real_at" for c in w.calls if isinstance(c, tuple))
+    assert not call(ctx, "app_click_at", x=900, y=20).ok
+
+
+def test_click_at_that_changed_nothing_uses_the_real_pointer(ctx, desk):
+    r = call(ctx, "app_click_at", x=10, y=20)
+    assert ("real_at", 110, 120) in desk.surfaces[10].calls and "borrowed" in r.text
+
+
+# ------------------------------------------------------------------ who may act
+
+def test_an_elevated_window_is_refused(ctx, desk):
+    desk.elevated_pids.add(100)
+    for name, args in (("app_read", {"window": 0, "mode": "both"}), ("app_click", {"id": 1})):
+        r = call(ctx, name, **args)
+        assert not r.ok and "administrator" in r.text and "ask_user" in r.text
+
+
+def test_a_locked_screen_and_a_uac_prompt_are_refused(ctx, desk):
+    desk.is_locked = True
+    r = call(ctx, "app_click", id=1)
+    assert not r.ok and "locked" in r.text and desk.models[10].count == 0
+    desk.is_locked, desk.is_uac = False, True
+    r = call(ctx, "app_read", window=0, mode="both")
+    assert not r.ok and "UAC" in r.text
+    assert not call(ctx, "app_open", target="Counter").ok and not desk.launches
+
+
+def test_a_local_only_app_is_not_read_for_a_hosted_driver(desk, monkeypatch):
+    monkeypatch.setattr(app.agent_config, "LOCAL_ONLY_APPS", ("keepass",))
+    desk.add(20, "Vault", pid=200, app="KeePass")
+    hosted = new_ctx(models={"driver": ["deepseek:x"]}, providers={"deepseek": {"kind": "openai",
+                                                                                 "url": "https://api.deepseek.com"}})
+    call(hosted, "app_list")
+    n = next(k for k, h in hosted.state["app_list"].items() if h == 20)
+    assert '"(title kept local)"' in call(hosted, "app_list").text
+    r = call(hosted, "app_read", window=n, mode="both")
+    assert not r.ok and "local-only" in r.text and "Vault" not in r.text
+    local = new_ctx(models={"driver": ["ollama:q"]}, providers={"ollama": {"kind": "ollama"}})
+    call(local, "app_list")
+    assert call(local, "app_read", window=n, mode="both").ok
+
+
+# ------------------------------------------------------------------ list, open, close
+
+def test_list_marks_the_runs_own_windows(ctx, desk):
+    desk.add(30, "Person's notes", pid=300, app="notes")
+    r = call(ctx, "app_list")
+    assert '"Counter" (counter) - opened by this run, last used' in r.text
+    assert '"Person\'s notes" (notes)' in r.text and r.text.count("opened by this run") == 1
+
+
+def test_open_starts_the_app_and_claims_only_its_new_window(desk):
+    c = new_ctx()
+    desk.on_launch = lambda spec: desk.add(40, "Counter", pid=400)
+    r = call(c, "app_open", target="counter")
+    assert r.ok and r.changed and desk.launches[0]["id"] == "Fake.Counter_1!App"
+    assert c.state["app_windows"] == [40] and c.state["app_current"] == 40
+    assert 'WINDOW "Counter"' in r.text
+
+
+def test_open_that_brings_no_new_window_claims_nothing(desk):
+    c = new_ctx()
+    r = call(c, "app_open", target="Counter")
+    assert not r.ok and not c.state.get("app_windows") and "already open" in r.text
+
+
+def test_open_refuses_scripts_browsers_and_unknown_names(desk, tmp_path):
+    c = new_ctx()
+    script = tmp_path / "x.ps1"
+    script.write_text("")
+    assert "shell_run" in call(c, "app_open", target=str(script)).text
+    assert "browser_open" in call(c, "app_open", target="Microsoft Edge").text
+    assert "no installed app" in call(c, "app_open", target="Frobnicator").text
+    assert not desk.launches
+
+
+def test_close_refuses_a_window_the_run_did_not_open(ctx, desk):
+    desk.add(30, "Person's notes", pid=300, app="notes")
+    call(ctx, "app_list")
+    n = next(k for k, h in ctx.state["app_list"].items() if h == 30)
+    r = call(ctx, "app_close", window=n)
+    assert not r.ok and "only the person closes it" in r.text and desk.closed == []
+
+
+def test_close_a_window_the_run_opened(ctx, desk):
+    r = call(ctx, "app_close", window=0)
+    assert r.ok and desk.closed == [10] and ctx.state["app_windows"] == []
+
+
+def test_end_of_run_closes_only_own_windows_by_handle(ctx, desk):
+    desk.add(30, "Person's notes", pid=300, app="notes")
+    desk.add(50, "Reused handle", pid=100)
+    app._claim(ctx, 50)
+    desk.windows[50]["pid"] = 999            # the handle now belongs to another process
+    app.close(ctx)
+    assert desk.closed == [10] and 30 in desk.windows and 50 in desk.windows
+    assert "app_windows" not in ctx.state
+
+
+# ------------------------------------------------------------------ facts
+
+def test_facts_for_the_gate(ctx, desk, monkeypatch):
+    f = get("app_click").facts({"id": sid(ctx, "Add")}, ctx)
+    assert f == {"app": "counter", "role": "button", "label": "Add", "secret": False, "title": "Counter"}
+    desk.models[10].rows[1]["label"] = "Password"
+    call(ctx, "app_read", window=0, mode="controls")
+    assert get("app_fill").facts({"id": sid(ctx, "Password"), "text": "x"}, ctx)["secret"] is True
+    assert get("app_key").facts({"keys": "ctrl+s"}, ctx)["label"] == "keys ctrl+s"
+    assert get("app_close").facts({"window": 0}, ctx)["label"] == "Counter"
+    monkeypatch.setattr(app.surface, "ask_before_opening", lambda name: "LAUNCH: risky")
+    f = get("app_open").facts({"target": "counter"}, ctx)
+    assert f["app"] == "Counter" and f["path"] == "Fake.Counter_1!App" and f["kind"] == "system"
+    monkeypatch.setattr(app.surface, "ask_before_opening", lambda name: None)
+    assert "kind" not in get("app_open").facts({"target": "counter"}, ctx)
+
+
+# ------------------------------------------------------------------ live
+
+LIVE = pytest.mark.skipif(not os.getenv("CUSE_DESKTOP_TESTS"), reason="set CUSE_DESKTOP_TESTS=1: opens apps")
+
+
+@pytest.fixture
+def live(monkeypatch):
+    """A run context whose windows are all closed at the end, by handle; and a check that the
+    run never claims a window that was open before it."""
+    before = set(app.DESKTOP.top_windows())
+    c = new_ctx()
+    yield c
+    claimed = list(c.state.get("app_windows") or ())
+    assert not set(claimed) & before, "claimed a window that was open before the test"
+    app.close(c)
+
+
+def _ids(ctx):
+    return ctx.state["app_seen"]["controls"].values()
+
+
+def _sid(ctx, label, kind=None):
+    return next(c["sid"] for c in _ids(ctx) if c["label"] == label and (kind is None or c["kind"] == kind))
+
+
+@LIVE
+def test_live_notepad_typed_in_the_background_read_back_and_save_dialog_cancelled(live):
+    front = app.DESKTOP.foreground()
+    r = call(live, "app_open", target="Notepad")
+    if not r.ok:
+        pytest.skip(f"Notepad gave no new window of its own: {r.text}")
+    hwnd = live.state["app_current"]
+    print(f"\nNotepad read: {len(r.text)} chars")
+    doc = next(c["sid"] for c in _ids(live) if c["kind"] == "fill")
+    r = call(live, "app_fill", id=doc, text="cuse live test\nsecond line")
+    assert r.ok and r.changed and "by a window message" in r.text and "borrowed" not in r.text
+    text = call(live, "app_read", window=0, mode="text").text
+    assert "cuse live test" in text
+    r = call(live, "app_key", keys="End x")
+    assert "cuse live testx" in call(live, "app_read", window=0, mode="text").text
+    assert app.DESKTOP.foreground() == front or not front    # the person's window stayed in front
+    r = call(live, "app_click", id=_sid(live, "File"))
+    assert r.ok and r.changed
+    r = call(live, "app_click", id=_sid(live, "Save as"))
+    assert r.ok and "Save as" in r.text and live.state["app_current"] != hwnd
+    assert "Not read, kept on this PC" in r.text           # its folders and files stay here
+    cancel = _sid(live, "Cancel")
+    r = call(live, "app_click", id=cancel)
+    assert r.ok and r.changed and live.state["app_current"] == hwnd
+    # Empty again, so it closes without asking and Notepad keeps nothing of the test.
+    doc = next(c["sid"] for c in _ids(live) if c["kind"] == "fill")
+    call(live, "app_fill", id=doc, text="")
+    r = call(live, "app_close", window=0)
+    if live.state["app_windows"]:
+        call(live, "app_click", id=_sid(live, "Don't save"))
+    assert not app.DESKTOP.exists(hwnd)
+
+
+@LIVE
+def test_live_calculator_buttons_pressed_and_result_read(live):
+    r = call(live, "app_open", target="Calculator")
+    if not r.ok:
+        pytest.skip(f"Calculator gave no new window of its own: {r.text}")
+    print(f"\nCalculator read: {len(r.text)} chars")
+    for label in ("Seven", "Multiply by", "Six", "Equals"):
+        r = call(live, "app_click", id=_sid(live, label))
+        assert r.ok and r.changed, r.text
+    assert "Display is 42" in call(live, "app_read", window=0, mode="text").text
+    r = call(live, "app_key", keys="Escape")
+    assert r.ok and "Display is 0" in call(live, "app_read", window=0, mode="text").text
+    call(live, "app_key", keys="9 + 1 =")
+    assert "Display is 10" in call(live, "app_read", window=0, mode="text").text

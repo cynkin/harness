@@ -37,6 +37,8 @@ MAX_REFUSALS = 2        # finish refusals sent back to the model; the next finis
 SAME_VIEW = 4           # the same surface this many times in the recent window is a stall
 UNCHANGED = 3           # this many actions in a row that changed nothing is a stall
 ADVICE_WORDS = 120
+# A sub-agent cannot spawn its own, cannot ask the person, and leaves memory and skills alone.
+PARENT_ONLY = {"delegate", "ask_user", "remember", "memory_rewrite", "skill_save"}
 
 
 @dataclass
@@ -54,29 +56,44 @@ def run(goal: str, *, config: Config | None = None, approver=None, session: Sess
         toolsets: Iterable[str] | None = None, driver=None,
         gate=None, checker=None, strong=None, helper=None,
         state: dict | None = None, cancel: threading.Event | None = None,
-        workdir: Path | None = None, extra: str = "") -> Outcome:
+        workdir: Path | None = None, extra: str | None = None, memory: bool = True,
+        depth: int = 0) -> Outcome:
     """Run `goal` to an Outcome. Pass `session` (from Session.load) to resume a stopped run.
 
     The model roles default to cuse.toml's; tests and callers may hand in their own. `state`
     seeds ctx.state (the CLI puts its ask_user there), `cancel` lets another thread stop the
-    run, `extra` (skills index, memory) follows the goal in the first message.
+    run. `extra` follows the goal in the first message; left None it is memory (unless
+    `memory` is False) and the skills index, read once here. `depth` 1 is a sub-agent
+    (tools/agents.py): it has no PARENT_ONLY tools and leaves the usage tally alone.
     """
     config = config or load_config()
     session = session or Session.new(goal, root=config.root / "runs" / "sessions")
     if driver is None:
         from . import llm
-        llm.reset_usage()               # the cost in the outcome is this run's alone
+        if depth == 0:
+            llm.reset_usage()           # the cost in the outcome is this run's (and its children's)
         driver = llm.provider("driver", config)
         strong = strong or llm.provider("strong", config)
     if checker is None:
         checker = _from_llm("checker", config)
     if gate is None:
         gate = _default_gate(config, checker)
-    tools = {t.name: t for t in registry.tools_for(set(toolsets or config.toolsets) | {"core"})}
+    tools = {t.name: t for t in registry.tools_for(set(toolsets or config.toolsets) | {"core"})
+             if depth == 0 or t.name not in PARENT_ONLY}
+    if extra is None:
+        from . import skills
+        extra = skills.extra(config.root, memory=memory)
     ctx = Context(goal=session.goal or goal, session=session, workdir=Path(workdir or Path.cwd()),
                   config=config, cancel=cancel or threading.Event(), state=dict(state or {}),
-                  gate=gate, approver=approver)
-    return Run(ctx, tools, driver=driver, checker=checker, strong=strong, helper=helper).go(extra)
+                  gate=gate, approver=approver, depth=depth)
+    run_ = Run(ctx, tools, driver=driver, checker=checker, strong=strong, helper=helper)
+    if "delegate" in tools:
+        # What delegate hands a child: the same judges and first-message extra, and a way back
+        # for the child's tokens and cost.
+        ctx.state["family"] = {"checker": checker, "strong": strong, "helper": helper,
+                               "extra": extra, "add": run_.add_child,
+                               "toolsets": {t.toolset for t in tools.values()}}
+    return run_.go(extra)
 
 
 class Run:
@@ -88,14 +105,19 @@ class Run:
         self.schemas = registry.schemas(list(tools.values()))     # fixed for the run: cached prefix
         self.started = time.monotonic()
         self.steps = 0                  # replies from the driver
-        self.usage, self.calls = Usage(), 0
+        self.usage, self.calls = Usage(), 0     # this run's model calls, and its children's
+        self.cost = 0.0                 # USD of this run's own model calls, and its children's
+        self.children = 0               # sub-agents that ran
+        self.tally = threading.Lock()   # children report from their own threads
         self.last_prompt = None         # (real prompt tokens, messages sent) of the last reply
+        self.allowed_notes: dict[str, str] = {}     # call id -> the gate's note on an allowed call
         self.pending: list[tuple[str, str]] = []    # reminders (kind, text) for the next call
         self.warned: set[str] = set()   # budgets already at 80%
         self.silent = 0                 # replies in a row without a tool call
         self.refusals = 0               # finish calls the verifier turned down
         self.refused = ("", "")         # (answer, reason) of the last refused finish
         self.told_to_finish = False     # the "every step is done: finish" reminder went out
+        self.done_since = None          # the step at which every plan step was first seen done
         self.verified = ""
         self.planned = False
         self.allowed: set[tuple[str, str]] = set()   # (tool, kind) the person allowed for the session
@@ -191,7 +213,7 @@ class Run:
         reply = _wait(lambda: self.driver.chat(messages, self.schemas if tools else None), self.ctx.cancel)
         if reply is None:
             return None
-        self.count(reply.usage)
+        self.count(reply.usage, reply.model)
         if tools:                       # the closing summary call is not a step
             self.steps += 1
         self.last_prompt = (reply.usage.prompt, len(messages))
@@ -223,7 +245,7 @@ class Run:
                     if isinstance(ended, Outcome):
                         return ended
                     result = ended
-                self.record(call, result, seconds, outside)
+                self.record(call, result, seconds, outside, note=self.allowed_notes.pop(call.id, ""))
                 if tool and tool.effect != "read" and (not result.ok or result.changed is False):
                     skip = skip or prompts.SKIPPED.format(name=call.name)
         return None
@@ -246,10 +268,16 @@ class Run:
             return ToolResult(prompts.BAD_ARGS.format(name=call.name, fault=fault), ok=False)
         if skip and tool.effect != "read":
             return ToolResult(skip, ok=False)
-        return self.permit(tool, call.args) or tool
+        verdict = self.permit(tool, call.args)
+        if isinstance(verdict, ToolResult):
+            return verdict
+        if verdict:                     # allowed, with a note for the model (a backup was made)
+            self.allowed_notes[call.id] = verdict
+        return tool
 
-    def permit(self, tool: Tool, args: dict) -> ToolResult | None:
-        """The gate's verdict, and the person's answer when it asks. None means go ahead."""
+    def permit(self, tool: Tool, args: dict) -> ToolResult | str | None:
+        """The gate's verdict, and the person's answer when it asks. None (or a note to put
+        before the tool's result) means go ahead; a ToolResult says why not."""
         if hasattr(self.ctx.gate, "backup_paths"):
             # The real gate: approve.decide also keeps "session"/"always" answers, copies the
             # files a call overwrites, and logs the approval itself.
@@ -258,7 +286,9 @@ class Run:
                 allowed, message = approve.decide(self.ctx.gate, self.ctx.approver, tool, args, self.ctx)
             except Exception as e:      # a broken gate fails closed
                 allowed, message = False, f"Not run: the permission check failed ({type(e).__name__}: {e})."
-            return None if allowed else ToolResult(message, ok=False)
+            if allowed:
+                return message or None
+            return ToolResult(message, ok=False)
         try:
             decision = self.ctx.gate.check(tool, args, self.ctx)
         except Exception as e:          # a broken gate fails closed
@@ -313,9 +343,11 @@ class Run:
             result = ToolResult(str(result))
         return result, round(time.monotonic() - start, 2)
 
-    def record(self, call: ToolCall, result: ToolResult, seconds: float = 0.0, outside: bool = False) -> None:
+    def record(self, call: ToolCall, result: ToolResult, seconds: float = 0.0, outside: bool = False,
+               note: str = "") -> None:
         """Log one result as the model will read it: long text cut to head, tail and a file;
-        text from outside wrapped as data."""
+        text from outside wrapped as data; the gate's note on an allowed call (a backup was
+        made) first, outside the wrapping, since the harness wrote it."""
         text, saved, cap = result.text, None, self.ctx.config.limit("result_chars")
         if len(text) > cap:
             saved = self.session.save_output(text)
@@ -323,6 +355,8 @@ class Run:
             text = head + prompts.CUT.format(cut=len(text) - len(head) - len(tail), path=saved) + tail
         if outside:
             text = prompts.wrap(text)
+        if note:
+            text = f"{note}\n{text}"
         self.session.append("tool", call_id=call.id, name=call.name, args=call.args, content=text,
                             ok=result.ok, changed=result.changed, signature=result.signature,
                             seconds=seconds, saved=saved and str(saved), data=result.data)
@@ -389,11 +423,17 @@ class Run:
                 self.advise(plan)
         elif self.ctx.state.get("plan") and all(s.get("status") == "done" for s in self.ctx.state["plan"]):
             # Showing a finished plan again only invites another update_plan; say what is left.
-            if not self.told_to_finish:
+            # Only once a whole step has passed with the plan done and no finish: the model may
+            # send the last plan update and the finish in separate replies.
+            if self.done_since is None:
+                self.done_since = self.steps
+            elif not self.told_to_finish and self.steps > self.done_since:
                 self.told_to_finish = True
                 self.remind("finish", prompts.FINISH_NOW)
-        elif self.steps % PLAN_EVERY == 0 and self.ctx.state.get("plan"):
-            self.remind("plan", prompts.PLAN_NOW.format(plan=plan))
+        else:
+            self.done_since = None
+            if self.steps % PLAN_EVERY == 0 and self.ctx.state.get("plan"):
+                self.remind("plan", prompts.PLAN_NOW.format(plan=plan))
 
     def advise(self, plan: str) -> None:
         """One call to the strong role for advice; a failure just means no advice."""
@@ -406,8 +446,8 @@ class Run:
                                  {"role": "user", "content": facts}], None, max_tokens=600)
         except ProviderError:
             return
-        self.count(reply.usage)
-        advice = " ".join(reply.content.split()[:ADVICE_WORDS])
+        self.count(reply.usage, reply.model)
+        advice =" ".join(reply.content.split()[:ADVICE_WORDS])
         if advice:
             self.remind("advice", prompts.ADVICE.format(advice=advice))
 
@@ -423,9 +463,21 @@ class Run:
                                 content="\n\n".join(t for _, t in self.pending))
             self.pending.clear()
 
-    def count(self, usage: Usage) -> None:
-        self.usage.add(usage)
-        self.calls += 1
+    def count(self, usage: Usage, model: str = "") -> None:
+        price = _from_llm("cost", model, usage) if model else None
+        with self.tally:
+            self.usage.add(usage)
+            self.calls += 1
+            self.cost += price or 0.0
+
+    def add_child(self, usage: dict) -> None:
+        """A sub-agent's outcome usage, added to this run's (delegate calls it from its thread).
+        Its tokens count against this run's token budget too."""
+        with self.tally:
+            self.usage.add(Usage(*(int(usage.get(k, 0)) for k in ("prompt", "cached", "completion", "reasoning"))))
+            self.calls += int(usage.get("calls", 0))
+            self.cost += float(usage.get("cost", 0.0))
+            self.children += 1 + int(usage.get("sub_agents", 0))
 
     def close(self) -> None:
         """Stop what this run started: background commands (its own processes, by id) and the
@@ -439,6 +491,11 @@ class Run:
         try:
             from .tools import browser
             browser.close(self.ctx)
+        except Exception:
+            pass
+        try:
+            from .tools import app      # only the windows this run opened, by handle
+            app.close(self.ctx)
         except Exception:
             pass
 
@@ -456,9 +513,17 @@ class Run:
         usage = {"prompt": u.prompt, "cached": u.cached, "completion": u.completion,
                  "reasoning": u.reasoning, "cache_hit": round(u.cached / u.prompt, 3) if u.prompt else 0.0,
                  "calls": self.calls}
-        report = _from_llm("usage_report")
+        # Cost. The tally in cuse.llm is process-wide and counts every model call (driver,
+        # checker, advice, compaction, children's). A main run resets it when it starts, so its
+        # report is the whole run, children included (they never reset it). A sub-agent runs
+        # inside that, so its report would be the parent's: it states the price of its own
+        # driver and advice calls instead, which delegate adds to the parent's outcome usage.
+        usage["cost"] = round(self.cost, 10)
+        report = _from_llm("usage_report") if self.ctx.depth == 0 else None
         if isinstance(report, dict) and "cost" in report:
             usage["cost"] = report["cost"]
+        if self.children:
+            usage["sub_agents"] = self.children
         seconds = round(time.monotonic() - self.started, 1)
         self.close()
         self.session.append("end", status=status, answer=answer, steps=self.steps, seconds=seconds,

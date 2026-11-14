@@ -15,7 +15,7 @@ DEFAULT_LIMITS = {
     "steps": 60, "seconds": 900, "tokens": 2_000_000,
     "result_chars": 6000, "context_tokens": 60_000, "approval_seconds": 300,
 }
-DEFAULT_TOOLSETS = ["core", "browser", "shell", "files", "web", "system"]
+DEFAULT_TOOLSETS = ["core", "browser", "app", "shell", "files", "web", "system", "agents", "memory"]
 
 
 @dataclass

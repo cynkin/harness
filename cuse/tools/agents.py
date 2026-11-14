@@ -1,0 +1,122 @@
+"""delegate: hand a part of the goal to a sub-agent with a fresh context.
+
+docs/designs/harness.md, "Phase 2: the contract", "Sub-agents". The child is an ordinary
+loop.run with its own session in <parent session>/sub/<n>/, depth 1, a fresh ctx.state
+(so its own browser tab and background commands, closed when it ends) and a step limit of
+30. It shares the parent's gate, approver, working folder and stop event, so every call it
+makes is judged as the parent's would be and Ctrl+C stops it too. Only its status, answer,
+steps and session path come back: the reading it did stays out of the parent's context,
+which is the point of delegating.
+
+The parent's run leaves what a child needs in ctx.state["family"] (see loop.run): the
+checker, strong and helper models, the first-message extra, and `add`, which adds the
+child's tokens and cost to the parent's outcome.
+"""
+from __future__ import annotations
+
+import dataclasses
+import threading
+
+from ..types import Context, Tool, ToolResult
+from .registry import params, register
+
+MAX_AT_ONCE = 3
+CHILD_STEPS = 30
+TOOLSETS = ("browser", "shell", "files", "web", "system", "app")
+_lock = threading.Lock()
+
+CHILD_NOTE = ("[harness] You are a sub-agent: another agent gave you this task and reads only your "
+              "finish answer, not your tool results. Put every value it needs in the answer. Nobody "
+              "can answer questions. If you cannot finish, call finish with status \"cannot\" and say "
+              "what you found and what is missing.")
+
+
+def _slots(ctx: Context) -> threading.Semaphore:
+    with _lock:
+        return ctx.state.setdefault("delegate_slots", threading.Semaphore(MAX_AT_ONCE))
+
+
+def _next_dir(ctx: Context):
+    """<parent session>/sub/<n>/, n counting from 1 within the run."""
+    with _lock:
+        n = ctx.state["delegate_count"] = ctx.state.get("delegate_count", 0) + 1
+    path = ctx.session.dir / "sub" / str(n)
+    path.mkdir(parents=True, exist_ok=False)
+    return n, path
+
+
+def _provider(ctx: Context, role: str):
+    """The model for the child: a caller's own (tests) or cuse.toml's chain for the role."""
+    make = ctx.state.get("provider_for")
+    if make is not None:
+        return make(role)
+    from .. import llm
+    return llm.provider(role, ctx.config)
+
+
+def delegate(args: dict, ctx: Context) -> ToolResult:
+    if ctx.depth != 0:
+        return ToolResult("A sub-agent cannot delegate; do the task yourself.", ok=False)
+    task = str(args.get("task", "")).strip()
+    sets = [str(s) for s in args.get("toolsets") or []]
+    role = args.get("model")
+    if not task:
+        return ToolResult("Say what the sub-agent should do and what it should report back.", ok=False)
+    if not sets or any(s not in TOOLSETS for s in sets):
+        return ToolResult(f"toolsets must be a non-empty list from: {', '.join(TOOLSETS)}.", ok=False)
+    if role not in ("helper", "driver"):
+        return ToolResult('model must be "helper" or "driver".', ok=False)
+    family = ctx.state.get("family") or {}
+    mine = family.get("toolsets")
+    if mine is not None and any(s not in mine for s in sets):
+        # A child never gets more than its parent: a run without the browser has no child with one.
+        return ToolResult(f"This run has only these toolsets to give: "
+                          f"{', '.join(s for s in TOOLSETS if s in mine) or 'none'}.", ok=False)
+
+    slots = _slots(ctx)
+    while not slots.acquire(timeout=0.2):           # a fourth waits; a stop ends the wait
+        if ctx.cancel.is_set():
+            return ToolResult("Not run: the run was stopped.", ok=False)
+    try:
+        if ctx.cancel.is_set():
+            return ToolResult("Not run: the run was stopped.", ok=False)
+        from .. import loop
+        from ..session import Session
+        n, path = _next_dir(ctx)
+        session = Session(f"{ctx.session.id}/sub/{n}", path)
+        session.append("start", goal=task)
+        config = dataclasses.replace(ctx.config, limits=dict(ctx.config.limits))
+        config.limits["steps"] = min(CHILD_STEPS, config.limit("steps"))
+        extra = "\n\n".join(p for p in (family.get("extra", ""), CHILD_NOTE) if p)
+        # A fresh state: nothing of the parent's browser link, plan or notes. Only a caller's own
+        # model factory carries over, so a test's scripted child stays scripted.
+        seed = {"provider_for": ctx.state["provider_for"]} if "provider_for" in ctx.state else {}
+        out = loop.run(task, config=config, approver=ctx.approver, session=session,
+                       toolsets=[*sets, "memory"], driver=_provider(ctx, role), gate=ctx.gate,
+                       checker=family.get("checker"), strong=family.get("strong"),
+                       helper=family.get("helper"), cancel=ctx.cancel, workdir=ctx.workdir,
+                       extra=extra, depth=1, state=seed)
+    finally:
+        slots.release()
+    if family.get("add"):
+        family["add"](out.usage)
+    answer = out.answer.strip() or "(no answer: the sub-agent ended without one)"
+    text = (f"Sub-agent {n}: {out.status}, {out.steps} steps. Its log: {path}\n"
+            f"Answer:\n{answer}")
+    return ToolResult(text, ok=out.status in ("done", "gave_up", "out_of_budget"),
+                      data={"status": out.status, "steps": out.steps, "session": str(path),
+                            "usage": out.usage, "verified": out.verified})
+
+
+register(Tool(
+    name="delegate",
+    description=("Hand a self-contained part of the goal to a sub-agent with a fresh context; only "
+                 "its answer comes back. For a side question whose reading would flood your context, "
+                 "or independent parts that can run at once (call it several times in one reply, up "
+                 "to three run together). Never for one quick lookup. toolsets: only ones you have "
+                 "yourself. model: helper (cheap) or driver."),
+    parameters=params({"task": {"type": "string",
+                                "description": "What to do and exactly what to report back."},
+                       "toolsets": {"type": "array", "items": {"type": "string", "enum": list(TOOLSETS)}},
+                       "model": {"type": "string", "enum": ["helper", "driver"]}}),
+    run=delegate, toolset="agents", parallel_safe=True))
