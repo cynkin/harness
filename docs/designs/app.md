@@ -5,12 +5,17 @@ give the PC a goal, watch it work, say yes or no when asked, undo what it change
 
 ## Decisions
 
-- **Shell:** a native window holding a web view (`pywebview` on WebView2, already a dependency),
-  over a local server in the same Python process. One language, one process, no Node toolchain.
+- **Shell:** Tauri 2 (a small native window on WebView2) that starts the harness's local server
+  as a child process and shows its pages. Chosen over Electron for size and memory (about 10 MB
+  and no second browser engine, against about 100 MB and 150 MB of RAM), and over a bare web view
+  for its installer, updater, single-instance lock and tray. It needs the Rust toolchain to build.
+  `python -m cuse.app` with a plain `pywebview` window stays as the development shell.
 - **UI:** plain HTML, CSS and ES modules. No framework and no build step: the files in
-  `cuse/app/ui/` are what ships.
-- **Packaging:** PyInstaller (one folder) and an Inno Setup installer. Windows first; the harness
-  itself is Windows-only today.
+  `cuse/app/ui/` are what ships, whichever shell shows them.
+- **Packaging:** the server is frozen with PyInstaller and shipped as Tauri's sidecar; Tauri
+  bundles an NSIS `.exe` installer and an `.msi`. Per-machine install (a UAC prompt). Windows only.
+- **Signing:** none at first: a certificate costs more than the budget allows, so Windows
+  SmartScreen warns on first download. The download page gives the SHA-256.
 - **Data:** an installed copy keeps everything under `%APPDATA%\cuse\` (`CUSE_HOME`): `cuse.toml`,
   `policy.toml`, `keys.dat`, `sessions/`, `memory/`, `skills/`. A checkout keeps using the repo.
 - **Keys:** stored with Windows DPAPI (`CryptProtectData`, per user), never in plain text, never
@@ -20,14 +25,15 @@ give the PC a goal, watch it work, say yes or no when asked, undo what it change
 
 ```
 cuse/app/
-  __main__.py     python -m cuse.app  (flags: --port, --no-window, --dev)
+  __main__.py     python -m cuse.app  (flags: --port, --no-window, --dev, --parent-pid)
   server.py       the local HTTP server and the event stream
   runs.py         running sessions: threads, stop, messages, pending requests
   approver.py     an Approver that asks the UI and waits
   store.py        CUSE_HOME, settings, keys (DPAPI)
-  window.py       the pywebview window
+  window.py       the pywebview window (development shell)
   ui/             index.html, app.css, app.js, modules, icons
-packaging/        cuse.spec, installer.iss, build.ps1
+desktop/          the Tauri shell: src-tauri/ (Rust, tauri.conf.json), build.ps1
+packaging/        cuse-server.spec (PyInstaller, the sidecar)
 ```
 
 ## The server
@@ -73,12 +79,12 @@ enters the log as a `user` event before the next model call (`loop` reads `ctx.s
 
 ## The interface
 
-Three columns; the outer two collapse.
+One full-width window, like Claude Code: the run fills it. Two side panels can be shown or hidden
+and the choice is remembered.
 
-- **Left, 260 px: sessions.** "New task" at the top, then sessions by day: one line of the goal,
-  a status dot, the time. A search field filters them. Settings at the bottom.
-- **Centre: the run.** The goal as the title, with status, elapsed time and cost. Below it the
-  transcript: one row per step.
+- **Centre: the run, always.** A readable column (about 860 px at most, centred) in the full
+  window. The goal as the title, with status, elapsed time and cost. Below it the transcript: one
+  row per step.
   - A tool call is one line: an icon for its kind, a plain-words summary ("Opened
     books.toscrape.com", "Ran a command", "Wrote travel.txt"), its duration, and a mark when it
     failed or changed nothing. Clicking it opens the arguments and the result, monospaced.
@@ -90,8 +96,15 @@ Three columns; the outer two collapse.
   - The end of a run is a card: the answer, whether the check agreed, steps, time, tokens, cost.
   - At the bottom, the composer: while idle it takes a new goal; while a run is going it takes a
     note to the agent, and shows **Stop**.
-- **Right, 320 px: the inspector.** Tabs: **Plan** (the checklist, live), **Changes** (files the
-  run changed, each with Undo), **Details** (model, mode, working folder, tools, budgets used).
+- **Left panel, 260 px: sessions** (`Ctrl+B`). "New task" at the top, then sessions by day: one
+  line of the goal, a status dot, the time. A search field filters them. Settings at the bottom.
+  Hidden, it leaves a thin strip with New task, the toggle and Settings.
+- **Right panel, 320 px: the inspector** (`Ctrl+I`), hidden until asked for. Tabs: **Plan** (the
+  checklist, live), **Changes** (files the run changed, each with Undo), **Details** (model, mode,
+  working folder, tools, budgets used). With it hidden, the current plan step shows as one quiet
+  line above the composer.
+- A top bar of one row carries the two panel toggles, the session's title and the window's drag
+  region; nothing else.
 
 New task is a centred sheet, not a page: the goal (multi-line), then one quiet row of choices
 with sensible defaults: mode (Ask before risky actions / Follow the goal / Plan only), working
@@ -126,3 +139,10 @@ Professional and quiet. It should read as a tool, like a good code editor or a m
 - **Icons:** a small set of 1.5 px line icons drawn for the app, inline SVG.
 
 Empty states say what to do in one line. Errors say what happened and what to try.
+
+## The shell and the server
+
+The shell starts the server with `--no-window --parent-pid <its own pid>`. The server prints one
+JSON line on stdout when it is ready, `{"port": n, "token": "..."}`, and the shell opens its window
+at `http://127.0.0.1:<port>/?token=<token>`. The server exits when that parent process is gone, so
+a crashed shell never leaves a server running. A second launch brings the first window forward.
