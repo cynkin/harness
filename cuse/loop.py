@@ -1,0 +1,539 @@
+"""The agent loop: one model, one history, tools until the goal is verified done.
+
+How to read this file: run() wires a Run together; Run.go() is the whole loop on one screen;
+the methods after it are its parts, in the order a step uses them. The rules come from
+docs/designs/harness.md, "The loop":
+
+  - the model decides every move; code supplies facts and enforces limits;
+  - the first call must be update_plan;
+  - every call is checked (arguments, then the gate, then maybe the person) before it runs;
+  - after an action that failed or changed nothing, the rest of that reply's actions are skipped;
+  - stalls and budgets produce reminders, never a silent stop;
+  - the run ends only through finish (checked by the verifier), the budget, a stop, or an error.
+"""
+from __future__ import annotations
+
+import json
+import threading
+import time
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Iterable
+
+from . import context, prompts, verify
+from .config import Config, load as load_config
+from .session import Session
+from .tools import registry
+from .tools.core import render_plan
+from .types import Context, Decision, Tool, ToolCall, ToolResult, Usage
+from .verify import ProviderError
+
+PLAN_EVERY = 8          # steps between plan reminders
+MAX_SILENT = 3          # replies in a row without a tool call before the run gives up
+MAX_REFUSALS = 2        # finish refusals sent back to the model; the next finish ends the run
+SAME_VIEW = 4           # the same surface this many times in the recent window is a stall
+UNCHANGED = 3           # this many actions in a row that changed nothing is a stall
+ADVICE_WORDS = 120
+
+
+@dataclass
+class Outcome:
+    status: str             # done | gave_up | out_of_budget | stopped | error
+    answer: str
+    steps: int
+    seconds: float
+    usage: dict
+    session_id: str
+    verified: str = ""      # yes | unverified | doubted: <reason> | "" (not a checked finish)
+
+
+def run(goal: str, *, config: Config | None = None, approver=None, session: Session | None = None,
+        toolsets: Iterable[str] | None = None, driver=None,
+        gate=None, checker=None, strong=None, helper=None,
+        state: dict | None = None, cancel: threading.Event | None = None,
+        workdir: Path | None = None, extra: str = "") -> Outcome:
+    """Run `goal` to an Outcome. Pass `session` (from Session.load) to resume a stopped run.
+
+    The model roles default to cuse.toml's; tests and callers may hand in their own. `state`
+    seeds ctx.state (the CLI puts its ask_user there), `cancel` lets another thread stop the
+    run, `extra` (skills index, memory) follows the goal in the first message.
+    """
+    config = config or load_config()
+    session = session or Session.new(goal, root=config.root / "runs" / "sessions")
+    if driver is None:
+        from . import llm
+        llm.reset_usage()               # the cost in the outcome is this run's alone
+        driver = llm.provider("driver", config)
+        strong = strong or llm.provider("strong", config)
+    if checker is None:
+        checker = _from_llm("checker", config)
+    if gate is None:
+        gate = _default_gate(config, checker)
+    tools = {t.name: t for t in registry.tools_for(set(toolsets or config.toolsets) | {"core"})}
+    ctx = Context(goal=session.goal or goal, session=session, workdir=Path(workdir or Path.cwd()),
+                  config=config, cancel=cancel or threading.Event(), state=dict(state or {}),
+                  gate=gate, approver=approver)
+    return Run(ctx, tools, driver=driver, checker=checker, strong=strong, helper=helper).go(extra)
+
+
+class Run:
+    """One run's moving parts. Everything the model sees goes through self.session first."""
+
+    def __init__(self, ctx: Context, tools: dict[str, Tool], *, driver, checker, strong, helper):
+        self.ctx, self.session, self.tools = ctx, ctx.session, tools
+        self.driver, self.checker, self.strong, self.helper = driver, checker, strong, helper
+        self.schemas = registry.schemas(list(tools.values()))     # fixed for the run: cached prefix
+        self.started = time.monotonic()
+        self.steps = 0                  # replies from the driver
+        self.usage, self.calls = Usage(), 0
+        self.last_prompt = None         # (real prompt tokens, messages sent) of the last reply
+        self.pending: list[tuple[str, str]] = []    # reminders (kind, text) for the next call
+        self.warned: set[str] = set()   # budgets already at 80%
+        self.silent = 0                 # replies in a row without a tool call
+        self.refusals = 0               # finish calls the verifier turned down
+        self.verified = ""
+        self.planned = False
+        self.allowed: set[tuple[str, str]] = set()   # (tool, kind) the person allowed for the session
+        # Stall detection: facts about the surface, never a judgement of the plan.
+        self.signature = None           # fingerprint of the surface after the latest call
+        self.tried: set[tuple] = set()  # (call, args, signature) since the last stall
+        self.views: deque = deque(maxlen=10)
+        self.unchanged = 0
+        self.stall = ""                 # what was seen in this reply, if anything
+        self.stalls = 0
+        self.last_steps: deque = deque(maxlen=10)   # one line per call, for the strong model
+
+    # ---- the loop ---------------------------------------------------------------------------
+
+    def go(self, extra: str = "") -> Outcome:
+        try:
+            self.begin(extra)
+            while True:
+                if self.ctx.cancel.is_set():
+                    return self.end("stopped")
+                spent = self.budget()
+                if spent:
+                    return self.out_of_budget(spent)
+                self.compact()
+                reply = self.ask()
+                if reply is None:                   # stopped while the model was answering
+                    return self.end("stopped")
+                if not reply.tool_calls:
+                    self.silent += 1
+                    if self.silent >= MAX_SILENT:
+                        return self.end("gave_up", reply.content)
+                    self.remind("no_tool", prompts.NO_TOOL_CALL)
+                    continue
+                self.silent = 0
+                ended = self.act(reply.tool_calls)
+                if ended:
+                    return ended
+                self.review()
+        except KeyboardInterrupt:
+            self.ctx.cancel.set()
+            return self.end("stopped")
+        except ProviderError as e:
+            return self.end("error", f"No model could be reached: {e}")
+
+    # ---- start --------------------------------------------------------------------------------
+
+    def begin(self, extra: str) -> None:
+        """A new run writes the fixed prefix; a resumed one gets its plan and notes back."""
+        events = self.session.events()
+        if not any(e["type"] == "system" for e in events):
+            self.session.append("system", content=prompts.SYSTEM)
+            self.session.append("user", content=prompts.goal_message(self.ctx.goal, extra))
+            return
+        for e in events:
+            if e["type"] == "tool" and e.get("ok") and e.get("name") == "update_plan":
+                self.ctx.state["plan"] = [dict(s) for s in e["args"]["steps"]]
+                self.planned = True
+            elif e["type"] == "tool" and e.get("ok") and e.get("name") == "note":
+                self.ctx.state.setdefault("notes", []).append(e["args"]["text"])
+        self.remind("resumed", prompts.RESUMED)
+
+    # ---- before each model call --------------------------------------------------------------
+
+    def budget(self) -> str:
+        """The name of a used-up budget, or "". Queues the 80% warning once per budget."""
+        limit = self.ctx.config.limit
+        used = {"steps": (self.steps, limit("steps")),
+                "seconds": (int(time.monotonic() - self.started), limit("seconds")),
+                "tokens": (self.usage.prompt + self.usage.completion, limit("tokens"))}
+        for name, (n, cap) in used.items():
+            if n >= cap:
+                return name
+            if n >= 0.8 * cap and name not in self.warned:
+                self.warned.add(name)
+                self.remind("budget", prompts.BUDGET_WARNING.format(used=n, cap=cap, name=name))
+        return ""
+
+    def compact(self) -> None:
+        """Shrink the history when the prompt has grown past limits.context_tokens."""
+        limit = self.ctx.config.limit("context_tokens")
+        size = context.tokens(self.session.messages(), self.last_prompt)
+        if size <= limit:
+            return
+        helper = self.helper or _from_llm("provider", "helper", self.ctx.config)
+        if context.compact(self.session, limit=limit, helper=helper, tokens_now=size, count=self.count):
+            self.last_prompt = None     # the real count is stale now
+
+    def ask(self, tools: bool = True):
+        """One driver call. Returns None if the run was stopped meanwhile: the reply is dropped
+        and nothing of it enters the log."""
+        self.flush()
+        messages = self.session.messages()
+        reply = _wait(lambda: self.driver.chat(messages, self.schemas if tools else None), self.ctx.cancel)
+        if reply is None:
+            return None
+        self.count(reply.usage)
+        if tools:                       # the closing summary call is not a step
+            self.steps += 1
+        self.last_prompt = (reply.usage.prompt, len(messages))
+        self.session.append("assistant", message=reply.message, model=reply.model,
+                            seconds=round(reply.seconds, 2), usage=asdict(reply.usage))
+        return reply
+
+    # ---- one reply's tool calls -----------------------------------------------------------------
+
+    def act(self, calls: list[ToolCall]) -> Outcome | None:
+        """Run the calls of one reply in order; neighbouring parallel-safe calls run together.
+        Returns an Outcome if the run ended (finish accepted), else None."""
+        skip = ""                       # why the remaining action calls are skipped
+        i = 0
+        while i < len(calls):
+            if self.ctx.cancel.is_set():    # go() ends the run as stopped
+                for call in calls[i:]:
+                    self.record(call, ToolResult(prompts.STOPPED, ok=False))
+                return None
+            j = i + 1
+            while self.parallel(calls[i]) and j < len(calls) and self.parallel(calls[j]):
+                j += 1
+            batch, i = calls[i:j], j
+            prepared = [self.prepare(call, skip) for call in batch]
+            for call, (result, seconds, outside) in zip(batch, self.execute(batch, prepared)):
+                tool = self.tools.get(call.name)
+                if call.name == "finish" and result.ok:
+                    ended = self.finish(call)
+                    if isinstance(ended, Outcome):
+                        return ended
+                    result = ended
+                self.record(call, result, seconds, outside)
+                if tool and tool.effect != "read" and (not result.ok or result.changed is False):
+                    skip = skip or prompts.SKIPPED.format(name=call.name)
+        return None
+
+    def parallel(self, call: ToolCall) -> bool:
+        tool = self.tools.get(call.name)
+        return bool(tool and tool.parallel_safe)
+
+    def prepare(self, call: ToolCall, skip: str) -> Tool | ToolResult:
+        """The tool to run, or the result that says why it may not run."""
+        tool = self.tools.get(call.name)
+        if tool is None:
+            return ToolResult(prompts.UNKNOWN_TOOL.format(name=call.name, names=", ".join(self.tools)), ok=False)
+        if not self.planned and call.name != "update_plan":
+            return ToolResult(prompts.PLAN_FIRST, ok=False)
+        if call.error:
+            return ToolResult(prompts.BAD_JSON.format(name=call.name, error=call.error), ok=False)
+        fault = schema_fault(tool.parameters, call.args)
+        if fault:
+            return ToolResult(prompts.BAD_ARGS.format(name=call.name, fault=fault), ok=False)
+        if skip and tool.effect != "read":
+            return ToolResult(skip, ok=False)
+        return self.permit(tool, call.args) or tool
+
+    def permit(self, tool: Tool, args: dict) -> ToolResult | None:
+        """The gate's verdict, and the person's answer when it asks. None means go ahead."""
+        if hasattr(self.ctx.gate, "backup_paths"):
+            # The real gate: approve.decide also keeps "session"/"always" answers, copies the
+            # files a call overwrites, and logs the approval itself.
+            from . import approve
+            try:
+                allowed, message = approve.decide(self.ctx.gate, self.ctx.approver, tool, args, self.ctx)
+            except Exception as e:      # a broken gate fails closed
+                allowed, message = False, f"Not run: the permission check failed ({type(e).__name__}: {e})."
+            return None if allowed else ToolResult(message, ok=False)
+        try:
+            decision = self.ctx.gate.check(tool, args, self.ctx)
+        except Exception as e:          # a broken gate fails closed
+            decision = Decision("deny", "", f"the permission check failed ({type(e).__name__}: {e})")
+        answer = ""
+        if decision.verdict == "ask":
+            if (tool.name, decision.kind) in self.allowed:
+                answer = "session"
+            elif self.ctx.approver is None:
+                answer = "no"           # nobody to ask: deny
+            else:
+                try:
+                    answer = self.ctx.approver.ask(tool, args, decision)
+                except Exception:
+                    answer = "no"
+            if answer in ("session", "always"):
+                self.allowed.add((tool.name, decision.kind))
+        self.session.append("approval", tool=tool.name, args=args, verdict=decision.verdict,
+                            kind=decision.kind, reason=decision.reason, answer=answer)
+        reason = decision.reason or decision.kind or "no reason given"
+        if decision.verdict == "allow":
+            return None
+        if decision.verdict == "ask" and answer in ("once", "session", "always"):
+            return None
+        if decision.verdict == "ask":
+            return ToolResult(prompts.REFUSED.format(reason=reason), ok=False)
+        return ToolResult(prompts.DENIED.format(reason=reason), ok=False)
+
+    def execute(self, batch: list[ToolCall], prepared: list) -> list[tuple[ToolResult, float, bool]]:
+        """(result, seconds, came from outside) per call, in call order."""
+        out = [(p, 0.0, False) if isinstance(p, ToolResult) else None for p in prepared]
+        jobs = [(k, p) for k, p in enumerate(prepared) if isinstance(p, Tool)]
+        if len(jobs) == 1:
+            k, tool = jobs[0]
+            out[k] = (*self.call_tool(tool, batch[k].args), tool.toolset != "core")
+        elif jobs:
+            with ThreadPoolExecutor(len(jobs)) as pool:
+                futures = [(k, tool, pool.submit(self.call_tool, tool, batch[k].args)) for k, tool in jobs]
+            for k, tool, future in futures:
+                out[k] = (*future.result(), tool.toolset != "core")
+        return out
+
+    def call_tool(self, tool: Tool, args: dict) -> tuple[ToolResult, float]:
+        start = time.monotonic()
+        try:
+            result = tool.run(args, self.ctx)
+        except KeyboardInterrupt:
+            raise
+        except Exception as e:
+            result = ToolResult(f"{tool.name} failed: {type(e).__name__}: {e}", ok=False)
+        if not isinstance(result, ToolResult):
+            result = ToolResult(str(result))
+        return result, round(time.monotonic() - start, 2)
+
+    def record(self, call: ToolCall, result: ToolResult, seconds: float = 0.0, outside: bool = False) -> None:
+        """Log one result as the model will read it: long text cut to head, tail and a file;
+        text from outside wrapped as data."""
+        text, saved, cap = result.text, None, self.ctx.config.limit("result_chars")
+        if len(text) > cap:
+            saved = self.session.save_output(text)
+            head, tail = text[: cap * 2 // 3], text[-(cap // 4):]
+            text = head + prompts.CUT.format(cut=len(text) - len(head) - len(tail), path=saved) + tail
+        if outside:
+            text = prompts.wrap(text)
+        self.session.append("tool", call_id=call.id, name=call.name, args=call.args, content=text,
+                            ok=result.ok, changed=result.changed, signature=result.signature,
+                            seconds=seconds, saved=saved and str(saved), data=result.data)
+        if call.name == "update_plan" and result.ok:
+            self.planned = True
+        self.watch(call, result)
+
+    # ---- finishing ----------------------------------------------------------------------------
+
+    def finish(self, call: ToolCall) -> Outcome | ToolResult:
+        """finish goes to the verifier; "cannot" is taken at its word."""
+        status, answer, evidence = call.args["status"], call.args["answer"], call.args["evidence"]
+        if status == "cannot":
+            self.record(call, ToolResult(prompts.FINISH_ACCEPTED))
+            return self.end("gave_up", answer)
+        ok, reason = verify.check(self.ctx.goal, answer, evidence, self.ctx, self.checker)
+        self.session.append("verify", ok=ok, reason=reason)
+        if ok or self.refusals >= MAX_REFUSALS:
+            self.verified = ("unverified" if reason == verify.UNVERIFIED else "yes") if ok else f"doubted: {reason}"
+            self.record(call, ToolResult(prompts.FINISH_ACCEPTED))
+            return self.end("done", answer)
+        self.refusals += 1
+        return ToolResult(prompts.FINISH_REFUSED.format(reason=reason), ok=False)
+
+    # ---- after each reply: stalls and the plan ------------------------------------------------
+
+    def watch(self, call: ToolCall, result: ToolResult) -> None:
+        """Note the facts a stall is made of. Core tools touch no surface and are left out."""
+        tool = self.tools.get(call.name)
+        self.last_steps.append(f"{call.name}({json.dumps(call.args, ensure_ascii=False)[:200]}) -> "
+                               f"{'ok' if result.ok else 'failed'}: {result.text[:150]!r}")
+        if tool is None or tool.toolset == "core":
+            return
+        key = (call.name, json.dumps(call.args, sort_keys=True), self.signature)
+        if self.signature is not None and key in self.tried:
+            self.stall = f"you called {call.name} with the same arguments twice on an unchanged surface."
+        self.tried.add(key)
+        if result.signature is not None:
+            self.signature = result.signature
+            self.views.append(result.signature)
+            if self.views.count(result.signature) >= SAME_VIEW:
+                self.stall = f"the surface has looked the same for the last {SAME_VIEW} reads or actions."
+        if tool.effect != "read" and result.changed is not None:
+            self.unchanged = self.unchanged + 1 if result.changed is False else 0
+            if self.unchanged >= UNCHANGED:
+                self.stall = f"your last {UNCHANGED} actions changed nothing."
+
+    def review(self) -> None:
+        """A stall gets a reminder with the plan (and, the second time, a stronger model's
+        advice); otherwise the plan comes back every PLAN_EVERY steps."""
+        plan = render_plan(self.ctx.state.get("plan") or [])
+        if self.stall:
+            self.stalls += 1
+            self.remind("stall", prompts.STALL.format(fact=self.stall) + "\n" + prompts.PLAN_NOW.format(plan=plan))
+            self.stall, self.unchanged = "", 0
+            self.tried.clear()
+            self.views.clear()
+            if self.stalls == 2:
+                self.advise(plan)
+        elif self.steps % PLAN_EVERY == 0 and self.ctx.state.get("plan"):
+            self.remind("plan", prompts.PLAN_NOW.format(plan=plan))
+
+    def advise(self, plan: str) -> None:
+        """One call to the strong role for advice; a failure just means no advice."""
+        strong = self.strong or _from_llm("provider", "strong", self.ctx.config)
+        if strong is None:
+            return
+        facts = prompts.ADVICE_FACTS.format(goal=self.ctx.goal, plan=plan, steps="\n".join(self.last_steps))
+        try:
+            reply = strong.chat([{"role": "system", "content": prompts.ADVISOR},
+                                 {"role": "user", "content": facts}], None, max_tokens=600)
+        except ProviderError:
+            return
+        self.count(reply.usage)
+        advice = " ".join(reply.content.split()[:ADVICE_WORDS])
+        if advice:
+            self.remind("advice", prompts.ADVICE.format(advice=advice))
+
+    # ---- reminders, usage, the end ---------------------------------------------------------------
+
+    def remind(self, kind: str, text: str) -> None:
+        self.pending.append((kind, text))
+
+    def flush(self) -> None:
+        """The reminders due, as one user message at the end of the history."""
+        if self.pending:
+            self.session.append("reminder", kinds=[k for k, _ in self.pending],
+                                content="\n\n".join(t for _, t in self.pending))
+            self.pending.clear()
+
+    def count(self, usage: Usage) -> None:
+        self.usage.add(usage)
+        self.calls += 1
+
+    def close(self) -> None:
+        """Stop what this run started (background commands). Only its own processes, by id."""
+        try:
+            from .tools import shell
+            shell.close(self.ctx)
+        except Exception:
+            pass
+
+    def out_of_budget(self, name: str) -> Outcome:
+        """One last call, with no tools, for a summary of what was and was not done."""
+        self.remind("budget", prompts.OUT_OF_BUDGET.format(name=name))
+        try:
+            reply = self.ask(tools=False)
+        except ProviderError:
+            reply = None
+        return self.end("out_of_budget", reply.content if reply else "")
+
+    def end(self, status: str, answer: str = "") -> Outcome:
+        u = self.usage
+        usage = {"prompt": u.prompt, "cached": u.cached, "completion": u.completion,
+                 "reasoning": u.reasoning, "cache_hit": round(u.cached / u.prompt, 3) if u.prompt else 0.0,
+                 "calls": self.calls}
+        report = _from_llm("usage_report")
+        if isinstance(report, dict) and "cost" in report:
+            usage["cost"] = report["cost"]
+        seconds = round(time.monotonic() - self.started, 1)
+        self.close()
+        self.session.append("end", status=status, answer=answer, steps=self.steps, seconds=seconds,
+                            usage=usage, verified=self.verified)
+        return Outcome(status, answer, self.steps, seconds, usage, self.session.id, self.verified)
+
+
+# ---- helpers ---------------------------------------------------------------------------------
+
+def _from_llm(name: str, *args):
+    """Something from cuse.llm, or None when that module or its model is not there."""
+    try:
+        from . import llm
+        return getattr(llm, name)(*args)
+    except Exception:
+        return None
+
+
+class ClosedGate:
+    """Stands in when cuse.gate is not there: reading tools run, nothing else does."""
+
+    def check(self, tool: Tool, args: dict, ctx: Context) -> Decision:
+        if tool.effect == "read":
+            return Decision("allow", "", "reading only")
+        return Decision("deny", "", "no permission gate is installed, so only reading tools may run")
+
+
+def _default_gate(config: Config, checker):
+    try:
+        from .gate import Gate
+    except ImportError:
+        return ClosedGate()
+    return Gate(config, checker)
+
+
+def _wait(fn, cancel: threading.Event):
+    """Run a model call on a worker thread so a stop can drop it. None if stopped first."""
+    box: dict = {}
+
+    def work():
+        try:
+            box["value"] = fn()
+        except BaseException as e:      # handed to the caller's thread below
+            box["error"] = e
+
+    worker = threading.Thread(target=work, daemon=True)
+    worker.start()
+    while worker.is_alive():
+        if cancel.is_set():
+            return None
+        worker.join(0.1)
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
+
+
+_TYPES = {"string": str, "array": list, "object": dict, "boolean": bool, "null": type(None)}
+
+
+def _is(value, kind: str) -> bool:
+    if kind == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if kind == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return isinstance(value, _TYPES.get(kind, object))
+
+
+def schema_fault(schema: dict, value, where: str = "") -> str:
+    """What is wrong with `value` against a JSON schema (type, required, enum, unknown keys,
+    nested items and properties), or "" when nothing is. Enough for flat tool schemas."""
+    name = where or "the arguments"
+    kinds = schema.get("type")
+    if kinds:
+        kinds = [kinds] if isinstance(kinds, str) else list(kinds)
+        if not any(_is(value, k) for k in kinds):
+            return f"{name} must be {' or '.join(kinds)}, not {type(value).__name__} {value!r:.60}"
+    if "enum" in schema and value not in schema["enum"]:
+        return f"{name} must be one of {', '.join(map(str, schema['enum']))}, not {value!r:.60}"
+    if isinstance(value, dict):
+        props = schema.get("properties") or {}
+        for key in schema.get("required") or []:
+            if key not in value:
+                return f"{name} lacks {key!r}" if where else f"{key!r} is missing"
+        if schema.get("additionalProperties") is False:
+            unknown = [k for k in value if k not in props]
+            if unknown:
+                return f"{unknown[0]!r} is not a parameter{f' of {where}' if where else ''}; the parameters are {', '.join(props)}"
+        for key, sub in props.items():
+            if key in value:
+                fault = schema_fault(sub, value[key], f"{where}.{key}" if where else key)
+                if fault:
+                    return fault
+    if isinstance(value, list) and isinstance(schema.get("items"), dict):
+        for n, item in enumerate(value):
+            fault = schema_fault(schema["items"], item, f"{name}[{n}]")
+            if fault:
+                return fault
+    return ""

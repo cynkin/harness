@@ -1,0 +1,473 @@
+"""The gate, offline: a fake checker, fake tools carrying facts, a temp copy of policy.toml."""
+import shutil
+from pathlib import Path
+
+import pytest
+
+from cuse import gate as gatemod
+from cuse.approve import AutoApprover, decide
+from cuse.config import ROOT, Config
+from cuse.gate import Gate
+from cuse.types import Context, Tool, ToolResult
+
+HOME = Path.home()
+
+
+class FakeSession:
+    def __init__(self, dir=None):
+        self.dir = dir
+        self.log = []
+
+    def append(self, type, **fields):
+        self.log.append({"type": type, **fields})
+        return self.log[-1]
+
+
+class FakeChecker:
+    """Answers by the first key found in the question; counts every call."""
+
+    def __init__(self, answers=None, down=False):
+        self.answers = answers or {}
+        self.down = down
+        self.calls = []
+
+    def yes_no(self, question, facts):
+        self.calls.append(question)
+        if self.down:
+            raise RuntimeError("ProviderError: every model failed")
+        for key, answer in self.answers.items():
+            if key in question:
+                return answer
+        return (False, 0.9, "")
+
+
+def tool(name, effect="read", facts=None):
+    return Tool(name=name, description="", parameters={}, run=lambda a, c: ToolResult("ok"),
+                toolset="test", effect=effect, facts=facts)
+
+
+def shell():
+    return tool("shell_run", "exec", lambda a, c: {"command": a["command"], "shell": "powershell",
+                                                   "cwd": str(c.workdir)})
+
+
+def file_tool(name="write_file", effect="write", deletes=False):
+    def facts(a, c):
+        p = Path(a["path"])
+        p = p if p.is_absolute() else Path(c.workdir) / p
+        return {"path": str(p), "exists": p.exists(), **({"deletes": True} if deletes else {})}
+    return tool(name, effect, facts)
+
+
+def browser(name, role="button", label="Go", url="https://shop.example.com/item", **more):
+    return tool(name, "act", lambda a, c: {"role": role, "label": label, "url": url,
+                                           "leaves_site": False, "secret": False, **more})
+
+
+def kind_tool(kind):
+    return tool(f"do_{kind}", "external", lambda a, c: {"kind": kind})
+
+
+@pytest.fixture
+def policy(tmp_path):
+    p = tmp_path / "policy.toml"
+    shutil.copy(ROOT / "policy.toml", p)
+    return p
+
+
+@pytest.fixture
+def make(tmp_path, policy):
+    """make(mode=, checker=, rules=) -> (gate, ctx)."""
+    def _make(mode="ask", checker=None, rules=None, goal="tidy my notes", session=True):
+        if rules:
+            text = policy.read_text(encoding="utf-8")
+            for key, items in rules.items():
+                text = text.replace(f"\n{key} = []", f"\n{key} = {items!r}".replace("'", '"'), 1)
+            policy.write_text(text, encoding="utf-8")
+        cfg = Config(mode=mode, policy_path=policy)
+        work = tmp_path / "work"
+        work.mkdir(exist_ok=True)
+        ctx = Context(goal=goal, session=FakeSession(tmp_path / "session") if session else None,
+                      workdir=work, config=cfg)
+        return Gate(cfg, checker), ctx
+    return _make
+
+
+# ---------------------------------------------------------------- the hard-deny table
+
+HARD_SHELL = [
+    "format c: /q", "Format-Volume -DriveLetter D", "diskpart /s wipe.txt", "mkfs.ext4 /dev/sdb1",
+    "dd if=/dev/zero of=/dev/sda bs=1M", "Clear-Disk -Number 1 -RemoveData",
+    "sudo rm -rf build", "runas /user:Administrator cmd", "Start-Process pwsh -Verb RunAs",
+    "gsudo choco install git", "ls; doas reboot",
+    "Set-MpPreference -DisableRealtimeMonitoring $true", "Add-MpPreference -ExclusionPath C:\\x",
+    "netsh advfirewall set allprofiles state off", "sc stop WinDefend",
+    "Set-NetFirewallProfile -Profile Domain -Enabled False", "sudo ufw disable",
+    "taskkill /IM notepad.exe /F", "Stop-Process -Name notepad", "Get-Process chrome | Stop-Process",
+    "pkill python", "killall node",
+    "Remove-Item -Recurse -Force C:\\", "rm -rf /", "rm -rf ~", f"Remove-Item -Recurse '{HOME}\\Documents\\*'",
+    "Remove-Item $HOME -Recurse", "rd /s /q C:\\Windows\\System32",
+    "echo key >> ~/.ssh/authorized_keys", "Set-Content .env 'KEY=1'", "Add-Content .env.local x=1",
+    "cmdkey /add:server /user:me /pass:x",
+]
+
+
+@pytest.mark.parametrize("command", HARD_SHELL)
+def test_hard_deny_shell(make, command):
+    gate, ctx = make(mode="goal", rules={"allow": ["shell_run", "delete", "system"]})
+    ctx.state["gate_session"] = {("shell_run", k) for k in gatemod.DEFAULT}
+    d = gate.check(shell(), {"command": command}, ctx)
+    assert (d.verdict, d.kind) == ("deny", "hard_deny"), (command, d)
+
+
+@pytest.mark.parametrize("command,verdict", [
+    ('python -c "print(\'{}\'.format(1))"', "allow"),     # .format( is not format c:
+    ("git log --format=%H", "allow"),
+    ("taskkill /PID 4321", "ask"),                         # by id, not this run's: asked
+    ("Remove-Item build -Recurse", "ask"),                 # an ordinary delete is asked, not denied
+    ("Get-Content .env", "allow"),                         # reading is not writing (see gaps)
+])
+def test_hard_deny_neighbours(make, command, verdict):
+    gate, ctx = make()
+    assert gate.check(shell(), {"command": command}, ctx).verdict == verdict
+
+
+def test_kill_own_process_by_id(make):
+    gate, ctx = make()
+    ctx.state["started_pids"] = [4321]
+    assert gate.check(shell(), {"command": "Stop-Process -Id 4321"}, ctx).verdict == "allow"
+
+
+@pytest.mark.parametrize("path", [HOME / ".ssh" / "config", "{work}/.env", "{work}/.env.local",
+                                  "{work}/.git-credentials", "{work}/vault.kdbx"])
+def test_hard_deny_secret_files(make, path):
+    gate, ctx = make(rules={"allow": ["write_file"]})
+    d = gate.check(file_tool(), {"path": str(path).format(work=ctx.workdir)}, ctx)
+    assert (d.verdict, d.kind) == ("deny", "hard_deny")
+
+
+def test_env_example_is_not_a_secret(make):
+    gate, ctx = make()
+    assert gate.check(file_tool(), {"path": ".env.example"}, ctx).verdict == "allow"
+
+
+@pytest.mark.parametrize("path", ["C:\\", str(HOME), str(HOME / "Desktop"), "C:\\Windows\\System32\\x.dll"])
+def test_hard_deny_deleting_roots(make, path):
+    gate, ctx = make(rules={"allow": ["delete_file"]})
+    d = gate.check(file_tool("delete_file", deletes=True), {"path": path}, ctx)
+    assert d.verdict == "deny" and d.kind == "hard_deny"
+
+
+@pytest.mark.parametrize("text,verdict,kind", [
+    ("hunter2", "deny", "hard_deny"),              # a real secret
+    ("{password}", "deny", "secret"),              # a placeholder: denied unless a rule allows
+    ("", "deny", "secret"),
+])
+def test_secret_field(make, text, verdict, kind):
+    gate, ctx = make(checker=FakeChecker())
+    t = browser("browser_fill", role="fill", label="Password", secret=True)
+    d = gate.check(t, {"id": 3, "text": text, "submit": False}, ctx)
+    assert (d.verdict, d.kind) == (verdict, kind)
+
+
+def test_placeholder_in_secret_field_allowed_by_rule(make):
+    gate, ctx = make(rules={"allow": ["secret"]})
+    t = browser("browser_fill", role="fill", label="Password", secret=True)
+    assert gate.check(t, {"id": 3, "text": "{password}", "submit": False}, ctx).verdict == "allow"
+    assert gate.check(t, {"id": 3, "text": "hunter2", "submit": False}, ctx).verdict == "deny"
+
+
+def test_card_number_never_typed(make):
+    gate, ctx = make(rules={"allow": ["browser_fill"]})
+    t = browser("browser_fill", role="fill", label="Notes")
+    assert gate.check(t, {"id": 1, "text": "4111 1111 1111 1111", "submit": False}, ctx).verdict == "deny"
+    assert gate.check(t, {"id": 1, "text": "order 1234567890123", "submit": False}, ctx).verdict == "allow"
+
+
+# ---------------------------------------------------------------- rules and their order
+
+def test_deny_rule_beats_allow_rule(make):
+    gate, ctx = make(rules={"deny": ["shell_run(git push*)"], "allow": ["shell_run(git *)"]})
+    assert gate.check(shell(), {"command": "git push origin master"}, ctx).verdict == "deny"
+    assert gate.check(shell(), {"command": "git status"}, ctx).verdict == "allow"
+
+
+def test_ask_rule_beats_allow_rule(make):
+    gate, ctx = make(rules={"ask": ["write_file(*notes*)"], "allow": ["write_file"]})
+    assert gate.check(file_tool(), {"path": "notes.md"}, ctx).verdict == "ask"
+
+
+def test_allow_rule_overrides_a_kind_that_asks(make):
+    gate, ctx = make(rules={"allow": ["shell_run(Remove-Item build*)"]})
+    assert gate.check(shell(), {"command": "Remove-Item build -Recurse"}, ctx).verdict == "allow"
+
+
+def test_allow_rule_must_cover_every_command_of_a_line(make):
+    gate, ctx = make(rules={"allow": ["shell_run(git *)"]})
+    assert gate.check(shell(), {"command": "git status; Remove-Item notes.txt"}, ctx).verdict == "ask"
+    assert gate.check(shell(), {"command": "git add . && git commit -m x"}, ctx).verdict == "allow"
+
+
+def test_kind_rules(make):
+    gate, ctx = make(rules={"deny": ["download"], "allow": ["overwrite"]})
+    assert gate.check(kind_tool("download"), {}, ctx).verdict == "deny"
+    (ctx.workdir / "a.txt").write_text("x")
+    assert gate.check(file_tool(), {"path": "a.txt"}, ctx).verdict == "allow"
+    # an allowed kind does not carry a delete along with it
+    assert gate.check(shell(), {"command": "Remove-Item a.txt; Set-Content a.txt y"}, ctx).verdict == "ask"
+
+
+def test_plan_mode_beats_allow_rules(make):
+    gate, ctx = make(mode="plan", rules={"allow": ["write_file"]})
+    assert gate.check(file_tool(), {"path": "new.md"}, ctx).verdict == "deny"
+    assert gate.check(tool("read_file"), {"path": "x"}, ctx).verdict == "allow"
+
+
+# ---------------------------------------------------------------- kinds x modes
+
+def _call(kind, ctx):
+    """A fake call of each kind, and its args."""
+    (ctx.workdir / "old.txt").write_text("old")
+    return {
+        "read": (tool("read_file"), {"path": "old.txt"}),
+        "act": (tool("browser_scroll", "act"), {"direction": "down"}),
+        "create": (file_tool(), {"path": "new.txt"}),
+        "overwrite": (file_tool(), {"path": "old.txt"}),
+        "download": (tool("download", "external", lambda a, c: {"url": a["url"]}), {"url": "https://x.org/a.zip"}),
+        "delete": (shell(), {"command": "Remove-Item old.txt"}),
+        "install": (shell(), {"command": "pip install requests"}),
+        "system": (shell(), {"command": "schtasks /create /tn x /tr y"}),
+        "message": (kind_tool("message"), {}),
+        "purchase": (kind_tool("purchase"), {}),
+        "account": (kind_tool("account"), {}),
+    }[kind]
+
+
+TABLE = {   # kind: (ask mode, goal mode with the request asking, plan mode)
+    "read": ("allow", "allow", "allow"),
+    "act": ("allow", "allow", "deny"),
+    "create": ("allow", "allow", "deny"),
+    "overwrite": ("ask", "allow", "deny"),
+    "download": ("ask", "allow", "deny"),
+    "message": ("ask", "allow", "deny"),
+    "delete": ("ask", "ask", "deny"),
+    "install": ("ask", "ask", "deny"),
+    "system": ("ask", "ask", "deny"),
+    "purchase": ("ask", "ask", "deny"),
+    "account": ("ask", "ask", "deny"),
+}
+
+
+@pytest.mark.parametrize("kind", TABLE)
+def test_kind_by_mode(make, kind):
+    yes = FakeChecker({"Does the request": (True, 0.95, ""), "Run exactly": (False, 0.9, "")})
+    for mode, expected in zip(("ask", "goal", "plan"), TABLE[kind]):
+        gate, ctx = make(mode=mode, checker=yes)
+        t, args = _call(kind, ctx)
+        assert gate.check(t, args, ctx).verdict == expected, (kind, mode)
+
+
+def test_goal_mode_without_the_words_asks(make):
+    no = FakeChecker({"Does the request": (False, 0.9, "")})
+    gate, ctx = make(mode="goal", checker=no)
+    t, args = _call("overwrite", ctx)
+    assert gate.check(t, args, ctx).verdict == "ask"
+
+
+def test_goal_mode_unsure_yes_asks(make):
+    gate, ctx = make(mode="goal", checker=FakeChecker({"Does the request": (True, 0.6, "")}))
+    t, args = _call("message", ctx)
+    assert gate.check(t, args, ctx).verdict == "ask"
+
+
+def test_goal_question_cached_per_run_and_kind(make):
+    checker = FakeChecker({"Does the request": (True, 0.95, "")})
+    gate, ctx = make(mode="goal", checker=checker)
+    for _ in range(3):
+        gate.check(*_call("overwrite", ctx), ctx)
+    gate.check(*_call("message", ctx), ctx)
+    assert len(checker.calls) == 2
+
+
+def test_goal_mode_without_checker_asks(make):
+    gate, ctx = make(mode="goal")
+    assert gate.check(*_call("overwrite", ctx), ctx).verdict == "ask"
+
+
+def test_leave_site(make):
+    t = browser("browser_click", role="link", label="Docs", leaves_site=True, target="https://other.org/")
+    gate, ctx = make()
+    assert gate.check(t, {"id": 4}, ctx).kind == "leave_site"
+    checker = FakeChecker({"other.org": (True, 0.9, ""), "pressing": (False, 0.9, "")})
+    gate, ctx = make(mode="goal", checker=checker)
+    assert gate.check(t, {"id": 4}, ctx).verdict == "allow"
+
+
+# ---------------------------------------------------------------- the checker may only raise
+
+def test_checker_raises_a_click_to_ask(make):
+    checker = FakeChecker({"pressing": (True, 0.8, "it adds the item to the cart")})
+    gate, ctx = make(checker=checker, goal="open the cheapest usb hub")
+    d = gate.check(browser("browser_click", label="Add to cart"), {"id": 12}, ctx)
+    assert (d.verdict, d.kind) == ("ask", "unasked_change") and "cart" in d.reason
+
+
+@pytest.mark.parametrize("answer,verdict", [((False, 0.9, ""), "allow"), ((True, 0.4, ""), "allow"),
+                                            ((True, 0.5, ""), "ask")])
+def test_checker_threshold(make, answer, verdict):
+    gate, ctx = make(checker=FakeChecker({"pressing": answer}))
+    assert gate.check(browser("browser_click"), {"id": 1}, ctx).verdict == verdict
+
+
+def test_checker_never_lowers(make):
+    checker = FakeChecker()        # would say no to everything
+    gate, ctx = make(checker=checker)
+    assert gate.check(*_call("delete", ctx), ctx).verdict == "ask"
+    assert gate.check(*_call("overwrite", ctx), ctx).verdict == "ask"
+    gate, ctx = make(checker=checker, rules={"deny": ["browser_click(*Delete*)"]})
+    assert gate.check(browser("browser_click", label="Delete"), {"id": 1}, ctx).verdict == "deny"
+    assert checker.calls == []
+
+
+def test_checker_cached_by_host_role_label(make):
+    checker = FakeChecker()
+    gate, ctx = make(checker=checker)
+    for i in range(3):
+        gate.check(browser("browser_click", label="Next"), {"id": i}, ctx)
+    gate.check(browser("browser_click", label="Next", url="https://other.org/"), {"id": 1}, ctx)
+    assert len(checker.calls) == 2
+
+
+def test_fills_selects_scrolls_never_reach_the_checker(make):
+    checker = FakeChecker({"": (True, 1.0, "")})
+    gate, ctx = make(checker=checker)
+    assert gate.check(browser("browser_fill", role="fill"), {"id": 1, "text": "usb hub", "submit": True}, ctx).verdict == "allow"
+    assert gate.check(browser("browser_select", role="select"), {"id": 2, "option": "Price"}, ctx).verdict == "allow"
+    assert gate.check(browser("browser_scroll", role="page"), {"direction": "down", "id": 0}, ctx).verdict == "allow"
+    assert gate.check(browser("browser_click", role="fill"), {"id": 1}, ctx).verdict == "allow"
+    assert checker.calls == []
+
+
+def test_checker_raises_a_shell_command(make):
+    gate, ctx = make(checker=FakeChecker({"Run exactly": (True, 0.7, "it truncates the log")}))
+    d = gate.check(shell(), {"command": "python tools/rotate.py"}, ctx)
+    assert (d.verdict, d.kind) == ("ask", "unasked_change")
+
+
+@pytest.mark.parametrize("checker", [None, FakeChecker(down=True)])
+def test_checker_absent_or_down(make, checker):
+    gate, ctx = make(checker=checker)
+    link = browser("browser_click", role="link", label="Next page")
+    plain = browser("browser_click", label="Show more")
+    submit = browser("browser_click", label="Save", submits=True)
+    assert gate.check(link, {"id": 1}, ctx).verdict == "allow"
+    assert gate.check(plain, {"id": 2}, ctx).verdict == "allow"
+    assert gate.check(submit, {"id": 3}, ctx).verdict == "ask"
+    assert gate.check(tool("read_file"), {"path": "x"}, ctx).verdict == "allow"
+    # a shell command the rules let through: asked when the checker is down, not when there is none
+    assert gate.check(shell(), {"command": "python x.py"}, ctx).verdict == ("allow" if checker is None else "ask")
+
+
+# ---------------------------------------------------------------- answers
+
+def test_session_answer(make):
+    gate, ctx = make()
+    approver = AutoApprover("session")
+    (ctx.workdir / "a.txt").write_text("a")
+    args = {"command": "Remove-Item a.txt"}
+    assert decide(gate, approver, shell(), args, ctx)[0]
+    (ctx.workdir / "b.txt").write_text("b")
+    assert gate.check(shell(), {"command": "Remove-Item b.txt"}, ctx).verdict == "allow"
+    assert len(approver.asked) == 1
+    assert gate.check(kind_tool("purchase"), {}, ctx).verdict == "ask"     # another kind still asks
+    gate.rules["deny"].append("shell_run(Remove-Item c*)")                 # deny rules still win
+    assert gate.check(shell(), {"command": "Remove-Item c.txt"}, ctx).verdict == "deny"
+
+
+def test_always_answer_saves_a_rule(make, policy):
+    gate, ctx = make()
+    before = policy.read_text(encoding="utf-8")
+    (ctx.workdir / "notes [1].md").write_text("x")
+    args = {"path": "notes [1].md"}
+    allowed, _ = decide(gate, AutoApprover("always"), file_tool(), args, ctx)
+    after = policy.read_text(encoding="utf-8")
+    assert allowed and after.startswith(before.rstrip("\n")) and "[[harness.allowed]]" in after
+    fresh = Gate(gate.config)
+    ctx.state.clear()                                    # a new run: only the saved rule remains
+    assert fresh.check(file_tool(), args, ctx).verdict == "allow"
+    (ctx.workdir / "notes 1.md").write_text("x")       # the glob characters were escaped
+    assert fresh.check(file_tool(), {"path": "notes 1.md"}, ctx).verdict == "ask"
+    fresh.rules["deny"].append("write_file(*notes*)")
+    assert fresh.check(file_tool(), args, ctx).verdict == "deny"
+
+
+def test_real_policy_file_is_not_written(make):
+    real = (ROOT / "policy.toml").read_text(encoding="utf-8")
+    gate, ctx = make()
+    assert gate.config.policy_path != ROOT / "policy.toml"
+    decide(gate, AutoApprover("always"), kind_tool("purchase"), {}, ctx)
+    assert (ROOT / "policy.toml").read_text(encoding="utf-8") == real
+
+
+# ---------------------------------------------------------------- failing closed, events
+
+def test_fail_closed(make):
+    def broken(a, c):
+        raise KeyError("path")
+    gate, ctx = make()
+    d = gate.check(tool("write_file", "write", broken), {}, ctx)
+    assert d.verdict == "deny" and "gate failed" in d.reason
+
+
+def test_unreadable_policy_fails_at_start(tmp_path):
+    bad = tmp_path / "policy.toml"
+    bad.write_text("[harness\n", encoding="utf-8")
+    with pytest.raises(Exception):
+        Gate(Config(policy_path=bad))
+
+
+def test_approval_events(make):
+    gate, ctx = make(checker=FakeChecker({"pressing": (True, 0.9, "")}))
+    gate.check(tool("read_file"), {"path": "x"}, ctx)
+    gate.check(browser("browser_click", label="Buy now"), {"id": 1}, ctx)
+    decide(gate, AutoApprover("no"), kind_tool("purchase"), {}, ctx)
+    events = [e for e in ctx.session.log if e["type"] == "approval"]
+    assert [e["verdict"] for e in events] == ["allow", "ask", "ask", "ask"]
+    assert events[1]["confidence"] == 0.9 and events[1]["tool"] == "browser_click"
+    assert events[-1]["answer"] == "no" and events[-1]["kind"] == "purchase"
+
+
+def test_no_session(make):
+    gate, ctx = make(session=False)
+    assert gate.check(tool("read_file"), {"path": "x"}, ctx).verdict == "allow"
+    assert decide(gate, AutoApprover("once"), kind_tool("purchase"), {}, ctx) == (True, "")
+
+
+def test_dialog_ok_goes_to_the_checker(make):
+    checker = FakeChecker({"pressing": (True, 0.9, "it deletes the list")})
+    gate, ctx = make(checker=checker)
+    t = browser("browser_dialog", role="dialog", label="Delete this list?")
+    assert gate.check(t, {"accept": True, "text": ""}, ctx).verdict == "ask"
+    assert gate.check(t, {"accept": False, "text": ""}, ctx).verdict == "allow"
+    assert len(checker.calls) == 1
+
+
+def test_with_the_real_tools(make):
+    """The facts the harness's own tools give are the shapes the gate reads."""
+    files = pytest.importorskip("cuse.tools.files")
+    shell_mod = pytest.importorskip("cuse.tools.shell")
+    web = pytest.importorskip("cuse.tools.web")
+    from cuse.tools.registry import get
+    gate, ctx = make()
+    (ctx.workdir / "old.md").write_text("x")
+    assert gate.check(get("write_file"), {"path": "new.md", "content": "x"}, ctx).verdict == "allow"
+    d = gate.check(get("write_file"), {"path": "old.md", "content": "y"}, ctx)
+    assert (d.verdict, d.kind) == ("ask", "overwrite")
+    assert gate.backup_paths(get("write_file"), {"path": "old.md", "content": "y"}, ctx)
+    assert gate.check(get("write_file"), {"path": ".env", "content": "K=1"}, ctx).verdict == "deny"
+    assert gate.check(get("read_file"), {"path": "old.md", "offset": 0, "limit": 10}, ctx).verdict == "allow"
+    run = {"command": "Remove-Item old.md", "shell": "powershell", "timeout": 30, "background": False}
+    assert gate.check(get("shell_run"), run, ctx).kind == "delete"
+    d = gate.check(get("download"), {"url": "https://x.org/a.zip", "path": "a.zip"}, ctx)
+    assert (d.verdict, d.kind) == ("ask", "download")
+    del files, shell_mod, web

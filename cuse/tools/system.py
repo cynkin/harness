@@ -1,0 +1,167 @@
+"""The clipboard, screenshots, and `look`: how a text-only driver sees the screen.
+
+The driver cannot read images, so `look` takes a screenshot and puts one question about it to the
+`vision` role's model, which answers in words. `screenshot` only saves the picture, for the log
+or for a file the goal asks for.
+"""
+from __future__ import annotations
+
+import tempfile
+import time
+from pathlib import Path
+
+from ..types import Context, Tool, ToolResult
+from .files import safe
+from .registry import params, register
+
+CLIPBOARD_CHARS = 20_000
+ANSWER_TOKENS = 200
+RECHECK = 60                    # seconds before a vision host that did not answer is asked again
+
+
+# ------------------------------------------------------------------ clipboard
+
+@safe("The clipboard may be held by another program: try again in a moment.")
+def clipboard_read(args: dict, ctx: Context) -> ToolResult:
+    from agent import clipboard
+    text = clipboard.read()
+    if text is None:
+        return ToolResult("the clipboard holds no text (it may be empty or hold an image or files).")
+    cut = text if len(text) <= CLIPBOARD_CHARS else text[:CLIPBOARD_CHARS] + \
+        f"\n[... {len(text) - CLIPBOARD_CHARS} more characters]"
+    return ToolResult(f"the clipboard holds {len(text)} characters:\n{cut}")
+
+
+@safe("The clipboard may be held by another program: try again in a moment.")
+def clipboard_write(args: dict, ctx: Context) -> ToolResult:
+    from agent import clipboard
+    text = args.get("text") or ""
+    if not clipboard.write(text):
+        return ToolResult("could not put the text on the clipboard (another program holds it). Try again.",
+                          ok=False)
+    return ToolResult(f"put {len(text)} characters on the clipboard.", changed=True)
+
+
+# ------------------------------------------------------------------ screenshot, look
+
+def _capture(target: str):
+    """A PIL image of the whole screen, or of the window in front."""
+    from agent import primitives
+    frame = primitives.screenshot()
+    if target == "window":
+        handle = primitives.active_window()
+        image = primitives.window_image(handle, frame) if handle else None
+        if image is None:
+            raise RuntimeError("the window in front could not be captured (minimised or too small)")
+        return image
+    return frame
+
+
+def _shots_dir(ctx: Context) -> Path:
+    session = getattr(ctx, "session", None)
+    folder = Path(session.dir) / "shots" if session is not None else Path(tempfile.gettempdir()) / "cuse-shots"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def _save(image, ctx: Context) -> Path:
+    folder = _shots_dir(ctx)
+    n = ctx.state.get("shots", 0) + 1
+    ctx.state["shots"] = n
+    path = folder / f"shot-{n:03d}-{time.strftime('%H%M%S')}.png"
+    image.save(path, "PNG")
+    return path
+
+
+@safe("Try target screen; the screen may be locked or switching.")
+def screenshot(args: dict, ctx: Context) -> ToolResult:
+    target = (args.get("target") or "screen").strip().lower()
+    if target not in ("screen", "window"):
+        return ToolResult(f"target is {target!r}: screen or window.", ok=False)
+    image = _capture(target)
+    path = _save(image, ctx)
+    return ToolResult(f"saved a screenshot of the {target}: {path} ({image.width}x{image.height}, "
+                      f"{path.stat().st_size} bytes). You cannot see it; use look to ask about it.",
+                      data={"path": str(path)})
+
+
+def _vision_model(config) -> str | None:
+    """The first Ollama model of the vision role, or None. The role is read on its own: an
+    empty one must not fall back to the driver, which cannot see."""
+    for spec in (getattr(config, "models", {}) or {}).get("vision") or []:
+        provider, _, model = spec.partition(":")
+        if provider == "ollama" and model:
+            return model
+    return None
+
+
+_ready = {"at": -1e9, "ok": False}
+
+
+def available() -> bool:
+    """A vision model is configured and its host answers; a failure is checked again later."""
+    now = time.monotonic()
+    if _ready["ok"] or now - _ready["at"] < RECHECK:
+        return _ready["ok"]
+    _ready["at"] = now
+    try:
+        from ..config import load
+        from agent import ollama
+        _ready["ok"] = _vision_model(load()) is not None and bool(ollama.base())
+    except Exception:
+        _ready["ok"] = False
+    return _ready["ok"]
+
+
+def _ask(model: str, image, question: str) -> str:
+    from agent import ollama
+    return ollama.generate(model, image=image, num_predict=ANSWER_TOKENS, label="vision: look", prompt=(
+        f"Answer this question about the screenshot factually and briefly: {question}\n"
+        f"Describe only what is actually visible. If you cannot see the thing asked about, say so "
+        f"plainly rather than guessing what a screen like this usually shows."))
+
+
+@safe("Try again in a moment, or read the window as text instead.")
+def look(args: dict, ctx: Context) -> ToolResult:
+    question = (args.get("question") or "").strip()
+    if not question:
+        return ToolResult("question is empty: ask one thing about the screen.", ok=False)
+    model = _vision_model(ctx.config)
+    if model is None:
+        return ToolResult("no vision model is set (models.vision in cuse.toml). Read the screen as text "
+                          "instead.", ok=False)
+    image = _capture("screen")
+    path = _save(image, ctx)
+    answer = " ".join(_ask(model, image, question).split())
+    if not answer:
+        return ToolResult("the vision model gave no answer. Ask a simpler, more specific question.", ok=False,
+                          data={"path": str(path)})
+    return ToolResult(f"looking at the screen: {answer[:1500]}", data={"path": str(path), "model": model})
+
+
+register(Tool(
+    name="clipboard_read",
+    description="The text on the clipboard.",
+    parameters=params({}),
+    run=clipboard_read, toolset="system", effect="read"))
+
+register(Tool(
+    name="clipboard_write",
+    description="Put text on the clipboard, for pasting into another program.",
+    parameters=params({"text": {"type": "string", "description": "The text to copy."}}),
+    run=clipboard_write, toolset="system", effect="act"))
+
+register(Tool(
+    name="screenshot",
+    description="Save a screenshot of the screen or of the window in front as a PNG and get its path. "
+                "You cannot see images: to know what is on the screen, use look.",
+    parameters=params({"target": {"type": "string", "enum": ["screen", "window"],
+                                  "description": "screen or window."}}),
+    run=screenshot, toolset="system", effect="read"))
+
+register(Tool(
+    name="look",
+    description="Ask one short question about what is on the screen now; a vision model looks and answers "
+                "in words. For things text reads cannot give: images, charts, layout, what is showing.",
+    parameters=params({"question": {"type": "string", "description": "One specific question."}}),
+    run=look, toolset="system", effect="read", available=available))

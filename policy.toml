@@ -106,3 +106,20 @@ links_per_page = 3    # links followed from a page that did not answer
 # label = "delete (my )?account|close account"
 # action = "deny"
 # why = "closing an account is the person's to do"
+
+[harness]
+# The harness's gate (cuse/gate.py, docs/designs/harness.md "The gate"). Rules are checked
+# deny, then ask, then allow; the first match wins and an allow never beats a deny. A rule is
+#   a kind:            "purchase", "message", "delete", "overwrite", "account", "install",
+#                      "system", "leave_site", "download"
+#   a tool:            "browser_click", "browser_*"
+#   a tool(glob):      "shell_run(git status*)", "write_file(E:\notes\*)",
+#                      "browser_click(www.example.com Add to cart)"   (host, then the label)
+# The glob is matched, ignoring case, against the command, the path, the url or "host label".
+# An allow on a shell line must match each of its commands (`a; b`, `a && b`, `a | b`).
+# Whatever these say, the hard-deny list in cuse/gate.py stays: no disk is wiped, nothing runs
+# as administrator, no key or .env is written, no secret or card number is typed, no program
+# is stopped by name. An "always" answer is appended below as [[harness.allowed]].
+deny = []
+ask = []
+allow = []

@@ -1,0 +1,693 @@
+"""browser_*: a Chrome tab, read and driven through agent/web's Page.
+
+docs/designs/harness.md, "Tools (phase 1)", "The compact page" and "After an
+action". One browser link per run, in ctx.state["browser"] (a Page), opened by
+the first browser_open as cuse.toml's [browser] use says: `own` (cuse's own
+Chrome profile), `everyday` (the person's running Chrome, over CDP) or
+`headless` (no window). Tests put a Page there themselves.
+
+Every action reports whether it took effect, what changed, a dialog or a new
+tab, and the controls that are new, never the whole page unless the action
+moved to a new one. Ids are observe.js's own; an id is checked against the
+page before any input (the guard), so a stale one is refused, not misclicked.
+"""
+from __future__ import annotations
+
+import atexit
+import contextlib
+import json
+import re
+import urllib.parse
+
+from agent import effects
+from agent.web.page import Page, PageChanged, cdp_key, fingerprint
+
+from ..types import Context, Tool, ToolResult
+from . import browser_render as render
+from .registry import params, register
+
+SECRET_LABEL = re.compile(r"password|passcode|one[- ]time|\botp\b|\bcvv\b|\bcvc\b|card number|"
+                          r"security code", re.I)
+KEY_NAMES = {"escape": "esc", "return": "enter", "control": "ctrl", "del": "delete",
+             "arrowdown": "down", "arrowup": "up", "arrowleft": "left", "arrowright": "right",
+             "pgup": "pageup", "pgdn": "pagedown", "spacebar": "space", " ": "space"}
+
+# Page text from the top of the view down (browser_read text), or only what is
+# in view (a `both` read). observe.js keeps only the text in view, and a reader
+# wants the rest of the article; it also counts text scrolled off to the side
+# (a header's 230 clipped links), which a person does not see.
+TEXT_JS = """(([limit, viewOnly]) => {
+  const squash = s => (s || '').replace(/\\s+/g, ' ').trim();
+  const blockOf = n => { let e = n.parentElement;
+    while (e && e !== document.body && getComputedStyle(e).display.startsWith('inline')) e = e.parentElement;
+    return e; };
+  const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), range = document.createRange();
+  const out = []; let last = null, size = 0, total = 0;
+  for (let n = w.nextNode(); n; n = w.nextNode()) {
+    const p = n.parentElement, t = squash(n.textContent);
+    if (!t || !p || p.closest('script,style,noscript,template') ||
+        !p.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})) continue;
+    range.selectNodeContents(n);
+    const r = range.getBoundingClientRect();
+    if (!r.width || !r.height || r.bottom <= 0 || r.right <= 0 || r.left >= innerWidth) continue;
+    if (viewOnly && r.top >= innerHeight) continue;
+    total += t.length + 1;
+    if (size > limit) continue;
+    const b = blockOf(n);
+    if (b === last && out.length) out[out.length - 1] += ' ' + t; else out.push(t);
+    last = b; size += t.length + 1;
+  }
+  return {text: out.join('\\n'), total, above: scrollY > 0};
+})"""
+
+# Where a phrase is (browser_find): up to five places, each with the control
+# that holds it or the two nearest it, among the ids the last read gave.
+FIND_JS = """(([want, ids]) => {
+  const c = window.__cuse, low = want.toLowerCase(), hits = [];
+  const els = ids.map(i => [i, c && c.nodes.get(i)]).filter(([, e]) => e && e.isConnected);
+  const mid = r => [r.x + r.width / 2, r.y + r.height / 2];
+  const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  let count = 0;
+  for (let n = w.nextNode(); n; n = w.nextNode()) {
+    const p = n.parentElement;
+    if (!p || p.closest('script,style,noscript,template') || !n.data.toLowerCase().includes(low)) continue;
+    const r = p.getBoundingClientRect();
+    if (!r.width || !r.height) continue;
+    count++;
+    if (hits.length >= 5) continue;
+    let b = p;
+    while (b.parentElement && b !== document.body && (b.innerText || '').length < want.length + 80) b = b.parentElement;
+    const t = (b.innerText || n.data).replace(/\\s+/g, ' ').trim(), at = t.toLowerCase().indexOf(low);
+    const snip = at < 0 ? n.data.trim().slice(0, 160) : t.slice(Math.max(0, at - 70), at + want.length + 70);
+    const own = (els.filter(([, e]) => e.contains(p)).pop() || [null])[0];
+    const [x, y] = mid(r);
+    const near = els.filter(([i]) => i !== own).map(([i, e]) => {
+      const [a, b2] = mid(e.getBoundingClientRect()); return [Math.hypot(a - x, b2 - y), i]; })
+      .sort((a, b) => a[0] - b[0]).slice(0, 2).map(([, i]) => i);
+    hits.push({snip, own, near, where: r.bottom <= 0 ? 'above' : r.top >= innerHeight ? 'below' : 'in view'});
+  }
+  return {count, hits};
+})"""
+
+
+def available() -> bool:
+    """A Chrome this machine can start or reach."""
+    from agent import browser as chrome
+    return chrome.find("chrome") is not None
+
+
+# ------------------------------------------------------------------ the link
+
+def _open_link(ctx: Context, url: str) -> Page:
+    """The run's one browser tab, opened at `url` the way cuse.toml says."""
+    use = ((ctx.config.browser if ctx.config else None) or {}).get("use", "own")
+    if use == "headless":
+        from agent import browser as chrome
+        from agent.web import hidden
+        stack = contextlib.ExitStack()
+        cdp = stack.enter_context(hidden.browser(chrome.find("chrome")))
+        ctx.state["browser_stop"] = stack.close
+        atexit.register(stack.close)                # never a headless Chrome left behind
+        page = Page(cdp, url, visible=False)
+    elif use == "everyday":
+        from agent.web import everyday
+        cdp = everyday.connect("chrome")
+        if cdp is None:
+            raise RuntimeError("your Chrome does not allow cuse in: tick 'Allow remote debugging' at "
+                               "chrome://inspect/#remote-debugging, or set [browser] use = \"own\"")
+        page = Page(cdp, url, visible=True)
+    else:
+        from agent import browser as chrome
+        from agent.web.cdp import CDP
+        try:
+            ws = chrome.start()
+        except SystemExit as e:                     # agent.browser says so with SystemExit
+            raise RuntimeError(str(e)) from None
+        page = Page(CDP(ws), url, visible=True)
+    ctx.state["browser"] = page
+    return page
+
+
+def close(ctx: Context) -> None:
+    """End of a run: close the tabs the run opened, and a headless Chrome."""
+    page = ctx.state.pop("browser", None)
+    if page is not None:
+        with contextlib.suppress(Exception):
+            page.close()
+    stop = ctx.state.pop("browser_stop", None)
+    if stop:
+        stop()
+
+
+def _page(ctx: Context) -> Page | None:
+    page = ctx.state.get("browser")
+    if page is not None and not ctx.state.get("surface_read"):
+        ctx.state["surface_read"] = lambda: _fresh_read(ctx)
+    return page
+
+
+def _fresh_read(ctx: Context) -> str:
+    """For the verifier: the page as it is now, controls and capped text."""
+    page = ctx.state.get("browser")
+    if page is None:
+        return "(no browser page is open)"
+    return _full(page, page.observe())
+
+
+def _page_text(page: Page, limit: int, view_only: bool) -> dict:
+    if page.dialog():
+        return {}
+    try:
+        return page.evaluate(f"({TEXT_JS})({json.dumps([limit, view_only])})") or {}
+    except PageChanged:
+        return {}
+
+
+def _full(page: Page, state: dict, mode: str = "both") -> str:
+    """The compact read of `state`, with the page's text read to go with it."""
+    text = total = None
+    if mode in ("both", "text"):
+        got = _page_text(page, render.TEXT_ONLY if mode == "text" else render.TEXT_BOTH + 2000,
+                         mode == "both")
+        text, total = got.get("text"), got.get("total")
+        if mode == "text" and got.get("above"):
+            text = "[text above the view is left out: browser_scroll up to read it]\n" + (text or "")
+    return render.compact(state, mode, text, total, tabs=_tab_count(page))
+
+
+def _sign(state: dict | None) -> str | None:
+    """The page's fingerprint without keyboard focus: a click that only focuses
+    a button, or a field that only shows its focus ring, did nothing."""
+    if not state:
+        return None
+    s = {"url": state.get("url", ""), "title": state.get("title", ""), "text": state.get("text", "")}
+    s["controls"] = [{k: v for k, v in c.items()
+                      if k != "focused" and not (k == "look" and c.get("kind") == "fill")}
+                     for c in state.get("controls") or ()]
+    return fingerprint(s)
+
+
+def _look(ctx: Context, page: Page) -> dict:
+    """Read the page and keep the read: the ids the next action is checked against."""
+    state = page.observe()
+    ctx.state["browser_seen"] = state
+    return state
+
+
+def _tab_count(page: Page) -> int:
+    try:
+        return len(page.open_tabs())
+    except Exception:
+        return 1
+
+
+def _base(url: str) -> str:
+    return (url or "").split("#")[0]
+
+
+def _no_page() -> ToolResult:
+    return ToolResult("No page is open yet: call browser_open(url) first.", ok=False)
+
+
+def _dialog_open(page: Page) -> ToolResult | None:
+    d = page.dialog()
+    if not d:
+        return None
+    return ToolResult(f"The page's own {d.get('type', 'dialog')} box is open: "
+                      f"{render.quote(d.get('message', ''), 200)}. Nothing on the page works until it is "
+                      "answered: browser_dialog(accept, text).", ok=False, changed=False)
+
+
+def _control(ctx: Context, cid) -> tuple[dict | None, str]:
+    seen = ctx.state.get("browser_seen")
+    if not seen:
+        return None, "The page has not been read yet: call browser_read, then use an id it lists."
+    for c in seen.get("controls") or ():
+        if str(c["id"]) == str(cid) and c.get("kind") != "point":
+            return c, ""
+    return None, f"There is no control {cid} in the last read: call browser_read and use an id it lists."
+
+
+def _safe(name: str, run):
+    """Any failure of the layer becomes one line the model can act on, never a traceback."""
+    def wrapped(args: dict, ctx: Context) -> ToolResult:
+        try:
+            return run(args, ctx)
+        except PageChanged as e:
+            return ToolResult(f"{name}: the page was busy changing ({e}). Call browser_read and try again.",
+                              ok=False)
+        except Exception as e:
+            cause = (str(e).strip().splitlines() or [""])[0][:200]
+            return ToolResult(f"{name} failed: {type(e).__name__}: {cause}", ok=False)
+    return wrapped
+
+
+# ------------------------------------------------------------- after an action
+
+REFUSED = {
+    "gone": "control {id} changed since you read the page; call browser_read",
+    "changed": "control {id} changed since you read the page; call browser_read",
+    "disabled or hidden": "control {id} is disabled or hidden now; call browser_read to see the page as it is",
+}
+
+
+def _refused(c: dict, detail: dict, before: dict) -> ToolResult:
+    why = detail.get("why") or "it could not be used"
+    if why == "covered":
+        text = (f"control {c['id']} is covered by {render.quote(detail.get('by') or 'something', 60)}: "
+                "close that first (its own close or decline button, or browser_key Escape), then try again")
+    elif why == "no such option":
+        text = f"control {c['id']} has no such option now; call browser_read"
+    else:
+        text = REFUSED.get(why, "control {id} could not be used: " + why).format(id=c["id"])
+    return ToolResult(text, ok=False, changed=False, signature=_sign(before))
+
+
+def _perform(ctx: Context, page: Page, act):
+    """Run one input. PageChanged is retried once after the page settles,
+    unless the page did change meanwhile: then the input went through."""
+    before = ctx.state.get("browser_seen")
+    try:
+        return act()
+    except PageChanged:
+        if page.dialog():
+            return True, {"dialog": page.dialog().get("message", "")}
+        page.settle()
+        if _sign(page.observe()) != _sign(before):
+            return True, {}
+        return act()
+
+
+def _report(ctx: Context, page: Page, before: dict, did: str, extra: list[str] = (),
+            scrolled: bool = False) -> ToolResult:
+    """What an action did: took effect or not, what changed, a dialog or a new
+    tab, and the controls that are new. The whole page only after moving to a new one."""
+    dialog = page.dialog()
+    new_tab = False
+    if not dialog:
+        page.settle()
+        new_tab = page.follow_new_tab()
+    after = _look(ctx, page)
+    changed = new_tab or _sign(after) != _sign(before)
+    out = [f"{did}: " + ("it took effect." if changed else "nothing on the page changed.")]
+    out += list(extra)
+    if dialog:
+        out.append(f"The page opened its own {dialog.get('type', 'dialog')} box: "
+                   f"{render.quote(dialog.get('message', ''), 200)}. Answer it with "
+                   "browser_dialog(accept, text) before anything else.")
+        return ToolResult("\n".join(out), changed=True, signature=_sign(after))
+    if new_tab:
+        out.append(f"It opened a new tab, which is now the one worked in ({_tab_count(page)} tabs).")
+    if new_tab or _base(after.get("url")) != _base((before or {}).get("url")):
+        out += ["", _full(page, after)]         # a new page: the read says it all
+    else:
+        out += ["- " + render.clean(f) for f in effects.changes(before, after)[:6]
+                if not f.startswith("new:")]
+        out += _new_controls(before, after, scrolled)
+        if scrolled:
+            out.append("The page continues below." if after.get("more_below") else
+                       "This is the bottom of the page.")
+    if not changed and not scrolled:
+        out.append("Try another control, or browser_read to see what the page wants first.")
+    return ToolResult("\n".join(out), changed=changed, signature=_sign(after))
+
+
+def _new_controls(before: dict | None, after: dict, scrolled: bool) -> list[str]:
+    """Controls that are new since the read before the action (after a scroll:
+    newly in view), as compact lines, at most 25."""
+    old = {c["id"]: c for c in (before or {}).get("controls") or ()}
+    if scrolled:
+        new = [c for c in render.usable(after) if c.get("where") == "in view"
+               and (old.get(c["id"]) or {}).get("where") != "in view"]
+    else:
+        new = [c for c in render.usable(after) if c["id"] not in old]
+    if not new:
+        return []
+    out = ["NOW IN VIEW" if scrolled else "NEW CONTROLS"]
+    out += [render.line(c) for c in new[:render.NEW_SHOWN]]
+    if len(new) > render.NEW_SHOWN:
+        out.append(f"... and {len(new) - render.NEW_SHOWN} more: browser_read")
+    return out
+
+
+def _act_on(args: dict, ctx: Context, check, act, describe) -> ToolResult:
+    """The shared path of click, fill and select: find the control in the last
+    read, check it suits the tool, make the input, report."""
+    page = _page(ctx)
+    if page is None:
+        return _no_page()
+    if (r := _dialog_open(page)):
+        return r
+    c, why = _control(ctx, args["id"])
+    if c is None:
+        return ToolResult(why, ok=False, changed=False)
+    if (why := check(c)):
+        return ToolResult(why, ok=False, changed=False)
+    before = ctx.state["browser_seen"]
+    ok, detail = _perform(ctx, page, lambda: act(page, c))
+    if not ok:
+        return _refused(c, detail, before)
+    did, extra = describe(c, detail)
+    return _report(ctx, page, before, did, extra)
+
+
+def _name(c: dict) -> str:
+    return f"[{c['id']}] {render.kind_word(c)} {render.quote(c.get('label') or '')}"
+
+
+# ------------------------------------------------------------------ the tools
+
+def browser_open(args: dict, ctx: Context) -> ToolResult:
+    url = args["url"].strip()
+    if not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", url):
+        url = "https://" + url
+    page = _page(ctx)
+    before = ctx.state.get("browser_seen")
+    if page is None:
+        page = _open_link(ctx, url)
+        _page(ctx)
+    else:
+        if (r := _dialog_open(page)):
+            return r
+        page.navigate(url)
+    state = _look(ctx, page)
+    return ToolResult(_full(page, state),
+                      changed=_sign(state) != _sign(before), signature=_sign(state))
+
+
+def browser_read(args: dict, ctx: Context) -> ToolResult:
+    page = _page(ctx)
+    if page is None:
+        return _no_page()
+    mode = args.get("mode") or "both"
+    if mode not in ("controls", "text", "both"):
+        return ToolResult(f"mode must be controls, text or both, not {mode!r}", ok=False)
+    state = _look(ctx, page)
+    return ToolResult(_full(page, state, mode), signature=_sign(state))
+
+
+def browser_click(args: dict, ctx: Context) -> ToolResult:
+    def check(c):
+        if c["kind"] == "select":
+            return f"control {c['id']} is a dropdown: use browser_select({c['id']}, option)"
+        return ""
+    return _act_on(args, ctx, check, lambda page, c: page.act(c),
+                   lambda c, d: (f"clicked {_name(c)}",
+                                 ["It is a field: it has the focus now, and browser_fill types into it."]
+                                 if c["kind"] == "fill" else []))
+
+
+def browser_fill(args: dict, ctx: Context) -> ToolResult:
+    text, submit = str(args["text"]), bool(args.get("submit"))
+
+    def check(c):
+        if c["kind"] != "fill":
+            return (f"control {c['id']} is a {c.get('role')}, not a field: "
+                    + ("use browser_select" if c["kind"] == "select" else "use browser_click"))
+        if _secret(c):
+            return (f"control {c['id']} asks for {c.get('secret') or 'a password or code'}: the person "
+                    "types those themselves (ask_user)")
+        return ""
+
+    def act(page, c):
+        ok, detail = page.act(c, text=text)
+        if ok and submit:
+            try:
+                page.key("Enter")
+            except PageChanged:
+                pass                        # Enter sent the page on its way
+        return ok, detail
+
+    def describe(c, detail):
+        held = detail.get("value")
+        if held is None:
+            extra = []
+        elif effects.kept(text, held):
+            extra = [f"The field holds {render.quote(held, 120)} now."]
+        else:
+            extra = [f"The field holds {render.quote(held, 120)}, not what was typed: it cut or changed "
+                     "the text, so typing it again will not help."]
+        return f"filled {_name(c)}" + (" and pressed Enter" if submit else ""), extra
+
+    return _act_on(args, ctx, check, act, describe)
+
+
+def browser_select(args: dict, ctx: Context) -> ToolResult:
+    want = str(args["option"]).strip()
+    chosen = {}
+
+    def check(c):
+        if c["kind"] != "select":
+            return (f"control {c['id']} is not a native dropdown: browser_click it to open its list, "
+                    "then click the option")
+        opts = c.get("options") or []
+        low = want.casefold()
+        match = [o for o in opts if o["label"].casefold() == low or o["value"].casefold() == low] \
+            or [o for o in opts if low in o["label"].casefold()]
+        if len(match) != 1:
+            names = " | ".join(render.short(o["label"], 40) for o in opts[:30])
+            return (f"{'no' if not match else 'more than one'} option of control {c['id']} matches "
+                    f"{want!r}; its options: {names}")
+        chosen["option"] = match[0]
+        return ""
+
+    return _act_on(args, ctx, check, lambda page, c: page.act(c, option=chosen["option"]),
+                   lambda c, d: (f"selected {render.quote(chosen['option']['label'])} in {_name(c)}", []))
+
+
+def _keys(text: str) -> list[str]:
+    """"Down Down Enter", "ctrl+a", "Escape" -> the names Page.shortcut takes."""
+    out = []
+    for part in text.replace(",", " ").split():
+        names = [KEY_NAMES.get(k.lower(), k.lower()) for k in part.split("+")]
+        cdp_key(names[-1])                  # ValueError for a key it does not know
+        out.append("+".join(names))
+    return out
+
+
+def browser_key(args: dict, ctx: Context) -> ToolResult:
+    page = _page(ctx)
+    if page is None:
+        return _no_page()
+    if (r := _dialog_open(page)):
+        return r
+    try:
+        keys = _keys(str(args["keys"]))
+    except (ValueError, KeyError) as e:
+        return ToolResult(f"{e}: use key names like Enter, Escape, Tab, ArrowDown, PageDown, ctrl+a, "
+                          "shift+Tab; several keys apart by spaces", ok=False, changed=False)
+    if not keys:
+        return ToolResult("no keys given", ok=False, changed=False)
+    before = ctx.state.get("browser_seen") or _look(ctx, page)
+    for k in keys:
+        try:
+            page.shortcut(k)
+        except PageChanged:
+            if page.dialog():
+                break
+        page.settle(quiet=0.1, cap=0.8)
+    return _report(ctx, page, before, "pressed " + " ".join(keys))
+
+
+def browser_scroll(args: dict, ctx: Context) -> ToolResult:
+    page = _page(ctx)
+    if page is None:
+        return _no_page()
+    if (r := _dialog_open(page)):
+        return r
+    way = args["direction"]
+    if way not in ("up", "down"):
+        return ToolResult("direction must be up or down", ok=False, changed=False)
+    before = ctx.state.get("browser_seen") or _look(ctx, page)
+    panel = int(args.get("id") or 0)
+    if panel:
+        if not page.scroll_in(panel, way):
+            return ToolResult(f"{panel} did not move: it is at its end that way, or does not scroll on "
+                              "its own (0 scrolls the page)", changed=False, signature=_sign(before))
+        did = f"scrolled panel {panel} {way}"
+    else:
+        page.scroll(way)
+        did = f"scrolled the page {way}"
+    return _report(ctx, page, before, did, scrolled=True)
+
+
+def browser_find(args: dict, ctx: Context) -> ToolResult:
+    page = _page(ctx)
+    if page is None:
+        return _no_page()
+    if (r := _dialog_open(page)):
+        return r
+    want = " ".join(str(args["text"]).split())
+    if not want:
+        return ToolResult("give the words to look for", ok=False)
+    state = _look(ctx, page)
+    rows = {c["id"]: c for c in render.usable(state) if not c.get("frame")}
+    got = page.evaluate(f"({FIND_JS})({json.dumps([want, list(rows)])})") or {}
+    if not got.get("count"):
+        return ToolResult(f"{want!r} is not on this page (its text, as shown). Try other words, "
+                          "or another page.", signature=_sign(state))
+    out = [f"{want!r} appears in {got['count']} place{'s' if got['count'] > 1 else ''}"
+           + (" (first 5):" if got["count"] > 5 else ":")]
+    for n, h in enumerate(got["hits"], 1):
+        out.append(f"{n}. ({h['where']}) {render.quote(h['snip'], 200)}")
+        if h.get("own") in rows:
+            out.append("   in " + render.line(rows[h["own"]]))
+        for i in h.get("near") or ():
+            if i in rows:
+                out.append("   near " + render.line(rows[i]))
+    out.append("A control is scrolled into view when it is used; browser_scroll shows the text itself.")
+    return ToolResult("\n".join(out), signature=_sign(state))
+
+
+def browser_tabs(args: dict, ctx: Context) -> ToolResult:
+    page = _page(ctx)
+    if page is None:
+        return _no_page()
+    action, index = args["action"], int(args.get("index") or 0)
+    tabs = page.open_tabs()
+    if action == "list":
+        out = [f"{n}. {'(here) ' if t['here'] else ''}{render.quote(t['title'], 80)} {t['url'][:120]}"
+               for n, t in enumerate(tabs, 1)]
+        return ToolResult("\n".join(out) or "(no tabs)")
+    if (r := _dialog_open(page)):
+        return r
+    before = ctx.state.get("browser_seen")
+    if action == "switch":
+        if not 1 <= index <= len(tabs):
+            return ToolResult(f"there is no tab {index}: browser_tabs list numbers them 1 to {len(tabs)}",
+                              ok=False, changed=False)
+        page.switch_tab(tabs[index - 1]["id"])
+        did = f"switched to tab {index}"
+    elif action == "close":
+        if index and not 1 <= index <= len(tabs):
+            return ToolResult(f"there is no tab {index}: browser_tabs list numbers them 1 to {len(tabs)}",
+                              ok=False, changed=False)
+        if index and not tabs[index - 1]["here"]:
+            page.switch_tab(tabs[index - 1]["id"])
+        if not page.close_tab():
+            return ToolResult("that tab is not one this run opened, or it is the only one: it stays open",
+                              ok=False, changed=False)
+        did = "closed the tab"
+    elif action == "back":
+        if not page.back():
+            return ToolResult("there is no page before this one in this tab", ok=False, changed=False)
+        did = "went back"
+    else:
+        return ToolResult("action must be list, switch, close or back", ok=False)
+    state = _look(ctx, page)
+    changed = _sign(state) != _sign(before)
+    return ToolResult(f"{did}.\n" + _full(page, state),
+                      changed=changed, signature=_sign(state))
+
+
+def browser_dialog(args: dict, ctx: Context) -> ToolResult:
+    page = _page(ctx)
+    if page is None:
+        return _no_page()
+    d = page.dialog()
+    if not d:
+        return ToolResult("No dialog of the page's own is open.", ok=False, changed=False)
+    accept, text = bool(args["accept"]), str(args.get("text") or "")
+    before = ctx.state.get("browser_seen")
+    if d.get("type") == "prompt" and accept:
+        page.answer_dialog({"id": "dialog:text"}, text)
+    ok, detail = page.answer_dialog({"id": "dialog:ok" if accept else "dialog:cancel"})
+    if not ok:
+        return ToolResult(f"the dialog could not be answered: {detail.get('why')}", ok=False)
+    return _report(ctx, page, before, f"answered the {d.get('type', 'dialog')} box with "
+                   + ("OK" if accept else "Cancel"))
+
+
+# ------------------------------------------------------------------ the facts
+
+def _site(host: str) -> str:
+    return ".".join((host or "").lower().split(".")[-2:])
+
+
+def _leaves(href: str, page_url: str) -> bool:
+    """Does following `href` go to another website than the page's?"""
+    target = urllib.parse.urlparse(href or "")
+    if target.scheme not in ("http", "https") or not target.hostname:
+        return False
+    here = urllib.parse.urlparse(page_url or "").hostname
+    return not here or _site(target.hostname) != _site(here)
+
+
+def _secret(c: dict) -> bool:
+    return bool(c.get("secret") or c.get("role") == "password"
+                or (c.get("kind") == "fill" and SECRET_LABEL.search(c.get("label") or "")))
+
+
+def control_facts(args: dict, ctx: Context) -> dict:
+    """What the gate needs about the control a call acts on, from the last read."""
+    seen = ctx.state.get("browser_seen") or {}
+    page_url = seen.get("url", "")
+    c = None
+    if "id" in args:
+        c, _ = _control(ctx, args["id"])
+    if c is None:
+        return {"role": "", "label": "", "url": page_url, "leaves_site": False, "secret": False}
+    href = c.get("href") or ""
+    return {"role": c.get("role", ""), "label": render.clean(c.get("label") or ""),
+            "url": href or page_url, "leaves_site": _leaves(href, page_url), "secret": _secret(c)}
+
+
+def _page_facts(label_of):
+    def facts(args: dict, ctx: Context) -> dict:
+        seen = ctx.state.get("browser_seen") or {}
+        return {"role": "", "label": label_of(args), "url": seen.get("url", ""),
+                "leaves_site": False, "secret": False}
+    return facts
+
+
+def _dialog_facts(args: dict, ctx: Context) -> dict:
+    page = ctx.state.get("browser")
+    d = (page.dialog() if page is not None else None) or {}
+    return {"role": "dialog", "label": render.clean(d.get("message", "")),
+            "url": (ctx.state.get("browser_seen") or {}).get("url", ""), "leaves_site": False,
+            "secret": False}
+
+
+# ------------------------------------------------------------------ registration
+
+ID = {"type": "integer", "description": "a control's id from the last browser_read"}
+
+TOOLS = [
+    ("browser_open", "Open a web address in the run's browser tab and return the page read. Use it to "
+     "start on a site or go to a known address.", {"url": {"type": "string"}}, browser_open, "act",
+     lambda a, c: {"url": a.get("url", "")}),
+    ("browser_read", "Read the page: 'controls' lists every usable control with its id, 'text' gives "
+     "the page text from the top of the view, 'both' gives controls and a shorter text.",
+     {"mode": {"type": "string", "enum": ["controls", "text", "both"]}}, browser_read, "read", None),
+    ("browser_click", "Click a control (button, link, checkbox, radio, tab, item) by its id.",
+     {"id": ID}, browser_click, "act", control_facts),
+    ("browser_fill", "Replace what a text field holds with `text`; submit=true presses Enter after. "
+     "Reports what the field holds afterwards.",
+     {"id": ID, "text": {"type": "string"}, "submit": {"type": "boolean"}}, browser_fill, "act",
+     control_facts),
+    ("browser_select", "Choose an option of a dropdown (a 'select' control) by its label.",
+     {"id": ID, "option": {"type": "string"}}, browser_select, "act", control_facts),
+    ("browser_key", "Press keys on the page, e.g. 'Escape', 'Enter', 'ArrowDown ArrowDown Enter', "
+     "'ctrl+a'. Goes to the control that has the focus.",
+     {"keys": {"type": "string"}}, browser_key, "act", _page_facts(lambda a: str(a.get("keys", "")))),
+    ("browser_scroll", "Scroll the page (id 0) or a panel that scrolls on its own (its PANEL id) up or "
+     "down by most of a screen.",
+     {"direction": {"type": "string", "enum": ["up", "down"]},
+      "id": {"type": "integer", "description": "0 for the page, or a PANEL id"}},
+     browser_scroll, "act", _page_facts(lambda a: f"scroll {a.get('direction', '')}")),
+    ("browser_find", "Find where words appear on the page, in view or not, with the ids of the "
+     "controls nearest them. Faster than scrolling to look.",
+     {"text": {"type": "string"}}, browser_find, "read", None),
+    ("browser_tabs", "The run's tabs: 'list' them, 'switch' to or 'close' tab `index` (from list; "
+     "0 = this one), or go 'back' a page in this tab.",
+     {"action": {"type": "string", "enum": ["list", "switch", "close", "back"]},
+      "index": {"type": "integer", "description": "a tab number from list; 0 when not needed"}},
+     browser_tabs, "act", _page_facts(lambda a: f"tab {a.get('action', '')}")),
+    ("browser_dialog", "Answer the page's own alert, confirm or prompt box: accept=true is OK, false is "
+     "Cancel; `text` is a prompt's answer (empty otherwise).",
+     {"accept": {"type": "boolean"}, "text": {"type": "string"}}, browser_dialog, "act", _dialog_facts),
+]
+
+for _name_, _desc, _props, _run, _effect, _facts in TOOLS:
+    register(Tool(name=_name_, description=_desc, parameters=params(_props), run=_safe(_name_, _run),
+                  toolset="browser", effect=_effect, available=available, facts=_facts))

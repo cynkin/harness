@@ -1,0 +1,127 @@
+"""Keeping the history under the context limit: a token estimate and two-stage compaction.
+
+Compaction never rewrites the log. It appends a `compaction` event, and Session.messages()
+applies it. Stage 1 needs no model: old observations and old long results become one-line
+stubs that name the file holding the full text. Stage 2, only if that was not enough, has the
+helper model summarise everything before the last few messages. The cache is rebuilt once
+each time, which is why this runs only when the prompt is actually too big.
+See docs/designs/harness.md, "Context".
+"""
+from __future__ import annotations
+
+import json
+from typing import Callable
+
+from . import prompts
+from .session import Session
+from .types import Usage
+from .verify import ProviderError
+
+CHARS_PER_TOKEN = 3.5
+KEEP = 12               # the newest messages, never stubbed for length nor summarised
+LONG = 400              # a result longer than this, outside the newest messages, is stubbed
+SHORT_ENOUGH = 200      # an old observation shorter than this is left alone
+MESSAGE_CHARS = 2000    # how much of one message the summary helper reads
+
+
+def estimate(messages: list[dict]) -> int:
+    """Tokens in these messages, roughly: characters / 3.5."""
+    chars = 0
+    for m in messages:
+        chars += len(m.get("content") or "") + len(m.get("reasoning_content") or "")
+        for call in m.get("tool_calls") or []:
+            chars += len(json.dumps(call.get("function", call)))
+    return int(chars / CHARS_PER_TOKEN)
+
+
+def tokens(messages: list[dict], known: tuple[int, int] | None = None) -> int:
+    """The prompt size: the last reply's real prompt count (known = (tokens, messages sent then))
+    plus an estimate of what was added since, or a plain estimate when nothing is known."""
+    if known and known[0] and known[1] <= len(messages):
+        return known[0] + estimate(messages[known[1]:])
+    return estimate(messages)
+
+
+def _surface(event: dict) -> str:
+    """Which surface an observation is of: the tool's own say, or else the tool's name family."""
+    data = event.get("data") or {}
+    return str(data.get("surface") or event["name"].split("_")[0])
+
+
+def stubs(session: Session) -> dict[int, str]:
+    """Stage 1: one-line stubs for every observation but the latest per surface, and for
+    every long result outside the newest messages."""
+    entries = session.entries()
+    events = {e["seq"]: e for e in session.events()}
+    recent = {seq for seq, _ in entries[-KEEP:]}
+    tools = [(seq, m) for seq, m in entries
+             if m["role"] == "tool" and events.get(seq, {}).get("type") == "tool"]
+    done = {int(k) for e in events.values() if e["type"] == "compaction" for k in e.get("stubs") or {}}
+    latest = {}
+    for seq, _ in tools:
+        if events[seq].get("signature"):
+            latest[_surface(events[seq])] = seq
+    out = {}
+    for seq, m in tools:
+        event, text = events[seq], m["content"]
+        if seq in done:
+            continue
+        old_view = event.get("signature") and latest[_surface(event)] != seq and len(text) > SHORT_ENOUGH
+        long_old = len(text) > LONG and seq not in recent
+        if old_view or long_old:
+            path = event.get("saved") or session.save_output(text)
+            out[seq] = prompts.STUB.format(name=event["name"], chars=len(text), path=path)
+    return out
+
+
+def _transcript(messages: list[dict]) -> str:
+    lines = []
+    for m in messages:
+        text = (m.get("content") or "").strip()
+        if len(text) > MESSAGE_CHARS:
+            text = text[:MESSAGE_CHARS] + " ...(cut)"
+        calls = "; ".join(f"{c['function']['name']}({c['function'].get('arguments', '')})"
+                          for c in m.get("tool_calls") or [])
+        lines.append(f"{m['role']}: {text}" + (f"\n  calls: {calls}" if calls else ""))
+    return "\n".join(lines)
+
+
+def compact(session: Session, *, limit: int, helper=None, tokens_now: int | None = None,
+            count: Callable[[Usage], None] | None = None) -> dict | None:
+    """Bring the history under `limit` tokens if it is over. Returns the last compaction
+    event written, or None when nothing was needed or possible."""
+    if (tokens_now if tokens_now is not None else estimate(session.messages())) <= limit:
+        return None
+    event = None
+    found = stubs(session)
+    if found:
+        event = session.append("compaction", stage=1, stubs={str(k): v for k, v in found.items()})
+        if estimate(session.messages()) <= limit:
+            return event
+    if helper is None:
+        return event
+
+    # Stage 2: summarise everything between the goal message and the newest KEEP messages.
+    entries = session.entries()
+    first = next((i + 1 for i, (_, m) in enumerate(entries) if m["role"] == "user"), len(entries))
+    cut = len(entries) - KEEP
+    while first < cut < len(entries) and entries[cut][1]["role"] == "tool":
+        cut -= 1                        # keep a call and its results on the same side
+    covered = entries[first:cut]
+    if not covered:
+        return event
+    try:
+        reply = helper.chat([{"role": "system", "content": prompts.SUMMARY},
+                             {"role": "user", "content": _transcript([m for _, m in covered])}],
+                            None, max_tokens=1500)
+    except ProviderError:               # no helper reachable: stage 1 is all there is this time
+        return event
+    if count:
+        count(reply.usage)
+    lo, hi = covered[0][0], covered[cut - first - 1][0]
+    notes = [e["args"].get("text", "") for e in session.events()
+             if e["type"] == "tool" and e.get("name") == "note" and e.get("ok") and lo <= e["seq"] <= hi]
+    summary = prompts.SUMMARY_HEAD + reply.content.strip()
+    if notes:
+        summary += "\n\nNotes:\n" + "\n".join(f"- {n}" for n in notes)
+    return session.append("compaction", stage=2, covers=[lo, hi], summary=summary)

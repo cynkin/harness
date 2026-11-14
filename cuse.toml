@@ -26,8 +26,8 @@ key_env = "DEEPSEEK_API_KEY"
 timeout = 120
 
 [providers.ollama]
-kind = "openai"
-url = "http://{host}:11434/v1"      # {host}: the first of HOSTS in .env that answers
+kind = "ollama"                     # the native /api/chat: /v1 ignores num_ctx
+url = "http://{host}:11434"         # {host}: the first of HOSTS in .env that answers
 key_env = ""
 timeout = 300
 num_ctx = 32768

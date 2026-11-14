@@ -1,0 +1,170 @@
+"""Who answers the gate's "ask": the person at the terminal now, the panel later.
+
+An answer is once | session | always | no. No answer in time, no terminal, or an approver that
+fails is "no": a question nobody saw is never a yes.
+"""
+from __future__ import annotations
+
+import json
+import queue
+import sys
+import threading
+from typing import Callable
+
+from . import undo
+from .types import Decision
+
+ANSWERS = ("once", "session", "always", "no")
+_SAID = {"y": "once", "yes": "once", "o": "once", "once": "once", "s": "session", "session": "session",
+         "a": "always", "always": "always"}
+
+
+def normalise(answer) -> str:
+    text = str(answer or "").strip().lower()
+    return _SAID.get(text, text if text in ANSWERS else "no")
+
+
+class Approver:
+    """Answers one question about one tool call."""
+
+    def ask(self, tool, args: dict, decision: Decision) -> str:
+        return "no"
+
+
+class DenyApprover(Approver):
+    """Every question is a no: unattended runs."""
+
+
+class AutoApprover(Approver):
+    """A fixed answer, one per kind ({"message": "once", "*": "no"}), or a callable
+    (tool, args, decision) -> answer. For tests and benches; every question is kept in `asked`."""
+
+    def __init__(self, answers: str | dict | Callable = "no"):
+        self.answers = answers
+        self.asked: list[tuple] = []
+
+    def ask(self, tool, args, decision):
+        self.asked.append((tool.name, dict(args), decision))
+        a = self.answers
+        if callable(a):
+            return normalise(a(tool, args, decision))
+        if isinstance(a, dict):
+            return normalise(a.get(decision.kind, a.get("*", "no")))
+        return normalise(a)
+
+
+class TerminalApprover(Approver):
+    """Asks at the terminal: y(es, once) / s(ession) / a(lways) / n(o).
+    `seconds` without an answer is no; stdin that is not a terminal is no at once."""
+
+    def __init__(self, config=None, *, stdin=None, stdout=None, tty: bool | None = None,
+                 seconds: float | None = None, always_rule: Callable | None = None):
+        self.stdin = stdin or sys.stdin
+        self.stdout = stdout or sys.stdout
+        self.tty = tty
+        self.seconds = seconds if seconds is not None else (
+            config.limit("approval_seconds") if config is not None else 300)
+        self.always_rule = always_rule          # (tool, args) -> the rule "always" would save
+        self._lines: queue.Queue | None = None
+
+    def _interactive(self) -> bool:
+        if self.tty is not None:
+            return self.tty
+        try:
+            return bool(self.stdin.isatty())
+        except (AttributeError, ValueError, OSError):
+            return False
+
+    def _read(self) -> str | None:
+        """One line, or None after `seconds`. One reader thread for the approver's life: a
+        question that timed out leaves no second reader racing the next one for the line."""
+        if self._lines is None:
+            self._lines = queue.Queue()
+
+            def reader():
+                for line in iter(self.stdin.readline, ""):
+                    self._lines.put(line)
+                self._lines.put(None)               # stdin closed
+            threading.Thread(target=reader, daemon=True, name="approver-stdin").start()
+        while True:                                  # a line typed before the question is not its answer
+            try:
+                stale = self._lines.get_nowait()
+            except queue.Empty:
+                break
+            if stale is None:
+                self._lines.put(None)
+                return None
+        try:
+            return self._lines.get(timeout=self.seconds)
+        except queue.Empty:
+            return None
+
+    def ask(self, tool, args, decision):
+        out = self.stdout
+        shown = json.dumps(args, ensure_ascii=False, default=str)
+        out.write(f"\n[cuse] {tool.name} {shown[:300]}{'...' if len(shown) > 300 else ''}\n"
+                  f"       {decision.kind or 'action'}: {decision.reason}\n")
+        if self.always_rule:
+            out.write(f"       always saves: {self.always_rule(tool, args)}\n")
+        if not self._interactive():
+            out.write("       no terminal to ask at: no\n")
+            out.flush()
+            return "no"
+        out.write(f"       y = once, s = this session, a = always, n = no ({int(self.seconds)} s): ")
+        out.flush()
+        line = self._read()
+        if line is None:
+            out.write("\n       no answer in time: no\n")
+            out.flush()
+            return "no"
+        return normalise(line)
+
+
+def decide(gate, approver, tool, args: dict, ctx) -> tuple[bool, str]:
+    """gate.check, then the approver on "ask"; records the answer, applies session/always, and
+    copies the files an allowed call overwrites or deletes. (allowed, message for the model)."""
+    decision = gate.check(tool, args, ctx)
+    session = getattr(ctx, "session", None)
+    approver = approver if approver is not None else getattr(ctx, "approver", None)
+    answer = "once" if decision.verdict == "allow" else "no"
+    if decision.verdict == "deny":
+        return False, (f"Not run: {decision.reason}. This is refused by the gate; do not retry it, "
+                       f"find another way or tell the person.")
+    if decision.verdict == "ask":
+        if approver is None:
+            answer, why = "no", "there is no one to ask"
+        else:
+            try:
+                answer, why = normalise(approver.ask(tool, args, decision)), ""
+            except Exception as e:                   # an approver that fails is a no
+                answer, why = "no", f"the approver failed ({str(e)[:120]})"
+        saved = ""
+        if answer in ("session", "always"):
+            try:
+                saved = gate.remember(answer, tool, args, ctx, decision)
+            except Exception as e:                   # the yes stands for this call; the rule is not saved
+                why = f"the answer could not be saved ({str(e)[:120]})"
+        if session is not None:
+            try:
+                session.append("approval", tool=tool.name, kind=decision.kind, verdict="ask",
+                               reason=decision.reason, answer=answer, saved=saved, note=why)
+            except Exception:
+                pass
+        if answer == "no":
+            return False, (f"Not run: the person said no ({decision.kind or 'action'}: {decision.reason})"
+                           f"{'; ' + why if why else ''}. Do not retry it; take another way or ask_user.")
+    message = ""
+    paths = gate.backup_paths(tool, args, ctx)
+    if paths and session is not None and getattr(session, "dir", None):
+        try:
+            n = undo.back_up(session.dir, paths, tool=tool.name, args=args, kind=decision.kind,
+                             reason=decision.reason, answer=answer)
+        except Exception as e:                       # no copy, no change
+            return False, f"Not run: the files it changes could not be copied first ({str(e)[:120]})."
+        if n is not None:
+            message = f"Copies of {len(paths)} file(s) kept as change {n}; `cuse undo` puts them back."
+            try:
+                session.append("change", n=n, tool=tool.name, paths=paths)
+            except Exception:
+                pass
+    return True, message

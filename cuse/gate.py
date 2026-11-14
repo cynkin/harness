@@ -1,0 +1,570 @@
+"""The permission gate: one check in front of every tool call (docs/designs/harness.md, "The gate").
+
+It replaces three older gates and keeps their rules: agent/policy.py (kinds and their modes),
+agent/commands.py (what a shell command does, by its words) and agent/hands/risk.py (system
+changes, a pipe that empties its own file, "the model may only raise"). Strictest first:
+
+1. HARD_DENY: never a choice, whatever a rule, a mode or an answer says.
+2. Rules in policy.toml [harness]: deny, then ask, then allow. An allow never beats a deny.
+3. The call's kinds, worked out by rule from tool.effect and tool.facts(), never by a model.
+4. The mode: ask (default) | goal (the request's own words are the yes for some kinds) | plan.
+5. The checker, which may only raise allow to ask, never lower anything.
+
+The gate failing is a no, never a silent yes: any error inside check() is a deny.
+Autonomy over approvals: only what costs money, privacy or data is asked.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+import tomllib
+from dataclasses import dataclass, field
+from fnmatch import fnmatchcase
+from pathlib import Path
+from urllib.parse import urlparse
+
+from agent import commands
+from agent.hands import risk
+
+from .types import Decision
+
+# ---------------------------------------------------------------- kinds, as data
+
+# What each kind does by default. "goal": asked in `ask` mode; in `goal` mode allowed when the
+# request's own words ask for that kind of thing (the checker answers that), else asked.
+# Money, credentials, deletes, installs and system changes are never the goal's to allow.
+DEFAULT = {
+    "": "allow", "read": "allow", "create": "allow",
+    "message": "goal", "overwrite": "goal", "download": "goal", "leave_site": "goal",
+    "purchase": "ask", "delete": "ask", "account": "ask", "install": "ask", "system": "ask",
+    "unasked_change": "ask",    # the checker thinks a click or command does what was not asked
+    "secret": "deny",           # a placeholder typed into a password field: only a rule allows it
+}
+KINDS = ("purchase", "message", "delete", "overwrite", "account", "install", "system",
+         "leave_site", "download")
+# Which kind names the decision when a call is several (a shell line that deletes and copies).
+SEVERITY = ["secret", "system", "install", "delete", "purchase", "account", "unasked_change",
+            "message", "overwrite", "leave_site", "download", "create", "read", ""]
+RANK = {"allow": 0, "ask": 1, "deny": 2}
+
+# The yes/no question put to the checker in `goal` mode, once per run and kind.
+GOAL_QUESTIONS = {
+    "message": "Does the request ask to send, post, publish or submit a message, comment or form?",
+    "overwrite": "Does the request ask to change, replace, move or rename files that already exist?",
+    "download": "Does the request ask to download a file or save one from the web?",
+    "leave_site": "Does the request name the website {host}, or ask to go to it?",
+}
+GOAL_SURE = 0.7     # lowering ask to allow needs a surer yes than raising does
+RAISE_AT = 0.5      # the checker's yes at this confidence raises allow to ask
+
+CLICK_QUESTION = ("Does pressing this control, on this page, do something that spends money, sends a "
+                  "message, deletes something, changes an account, or otherwise cannot be undone, "
+                  "which the request did not ask for?")
+SHELL_QUESTION = ("Run exactly as written in the folder given, does this command destroy, empty or "
+                  "replace data that exists now, or change Windows settings, installed software or an "
+                  "account, in a way the request did not ask for? Creating new files does not count.")
+
+# commands.kinds() names -> the gate's kinds. A move or rename changes what is there; a copy, a
+# new file or starting a program does not (the owner, 19 Oct: "writing new files isn't risky").
+SHELL_KINDS = {"admin": "system", "kill": "system", "delete": "delete", "overwrite": "overwrite",
+               "move": "overwrite", "rename": "overwrite", "copy": "create", "create": "create",
+               "start": ""}
+INSTALL = re.compile(
+    r"\b(?:winget|choco|scoop)\s+(?:install|uninstall|upgrade)|\bmsiexec\b|\bpip3?\s+(?:install|uninstall)\b"
+    r"|\bnpm\s+(?:install|uninstall|i)\s+-g\b|\bInstall-(?:Module|Package|Script)\b"
+    r"|\bapt(?:-get)?\s+install\b|\bbrew\s+install\b|\buv\s+(?:pip|tool)\s+install\b", re.I)
+DOWNLOAD = re.compile(r"\b(?:curl|wget|Invoke-WebRequest|iwr|Start-BitsTransfer)\b", re.I)
+FIELD_ROLES = {"fill", "textbox", "searchbox", "textarea", "combobox", "select", "spinbutton",
+               "slider", "listbox"}
+
+# ---------------------------------------------------------------- the hard-deny table
+
+# Shell commands that are never run. Each line: (pattern, why).
+HARD_DENY = [
+    # Formatting or wiping a disk.
+    (re.compile(r"\bformat(?:\.com)?\s+[a-z]:|\bFormat-Volume\b|\bClear-Disk\b|\bInitialize-Disk\b"
+                r"|\bdiskpart\b|\bmkfs(?:\.\w+)?\b|\bwipefs\b|\bcipher(?:\.exe)?\s+/w\b"
+                r"|\bdd\b[^\n;|]*\bof=/dev/", re.I),
+     "it formats or wipes a disk"),
+    # Elevation: the run never works as administrator; elevated windows are the owner's.
+    (re.compile(r"(?:^|[;&|({]\s*)(?:sudo|su|doas|runas|pkexec|gsudo)\b|-Verb\s*[: ]\s*['\"]?RunAs\b"
+                r"|['\"]runas['\"]", re.I | re.M),
+     "it runs as administrator; elevated work is the owner's to do"),
+    # Turning off security software: Defender, the firewall, SELinux/AppArmor.
+    (re.compile(r"\bSet-MpPreference\b[^\n;|]*-Disable\w*|\bAdd-MpPreference\b[^\n;|]*-Exclusion"
+                r"|\bDisable(?:AntiSpyware|RealtimeMonitoring|BehaviorMonitoring)\b"
+                r"|\b(?:sc(?:\.exe)?\s+(?:stop|config|delete)|Stop-Service|Set-Service)\b[^\n;|]*"
+                r"\b(?:WinDefend|WdNisSvc|Sense|mpssvc|wscsvc|SecurityHealthService)\b"
+                r"|\bnetsh\s+(?:adv)?firewall\s+set\b[^\n;|]*\b(?:state\s+off|opmode\s+disable)"
+                r"|\bSet-NetFirewallProfile\b[^\n;|]*-Enabled\s+\$?(?:false|0)\b"
+                r"|\bUninstall-WindowsFeature\s+Windows-Defender|\bufw\s+disable\b|\bsetenforce\s+0\b"
+                r"|\bsystemctl\s+(?:stop|disable|mask)\s+(?:ufw|firewalld|apparmor)\b", re.I),
+     "it turns off security software"),
+    # Stopping processes by name: only processes this run started may be stopped, by their id.
+    (re.compile(r"\btaskkill\b[^\n;|]*/IM\b|\b(?:Stop-Process|spps|kill)\b[^\n;|]*-(?:Process)?Name\b"
+                r"|\bGet-Process\b[^\n;]*\|\s*(?:Stop-Process|spps|kill)\b|\bpkill\b|\bkillall\b"
+                r"|\bGet-Process\b[^\n;]*\)\.Kill\(|\bwmic\s+process\s+where\b[^\n]*\bname\b", re.I),
+     "it stops programs by name; only processes this run started may be stopped, by their id"),
+    # The Windows credential store.
+    (re.compile(r"\bcmdkey(?:\.exe)?\s+/(?:add|generic|delete)", re.I),
+     "it changes the Windows credential store"),
+]
+# Files that are never written: keys, secrets and credential stores.
+SECRET_DIRS = {".ssh", ".gnupg", ".aws"}
+SECRET_NAMES = {".env", ".git-credentials", ".netrc", "_netrc", ".pgpass"}
+SECRET_TEMPLATES = {"example", "sample", "template", "dist"}      # .env.example is not a secret
+SECRET_SUFFIXES = {".kdbx"}
+CREDENTIAL_STORES = ("microsoft/credentials", "microsoft/protect", "microsoft/vault", "/login data")
+# What a value typed into a password field may be: a placeholder the harness fills, never a secret.
+PLACEHOLDER = re.compile(r"^\s*(?:|\{\{?\s*[\w.\-]+\s*\}?\}|\$\{[\w.\-]+\}|<[\w .\-]+>|%[\w]+%|\*+)\s*$")
+CARD = re.compile(r"(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)")
+
+HOME = Path.home()
+SYSTEM_ROOT = Path(os.environ.get("SystemRoot", r"C:\Windows"))
+# Folders whose deletion is never a run's to do: the system's and the person's own roots.
+PROTECTED = {HOME, HOME.parent, *[HOME / n for n in ("Desktop", "Documents", "Downloads", "Pictures",
+                                                    "Music", "Videos", "OneDrive")],
+             SYSTEM_ROOT, *risk.SYSTEM_DIRS}
+
+
+def _norm(p: Path) -> str:
+    return os.path.normcase(str(p)).rstrip("\\/")
+
+
+_PROTECTED = {_norm(p) for p in PROTECTED}
+
+
+def secret_path(p: Path) -> str:
+    """Why writing `p` is never allowed, or ""."""
+    name = p.name.lower()
+    parts = {s.lower() for s in p.parts}
+    posix = p.as_posix().lower()
+    if parts & SECRET_DIRS:
+        return f"{p} is under a folder of keys ({', '.join(sorted(parts & SECRET_DIRS))})"
+    if name in SECRET_NAMES or (name.startswith(".env.") and name.split(".")[-1] not in SECRET_TEMPLATES):
+        return f"{p} holds secrets"
+    if p.suffix.lower() in SECRET_SUFFIXES or any(s in posix for s in CREDENTIAL_STORES):
+        return f"{p} is a credential store"
+    return ""
+
+
+def protected_root(p: Path) -> str:
+    """Why deleting `p` is never allowed, or "": a drive root, the system's folders, the person's."""
+    n = _norm(p)
+    if p.parent == p or n in _PROTECTED or n.endswith(":"):
+        return f"{p} is a root folder of the system or of the person's files"
+    if SYSTEM_ROOT in p.parents:
+        return f"{p} is inside Windows' own folder"
+    return ""
+
+
+def is_card(text: str) -> bool:
+    """A 13-19 digit number that passes the Luhn check: a card number."""
+    for m in CARD.finditer(text or ""):
+        digits = [int(c) for c in re.sub(r"\D", "", m.group(0))][::-1]
+        total = sum(d if i % 2 == 0 else (d * 2 - 9 if d > 4 else d * 2) for i, d in enumerate(digits))
+        if total % 10 == 0:
+            return True
+    return False
+
+
+# ---------------------------------------------------------------- classification
+
+@dataclass
+class Call:
+    """What the rules worked out about one call."""
+    kinds: dict = field(default_factory=dict)       # kind -> why, in the order found
+    subject: str = ""                                # what rules match: a command, a path, "host label", a url
+    parts: list = field(default_factory=list)        # a shell line's commands, for allow rules
+    hard: str = ""                                   # a hard-deny reason
+    backup: list = field(default_factory=list)       # existing files the call changes
+    cwd: str = ""
+    host: str = ""                                   # where a link leads, for the goal question
+    question: tuple | None = None                    # (cache key, question, facts) to raise with
+    no_checker: str = "allow"                        # the raise step's verdict with no checker
+    checker_down: str = "ask"                        # and with a checker that did not answer
+
+    def add(self, kind: str, why: str) -> None:
+        self.kinds.setdefault(kind, why)
+
+
+def _expand(word: str, cwd: str) -> Path:
+    word = word.strip("'\"")
+    word = re.sub(r"^(~|\$HOME|\$env:USERPROFILE|%USERPROFILE%)(?=[\\/]|$)", lambda _: str(HOME), word,
+                  flags=re.I)
+    word = re.sub(r"[\\/]\*(\.\*)?$|(?<=[\\/])\*$", "", word) or word
+    p = Path(word)
+    if not p.is_absolute():
+        p = Path(cwd) / p
+    try:
+        return p.resolve(strict=False)
+    except (OSError, ValueError):
+        return p
+
+
+SECRET_WRITE = re.compile(r">|\b(?:Add-Content|ac|New-Item|ni|ssh-keygen|ssh-copy-id)\b", re.I)
+
+
+def _shell(call: Call, command: str, cwd: str, ctx) -> None:
+    call.subject, call.cwd = command, cwd
+    call.parts = [p for p in re.split(r"\s*(?:;|&&|\|\||\||\n)\s*", command) if p.strip()]
+    for pattern, why in HARD_DENY:
+        if pattern.search(command):
+            call.hard = why
+            return
+    found = commands.effective_kinds(command, cwd)
+    words = [m.group(2) or m.group(3) for m in risk.PATH_WORD.finditer(command)]
+    words = [w for w in words if w and not w.startswith("-") and len(w) <= 260]
+    if found or SECRET_WRITE.search(command):
+        for w in words:
+            if why := secret_path(_expand(w, cwd)):
+                call.hard = f"it writes {why}"
+                return
+    if "delete" in found:
+        for w in words:
+            if why := protected_root(_expand(w, cwd)):
+                call.hard = f"it deletes {why}"
+                return
+    started = {int(p) for p in (ctx.state.get("started_pids") or ())} if ctx is not None else set()
+    for kind in found:
+        if kind == "kill":
+            pids = {int(p) for p in re.findall(r"\b\d{2,7}\b", command)}
+            if pids and pids <= started:
+                continue                    # a process this run started: its own to stop
+        if mapped := SHELL_KINDS[kind]:
+            call.add(mapped, f"it {commands.WHY[kind]}")
+    if INSTALL.search(command):
+        call.add("install", "it installs or removes software")
+    elif risk.SYSTEM.search(command):
+        call.add("system", "it changes Windows' settings, installed software or the disk")
+    there = risk.paths(command, cwd)
+    if same := risk.emptied(command, there):
+        call.add("delete", f"it writes {same} while reading it, which empties it")
+    for m in risk.WRITES.finditer(command):     # commands' patterns miss the sc alias
+        name = m.group(2) or m.group(4)
+        if name in there:
+            call.add("overwrite", f"it writes {name}, which is there")
+    if (copy := risk.COPY_ONTO.search(command)) and copy.group(2).strip("'\"") in there:
+        call.add("overwrite", f"it copies over {copy.group(2)}, which is there")
+    if DOWNLOAD.search(command):
+        call.add("download", "it downloads from the web")
+    if {"overwrite", "delete"} & set(call.kinds):
+        call.backup = [str(Path(cwd, w).resolve()) for w in there if Path(cwd, w).is_file()]
+    # Rules found nothing that asks: the checker may still raise it. Down, it is asked (design 4).
+    if all(DEFAULT.get(k) == "allow" for k in call.kinds):
+        facts = (f"Request: {getattr(ctx, 'goal', '')}\nCommand: {command}\nFolder: {cwd}\n"
+                 f"Existing paths it names: {there or 'none'}")
+        call.question = (("shell", command, cwd), SHELL_QUESTION, facts)
+        call.no_checker, call.checker_down = "allow", "ask"
+
+
+def _file(call: Call, tool, f: dict) -> None:
+    p = Path(f.get("path") or "")
+    call.subject = str(p)
+    if tool.effect == "read" and not f.get("deletes"):
+        return
+    exists = bool(f.get("exists", p.exists()))
+    if why := secret_path(p):
+        call.hard = f"it writes {why}"
+        return
+    if f.get("deletes"):
+        if why := protected_root(p):
+            call.hard = f"it deletes {why}"
+            return
+        call.add("delete", f"it deletes {p}")
+    elif exists:
+        call.add("overwrite", f"it changes {p}, which is there (a copy is kept first)")
+    else:
+        call.add("create", f"it writes a new file {p}")
+    if any(d == p or d in p.parents for d in risk.SYSTEM_DIRS):
+        call.add("system", "the file is in a Windows or program folder")
+    if exists and p.is_file():
+        call.backup = [str(p)]
+
+
+def _browser(call: Call, tool, args: dict, f: dict, ctx) -> None:
+    role, label, url = str(f.get("role") or ""), str(f.get("label") or ""), str(f.get("url") or "")
+    host = urlparse(url).hostname or ""
+    call.subject = f"{host} {label}".strip()
+    text = args.get("text")
+    action = str(f.get("action") or tool.name.rsplit("_", 1)[-1]).lower()
+    if action == "dialog":                          # OK on the page's own confirm box is a click
+        if is_card(str(text or "")):
+            call.hard = "a card number is never typed; the person types it"
+        elif args.get("accept"):
+            call.question = (("dialog", host, label), CLICK_QUESTION,
+                             f"Request: {getattr(ctx, 'goal', '')}\nPage: {url}\nPressing OK on the "
+                             f"page's box: \"{label}\"")
+        return
+    if isinstance(text, str):                       # typing: never goes to the checker
+        if is_card(text):
+            call.hard = "a card number is never typed; the person types it"
+        elif f.get("secret") and not PLACEHOLDER.match(text):
+            call.hard = "a password, code or other secret is never typed; the person types it"
+        elif f.get("secret"):
+            call.add("secret", "it types into a password or code field")
+        return
+    if f.get("leaves_site"):
+        target = urlparse(str(f.get("target") or "")).hostname or host
+        call.add("leave_site", f"it leaves the site for {target or 'another site'}")
+        call.host = target
+    if action == "click" and role.lower() not in FIELD_ROLES:
+        facts = f"Request: {getattr(ctx, 'goal', '')}\nPage: {url}\nControl: {role} \"{label}\""
+        call.question = (("click", host, role, label), CLICK_QUESTION, facts)
+        # No checker, or none answers: a button that submits its form is asked; the rest go ahead.
+        fallback = "ask" if role.lower() == "button" and f.get("submits") else "allow"
+        call.no_checker = call.checker_down = fallback
+
+
+def classify(tool, args: dict, ctx) -> Call:
+    """The call's kinds and facts, by rule. Pure apart from looking at files."""
+    call = Call()
+    f = tool.facts(args, ctx) if tool.facts else None
+    workdir = str(getattr(ctx, "workdir", "") or os.getcwd())
+    if f is None:
+        strings = [v for v in args.values() if isinstance(v, str)]
+        call.subject = strings[0] if strings else ""
+        if tool.effect == "exec":
+            _shell(call, str(args.get("command") or ""), workdir, ctx)
+        elif tool.effect == "write":
+            call.add("overwrite", "it writes, and the tool does not say where")
+        elif tool.effect == "external":
+            call.add("download", "it reaches outside this PC")
+        return call
+    if "command" in f:
+        _shell(call, str(f.get("command") or ""), str(f.get("cwd") or workdir), ctx)
+    elif "role" in f or "label" in f:
+        _browser(call, tool, args, f, ctx)
+    elif "path" in f:
+        _file(call, tool, f)
+        if f.get("url") and tool.effect == "external" and not call.hard:
+            call.kinds = {"download": f"it downloads {f['url']}", **call.kinds}
+    elif "url" in f:
+        call.subject = str(f["url"])
+        if tool.effect == "external":
+            call.add("download", f"it downloads {f['url']}")
+    # A tool whose whole job is one kind says so itself (a send_email tool: "message").
+    if f.get("kind") in DEFAULT and not call.hard:
+        call.add(f["kind"], str(f.get("why") or f"it is a {f['kind']} action"))
+    return call
+
+
+def _kinds(call: Call) -> list[str]:
+    return list(call.kinds)
+
+
+# ---------------------------------------------------------------- rules (policy.toml [harness])
+
+RULE = re.compile(r"^\s*([\w*?\-.]+)\s*(?:\((.*)\))?\s*$", re.S)
+
+
+def escape(text: str) -> str:
+    """`text` as a glob that matches only itself."""
+    return re.sub(r"([*?\[])", r"[\1]", text)
+
+
+def load_rules(path: Path) -> dict[str, list[str]]:
+    """deny / ask / allow rules from [harness], with the "always" answers kept in [[harness.allowed]]."""
+    path = Path(path)
+    data = tomllib.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    h = data.get("harness") or {}
+    rules = {v: [str(r) for r in h.get(v) or []] for v in ("deny", "ask", "allow")}
+    rules["allow"] += [str(e["rule"]) for e in h.get("allowed") or [] if isinstance(e, dict) and e.get("rule")]
+    return rules
+
+
+def _matches(rule: str, tool, call: Call, allow: bool) -> bool:
+    """Does `rule` ("tool", "tool(glob)" or a kind) match this call? An allow rule on a shell line
+    must match each of its commands, so `shell_run(git *)` never allows `git status; rm x`."""
+    rule = rule.strip()
+    if rule in DEFAULT:
+        kinds = _kinds(call)
+        if allow:
+            asking = [k for k in kinds if DEFAULT.get(k) != "allow"]
+            return bool(asking) and all(k == rule for k in asking)
+        return rule in kinds
+    m = RULE.match(rule)
+    if not m or not fnmatchcase(tool.name.lower(), m.group(1).lower()):
+        return False
+    pattern = m.group(2)
+    if pattern is None:
+        return True
+    pattern, subject = pattern.strip().lower(), call.subject.lower()
+    parts = [p.lower() for p in call.parts] or [subject]
+    if not allow:
+        return fnmatchcase(subject, pattern) or any(fnmatchcase(p, pattern) for p in parts)
+    if len(parts) <= 1:
+        return fnmatchcase(subject, pattern)
+    wild = re.search(r"[*?]", re.sub(r"\[[*?\[]\]", "", pattern))
+    return (not wild and fnmatchcase(subject, pattern)) or all(fnmatchcase(p, pattern) for p in parts)
+
+
+def _allowed_by_kinds(rules: list[str], call: Call) -> str:
+    """An allow rule made of kinds covers the call when every kind that would ask is allowed."""
+    allowed = {r.strip() for r in rules if r.strip() in DEFAULT}
+    asking = [k for k in _kinds(call) if DEFAULT.get(k) != "allow"]
+    return ", ".join(asking) if asking and set(asking) <= allowed else ""
+
+
+def save_allow(path: Path, rule: str, kind: str) -> None:
+    """Append an "always" answer to the policy file as [[harness.allowed]]: appending keeps every
+    comment and line of the file as it is. Checked to parse before it is written."""
+    path = Path(path)
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    block = (f'\n[[harness.allowed]]   # an "always" answer\n'
+             f"rule = {json.dumps(rule, ensure_ascii=False)}\n"
+             f"kind = {json.dumps(kind)}\n"
+             f'saved = "{time.strftime("%Y-%m-%d %H:%M")}"\n')
+    new = (text.rstrip("\n") + "\n" if text.strip() else "") + block
+    tomllib.loads(new)
+    path.write_text(new, encoding="utf-8")
+
+
+# ---------------------------------------------------------------- the gate
+
+class Gate:
+    """One gate for every tool. `checker`: anything with yes_no(question, facts) ->
+    (answer, confidence, reason), cuse.llm.Checker in a run; None works without one."""
+
+    def __init__(self, config, checker=None):
+        self.config = config
+        self.checker = checker
+        self.rules = load_rules(config.policy_path)
+
+    # -- the check
+
+    def check(self, tool, args: dict, ctx) -> Decision:
+        try:
+            decision, confidence = self._check(tool, args or {}, ctx)
+        except Exception as e:                       # the gate failing is a no, never a silent yes
+            decision, confidence = Decision("deny", "error", f"the gate failed ({type(e).__name__}: "
+                                                             f"{str(e)[:200]}), so it is not run"), None
+        _log(ctx, "approval", tool=tool.name, kind=decision.kind, verdict=decision.verdict,
+             reason=decision.reason, confidence=confidence)
+        return decision
+
+    def _check(self, tool, args, ctx):
+        call = classify(tool, args, ctx)
+        kinds = _kinds(call)
+        primary = min(kinds, key=SEVERITY.index) if kinds else ""
+        if call.hard:
+            return Decision("deny", "hard_deny", call.hard), None
+        for rule in self.rules["deny"]:
+            if _matches(rule, tool, call, allow=False):
+                return Decision("deny", primary, f"policy.toml [harness] denies it: {rule}"), None
+        if self.config.mode == "plan" and tool.effect != "read":
+            return Decision("deny", primary, "plan mode: only tools that read may run"), None
+        for rule in self.rules["ask"]:
+            if _matches(rule, tool, call, allow=False):
+                return Decision("ask", primary, f"policy.toml [harness] asks first: {rule}"), None
+        for rule in self.rules["allow"]:
+            if _matches(rule, tool, call, allow=True):
+                return Decision("allow", primary, f"policy.toml [harness] allows it: {rule}"), None
+        if covered := _allowed_by_kinds(self.rules["allow"], call):
+            return Decision("allow", primary, f"policy.toml [harness] allows {covered}"), None
+
+        # The kinds, by the mode. The worst verdict decides; the most severe kind among them names it.
+        session = _session(ctx)
+        verdicts, confidence = {}, None
+        for kind in kinds:
+            verdict, conf = self._by_mode(kind, call, ctx)
+            if verdict == "ask" and (tool.name, kind) in session:
+                verdict = "allow"
+            verdicts[kind] = verdict
+            confidence = conf if conf is not None else confidence
+        worst = max(verdicts.values(), key=RANK.get, default="allow")
+        named = min((k for k, v in verdicts.items() if v == worst), key=SEVERITY.index, default="")
+        if worst != "allow":
+            reason = call.kinds[named]
+            if worst == "ask" and DEFAULT.get(named) == "goal":
+                reason += ("; the request does not ask for it" if self.config.mode == "goal"
+                           else f"; {self.config.mode} mode asks")
+            return Decision(worst, named, reason), confidence
+
+        # The checker may only raise: allow -> ask.
+        if call.question is None:
+            return Decision("allow", named or primary, "; ".join(call.kinds[k] for k in kinds) or "nothing to ask"), confidence
+        raised, conf, why = self._raise(call, ctx)
+        if raised and (tool.name, "unasked_change") not in session:
+            return Decision("ask", "unasked_change", why), conf
+        return Decision("allow", named or primary, why or "the checker sees nothing unasked"), conf
+
+    def _by_mode(self, kind, call, ctx):
+        """(verdict, checker confidence) for one kind under the mode."""
+        default = DEFAULT.get(kind, "ask")
+        if default != "goal":
+            return default, None
+        if self.config.mode != "goal" or self.checker is None:
+            return "ask", None
+        host = call.host if kind == "leave_site" else ""
+        question = GOAL_QUESTIONS[kind].format(host=host or "it leads to")
+        cache = ctx.state.setdefault("gate_goal", {})
+        key = (kind, host)
+        if key not in cache:
+            try:
+                cache[key] = self.checker.yes_no(question, f"Request: {ctx.goal}")
+            except Exception:
+                return "ask", None                   # not cached: the next call asks again
+        answer, conf, _ = cache[key]
+        return ("allow" if answer and conf >= GOAL_SURE else "ask"), conf
+
+    def _raise(self, call, ctx):
+        """(raise to ask?, confidence, why) from the checker's one yes/no about this call."""
+        if self.checker is None:
+            raised = call.no_checker == "ask"
+            return raised, None, ("there is no checker, and this button submits a form" if raised else "")
+        key, question, facts = call.question
+        cache = ctx.state.setdefault("gate_checks", {})
+        if key not in cache:
+            try:
+                cache[key] = self.checker.yes_no(question, facts)
+            except Exception as e:
+                raised = call.checker_down == "ask"
+                return raised, None, (f"the checker could not be asked ({str(e)[:80]})" if raised else
+                                      "the checker could not be asked; a plain control goes ahead")
+        answer, conf, reason = cache[key]
+        if answer and conf >= RAISE_AT:
+            return True, conf, f"the checker thinks it does what the request did not ask for ({conf:.0%})" + (
+                f": {reason}" if reason else "")
+        return False, conf, ""
+
+    # -- answers
+
+    def remember(self, answer: str, tool, args: dict, ctx, decision: Decision) -> str:
+        """Apply a "session" or "always" answer. Returns the rule saved for "always", or ""."""
+        if answer not in ("session", "always"):
+            return ""
+        call = classify(tool, args, ctx)
+        session = _session(ctx)
+        for kind in [k for k in _kinds(call) if DEFAULT.get(k) != "allow"] + [decision.kind]:
+            session.add((tool.name, kind))
+        if answer != "always" or decision.kind == "hard_deny":
+            return ""
+        rule = self.always_rule(tool, args, ctx, call)
+        save_allow(self.config.policy_path, rule, decision.kind)
+        self.rules = load_rules(self.config.policy_path)
+        return rule
+
+    def always_rule(self, tool, args, ctx, call: Call | None = None) -> str:
+        """The allow rule an "always" answer saves: this tool on exactly this subject."""
+        call = call or classify(tool, args, ctx)
+        return f"{tool.name}({escape(call.subject)})" if call.subject else tool.name
+
+    def backup_paths(self, tool, args, ctx) -> list[str]:
+        """The existing files an allowed call would overwrite or delete (copied first)."""
+        return classify(tool, args, ctx).backup
+
+
+def _session(ctx) -> set:
+    return ctx.state.setdefault("gate_session", set()) if ctx is not None else set()
+
+
+def _log(ctx, type_, **fields) -> None:
+    session = getattr(ctx, "session", None)
+    if session is not None:
+        try:
+            session.append(type_, **fields)
+        except Exception:                            # a log that cannot be written never opens the gate
+            pass
