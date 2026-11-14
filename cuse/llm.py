@@ -27,15 +27,30 @@ from .config import Config
 from .types import Reply, ToolCall, Usage
 
 BACKOFF = (0.5, 1.5)            # waits before the two retries on the same model
+# A dropped network (a failed DNS lookup, no route) is usually back within a minute; ending a
+# run over it wastes everything done so far. The chain tries again for this long in all.
+NETWORK_WAIT = 60.0
+NETWORK_BACKOFF = (2, 4, 8, 15)  # waits between rounds of the chain; the last repeats
 _HTTP = requests.Session()
+_sleep = time.sleep             # tests replace it
 
 
 class ProviderError(Exception):
-    """Every model in the chain failed, or our request was wrong (HTTP 400)."""
+    """Every model in the chain failed, or our request was wrong (HTTP 400). `lasting`: trying
+    the same call again will not help (our request or the settings are wrong)."""
+
+    def __init__(self, message: str = "", lasting: bool = False):
+        super().__init__(message)
+        self.lasting = lasting
 
 
 class _Failed(Exception):
-    """This model did not answer; the chain tries the next one."""
+    """This model did not answer; the chain tries the next one. `network`: it could not be
+    reached at all, which a later try may fix."""
+
+    def __init__(self, message: str = "", network: bool = False):
+        super().__init__(message)
+        self.network = network
 
 
 # ---------------------------------------------------------------- usage and cost
@@ -159,7 +174,7 @@ class Model(Provider):
         self.provider_name, _, self.model = spec.partition(":")
         p = config.providers.get(self.provider_name)
         if p is None or not self.model:
-            raise ProviderError(f"{spec!r}: no provider {self.provider_name!r} in cuse.toml")
+            raise ProviderError(f"{spec!r}: no provider {self.provider_name!r} in cuse.toml", lasting=True)
         self.settings = dict(p)
         url = str(p.get("url", "")).rstrip("/")
         self.kind = p.get("kind", "openai")
@@ -193,23 +208,25 @@ class Model(Provider):
         for attempt in range(len(BACKOFF) + 1):
             try:
                 r = _HTTP.post(url, json=body, headers=headers, timeout=(10, self.timeout))
-            except requests.Timeout:
+            except requests.ReadTimeout:
                 # A model that took the whole timeout would take it again: next model.
                 raise _Failed(f"{self.spec}: no answer in {self.timeout:.0f}s") from None
-            except requests.RequestException as e:
+            except requests.RequestException as e:      # no connection, DNS, connect timeout
                 if "{host}" in self.url:
                     _host["at"] = -1e9          # read the hosts again next time
                 if attempt < len(BACKOFF):
-                    time.sleep(BACKOFF[attempt])
+                    _sleep(BACKOFF[attempt])
                     continue
-                raise _Failed(f"{self.spec}: could not connect ({str(e)[:120]})") from None
+                raise _Failed(f"{self.spec}: could not connect ({str(e)[:120]})",
+                              network=isinstance(e, requests.ConnectionError)) from None
             if r.status_code == 429 or r.status_code >= 500:
                 if attempt < len(BACKOFF):
-                    time.sleep(BACKOFF[attempt])
+                    _sleep(BACKOFF[attempt])
                     continue
                 raise _Failed(f"{self.spec}: HTTP {r.status_code} {r.text[:200]}")
             if r.status_code in (400, 422):
-                raise ProviderError(f"{self.spec}: HTTP {r.status_code}, our request is wrong: {r.text[:300]}")
+                raise ProviderError(f"{self.spec}: HTTP {r.status_code}, our request is wrong: {r.text[:300]}",
+                                    lasting=True)
             if not r.ok:                        # 401, 402 no balance, 404 no such model...
                 raise _Failed(f"{self.spec}: HTTP {r.status_code} {r.text[:200]}")
             try:
@@ -342,27 +359,37 @@ def _to_ollama(messages: list[dict]) -> list[dict]:
 # ---------------------------------------------------------------- the chain
 
 class Chain(Provider):
-    """The models of a role, tried in order; ProviderError when none answers."""
+    """The models of a role, tried in order; ProviderError when none answers. When a model
+    could not be reached at all, the whole chain is tried again with growing waits, for up
+    to NETWORK_WAIT seconds in all, since a dropped network usually comes back."""
 
     def __init__(self, models: list[Model], role: str = ""):
         self.models = models
         self.role = role
 
     def chat(self, messages, tools=None, *, max_tokens=None, thinking=None) -> Reply:
-        failures = []
-        for m in self.models:
-            try:
-                return m.chat(messages, tools, max_tokens=max_tokens, thinking=thinking)
-            except _Failed as e:
-                failures.append(str(e))
-        raise ProviderError(f"no model of {self.role or 'the chain'} answered: " + " | ".join(failures or ["none set"]))
+        waited, round_ = 0.0, 0
+        while True:
+            failures, network = [], False
+            for m in self.models:
+                try:
+                    return m.chat(messages, tools, max_tokens=max_tokens, thinking=thinking)
+                except _Failed as e:
+                    failures.append(str(e))
+                    network = network or e.network
+            pause = NETWORK_BACKOFF[min(round_, len(NETWORK_BACKOFF) - 1)]
+            if not network or waited + pause > NETWORK_WAIT:
+                raise ProviderError(f"no model of {self.role or 'the chain'} answered: "
+                                    + " | ".join(failures or ["none set"]))
+            _sleep(pause)
+            waited, round_ = waited + pause, round_ + 1
 
 
 def provider(role: str, config: Config) -> Provider:
     """The chain of `role` from cuse.toml, behind one object."""
     specs = config.chain(role)
     if not specs:
-        raise ProviderError(f"no models for role {role!r} in cuse.toml")
+        raise ProviderError(f"no models for role {role!r} in cuse.toml", lasting=True)
     return Chain([Model(s, config) for s in specs], role)
 
 

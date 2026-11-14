@@ -137,7 +137,7 @@ def test_a_run_plans_acts_and_finishes_verified(tmp_path):
     first = driver.seen[0]
     assert first["messages"][0] == {"role": "system", "content": prompts.SYSTEM}
     assert first["messages"][1]["content"] == f"Goal: find the answer\n\nWorking folder: {Path.cwd()}"
-    assert [t["function"]["name"] for t in first["tools"]] == ["ask_user", "echo", "finish", "note", "update_plan"]
+    assert [t["function"]["name"] for t in first["tools"]] == ["ask_user", "echo", "finish", "note", "update_plan", "wait"]
     assert all(seen["tools"] == first["tools"] for seen in driver.seen)      # a fixed prefix
     assert s.events()[-1]["type"] == "end"
 
@@ -465,8 +465,9 @@ def test_ctrl_c_stops_with_nothing_partial_logged(tmp_path):
     assert [e["type"] for e in s.events()][-2:] == ["tool", "end"]
 
 
-def test_a_provider_error_ends_as_error_with_the_log_intact(tmp_path):
-    out, _, s = go(tmp_path, reply(PLAN), ProviderError("every model failed"))
+def test_a_provider_error_ends_as_error_with_the_log_intact(tmp_path, monkeypatch):
+    monkeypatch.setattr(loop, "RETRY_WAIT", 0)
+    out, _, s = go(tmp_path, reply(PLAN), *[ProviderError("every model failed")] * (loop.RETRIES + 1))
     assert out.status == "error" and "every model failed" in out.answer
     assert s.events()[-1]["status"] == "error" and results(s)[0]["name"] == "update_plan"
 

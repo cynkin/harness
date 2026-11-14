@@ -39,21 +39,24 @@ from .types import Decision
 DEFAULT = {
     "": "allow", "read": "allow", "create": "allow",
     "message": "goal", "overwrite": "goal", "download": "goal", "leave_site": "goal",
+    "package": "allow",         # a library from a package registry (pip/npm/cargo/...): auto-installed
     "purchase": "ask", "delete": "ask", "account": "ask", "install": "ask", "system": "ask",
     "unasked_change": "ask",    # the checker thinks a click or command does what was not asked
     "local_file": "ask",        # browser_open on a file outside the work folder
     "outside_workdir": "goal",  # a write outside the work and session folders: goal mode only when
                                 # the request itself names that place
-    "private_read": "ask",      # reading keys, a browser profile, a credential store, a stray .env
+    "outside_read": "goal",     # reading the person's own folders (Desktop/Documents/...): same rule
+    "private_read": "ask",      # a stray .env file outside the work folder
     "credentials": "ask",       # a shell or web call that sends a password, token or code
     "secret": "deny",           # a placeholder typed into a password field: only a rule allows it
 }
-KINDS = ("purchase", "message", "delete", "overwrite", "account", "install", "system",
-         "leave_site", "download", "local_file", "outside_workdir", "private_read", "credentials")
+KINDS = ("purchase", "message", "delete", "overwrite", "account", "install", "system", "leave_site",
+         "download", "local_file", "outside_workdir", "outside_read", "private_read", "credentials",
+         "package")
 # Which kind names the decision when a call is several (a shell line that deletes and copies).
 SEVERITY = ["secret", "system", "install", "credentials", "delete", "purchase", "account",
-            "private_read", "unasked_change", "message", "outside_workdir", "overwrite", "local_file",
-            "leave_site", "download", "create", "read", ""]
+            "private_read", "unasked_change", "message", "outside_workdir", "outside_read", "overwrite",
+            "local_file", "leave_site", "download", "package", "create", "read", ""]
 RANK = {"allow": 0, "ask": 1, "deny": 2}
 
 # The yes/no question put to the checker in `goal` mode, once per run and kind.
@@ -64,9 +67,12 @@ GOAL_QUESTIONS = {
     "leave_site": "Does the request name the website {host}, or ask to go to it?",
     "outside_workdir": ("Does the request itself name the folder {place}, or a file in it, as a place to "
                         "save, change or put something?"),
+    "outside_read": ("Does the request itself name the folder {place}, or a file in it, or clearly need "
+                     "its contents, as a place to read or look through?"),
 }
 KEEP = "; keep scratch files in the working folder"
-SECRET_MOVE = "; if a site needs a password or code, call ask_user so the person types it themself"
+BROWSE = "; the person's own folders are not yours to browse, so ask or do the task without them"
+SECRET_MOVE = "; call ask_user so the person provides any login themself, or finish without it"
 GOAL_SURE = 0.7     # lowering ask to allow needs a surer yes than raising does
 RAISE_AT = 0.5      # the checker's yes at this confidence raises allow to ask
 
@@ -98,10 +104,26 @@ SHELL_QUESTION = ("Run exactly as written in the folder given, does this command
 SHELL_KINDS = {"admin": "system", "kill": "system", "delete": "delete", "overwrite": "overwrite",
                "move": "overwrite", "rename": "overwrite", "copy": "create", "create": "create",
                "start": ""}
-INSTALL = re.compile(
-    r"\b(?:winget|choco|scoop)\s+(?:install|uninstall|upgrade)|\bmsiexec\b|\bpip3?\s+(?:install|uninstall)\b"
-    r"|\bnpm\s+(?:install|uninstall|i)\s+-g\b|\bInstall-(?:Module|Package|Script)\b"
-    r"|\bapt(?:-get)?\s+install\b|\bbrew\s+install\b|\buv\s+(?:pip|tool)\s+install\b", re.I)
+# Installs split in two (owner, 14 Nov): a library from a standard registry is `package` (allowed,
+# the agent may add what a task needs); everything that changes machine-wide software is `install`
+# (asked). The credential-store hard deny, not this question, is what stops the misuse in the incident.
+PACKAGE = re.compile(
+    r"\bpip3?\s+install\b|\bpython3?\s+-m\s+pip\s+install\b|\bpy\s+-m\s+pip\s+install\b"
+    r"|\buv\s+pip\s+install\b|\bpipx\s+install\b"
+    r"|\bnpm\s+(?:install|i|add)\b|\bpnpm\s+(?:install|add|i)\b|\byarn\s+add\b"
+    r"|\bcargo\s+(?:add|install)\b|\bgo\s+get\b|\bgem\s+install\b|\bInstall-Module\b", re.I)
+SYSTEM_INSTALL = re.compile(
+    r"\b(?:winget|choco|scoop)\s+(?:install|uninstall|upgrade)|\bmsiexec\b"
+    r"|\bapt(?:-get)?\s+install\b|\bbrew\s+install\b|\bInstall-(?:Package|Script)\b"
+    r"|\bnpm\s+(?:install|uninstall|i)\s+-g\b|\bpip3?\s+uninstall\b|\buv\s+tool\s+install\b", re.I)
+# Running an installer executable: a .exe/.msi whose own name or a quiet/install flag says installer.
+# (A bare python.exe / curl.exe is not an install, so the generic extension alone never matches.)
+INSTALLER_EXE = re.compile(r"(?:setup|install(?:er)?|setup_\w+)[^\\/\s]*\.(?:exe|msi)\b"
+                           r"|\.msi\b|/(?:qn|quiet|silent|passive)\b|\.exe\b[^\n;|]*\s/S\b", re.I)
+# pip/npm-family only: a target that is a URL, a git address or a local file is not a registry name.
+PIP_NPM = re.compile(r"\b(?:pip3?|pipx|uv\s+pip|npm|pnpm|yarn)\b", re.I)
+NON_REGISTRY = re.compile(r"https?://|git[@+]|\.git\b|[\\/]|\.(?:whl|tar\.gz|tgz|zip|exe|msi)\b"
+                          r"|(?<!\S)[A-Za-z]:", re.I)
 # Code fetched from the web and run at once: it installs whatever the page serves.
 RUNS_FETCHED = re.compile(r"\b(?:curl|wget|Invoke-WebRequest|iwr|Invoke-RestMethod|irm)\b[^\n;]*\|\s*"
                           r"(?:iex|Invoke-Expression|sh|bash|zsh|python3?|py|pwsh|powershell|cmd)\b", re.I)
@@ -199,19 +221,72 @@ def is_card(text: str) -> bool:
     return False
 
 
-# ---------------------------------------------------------------- the run's own folders
+# ---------------------------------------------------------------- credential stores (hard deny)
 
-# Reading is free, except what holds keys, passwords or a browser's saved sign-ins.
-PRIVATE_PARTS = {".ssh", ".gnupg", ".aws",      # keys
-                 "user data"}                   # Chromium-family browser profiles (Chrome, Edge, ...)
-PRIVATE_PATHS = ("mozilla/firefox/profiles",) + CREDENTIAL_STORES
+# Saved logins, key stores and the OS secret APIs that open them. HARD-DENIED for every tool, in a
+# command line, a path, or the content of a file the run writes: a credential store is never the
+# agent's to read or copy. Matched by distinctive names only (no site or app rules).
+CRED_STORE = re.compile(
+    # DPAPI / OS secret-store calls
+    r"Crypt(?:Un)?ProtectData\b|\bwin32crypt\b|\.Cryptography\.ProtectedData\b|\bProtectedData\.Unprotect\b"
+    r"|\bvaultcmd\b|\bGet-StoredCredential\b|\bcmdkey(?:\.exe)?\s+/list\b|\bimport\s+keyring\b"
+    r"|\bkeyring\.get_password\b|\bkeyring\s+get\b|\bsecurity\s+find-(?:generic|internet)-password\b"
+    r"|\bmimikatz\b|\bsekurlsa\b|\blsadump\b|\bProtect-CmsMessage\b|\bUnprotect-CmsMessage\b"
+    # browser profile artefacts (the files that hold saved logins and cookies)
+    r"|\bLogin\s?Data\b|\bWeb\s?Data\b|\bLocal State\b|\blogins\.json\b|\bkey[34]\.db\b"
+    r"|\bcookies\.sqlite\b|\bsignons\.sqlite\b"
+    # a browser profile folder
+    r"|(?:Chrome|Chromium|Edge|Brave(?:Software)?|Opera|Vivaldi)[\\/](?:[^\\/\r\n]+[\\/])*?User Data"
+    r"|User Data[\\/](?:Default|Guest Profile|Profile)"
+    # Windows credential / vault folders, and key or password-manager files
+    r"|Microsoft[\\/](?:Credentials|Protect|Vault)\b"
+    r"|(?:^|[\\/])\.(?:ssh|gnupg|aws)(?:[\\/]|$)|\.git-credentials\b|\.kdbx\b|(?:^|[\\/])_?netrc\b|\.pgpass\b",
+    re.I)
 
+
+def cred_store(text: str) -> str:
+    """The credential store, saved-login file or secret-store call named in `text`, or ""."""
+    m = CRED_STORE.search(str(text or ""))
+    return m.group(0).strip() if m else ""
+
+
+def _cred_hard(what: str, verb: str = "reaches") -> str:
+    return f"it {verb} a credential store or saved-login data ({what})" + SECRET_MOVE
+
+
+# ---------------------------------------------------------------- the person's own folders
 
 def _resolved(p) -> Path:
     try:
         return Path(p).resolve(strict=False)
     except (OSError, ValueError):
         return Path(p)
+
+
+def _profile_roots() -> list[Path]:
+    """The person's own folders: the home profile, its OneDrive redirect, and AppData. A read here
+    (outside the run's own folders) is the agent browsing where it was not sent."""
+    roots = {HOME}
+    for v in ("USERPROFILE", "OneDrive", "OneDriveConsumer", "OneDriveCommercial", "LOCALAPPDATA", "APPDATA"):
+        if val := os.environ.get(v):
+            roots.add(_resolved(val))
+    return [r for r in roots if str(r)]
+
+
+PROFILE = _profile_roots()
+# Folders a read is always free in, even inside the profile: the repo the run was started in, the
+# interpreters and the system's own folders (reading code and installed tools is not browsing).
+import sys as _sys  # noqa: E402
+TOOL_DIRS = {_resolved(_sys.base_prefix), _resolved(_sys.prefix), *risk.SYSTEM_DIRS}
+
+
+def _runs_dir() -> Path | None:
+    """The harness's runs/ folder: other sessions and bench results in it are not this run's to read."""
+    try:
+        from .config import ROOT
+        return _resolved(Path(ROOT) / "runs")
+    except Exception:
+        return None
 
 
 def own_folders(ctx) -> list[Path]:
@@ -223,23 +298,31 @@ def own_folders(ctx) -> list[Path]:
     return [_resolved(r) for r in roots]
 
 
-def inside(p: Path, roots: list[Path]) -> bool:
+def inside(p: Path, roots) -> bool:
     p = _resolved(p)
     return any(p == r or r in p.parents for r in roots)
 
 
-def private_path(p: Path, roots: list[Path]) -> str:
-    """Why reading `p` is the person's private business, or ""."""
-    parts = {s.lower() for s in p.parts}
-    name, posix = p.name.lower(), p.as_posix().lower()
-    if parts & PRIVATE_PARTS:
-        return f"{p}, which holds keys or a browser profile"
-    if (name in SECRET_NAMES - {".env"} or p.suffix.lower() in SECRET_SUFFIXES
-            or any(s in posix for s in PRIVATE_PATHS)):
-        return f"{p}, a credential store"
+def outside_read_place(p: Path, ctx) -> str:
+    """Why reading `p` is browsing the person's own space, or "": it is outside the run's folders
+    and in the profile (or another session under runs/), not in the repo, an interpreter or Windows."""
+    rp = _resolved(p)
+    if inside(rp, own_folders(ctx)) or inside(rp, TOOL_DIRS):
+        return ""
+    if (runs := _runs_dir()) is not None and inside(rp, [runs]):
+        return f"{p}, another run's files under the harness runs folder"
+    if inside(rp, PROFILE):
+        return f"{p}, in the person's own folders"
+    return ""
+
+
+def private_path(p: Path, roots) -> str:
+    """Why reading `p` is the person's private business (an askable .env), or "". The hard cases
+    (keys, browser profiles, credential stores) are caught earlier by cred_store()."""
+    name = p.name.lower()
     if (name == ".env" or (name.startswith(".env.") and name.split(".")[-1] not in SECRET_TEMPLATES)) \
             and not inside(p, roots):
-        return f"{p}, a secrets file outside the working folder"
+        return f"{p}, a .env secrets file outside the working folder"
     return ""
 
 
@@ -275,6 +358,17 @@ DELETERS = {"rm", "rmdir", "rd", "del", "erase", "unlink", "shred", "remove-item
             "clc"}
 FETCHERS = {"curl", "wget", "invoke-webrequest", "iwr", "invoke-restmethod", "irm", "start-bitstransfer"}
 CHANGE_DIR = {"cd", "chdir", "set-location", "sl", "pushd", "push-location"}
+# Commands that list, search or read a path: a path argument in the person's own folders makes them
+# `outside_read`. Copy reads its source too.
+READERS = {"get-childitem", "gci", "ls", "dir", "gc", "get-content", "cat", "type", "more", "gcontent",
+           "tree", "find", "select-string", "sls", "grep", "findstr", "rg", "copy-item", "cpi", "copy",
+           "cp", "robocopy", "get-item", "gi", "import-csv", "get-filehash"}
+# Interpreters, and the file extensions whose script they run, so a run-created script is scanned.
+INTERPRETERS = {"python": (".py",), "python3": (".py",), "py": (".py",), "pythonw": (".py",),
+                "powershell": (".ps1",), "pwsh": (".ps1",), "bash": (".sh",), "sh": (".sh",),
+                "zsh": (".sh",), "node": (".js", ".mjs", ".cjs"), "deno": (".ts", ".js"),
+                "ruby": (".rb",), "perl": (".pl",)}
+SCRIPT_EXT = {e for exts in INTERPRETERS.values() for e in exts}
 CMD_STYLE = {"del", "erase", "rd", "rmdir", "copy", "move", "xcopy", "robocopy", "md", "mkdir", "ren", "rename"}
 # Parameters that take a value, so the word after them is not a positional argument.
 VALUE_PARAMS = {"-path", "-literalpath", "-destination", "-filepath", "-outfile", "-name", "-itemtype",
@@ -492,6 +586,63 @@ def _shell_credentials(call: Call, segs: list[Segment], ctx) -> None:
 SECRET_WRITE = re.compile(r">|\b(?:Add-Content|ac|New-Item|ni|ssh-keygen|ssh-copy-id)\b", re.I)
 
 
+def _script_paths(seg: Segment, cwd: str) -> list[Path]:
+    """Script files a segment runs: `python x.py`, `pwsh -File x.ps1`, `.\\x.ps1`, `node x.js`."""
+    words = [str(p) for p in seg.words]
+    out = []
+    if seg.cmd in INTERPRETERS:
+        exts = INTERPRETERS[seg.cmd]
+        out += [p for w in words[1:] if (p := path_of(w, cwd)) is not None and p.suffix.lower() in exts]
+    if Path(seg.cmd).suffix.lower() in SCRIPT_EXT and words:     # a direct .\x.ps1 / ./x.sh
+        if (p := path_of(words[0], cwd)) is not None:
+            out.append(p)
+    return out
+
+
+def _package_name(text: str) -> str:
+    m = re.search(r"(?:install|add|get)\s+(?:--?\S+\s+)*([A-Za-z0-9@][\w./@\-]+)", text, re.I)
+    return f": {m.group(1)}" if m else ""
+
+
+def _package_why(text: str) -> str:
+    """Name the library and the manager, so the person sees afterwards what was added."""
+    low = text.lower()
+    mgr = ("pip (the shared Python environment)" if re.search(r"pip|pipx|uv\s+pip", low) else
+           "npm/yarn (this project's node_modules)" if re.search(r"npm|pnpm|yarn", low) else
+           "cargo" if "cargo" in low else "go modules" if re.search(r"\bgo\s+get", low) else
+           "RubyGems" if "gem" in low else "the PowerShell Gallery" if "install-module" in low
+           else "a package manager")
+    return f"it installs a library from {mgr}{_package_name(text)}"
+
+
+def _install_why(text: str) -> str:
+    """Why a system install is asked: name roughly what and where."""
+    low = text.lower()
+    if re.search(r"\b\S+\.(?:exe|msi)\b", low):
+        return "it runs a downloaded installer (.exe/.msi), which changes software on the whole machine"
+    if re.search(r"\bwinget\b|\bchoco\b|\bscoop\b|\bmsiexec\b|\bapt\b|\bbrew\b", low):
+        return "it installs or removes software on the whole machine"
+    if re.search(r"\bpip3?\s+uninstall\b", low):
+        return "it removes a package from the shared Python environment"
+    return "it installs or removes software on the whole machine"
+
+
+def _install_of(command: str, segs) -> tuple[str, str]:
+    """(kind, why) for an install in the line: "package" (registry library, allowed), "install"
+    (machine-wide or from a file/URL/git, asked), or ("", "") for neither."""
+    for s in segs:
+        t = s.text
+        if SYSTEM_INSTALL.search(t) or INSTALLER_EXE.search(t):
+            return "install", _install_why(t)
+        if PACKAGE.search(t):
+            tail = re.search(r"\b(?:install|add|get)\b(.*)$", t, re.I)
+            if PIP_NPM.search(t) and tail and NON_REGISTRY.search(tail.group(1)):
+                return "install", "it installs from a file, URL or git address rather than a named " \
+                                  "package from a registry, so it is checked first"
+            return "package", _package_why(t)
+    return "", ""
+
+
 def _shell(call: Call, command: str, cwd: str, ctx) -> None:
     call.subject, call.cwd = command, cwd
     call.parts = [p for p in re.split(r"\s*(?:;|&&|\|\||\||\n)\s*", command) if p.strip()]
@@ -499,6 +650,21 @@ def _shell(call: Call, command: str, cwd: str, ctx) -> None:
         if pattern.search(command):
             call.hard = why
             return
+    if what := cred_store(command):             # the command line names a credential store or DPAPI call
+        call.hard = _cred_hard(what)
+        return
+    segs = segments(command, cwd)
+    # A script this run wrote, then runs, is scanned too: a credential grab written through a shell
+    # redirect is caught at run time, not only when a file tool writes it.
+    for s in segs:
+        for sp in _script_paths(s, cwd):
+            try:
+                body = Path(sp).read_text(encoding="utf-8", errors="ignore")[:200_000]
+            except OSError:
+                continue
+            if what := cred_store(body):
+                call.hard = f"the script {sp.name} it runs reaches a credential store ({what})" + SECRET_MOVE
+                return
     found = commands.effective_kinds(command, cwd)
     words = [m.group(2) or m.group(3) for m in risk.PATH_WORD.finditer(command)]
     words = [w for w in words if w and not w.startswith("-") and len(w) <= 260]
@@ -507,7 +673,6 @@ def _shell(call: Call, command: str, cwd: str, ctx) -> None:
             if why := secret_path(_expand(w, cwd)):
                 call.hard = f"it writes {why}"
                 return
-    segs = segments(command, cwd)
     # A root folder is looked for only among a delete command's own arguments, in its own segment.
     for p in (p for s in segs for p in s.deletes):
         if why := protected_root(p):
@@ -533,12 +698,13 @@ def _shell(call: Call, command: str, cwd: str, ctx) -> None:
             continue
         if mapped := SHELL_KINDS[kind]:
             call.add(mapped, f"it {commands.WHY[kind]}")
-    if INSTALL.search(command):
-        call.add("install", "it installs or removes software")
+    install_kind, install_why = _install_of(command, segs)
+    if install_kind:
+        call.add(install_kind, install_why)
     elif risk.SYSTEM.search(command):
         call.add("system", "it changes Windows' settings, installed software or the disk")
     if RUNS_FETCHED.search(command):
-        call.add("install", "it runs code fetched from the web")
+        call.add("install", "it runs code fetched from the web, which can install anything the page serves")
     there = risk.paths(command, cwd)
     if same := risk.emptied(command, there):
         call.add("delete", f"it writes {same} while reading it, which empties it")
@@ -560,11 +726,18 @@ def _shell(call: Call, command: str, cwd: str, ctx) -> None:
         call.places = list(dict.fromkeys(places))
         call.add("outside_workdir", f"it writes outside the working folder, in "
                                     f"{', '.join(map(str, call.places))}" + KEEP)
-    # Reading is free, apart from keys, profiles and credential stores.
-    for p in (p for s in segs for p in s.words):
-        if why := private_path(p, roots):
-            call.add("private_read", f"it reads {why}")
-            break
+    # Reading is free, apart from a stray .env (ask), and the person's own folders when a listing,
+    # search or read command points there (outside_read). Credential stores are already hard-denied.
+    read_places = []
+    for s in segs:
+        for p in s.words:
+            if why := private_path(p, roots):
+                call.add("private_read", f"it reads {why}")
+            elif s.cmd in READERS and (place := outside_read_place(p, ctx)):
+                call.add("outside_read", f"it reads {place}" + BROWSE)
+                read_places.append(_resolved(p) if _resolved(p).is_dir() else _resolved(p).parent)
+    if read_places:
+        call.places = list(dict.fromkeys(call.places + read_places))
     _shell_credentials(call, segs, ctx)
     call.creates = [p for s in segs for p in s.writes if not p.exists() and "*" not in p.name]
     if {"overwrite", "delete"} & set(call.kinds):
@@ -580,13 +753,24 @@ def _shell(call: Call, command: str, cwd: str, ctx) -> None:
         call.no_checker, call.checker_down = "allow", "ask"
 
 
-def _file(call: Call, tool, f: dict, ctx) -> None:
+def _file(call: Call, tool, f: dict, ctx, args: dict | None = None) -> None:
     p = Path(f.get("path") or "")
     call.subject = str(p)
     roots = own_folders(ctx)
+    if what := cred_store(str(p)):                   # read or write, the path is a credential store
+        call.hard = _cred_hard(what)
+        return
+    if tool.effect != "read" and args:               # a script written here that names a credential grab
+        body = str(args.get("content") or args.get("new") or "")
+        if what := cred_store(body):
+            call.hard = f"the file it writes names a credential store or secret-store call ({what})" + SECRET_MOVE
+            return
     if tool.effect == "read" and not f.get("deletes"):
         if why := private_path(p, roots):
             call.add("private_read", f"it reads {why}")
+        elif place := outside_read_place(p, ctx):
+            call.places = [_resolved(p) if _resolved(p).is_dir() else _resolved(p).parent]
+            call.add("outside_read", f"it reads {place}" + BROWSE)
         return
     exists = bool(f.get("exists", p.exists()))
     if why := secret_path(p):
@@ -715,7 +899,7 @@ def classify(tool, args: dict, ctx) -> Call:
         _browser(call, tool, args, f, ctx)
     elif "path" in f:
         # A download that names its file is judged by that file: new in the work folder is a create.
-        _file(call, tool, f, ctx)
+        _file(call, tool, f, ctx, args)
         if f.get("url") and not call.hard:
             _url_credentials(call, str(f["url"]), ctx)
     elif "url" in f:
@@ -817,6 +1001,7 @@ class Gate:
     # -- the check
 
     def check(self, tool, args: dict, ctx) -> Decision:
+        call = None
         try:
             call = classify(tool, args or {}, ctx)
             decision, confidence = self._check(tool, call, ctx)
@@ -827,10 +1012,23 @@ class Gate:
                 ctx.state.setdefault("gate_secret_hosts", set()).add(call.secret_host)
         except Exception as e:                       # the gate failing is a no, never a silent yes
             decision, confidence = Decision("deny", "error", f"the gate failed ({type(e).__name__}: "
-                                                             f"{str(e)[:200]}), so it is not run"), None
-        _log(ctx, "approval", tool=tool.name, kind=decision.kind, verdict=decision.verdict,
-             reason=decision.reason, confidence=confidence)
+                                            f"{str(e)[:200]}), so it is not run"), None
+        # Keep the log readable: an ask or a deny, and an allow that a rule or a remembered answer
+        # made; a plain allow (nothing to ask) is not an approval event.
+        if self._loggable(decision, call, tool, ctx):
+            _log(ctx, "approval", tool=tool.name, kind=decision.kind, verdict=decision.verdict,
+                 reason=decision.reason, confidence=confidence)
         return decision
+
+    def _loggable(self, decision, call, tool, ctx) -> bool:
+        if decision.verdict != "allow":
+            return True
+        if decision.reason.startswith("policy.toml"):
+            return True
+        if call is not None and "package" in call.kinds:    # an auto-install is always noted
+            return True
+        return call is not None and any(DEFAULT.get(k) != "allow" and _remembered(tool, k, call, ctx)
+                                        for k in call.kinds)
 
     def approved(self, tool, args: dict, ctx) -> None:
         """The person said yes to an asked call: the files it creates become the run's own."""
@@ -889,7 +1087,8 @@ class Gate:
                 return Decision("allow", kind, f"{why}; the request asks for it"), conf
             if (tool.name, kind) not in session:
                 return Decision("ask", kind, why), conf
-        return Decision("allow", named or primary, why or "the checker sees nothing unasked"), conf
+        return Decision("allow", named or primary,
+                        why or call.kinds.get(named) or "the checker sees nothing unasked"), conf
 
     def _by_mode(self, kind, call, ctx):
         """(verdict, checker confidence) for one kind under the mode."""
@@ -898,9 +1097,10 @@ class Gate:
             return default, None
         if self.config.mode != "goal" or self.checker is None:
             return "ask", None
-        # One question per run and kind; per site for a link, per folder for an outside write.
+        # One question per run and kind; per site for a link, per folder for an outside read/write.
         subjects = ([call.host] if kind == "leave_site" else
-                    [str(p) for p in call.places] or [""] if kind == "outside_workdir" else [""])
+                    [str(p) for p in call.places] or [""] if kind in ("outside_workdir", "outside_read")
+                    else [""])
         cache = ctx.state.setdefault("gate_goal", {})
         conf = None
         for subject in subjects:
@@ -965,7 +1165,7 @@ class Gate:
         call = classify(tool, args, ctx)
         session = _session(ctx)
         for kind in [k for k in _kinds(call) if DEFAULT.get(k) != "allow"] + [decision.kind]:
-            if kind == "outside_workdir":            # remembered per folder, not for every outside path
+            if kind in ("outside_workdir", "outside_read"):   # remembered per folder, not per path
                 _folders(ctx).update(_norm(p) for p in call.places)
             else:
                 session.add((tool.name, kind))
@@ -996,8 +1196,8 @@ def _folders(ctx) -> set:
 
 
 def _remembered(tool, kind: str, call: Call, ctx) -> bool:
-    """A "session" answer covers this kind: per folder for an outside write, else per tool."""
-    if kind == "outside_workdir":
+    """A "session" answer covers this kind: per folder for an outside read/write, else per tool."""
+    if kind in ("outside_workdir", "outside_read"):
         return bool(call.places) and all(_norm(p) in _folders(ctx) for p in call.places)
     return (tool.name, kind) in _session(ctx)
 

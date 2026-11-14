@@ -104,7 +104,7 @@ def compact(session: Session, *, limit: int, helper=None, tokens_now: int | None
     # Stage 2: summarise everything between the goal message and the newest KEEP messages.
     entries = session.entries()
     first = next((i + 1 for i, (_, m) in enumerate(entries) if m["role"] == "user"), len(entries))
-    cut = len(entries) - KEEP
+    cut = max(len(entries) - KEEP, 0)  # a short history (a few huge messages) has nothing to fold
     while first < cut < len(entries) and entries[cut][1]["role"] == "tool":
         cut -= 1                        # keep a call and its results on the same side
     covered = entries[first:cut]
@@ -118,7 +118,7 @@ def compact(session: Session, *, limit: int, helper=None, tokens_now: int | None
         return event
     if count:
         count(reply.usage)
-    lo, hi = covered[0][0], covered[cut - first - 1][0]
+    lo, hi = covered[0][0], covered[-1][0]
     notes = [e["args"].get("text", "") for e in session.events()
              if e["type"] == "tool" and e.get("name") == "note" and e.get("ok") and lo <= e["seq"] <= hi]
     summary = prompts.SUMMARY_HEAD + reply.content.strip()

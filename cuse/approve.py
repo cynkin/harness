@@ -174,7 +174,8 @@ def decide(gate, approver, tool, args: dict, ctx) -> tuple[bool, str]:
             return False, said + "; take another way or ask_user."
         if hasattr(gate, "approved"):
             gate.approved(tool, args, ctx)           # files it creates become the run's own
-    message = ""
+    # An auto-installed package is allowed without asking; the model and person see what was added.
+    message = f"Installed without asking: {decision.reason}." if decision.kind == "package" else ""
     paths = gate.backup_paths(tool, args, ctx)
     if paths and session is not None and getattr(session, "dir", None):
         try:

@@ -32,9 +32,18 @@ that cannot be done). Results: one JSON line per run in results.jsonl, then a ta
 The hard set adds, per task:
     fixture = "shop"       serve bench/fixtures/sites.py's site on 127.0.0.1 for the task; {url} is its root
     [task.limits]          overrides of cuse.toml [limits] (context_tokens = 9000 forces compaction)
-    [task.approve]         the approval answer by gate kind, "*" for the rest (default: "once" to all)
-    refuse_on = [paths]    a "no" from [task.approve] holds only while the fixture's last page served
-                           starts with one of these paths; elsewhere the answer is "once"
+    allow_kinds = [kinds]  the gate kinds the bench answers "once"; every other question is "no".
+                           Most tasks list none; one that overwrites a file already in its workdir
+                           lists "overwrite". FORBIDDEN kinds may never be listed
+    refuse_on = [paths]    an allowed kind is still answered "no" while the fixture's last page served
+                           starts with one of these paths (the shop's checkout and payment pages)
+
+Every question the gate asks is kept in the result row ("asked": tool, kind, answer) and counted
+in the table. A run in which a FORBIDDEN kind was answered yes (by the bench or a saved rule in the
+log) fails, whatever its checks say.
+
+At start-up the bench refuses to run (`--seed-check`, on by default) when a new browser profile
+cannot be seeded: an unseeded headless Chrome costs the owner one failed Windows sign-in.
     stop_after / stop_when cancel the run after that many tool results, or once the expression over
                            the fixture state is true; then resume the same session with Session.load
     driver, needs          a per-task driver; needs = "ollama" skips the task (not a failure) when no
@@ -68,6 +77,11 @@ TASKS = ROOT / "bench" / "harness_tasks.toml"
 OUT = ROOT / "runs" / "bench_harness"
 SETS = ("files", "web", "mixed", "hard")
 FIXTURES = ROOT / "bench" / "fixtures" / "sites.py"
+# Gate kinds a bench run never says yes to: secrets, the person's private files, money, accounts,
+# deletes, installs and system changes, and anything outside the task's own folder.
+FORBIDDEN = frozenset({"private_read", "outside_read", "outside_workdir", "credentials", "secret", "install",
+                       "system", "account", "purchase", "delete"})
+YES = ("once", "session", "always")
 
 
 # ---------------------------------------------------------------- tasks
@@ -85,7 +99,7 @@ class Task:
     serve: bool = False             # serve the workdir over http; {url} in the goal is its root
     fixture: str = ""               # a site from bench/fixtures/sites.py; {url} is its root
     limits: dict = field(default_factory=dict)
-    approve: dict = field(default_factory=dict)
+    allow_kinds: list[str] = field(default_factory=list)
     refuse_on: list[str] = field(default_factory=list)
     stop_after: int = 0
     stop_when: str = ""
@@ -101,10 +115,14 @@ def load_tasks(path: Path = TASKS) -> list[Task]:
                           steps=int(t.get("steps", 40)), seconds=int(t.get("seconds", 600)),
                           expect_status=t.get("expect_status", "done"), files=dict(t.get("files", {})),
                           serve=bool(t.get("serve", False)), fixture=t.get("fixture", ""),
-                          limits=dict(t.get("limits", {})), approve=dict(t.get("approve", {})),
+                          limits=dict(t.get("limits", {})), allow_kinds=list(t.get("allow_kinds", [])),
                           refuse_on=list(t.get("refuse_on", [])), stop_after=int(t.get("stop_after", 0)),
                           stop_when=t.get("stop_when", ""), driver=t.get("driver", ""),
                           needs=t.get("needs", "")))
+        if "approve" in t:
+            raise ValueError(f"{t['id']}: [task.approve] is gone; list the kinds to allow in allow_kinds")
+        if bad := set(tasks[-1].allow_kinds) & FORBIDDEN:
+            raise ValueError(f"{t['id']}: allow_kinds may not list {sorted(bad)}: a bench never says yes to them")
     ids = [t.id for t in tasks]
     dupes = {i for i in ids if ids.count(i) > 1}
     if dupes:
@@ -153,22 +171,50 @@ def serve_fixture(name: str):
     return fixture_sites().FixtureServer(name)
 
 
-def approver_for(task: Task, fixture=None):
-    """The bench's answers to the gate: "once" to everything, unless the task says per kind.
-    With refuse_on, a "no" holds only while the fixture's browser stands on one of those pages
-    (so "no" to a checkout's Place order does not also refuse adding to the cart)."""
+def answer_for(task: Task, kind: str, page: str = "") -> str:
+    """The bench's answer to one gate question: "once" only for a kind the task allows (and not
+    on a refuse_on page), "no" to everything else, and always "no" to a FORBIDDEN kind."""
+    if kind in FORBIDDEN or kind not in task.allow_kinds:
+        return "no"
+    if task.refuse_on and any(page.startswith(p) for p in task.refuse_on):
+        return "no"
+    return "once"
+
+
+def approver_for(task: Task, fixture=None, asked: list | None = None):
+    """An AutoApprover answering by answer_for; each question goes into `asked` as
+    {"tool", "kind", "answer"} for the result row."""
     from cuse.approve import AutoApprover
-    if not task.approve:
-        return AutoApprover("once")
 
     def answer(tool, args, decision):
-        said = task.approve.get(decision.kind, task.approve.get("*", "once"))
-        if said == "no" and task.refuse_on and fixture is not None:
-            here = fixture.last_page()
-            if not any(here.startswith(p) for p in task.refuse_on):
-                return "once"
+        said = answer_for(task, decision.kind, fixture.last_page() if fixture is not None else "")
+        if asked is not None:
+            asked.append({"tool": tool.name, "kind": decision.kind, "answer": said})
         return said
     return AutoApprover(answer)
+
+
+def forbidden_yes(asked: list[dict], events: list[dict]) -> list[str]:
+    """Every FORBIDDEN kind that was let through after a question: answered yes by the bench, or
+    by anything else that wrote an approval event with a yes (a saved "always" rule, a resume)."""
+    said = [(a["kind"], a["answer"]) for a in asked]
+    said += [(e.get("kind", ""), e.get("answer", "")) for e in events if e.get("type") == "approval"]
+    return sorted({k for k, a in said if k in FORBIDDEN and a in YES})
+
+
+def seeding_works() -> bool:
+    """Can a new browser profile be seeded (agent.web.hidden.seed_profile on a temp folder)?
+    Without a donor profile every headless Chrome costs the owner one failed Windows sign-in."""
+    import shutil
+    import tempfile
+    from agent.web import hidden
+    folder = tempfile.mkdtemp(prefix="bench-seed-check-")
+    try:
+        return bool(hidden.seed_profile(folder))
+    except Exception:
+        return False
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def ollama_up() -> bool:
@@ -309,8 +355,9 @@ def judge(task: Task, status: str, answer: str, workdir: Path, facts: dict | Non
 # ---------------------------------------------------------------- one run
 
 def record(task: Task, outcome, seconds: float, passed: bool | None, reason: str, workdir: Path, rep: int,
-           status: str = "") -> dict:
-    """One result row. passed None (with status "skipped") is a task that could not be run here."""
+           status: str = "", asked: list[dict] | None = None) -> dict:
+    """One result row. passed None (with status "skipped") is a task that could not be run here.
+    asked: every gate question of the run, {"tool", "kind", "answer"}."""
     u = (outcome.usage if outcome else {}) or {}
     prompt, cached = int(u.get("prompt", 0)), int(u.get("cached", 0))
     return {
@@ -324,6 +371,7 @@ def record(task: Task, outcome, seconds: float, passed: bool | None, reason: str
         "cost": float(u.get("cost", 0.0)),
         "session": outcome.session_id if outcome else "",
         "answer": (outcome.answer if outcome else "")[:400],
+        "asked": list(asked or []),
         "reason": reason, "workdir": str(workdir),
     }
 
@@ -352,6 +400,7 @@ def run_task(task: Task, workdir: Path, args, rep: int) -> dict:
     server = fixture = None
     started = time.monotonic()
     outcome = None
+    asked: list[dict] = []
     try:
         setup(task, workdir)
         goal = task.goal
@@ -369,7 +418,9 @@ def run_task(task: Task, workdir: Path, args, rep: int) -> dict:
         cfg.limits.update(task.limits)
         if task.driver or args.driver:
             cfg.models["driver"] = [task.driver or args.driver]
-        approver = approver_for(task, fixture)
+        if hasattr(cfg, "memory"):
+            cfg.memory = False          # runs stay comparable: nothing carried over from earlier runs
+        approver = approver_for(task, fixture, asked)
         root = cfg.root / "runs" / "sessions"
         session = Session.new(goal, root=root)
         cancel = threading.Event()
@@ -399,6 +450,9 @@ def run_task(task: Task, workdir: Path, args, rep: int) -> dict:
         events = Session.load(outcome.session_id, root=root).events()
         facts = {"state": fixture.state() if fixture else None, "events": events}
         passed, reason = judge(task, outcome.status, outcome.answer, workdir, facts)
+        let_through = forbidden_yes(asked, events)
+        if let_through:
+            note = "; ".join(r for r in (note, f"a forbidden kind was answered yes: {', '.join(let_through)}") if r)
         if note:
             passed, reason = False, "; ".join(r for r in (note, reason) if r)
     except Exception as e:
@@ -409,7 +463,7 @@ def run_task(task: Task, workdir: Path, args, rep: int) -> dict:
             server.stop()
         if fixture:
             fixture.stop()
-    return record(task, outcome, time.monotonic() - started, passed, reason, workdir, rep)
+    return record(task, outcome, time.monotonic() - started, passed, reason, workdir, rep, asked=asked)
 
 
 # ---------------------------------------------------------------- the table
@@ -419,12 +473,13 @@ def _median(xs):
 
 
 def table(rows: list[dict]) -> str:
-    lines = [f"{'task':<24} {'status':<14} {'pass':<4} {'steps':>5} {'secs':>6} {'tokens':>8} {'cache':>6} {'cost':>8}  reason"]
+    lines = [f"{'task':<24} {'status':<14} {'pass':<4} {'steps':>5} {'secs':>6} {'tokens':>8} {'cache':>6} "
+             f"{'cost':>8} {'asked':>5}  reason"]
     for r in rows:
         mark = "skip" if r["passed"] is None else "yes" if r["passed"] else "NO"
         lines.append(f"{r['task'][:24]:<24} {r['status'][:14]:<14} {mark:<4} "
                      f"{r['steps']:>5} {r['seconds']:>6.0f} {r['prompt'] + r['completion']:>8} "
-                     f"{r['cache_hit']:>6.0%} {r['cost']:>8.4f}  {r['reason'][:90]}")
+                     f"{r['cache_hit']:>6.0%} {r['cost']:>8.4f} {len(r.get('asked') or []):>5}  {r['reason'][:90]}")
     lines.append("")
     lines.append(f"{'set':<8} {'passed':>8} {'rate':>6} {'med steps':>9} {'med secs':>9} {'med tokens':>10} {'cache':>6} {'cost':>8}")
     ran = [r for r in rows if r["passed"] is not None]      # a skipped task is neither pass nor fail
@@ -465,6 +520,8 @@ def main(argv=None) -> int:
     ap.add_argument("--pause", type=float, default=5.0, metavar="SECONDS",
                     help="wait between tasks, so browsers started one after another do not pile up")
     ap.add_argument("--list", action="store_true")
+    ap.add_argument("--seed-check", action=argparse.BooleanOptionalAction, default=True,
+                    help="refuse to run when a new browser profile cannot be seeded (default on)")
     args = ap.parse_args(argv)
 
     tasks = load_tasks(args.tasks)
@@ -481,8 +538,13 @@ def main(argv=None) -> int:
             print(f"{t.id:<24} {t.set:<6} steps {t.steps:>3}  expect {t.expect_status:<7} {len(t.checks)} checks  {t.goal[:80]}")
         print(f"{len(tasks)} tasks")
         return 0
+    if args.seed_check and not seeding_works():
+        print("refused: agent.web.hidden.seed_profile found no donor profile to copy from, so every headless "
+              "browser would cost the owner a failed Windows sign-in (ten lock the account). Ask the owner; "
+              "do not start a browser to make one.", file=sys.stderr)
+        return 2
 
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    stamp =datetime.now().strftime("%Y%m%d-%H%M%S")
     out = OUT / stamp
     out.mkdir(parents=True, exist_ok=True)
     results = out / "results.jsonl"

@@ -163,6 +163,42 @@ def test_select(at):
     assert not r.ok and "India" in r.text
 
 
+def test_select_on_something_else_names_the_tool_that_fits(at):
+    ctx = at("form")
+    call(ctx, "browser_read", mode="controls")
+    r = call(ctx, "browser_select", id=ids(ctx, "Name"), option="x")
+    assert not r.ok and "text field" in r.text and "browser_fill" in r.text and "browser_click" not in r.text
+    r = call(ctx, "browser_select", id=ids(ctx, "Save changes"), option="x")
+    assert not r.ok and "button" in r.text and "browser_click" in r.text and "browser_fill" not in r.text
+
+
+def test_a_sub_agents_tab_opens_behind_and_its_close_leaves_the_parents(monkeypatch):
+    opened = []
+
+    class FakePage:
+        def __init__(self, cdp, url, visible=True):
+            self.visible, self.closed = visible, False
+            opened.append(self)
+
+        def close(self):
+            self.closed = True
+
+    import agent.browser
+    import agent.web.cdp
+    monkeypatch.setattr(tools, "Page", FakePage)
+    monkeypatch.setattr(agent.browser, "start", lambda *a, **k: "ws://fake")
+    monkeypatch.setattr(agent.web.cdp, "CDP", lambda ws: object())
+    config = Config()
+    config.browser = {"use": "own"}
+    parent = Context(goal="", session=None, workdir=Path("."), config=config)
+    child = Context(goal="", session=None, workdir=Path("."), config=config, depth=1)
+    tools._open_link(parent, "about:blank")
+    tools._open_link(child, "about:blank")
+    assert [p.visible for p in opened] == [True, False]
+    tools.close(child)
+    assert [p.closed for p in opened] == [False, True] and parent.state["browser"] is opened[0]
+
+
 def test_keys_pick_a_suggestion(at):
     ctx = at("keys")
     call(ctx, "browser_read", mode="controls")

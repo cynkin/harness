@@ -472,9 +472,13 @@ def browser_select(args: dict, ctx: Context) -> ToolResult:
     chosen = {}
 
     def check(c):
+        if c["kind"] == "fill":
+            return (f"control {c['id']} is a text field, not a dropdown: type into it with browser_fill "
+                    "(a list of suggestions may then appear to click)")
         if c["kind"] != "select":
-            return (f"control {c['id']} is not a native dropdown: browser_click it to open its list, "
-                    "then click the option")
+            return (f"control {c['id']} is a {render.kind_word(c)}, not a native dropdown: press it with "
+                    "browser_click; if it opens a list (a custom dropdown), read the page and "
+                    "browser_click the option")
         opts = c.get("options") or []
         low = want.casefold()
         match = [o for o in opts if o["label"].casefold() == low or o["value"].casefold() == low] \

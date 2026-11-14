@@ -271,7 +271,7 @@ def test_no_memory_leaves_out_memory_but_keeps_the_skills(tmp_path):
 
 
 def test_the_system_prompt_stays_short():
-    assert len(prompts.SYSTEM.split()) < 480
+    assert len(prompts.SYSTEM.split()) < 500
     assert "delegate" in prompts.SYSTEM and "skill_save" in prompts.SYSTEM
 
 

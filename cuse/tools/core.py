@@ -1,4 +1,4 @@
-"""The four tools every run has: update_plan, note, ask_user, finish.
+"""The tools every run has: update_plan, note, ask_user, wait, finish.
 
 They touch nothing outside the run, so their effect is "read". The loop treats two of
 them specially: the first call of a run must be update_plan, and finish goes through the
@@ -43,16 +43,33 @@ def note(args: dict, ctx: Context) -> ToolResult:
     return ToolResult(f"Noted ({len(ctx.state['notes'])} notes kept).")
 
 
+# Said whenever no answer comes back. A model told only "decide on your own" once went looking
+# for the person's saved logins on the PC; what only the person has cannot be decided or found.
+NO_ANSWER = ("If the question is about something only the person has (a password, a code, a key, "
+             "a payment, a personal choice), there is nothing to decide on your own: finish with "
+             "status \"cannot\" and say what is needed. Never look for it on this PC or anywhere "
+             "else. Otherwise decide on your own and go on.")
+
+
 def ask_user(args: dict, ctx: Context) -> ToolResult:
     question = str(args.get("question", "")).strip()
     if not question:
         return ToolResult("Ask a question.", ok=False)
     ask = ctx.state.get("ask_user")
     if ask is None:
-        return ToolResult("No person is available to answer. Decide on your own, or finish "
-                          "with status \"cannot\" and say what you needed.", ok=False)
+        return ToolResult("No person is available to answer. " + NO_ANSWER, ok=False)
     answer = str(ask(question) or "").strip()
-    return ToolResult(f"The person answered: {answer}" if answer else "The person gave no answer.")
+    return ToolResult(f"The person answered: {answer}" if answer else "The person gave no answer. " + NO_ANSWER)
+
+
+def wait(args: dict, ctx: Context) -> ToolResult:
+    """For a page or window still loading: re-reading at once only sees the same thing."""
+    seconds = args.get("seconds")
+    if not isinstance(seconds, int) or isinstance(seconds, bool) or not 1 <= seconds <= 30:
+        return ToolResult("seconds must be a whole number from 1 to 30.", ok=False)
+    if ctx.cancel.wait(seconds):
+        return ToolResult("Not finished waiting: the run was stopped.", ok=False)
+    return ToolResult(f"Waited {seconds} s; read the surface again.")
 
 
 def finish(args: dict, ctx: Context) -> ToolResult:
@@ -89,6 +106,13 @@ register(Tool(
                  "pay, or choose where the goal leaves a choice open."),
     parameters=params({"question": {"type": "string"}}),
     run=ask_user, toolset="core"))
+
+register(Tool(
+    name="wait",
+    description=("Wait 1 to 30 seconds for something still loading or changing on its own, then "
+                 "read the surface again."),
+    parameters=params({"seconds": {"type": "integer", "minimum": 1, "maximum": 30}}),
+    run=wait, toolset="core"))
 
 register(Tool(
     name="finish",

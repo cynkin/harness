@@ -25,6 +25,7 @@ class Config:
     limits: dict[str, int] = field(default_factory=lambda: dict(DEFAULT_LIMITS))
     toolsets: list[str] = field(default_factory=lambda: list(DEFAULT_TOOLSETS))
     mode: str = "ask"                                              # ask | goal | plan
+    memory: bool = True                                            # read memory/MEMORY.md at run start
     browser: dict = field(default_factory=dict)                    # how the browser is reached
     policy_path: Path = ROOT / "policy.toml"
     root: Path = ROOT
@@ -46,5 +47,6 @@ def load(path: Path | None = None) -> Config:
     cfg.limits.update(data.get("limits") or {})
     cfg.toolsets = list(data.get("toolsets", DEFAULT_TOOLSETS))
     cfg.mode = data.get("mode", "ask")
+    cfg.memory = bool(data.get("memory", True))
     cfg.browser = dict(data.get("browser") or {})
     return cfg

@@ -37,6 +37,8 @@ MAX_REFUSALS = 2        # finish refusals sent back to the model; the next finis
 SAME_VIEW = 4           # the same surface this many times in the recent window is a stall
 UNCHANGED = 3           # this many actions in a row that changed nothing is a stall
 ADVICE_WORDS = 120
+RETRIES = 3             # a model call that could not reach any model is tried again this often
+RETRY_WAIT = 30         # seconds between those tries
 # A sub-agent cannot spawn its own, cannot ask the person, and leaves memory and skills alone.
 PARENT_ONLY = {"delegate", "ask_user", "remember", "memory_rewrite", "skill_save"}
 
@@ -56,14 +58,15 @@ def run(goal: str, *, config: Config | None = None, approver=None, session: Sess
         toolsets: Iterable[str] | None = None, driver=None,
         gate=None, checker=None, strong=None, helper=None,
         state: dict | None = None, cancel: threading.Event | None = None,
-        workdir: Path | None = None, extra: str | None = None, memory: bool = True,
+        workdir: Path | None = None, extra: str | None = None, memory: bool | None = None,
         depth: int = 0) -> Outcome:
     """Run `goal` to an Outcome. Pass `session` (from Session.load) to resume a stopped run.
 
     The model roles default to cuse.toml's; tests and callers may hand in their own. `state`
     seeds ctx.state (the CLI puts its ask_user there), `cancel` lets another thread stop the
     run. `extra` follows the goal in the first message; left None it is memory (unless
-    `memory` is False) and the skills index, read once here. `depth` 1 is a sub-agent
+    `memory`, or else config.memory, is off) and the skills index (only for a run that has
+    skill_view), read once here. `depth` 1 is a sub-agent
     (tools/agents.py): it has no PARENT_ONLY tools and leaves the usage tally alone.
     """
     config = config or load_config()
@@ -82,7 +85,8 @@ def run(goal: str, *, config: Config | None = None, approver=None, session: Sess
              if depth == 0 or t.name not in PARENT_ONLY}
     if extra is None:
         from . import skills
-        extra = skills.extra(config.root, memory=memory)
+        extra = skills.extra(config.root, memory=config.memory if memory is None else memory,
+                             skills_index="skill_view" in tools)
     ctx = Context(goal=session.goal or goal, session=session, workdir=Path(workdir or Path.cwd()),
                   config=config, cancel=cancel or threading.Event(), state=dict(state or {}),
                   gate=gate, approver=approver, depth=depth)
@@ -110,6 +114,9 @@ class Run:
         self.children = 0               # sub-agents that ran
         self.tally = threading.Lock()   # children report from their own threads
         self.last_prompt = None         # (real prompt tokens, messages sent) of the last reply
+        self.compacted_at = None        # the prompt size just after the last compaction
+        self.over_limit_logged = False
+        self.waited = False             # the last surface-free call was wait: a re-read is no repeat
         self.allowed_notes: dict[str, str] = {}     # call id -> the gate's note on an allowed call
         self.pending: list[tuple[str, str]] = []    # reminders (kind, text) for the next call
         self.warned: set[str] = set()   # budgets already at 80%
@@ -196,21 +203,45 @@ class Run:
         return ""
 
     def compact(self) -> None:
-        """Shrink the history when the prompt has grown past limits.context_tokens."""
+        """Shrink the history when the prompt has grown past limits.context_tokens.
+
+        No-progress guard: the system prompt and tool schemas count too and no compaction
+        shrinks them, so a history may not get back under the limit. Compacting again on the
+        next step would rewrite the summary every step and throw the cache away each time; so
+        after a compaction the next waits until the history has grown by a third of the limit."""
         limit = self.ctx.config.limit("context_tokens")
-        size = context.tokens(self.session.messages(), self.last_prompt)
+        messages = self.session.messages()
+        size = context.tokens(messages, self.last_prompt)
         if size <= limit:
             return
+        if self.compacted_at is not None and size < self.compacted_at + limit // 3:
+            return
+        fixed = max(0, size - context.estimate(messages))     # what compaction cannot touch
         helper = self.helper or _from_llm("provider", "helper", self.ctx.config)
         if context.compact(self.session, limit=limit, helper=helper, tokens_now=size, count=self.count):
             self.last_prompt = None     # the real count is stale now
+        self.compacted_at = context.estimate(self.session.messages()) + fixed
+        if self.compacted_at > limit and not self.over_limit_logged:
+            self.over_limit_logged = True
+            self.session.append("compaction_short", tokens=self.compacted_at, limit=limit,
+                                note="cannot get under the limit; carrying on over it")
 
     def ask(self, tools: bool = True):
         """One driver call. Returns None if the run was stopped meanwhile: the reply is dropped
-        and nothing of it enters the log."""
+        and nothing of it enters the log. A model that cannot be reached (a network blip the
+        chain's own retries did not outlast) is asked again, RETRIES times, RETRY_WAIT apart."""
         self.flush()
         messages = self.session.messages()
-        reply = _wait(lambda: self.driver.chat(messages, self.schemas if tools else None), self.ctx.cancel)
+        for attempt in range(RETRIES + 1):
+            try:
+                reply = _wait(lambda: self.driver.chat(messages, self.schemas if tools else None), self.ctx.cancel)
+                break
+            except ProviderError as e:
+                if attempt == RETRIES or getattr(e, "lasting", False):
+                    raise
+                self.session.append("retry", attempt=attempt + 1, error=str(e)[:300])
+                if self.ctx.cancel.wait(RETRY_WAIT):
+                    return None
         if reply is None:
             return None
         self.count(reply.usage, reply.model)
@@ -393,14 +424,20 @@ class Run:
         tool = self.tools.get(call.name)
         self.last_steps.append(f"{call.name}({json.dumps(call.args, ensure_ascii=False)[:200]}) -> "
                                f"{'ok' if result.ok else 'failed'}: {result.text[:150]!r}")
+        if call.name == "wait" and result.ok:
+            self.waited = True          # the next read is the check after waiting, not a repeat
+            return
         if tool is None or tool.toolset == "core":
             return
+        waited, self.waited = self.waited, False
         key = (call.name, json.dumps(call.args, sort_keys=True), self.signature)
-        if self.signature is not None and key in self.tried:
+        if self.signature is not None and key in self.tried and not waited:
             self.stall = f"you called {call.name} with the same arguments twice on an unchanged surface."
         self.tried.add(key)
         if result.signature is not None:
             self.signature = result.signature
+            if waited and tool.effect == "read":
+                return                  # the same view after a wait: the page was still loading
             self.views.append(result.signature)
             if self.views.count(result.signature) >= SAME_VIEW:
                 self.stall = f"the surface has looked the same for the last {SAME_VIEW} reads or actions."

@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 
 from . import config as config_module
-from . import loop, skills
+from . import loop
 from .session import Session
 
 
@@ -90,6 +90,8 @@ def main(argv=None) -> int:
         cfg.models["driver"] = [args.driver]
     if args.browser:
         cfg.browser["use"] = args.browser
+    if args.no_memory:
+        cfg.memory = False
     if args.steps:
         cfg.limits["steps"] = args.steps
     if args.toolsets:
@@ -110,11 +112,9 @@ def main(argv=None) -> int:
 
     from .approve import AutoApprover, TerminalApprover
     approver = AutoApprover("once") if args.yes else TerminalApprover(cfg)
-    # The first message carries memory, then the skills index, read once here and never again
-    # in the run, so the prefix of the history stays the same and caches.
-    extra = skills.extra(cfg.root, memory=not args.no_memory)
+    # loop.run puts memory (unless cfg.memory is off), then the skills index, in the first message.
     outcome = loop.run(goal, config=cfg, approver=approver, session=session,
-                       state={"ask_user": ask_user}, extra=extra,
+                       state={"ask_user": ask_user},
                        workdir=args.workdir.resolve() if args.workdir else None)
 
     if args.json:
