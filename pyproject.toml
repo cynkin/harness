@@ -6,6 +6,8 @@ build-backend = "setuptools.build_meta"
 name = "cuse"
 version = "0.1.0"
 description = "A general agent harness for a Windows PC: a hosted model drives typed tools for the browser, apps, files and the shell, behind a policy gate."
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
 dependencies = [
     "pillow",

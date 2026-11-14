@@ -70,3 +70,7 @@ The first engine (a Jev-decided loop with a planner, a reader and a LangGraph gr
 `legacy/agent_engine/`, with its scripts and tests in `legacy/scripts/` and `legacy/tests/`.
 `legacy/README.md` says how to run it, and `legacy/README-engine.md` is its old README.
 The two were run on the same tasks: `docs/reports/harness-vs-engine.md`.
+
+## Licence
+
+MIT. See `LICENSE`.
