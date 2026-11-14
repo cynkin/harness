@@ -415,10 +415,17 @@ class Run:
         self.calls += 1
 
     def close(self) -> None:
-        """Stop what this run started (background commands). Only its own processes, by id."""
+        """Stop what this run started: background commands (its own processes, by id) and the
+        browser tabs it opened, with a headless Chrome. The person's own tabs are never closed:
+        Page.close closes only the tabs the Page opened or followed."""
         try:
             from .tools import shell
             shell.close(self.ctx)
+        except Exception:
+            pass
+        try:
+            from .tools import browser
+            browser.close(self.ctx)
         except Exception:
             pass
 

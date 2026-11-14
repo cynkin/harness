@@ -449,7 +449,114 @@ def test_dialog_ok_goes_to_the_checker(make):
     t = browser("browser_dialog", role="dialog", label="Delete this list?")
     assert gate.check(t, {"accept": True, "text": ""}, ctx).verdict == "ask"
     assert gate.check(t, {"accept": False, "text": ""}, ctx).verdict == "allow"
-    assert len(checker.calls) == 1
+    assert sum("pressing" in q for q in checker.calls) == 1
+
+
+# ---------------------------------------------------------------- submitting forms
+
+def test_a_submit_is_judged_like_its_button(make):
+    """fill+submit and Enter in a field reach the checker once per (host, role, form)."""
+    checker = FakeChecker({"pressing": (True, 0.9, "it sends the message")})
+    gate, ctx = make(checker=checker)
+    fill = browser("browser_fill", role="textbox", label="Message", submits=True, form='"Send" button',
+                   title="Inbox")
+    key = browser("browser_key", role="textbox", label="Message", submits=True, form='"Send" button')
+    assert gate.check(fill, {"id": 1, "text": "hi", "submit": True}, ctx).verdict == "ask"
+    assert gate.check(key, {"keys": "Enter"}, ctx).verdict == "ask"
+    asked = [q for q in checker.calls if "pressing" in q]
+    assert len(asked) == 1
+
+
+def test_submit_question_names_page_form_and_goal(make):
+    seen = []
+
+    class Recorder(FakeChecker):
+        def yes_no(self, question, facts):
+            seen.append(facts)
+            return super().yes_no(question, facts)
+
+    gate, ctx = make(checker=Recorder(), goal="find usb hubs")
+    t = browser("browser_fill", role="searchbox", label="Search", submits=True,
+                form='search form "Search" (sends to shop.example.com)', title="Shop")
+    assert gate.check(t, {"id": 1, "text": "usb hub", "submit": True}, ctx).verdict == "allow"
+    assert "find usb hubs" in seen[0] and "Shop at shop.example.com" in seen[0]
+    assert 'search form "Search"' in seen[0] and '"Search"' in seen[0]
+
+
+@pytest.mark.parametrize("checker", [None, FakeChecker(down=True)])
+def test_a_submit_without_a_checker_asks(make, checker):
+    gate, ctx = make(checker=checker)
+    t = browser("browser_fill", role="textbox", label="Search", submits=True, form='"Go" button')
+    assert gate.check(t, {"id": 1, "text": "x", "submit": True}, ctx).verdict == "ask"
+    plain = browser("browser_fill", role="textbox", label="Search")
+    assert gate.check(plain, {"id": 1, "text": "x", "submit": False}, ctx).verdict == "allow"
+
+
+@pytest.mark.parametrize("answers,kind", [
+    ({"spend money": (True, 0.9, "")}, "purchase"),
+    ({"publish a message": (True, 0.9, "")}, "message"),
+    ({"an account": (True, 0.9, "")}, "account"),
+    ({}, "unasked_change"),
+])
+def test_a_raised_action_gets_its_kind(make, answers, kind):
+    checker = FakeChecker({"pressing": (True, 0.9, ""), **answers})
+    gate, ctx = make(checker=checker)
+    d = gate.check(browser("browser_click", label="Do it"), {"id": 1}, ctx)
+    assert (d.verdict, d.kind) == ("ask", kind)
+    gate.check(browser("browser_click", label="Do it"), {"id": 2}, ctx)       # cached: no more questions
+    assert len(checker.calls) == 1 + (["purchase", "message", "account"].index(kind) + 1
+                                      if kind != "unasked_change" else 3)
+
+
+def test_goal_mode_lets_an_asked_for_message_through(make):
+    checker = FakeChecker({"pressing": (True, 0.9, ""), "publish a message": (True, 0.9, ""),
+                           "Does the request": (True, 0.95, "")})
+    gate, ctx = make(mode="goal", checker=checker, goal="reply 'thanks' to Ann")
+    assert gate.check(browser("browser_click", label="Send"), {"id": 1}, ctx).verdict == "allow"
+    gate, ctx = make(mode="ask", checker=checker)
+    assert gate.check(browser("browser_click", label="Send"), {"id": 1}, ctx).kind == "message"
+    buy = FakeChecker({"pressing": (True, 0.9, ""), "spend money": (True, 0.9, ""),
+                       "Does the request": (True, 0.95, "")})
+    gate, ctx = make(mode="goal", checker=buy, goal="buy the hub")
+    assert gate.check(browser("browser_click", label="Place order"), {"id": 1}, ctx).verdict == "ask"
+
+
+# ---------------------------------------------------------------- browser_open
+
+def open_tool():
+    return tool("browser_open", "act", lambda a, c: {"url": a["url"], "opens": True})
+
+
+@pytest.mark.parametrize("url,verdict", [
+    ("https://example.com/a?b=1", "allow"), ("http://localhost:8000/", "allow"), ("about:blank", "allow"),
+    ("javascript:alert(1)", "deny"), ("data:text/html,<b>x</b>", "deny"), ("chrome://settings", "deny"),
+    ("file:///C:/Windows/win.ini", "ask"),
+])
+def test_browser_open_by_scheme(make, url, verdict):
+    gate, ctx = make(checker=FakeChecker({"": (True, 1.0, "")}))
+    d = gate.check(open_tool(), {"url": url}, ctx)
+    assert d.verdict == verdict, (url, d)
+    assert ctx.state.get("gate_checks") is None                  # opening never asks the checker
+
+
+def test_browser_open_a_file_in_the_workdir(make):
+    gate, ctx = make()
+    page = ctx.workdir / "report.html"
+    page.write_text("<p>x</p>")
+    assert gate.check(open_tool(), {"url": page.as_uri()}, ctx).verdict == "allow"
+    d = gate.check(open_tool(), {"url": (ctx.workdir.parent / "other.html").as_uri()}, ctx)
+    assert (d.verdict, d.kind) == ("ask", "local_file")
+
+
+def test_secret_refusal_names_ask_user(make):
+    gate, ctx = make(rules={"allow": ["browser_fill"]})
+    for label, text in (("Password", "hunter2"), ("One-time code", "123456")):
+        t = browser("browser_fill", role="fill", label=label, secret=True)
+        d = gate.check(t, {"id": 3, "text": text, "submit": True}, ctx)
+        assert (d.verdict, d.kind) == ("deny", "hard_deny") and "ask_user" in d.reason
+    d = gate.check(browser("browser_fill", role="fill", label="Card"), {"id": 4, "text": "4111111111111111",
+                                                                          "submit": False}, ctx)
+    assert d.verdict == "deny" and "ask_user" in d.reason
 
 
 def test_with_the_real_tools(make):

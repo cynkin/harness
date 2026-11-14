@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from pathlib import Path
 from urllib.parse import urlparse
+from urllib.request import url2pathname
 
 from agent import commands
 from agent.hands import risk
@@ -40,13 +41,14 @@ DEFAULT = {
     "message": "goal", "overwrite": "goal", "download": "goal", "leave_site": "goal",
     "purchase": "ask", "delete": "ask", "account": "ask", "install": "ask", "system": "ask",
     "unasked_change": "ask",    # the checker thinks a click or command does what was not asked
+    "local_file": "ask",        # browser_open on a file outside the work folder
     "secret": "deny",           # a placeholder typed into a password field: only a rule allows it
 }
 KINDS = ("purchase", "message", "delete", "overwrite", "account", "install", "system",
-         "leave_site", "download")
+         "leave_site", "download", "local_file")
 # Which kind names the decision when a call is several (a shell line that deletes and copies).
 SEVERITY = ["secret", "system", "install", "delete", "purchase", "account", "unasked_change",
-            "message", "overwrite", "leave_site", "download", "create", "read", ""]
+            "message", "overwrite", "local_file", "leave_site", "download", "create", "read", ""]
 RANK = {"allow": 0, "ask": 1, "deny": 2}
 
 # The yes/no question put to the checker in `goal` mode, once per run and kind.
@@ -59,9 +61,25 @@ GOAL_QUESTIONS = {
 GOAL_SURE = 0.7     # lowering ask to allow needs a surer yes than raising does
 RAISE_AT = 0.5      # the checker's yes at this confidence raises allow to ask
 
-CLICK_QUESTION = ("Does pressing this control, on this page, do something that spends money, sends a "
-                  "message, deletes something, changes an account, or otherwise cannot be undone, "
-                  "which the request did not ask for?")
+CLICK_QUESTION = ("Does pressing this control or submitting this form, on this page, spend money, send a "
+                  "message, delete something, change an account, change what the site keeps for the "
+                  "person (a cart, a list, a booking, a setting), or otherwise do something that cannot "
+                  "be undone, which the request did not ask for? Searching, filtering, sorting and "
+                  "moving between pages of results do none of these.")
+# After a yes to CLICK_QUESTION: which kind it is, so the person reads an accurate reason and
+# `goal` mode can let a message the request asks for through. Asked in order, first yes wins;
+# no yes leaves "unasked_change". The checker only answers yes/no, hence three questions.
+KIND_QUESTIONS = [
+    ("purchase", "Does this action spend money or commit to paying: placing an order, buying, "
+                 "subscribing, booking or paying? Adding to a cart or a list alone does not."),
+    ("message", "Does this action send, post or publish a message, comment, review or other text "
+                "for other people to read?"),
+    ("account", "Does this action create, delete or change an account or its settings, profile, "
+                "password or subscriptions?"),
+]
+KIND_WHY = {"purchase": "spends money", "message": "sends or posts a message",
+            "account": "changes an account or its settings",
+            "unasked_change": "does what the request did not ask for"}
 SHELL_QUESTION = ("Run exactly as written in the folder given, does this command destroy, empty or "
                   "replace data that exists now, or change Windows settings, installed software or an "
                   "account, in a way the request did not ask for? Creating new files does not count.")
@@ -284,38 +302,74 @@ def _file(call: Call, tool, f: dict) -> None:
         call.backup = [str(p)]
 
 
+HAND_OVER = "; call ask_user so the person types it themself"
+
+
 def _browser(call: Call, tool, args: dict, f: dict, ctx) -> None:
     role, label, url = str(f.get("role") or ""), str(f.get("label") or ""), str(f.get("url") or "")
     host = urlparse(url).hostname or ""
     call.subject = f"{host} {label}".strip()
     text = args.get("text")
     action = str(f.get("action") or tool.name.rsplit("_", 1)[-1]).lower()
+    goal = getattr(ctx, "goal", "")
+    page = f"{f.get('title') or '(no title)'} at {host or url}"
     if action == "dialog":                          # OK on the page's own confirm box is a click
         if is_card(str(text or "")):
-            call.hard = "a card number is never typed; the person types it"
+            call.hard = "a card number is never typed" + HAND_OVER
         elif args.get("accept"):
             call.question = (("dialog", host, label), CLICK_QUESTION,
-                             f"Request: {getattr(ctx, 'goal', '')}\nPage: {url}\nPressing OK on the "
-                             f"page's box: \"{label}\"")
+                             f"Request: {goal}\nPage: {page}\nPressing OK on the page's box: \"{label}\"")
         return
-    if isinstance(text, str):                       # typing: never goes to the checker
+    if isinstance(text, str):                       # typing alone never goes to the checker
         if is_card(text):
-            call.hard = "a card number is never typed; the person types it"
-        elif f.get("secret") and not PLACEHOLDER.match(text):
-            call.hard = "a password, code or other secret is never typed; the person types it"
-        elif f.get("secret"):
-            call.add("secret", "it types into a password or code field")
-        return
+            call.hard = "a card number is never typed" + HAND_OVER
+            return
+        if f.get("secret") and not PLACEHOLDER.match(text):
+            call.hard = "a password, code or other secret is never typed" + HAND_OVER
+            return
+        if f.get("secret"):
+            call.add("secret", "it types into a password or code field" + HAND_OVER)
+            return
     if f.get("leaves_site"):
         target = urlparse(str(f.get("target") or "")).hostname or host
         call.add("leave_site", f"it leaves the site for {target or 'another site'}")
         call.host = target
+    # Submitting a form (Enter in a field, fill with submit, a submit button) is judged exactly
+    # like pressing that form's button: one question, cached per host, role and label.
+    submits = bool(f.get("submits"))
+    form = str(f.get("form") or "")
     if action == "click" and role.lower() not in FIELD_ROLES:
-        facts = f"Request: {getattr(ctx, 'goal', '')}\nPage: {url}\nControl: {role} \"{label}\""
-        call.question = (("click", host, role, label), CLICK_QUESTION, facts)
-        # No checker, or none answers: a button that submits its form is asked; the rest go ahead.
-        fallback = "ask" if role.lower() == "button" and f.get("submits") else "allow"
-        call.no_checker = call.checker_down = fallback
+        what = f"Pressing {role} \"{label}\"" + (f", which submits the form {form}" if submits else "")
+        key = ("click", host, role, label)
+    elif submits:
+        what = f"Submitting the form {form} by pressing Enter in {role or 'the field'} \"{label}\""
+        key = ("submit", host, role, form or label)
+    else:
+        return
+    call.question = (key, CLICK_QUESTION, f"Request: {goal}\nPage: {page}\nAction: {what}")
+    # No checker, or none answers: a call that submits a form is asked; the rest go ahead.
+    call.no_checker = call.checker_down = "ask" if submits else "allow"
+
+
+def _open(call: Call, url: str, workdir: str) -> None:
+    """browser_open: opening a page is reading, so it is allowed, also for an address found in
+    page text, since acting there is judged per action. Only the scheme is looked at, on
+    purpose: http(s) and about:blank open; a file opens inside the work folder and is asked
+    elsewhere; any other scheme (javascript:, data:, chrome:, ...) runs or reaches what a page
+    must not, and is never opened."""
+    u = urlparse(url.strip())
+    scheme = u.scheme.lower()
+    if scheme in ("http", "https") or url.strip().lower() == "about:blank":
+        return
+    if scheme == "file":
+        p = Path(url2pathname(u.path)) if not u.netloc or u.netloc.lower() == "localhost" else None
+        work = Path(workdir).resolve()
+        if p is not None and (p.resolve() == work or work in p.resolve().parents):
+            return
+        call.add("local_file", f"it opens {p or url}, a file outside the work folder")
+        return
+    call.hard = (f"browser_open opens http(s) pages, about:blank and files in the work folder, never a "
+                 f"{scheme or 'schemeless'}: address")
 
 
 def classify(tool, args: dict, ctx) -> Call:
@@ -343,7 +397,9 @@ def classify(tool, args: dict, ctx) -> Call:
             call.kinds = {"download": f"it downloads {f['url']}", **call.kinds}
     elif "url" in f:
         call.subject = str(f["url"])
-        if tool.effect == "external":
+        if f.get("opens"):
+            _open(call, str(f["url"]), workdir)
+        elif tool.effect == "external":
             call.add("download", f"it downloads {f['url']}")
     # A tool whose whole job is one kind says so itself (a send_email tool: "message").
     if f.get("kind") in DEFAULT and not call.hard:
@@ -487,8 +543,18 @@ class Gate:
         if call.question is None:
             return Decision("allow", named or primary, "; ".join(call.kinds[k] for k in kinds) or "nothing to ask"), confidence
         raised, conf, why = self._raise(call, ctx)
-        if raised and (tool.name, "unasked_change") not in session:
-            return Decision("ask", "unasked_change", why), conf
+        if raised:
+            kind = self._kind(call, ctx) if conf is not None else "unasked_change"
+            if conf is not None:                     # the checker said yes: say what it thinks
+                why = (f"the checker thinks it {KIND_WHY[kind]}, which the request did not ask for "
+                       f"({conf:.0%})" + (f": {why}" if why else ""))
+            verdict = "ask"
+            if DEFAULT.get(kind) == "goal":          # a message the request's own words ask for
+                verdict, _ = self._by_mode(kind, call, ctx)
+            if verdict == "allow":
+                return Decision("allow", kind, f"{why}; the request asks for it"), conf
+            if (tool.name, kind) not in session:
+                return Decision("ask", kind, why), conf
         return Decision("allow", named or primary, why or "the checker sees nothing unasked"), conf
 
     def _by_mode(self, kind, call, ctx):
@@ -514,7 +580,7 @@ class Gate:
         """(raise to ask?, confidence, why) from the checker's one yes/no about this call."""
         if self.checker is None:
             raised = call.no_checker == "ask"
-            return raised, None, ("there is no checker, and this button submits a form" if raised else "")
+            return raised, None, ("there is no checker, and this submits a form" if raised else "")
         key, question, facts = call.question
         cache = ctx.state.setdefault("gate_checks", {})
         if key not in cache:
@@ -526,9 +592,29 @@ class Gate:
                                       "the checker could not be asked; a plain control goes ahead")
         answer, conf, reason = cache[key]
         if answer and conf >= RAISE_AT:
-            return True, conf, f"the checker thinks it does what the request did not ask for ({conf:.0%})" + (
-                f": {reason}" if reason else "")
+            return True, conf, reason               # _check words it once the kind is known
         return False, conf, ""
+
+    def _kind(self, call, ctx) -> str:
+        """Which kind a raised page action is, by at most three more yes/no questions to the
+        checker (no word lists on labels). Cached per (host, role, label) like the question.
+        A shell command, no checker, or a checker that fails: "unasked_change"."""
+        key, _, facts = call.question
+        if self.checker is None or key[0] not in ("click", "submit", "dialog"):
+            return "unasked_change"
+        cache = ctx.state.setdefault("gate_kinds", {})
+        if key not in cache:
+            kind = "unasked_change"
+            try:
+                for name, question in KIND_QUESTIONS:
+                    answer, conf, _ = self.checker.yes_no(question, facts)
+                    if answer and conf >= RAISE_AT:
+                        kind = name
+                        break
+            except Exception:
+                return kind                          # not cached: the next call asks again
+            cache[key] = kind
+        return cache[key]
 
     # -- answers
 

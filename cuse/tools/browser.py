@@ -90,6 +90,30 @@ FIND_JS = """(([want, ids]) => {
 })"""
 
 
+# What a control (by id; the focused element when id is null) would submit, for the gate:
+# whether it is a text field, whether it is its form's submit button, and the form's own
+# submit button label, where the form sends to, its name and whether it calls itself a search.
+FORM_JS = """(([id]) => {
+  const c = window.__cuse, e = id === null ? document.activeElement : c && c.nodes.get(id);
+  if (!e || e === document.body || e === document.documentElement) return null;
+  const tag = e.tagName.toLowerCase(), type = (e.type || '').toLowerCase();
+  const name = x => x ? (x.getAttribute('aria-label') || x.innerText || x.value || x.title || x.alt || '')
+    .replace(/\\s+/g, ' ').trim().slice(0, 80) : '';
+  const field = e.isContentEditable || tag === 'textarea' || (tag === 'input' &&
+    !['button', 'submit', 'reset', 'image', 'checkbox', 'radio', 'file', 'range', 'color', 'hidden'].includes(type));
+  const form = e.form || e.closest('form');
+  const submitter = !!form && ['submit', 'image'].includes(type) && ['button', 'input'].includes(tag);
+  const out = {field, submitter, label: name(e), role: e.getAttribute('role') || (field ? 'textbox' : tag)};
+  if (!form) return out;
+  const button = submitter ? e : [...form.elements].find(x => ['submit', 'image'].includes((x.type || '').toLowerCase()));
+  let host = '';
+  try { host = new URL(form.action || location.href, location.href).host; } catch (_) {}
+  out.form = {button: name(button), host, name: form.getAttribute('aria-label') || form.getAttribute('name') || '',
+              search: form.getAttribute('role') === 'search' || !!form.querySelector('input[type=search]')};
+  return out;
+})"""
+
+
 def available() -> bool:
     """A Chrome this machine can start or reach."""
     from agent import browser as chrome
@@ -129,14 +153,17 @@ def _open_link(ctx: Context, url: str) -> Page:
 
 
 def close(ctx: Context) -> None:
-    """End of a run: close the tabs the run opened, and a headless Chrome."""
+    """End of a run: close the tabs the run opened, and a headless Chrome. Page.close closes
+    only the tabs it opened or followed, never the person's own; nothing else is closed."""
     page = ctx.state.pop("browser", None)
+    ctx.state.pop("browser_seen", None)
     if page is not None:
         with contextlib.suppress(Exception):
             page.close()
     stop = ctx.state.pop("browser_stop", None)
     if stop:
-        stop()
+        with contextlib.suppress(Exception):
+            stop()
 
 
 def _page(ctx: Context) -> Page | None:
@@ -357,10 +384,17 @@ def _name(c: dict) -> str:
 
 # ------------------------------------------------------------------ the tools
 
-def browser_open(args: dict, ctx: Context) -> ToolResult:
-    url = args["url"].strip()
-    if not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", url):
+def address(url: str) -> str:
+    """The address browser_open goes to: one without a scheme is https ("localhost:8000" too).
+    The gate judges this same string."""
+    url = (url or "").strip()
+    if not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:(?!\d)", url):
         url = "https://" + url
+    return url
+
+
+def browser_open(args: dict, ctx: Context) -> ToolResult:
+    url = address(args["url"])
     page = _page(ctx)
     before = ctx.state.get("browser_seen")
     if page is None:
@@ -405,8 +439,8 @@ def browser_fill(args: dict, ctx: Context) -> ToolResult:
             return (f"control {c['id']} is a {c.get('role')}, not a field: "
                     + ("use browser_select" if c["kind"] == "select" else "use browser_click"))
         if _secret(c):
-            return (f"control {c['id']} asks for {c.get('secret') or 'a password or code'}: the person "
-                    "types those themselves (ask_user)")
+            return (f"control {c['id']} asks for {c.get('secret') or 'a password or code'}, which is never "
+                    "typed for the person: call ask_user so the person types it themself")
         return ""
 
     def act(page, c):
@@ -618,8 +652,57 @@ def _secret(c: dict) -> bool:
                 or (c.get("kind") == "fill" and SECRET_LABEL.search(c.get("label") or "")))
 
 
+def _form_info(ctx: Context, cid) -> dict | None:
+    """FORM_JS on the page for control `cid` (None: the focused element), or None when the
+    page cannot say (no page, a cross-origin frame, a busy page)."""
+    page = ctx.state.get("browser")
+    if page is None:
+        return None
+    try:
+        if page.dialog():
+            return None
+        return page.evaluate(f"({FORM_JS})({json.dumps([cid])})") or None
+    except Exception:
+        return None
+
+
+def _nearest_button(ctx: Context, cid) -> str:
+    """The label of the button nearest control `cid` in page order (after it first), from the
+    last read: what a form without a submit button of its own is sent with, most likely."""
+    rows = render.usable(ctx.state.get("browser_seen") or {})
+    at = next((n for n, c in enumerate(rows) if str(c["id"]) == str(cid)), None)
+    if at is None:
+        return ""
+    for c in rows[at + 1:] + rows[:at][::-1]:
+        if c.get("role") == "button" and c.get("label"):
+            return render.clean(c["label"])
+    return ""
+
+
+def _form_words(info: dict | None, ctx: Context, cid) -> str:
+    """A short description of the form a call submits: its own submit button and where it sends,
+    else the nearest button."""
+    form = (info or {}).get("form")
+    if form and (form.get("button") or form.get("host")):
+        out = "search form" if form.get("search") else "form"
+        if form.get("name"):
+            out += f" {render.quote(form['name'], 60)}"
+        if form.get("button"):
+            out += f" with button {render.quote(form['button'], 60)}"
+        return out + (f" (sends to {form['host']})" if form.get("host") else "")
+    near = _nearest_button(ctx, cid) if cid is not None else ""
+    lead = "search form, " if form and form.get("search") else ""
+    return f"({lead}no submit button of its own; the nearest button is {render.quote(near, 60)})" if near \
+        else f"({lead}no submit button found)"
+
+
+def _title(ctx: Context) -> str:
+    return render.short(render.clean((ctx.state.get("browser_seen") or {}).get("title") or ""), 120)
+
+
 def control_facts(args: dict, ctx: Context) -> dict:
-    """What the gate needs about the control a call acts on, from the last read."""
+    """What the gate needs about the control a call acts on, from the last read; for a fill with
+    submit, or a click on a form's submit button, also what it submits."""
     seen = ctx.state.get("browser_seen") or {}
     page_url = seen.get("url", "")
     c = None
@@ -628,8 +711,15 @@ def control_facts(args: dict, ctx: Context) -> dict:
     if c is None:
         return {"role": "", "label": "", "url": page_url, "leaves_site": False, "secret": False}
     href = c.get("href") or ""
-    return {"role": c.get("role", ""), "label": render.clean(c.get("label") or ""),
-            "url": href or page_url, "leaves_site": _leaves(href, page_url), "secret": _secret(c)}
+    out = {"role": c.get("role", ""), "label": render.clean(c.get("label") or ""),
+           "url": href or page_url, "leaves_site": _leaves(href, page_url), "secret": _secret(c),
+           "title": _title(ctx)}
+    filling = "text" in args
+    if (filling and args.get("submit")) or (not filling and c.get("kind") == "click"):
+        info = None if c.get("frame") else _form_info(ctx, c["id"])
+        if filling or (info or {}).get("submitter"):
+            out.update(submits=True, form=_form_words(info, ctx, c["id"]))
+    return out
 
 
 def _page_facts(label_of):
@@ -638,6 +728,27 @@ def _page_facts(label_of):
         return {"role": "", "label": label_of(args), "url": seen.get("url", ""),
                 "leaves_site": False, "secret": False}
     return facts
+
+
+def _key_facts(args: dict, ctx: Context) -> dict:
+    """browser_key: Enter (alone or with a modifier) while a text field has the focus can send
+    what the field holds, a form or a chat message, so it is reported as a submit."""
+    out = _page_facts(lambda a: str(a.get("keys", "")))(args, ctx)
+    try:
+        keys = _keys(str(args.get("keys") or ""))
+    except (ValueError, KeyError):
+        return out                                  # the tool refuses it anyway
+    if not any(k.split("+")[-1] == "enter" for k in keys):
+        return out
+    info = _form_info(ctx, None)
+    if not info or not info.get("field"):
+        return out
+    seen = ctx.state.get("browser_seen") or {}
+    focused = next((c for c in seen.get("controls") or () if c.get("focused")), None)
+    out.update(role=info.get("role") or "textbox", label=render.clean(info.get("label") or ""),
+               title=_title(ctx), submits=True,
+               form=_form_words(info, ctx, focused["id"] if focused else None))
+    return out
 
 
 def _dialog_facts(args: dict, ctx: Context) -> dict:
@@ -655,7 +766,7 @@ ID = {"type": "integer", "description": "a control's id from the last browser_re
 TOOLS = [
     ("browser_open", "Open a web address in the run's browser tab and return the page read. Use it to "
      "start on a site or go to a known address.", {"url": {"type": "string"}}, browser_open, "act",
-     lambda a, c: {"url": a.get("url", "")}),
+     lambda a, c: {"url": address(a.get("url", "")), "opens": True}),
     ("browser_read", "Read the page: 'controls' lists every usable control with its id, 'text' gives "
      "the page text from the top of the view, 'both' gives controls and a shorter text.",
      {"mode": {"type": "string", "enum": ["controls", "text", "both"]}}, browser_read, "read", None),
@@ -669,7 +780,7 @@ TOOLS = [
      {"id": ID, "option": {"type": "string"}}, browser_select, "act", control_facts),
     ("browser_key", "Press keys on the page, e.g. 'Escape', 'Enter', 'ArrowDown ArrowDown Enter', "
      "'ctrl+a'. Goes to the control that has the focus.",
-     {"keys": {"type": "string"}}, browser_key, "act", _page_facts(lambda a: str(a.get("keys", "")))),
+     {"keys": {"type": "string"}}, browser_key, "act", _key_facts),
     ("browser_scroll", "Scroll the page (id 0) or a panel that scrolls on its own (its PANEL id) up or "
      "down by most of a screen.",
      {"direction": {"type": "string", "enum": ["up", "down"]},

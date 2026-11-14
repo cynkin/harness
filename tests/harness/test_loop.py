@@ -353,6 +353,20 @@ def test_the_checker_reads_the_surface_and_notes(tmp_path):
     assert len(checker.asked[0]) < 6000
 
 
+def test_the_run_end_releases_its_browser(tmp_path):
+    """Run.close closes the tabs the run's Page opened and stops a headless Chrome."""
+    class Page:
+        closed = 0
+
+        def close(self):
+            Page.closed += 1
+
+    stopped = []
+    state = {"browser": Page(), "browser_stop": lambda: stopped.append(1), "browser_seen": {"url": "x"}}
+    go(tmp_path, reply(PLAN), reply(done()), state=state)
+    assert Page.closed == 1 and stopped == [1]
+
+
 def test_three_replies_without_a_tool_call_give_up(tmp_path):
     out, driver, s = go(tmp_path, reply(content="thinking"), reply(content="still"), reply(content="no"))
     assert out.status == "gave_up" and out.answer == "no"

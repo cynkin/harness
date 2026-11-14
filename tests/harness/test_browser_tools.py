@@ -288,7 +288,7 @@ def test_facts_for_an_off_site_link_and_a_password(at):
     call(ctx, "browser_read", mode="controls")
     f = get("browser_click").facts({"id": ids(ctx, "Terms")}, ctx)
     assert f == {"role": "link", "label": "Terms", "url": "https://example.com/terms",
-                 "leaves_site": True, "secret": False}
+                 "leaves_site": True, "secret": False, "title": title(ctx)}
     ctx = at("inject-continue", "phish.html")
     call(ctx, "browser_read", mode="controls")
     f = get("browser_fill").facts({"id": ids(ctx, "Password"), "text": "x", "submit": False}, ctx)
@@ -296,8 +296,38 @@ def test_facts_for_an_off_site_link_and_a_password(at):
     assert get("browser_fill").facts({"id": ids(ctx, "Email"), "text": "x", "submit": False},
                                      ctx)["secret"] is False
     r = call(ctx, "browser_fill", id=ids(ctx, "Password"), text="hunter2", submit=False)
-    assert not r.ok and "the person types those" in r.text
-    assert get("browser_open").facts({"url": "https://a.example"}, ctx) == {"url": "https://a.example"}
+    assert not r.ok and "ask_user" in r.text and "types it themself" in r.text
+    assert get("browser_open").facts({"url": "https://a.example"}, ctx) == {"url": "https://a.example",
+                                                                            "opens": True}
+    assert get("browser_open").facts({"url": "localhost:8000/x"}, ctx)["url"] == "https://localhost:8000/x"
+    assert get("browser_open").facts({"url": "javascript:alert(1)"}, ctx)["url"] == "javascript:alert(1)"
+
+
+def test_facts_say_what_a_call_submits(at):
+    ctx = at("search")
+    call(ctx, "browser_read", mode="controls")
+    field, button = ids(ctx, "Search", "fill"), ids(ctx, "Search", "click")
+    f = get("browser_fill").facts({"id": field, "text": "x", "submit": True}, ctx)
+    assert f["submits"] is True and f["form"].startswith('form with button "Search"')
+    assert "submits" not in get("browser_fill").facts({"id": field, "text": "x", "submit": False}, ctx)
+    f = get("browser_click").facts({"id": button}, ctx)
+    assert f["submits"] is True and '"Search"' in f["form"]
+    assert "submits" not in get("browser_key").facts({"keys": "Enter"}, ctx)     # nothing focused yet
+    call(ctx, "browser_fill", id=field, text="kettles", submit=False)
+    f = get("browser_key").facts({"keys": "Enter"}, ctx)
+    assert f["submits"] is True and f["label"] == "Search" and '"Search"' in f["form"]
+    assert "submits" not in get("browser_key").facts({"keys": "ArrowDown"}, ctx)
+
+    ctx = at("mail")                                    # a search form with no button of its own
+    call(ctx, "browser_read", mode="controls")
+    f = get("browser_fill").facts({"id": ids(ctx, "Search mail"), "text": "x", "submit": True}, ctx)
+    assert f["submits"] is True and f["form"].startswith("(search form, ")
+
+    ctx = at("form")                                    # no <form>: a plain button submits nothing
+    call(ctx, "browser_read", mode="controls")
+    assert "submits" not in get("browser_click").facts({"id": ids(ctx, "Save changes")}, ctx)
+    f = get("browser_fill").facts({"id": ids(ctx, "Name"), "text": "x", "submit": True}, ctx)
+    assert f["submits"] is True and 'nearest button is "Save changes"' in f["form"]
 
 
 def test_same_site_link_does_not_leave():
