@@ -475,10 +475,51 @@ def c_cost(conv, arg):
     t = conv.totals
     from .render import money, tokens
     hit = t["cached"] / t["prompt"] if t["prompt"] else 0
+    ends = [e for e in conv.session.events() if e["type"] == "end"] if conv.session else []
+    last = (ends[-1].get("usage") or {}) if ends else {}
+    last_hit = (f", last run {last['cached'] / last['prompt']:.0%}"
+                if last.get("prompt") and "cached" in last else "")
     conv.say(Text.assemble((f"{t['runs']} run{'' if t['runs'] == 1 else 's'} ", ""),
                            (f"{conv.theme.marks['sep']} {tokens(t['prompt'] + t['completion'])} tokens "
-                            f"({hit:.0%} cached) {conv.theme.marks['sep']} ", "muted"),
+                            f"({hit:.0%} cached{last_hit}) {conv.theme.marks['sep']} ", "muted"),
                            (money(t["cost"]), "accent")))
+
+
+def c_context(conv, arg):
+    if conv.session is None:
+        conv.say("No session yet: the context is just the system prompt and the tool list.")
+        return
+    from .. import loop
+    from .render import tokens
+    r = loop.context_report(conv.session, conv.cfg)
+    width = 24
+    g = Table.grid(padding=(0, 2))
+    g.add_column(no_wrap=True)
+    g.add_column(justify="right", style="accent")
+    g.add_column(style="muted")
+    for name, n in r["parts"].items():
+        g.add_row(Text(name), Text(tokens(n)), Text(f"{n / r['limit']:.0%}" if r["limit"] else ""))
+    share = min(1.0, r["total"] / r["limit"]) if r["limit"] else 0.0
+    bar = "#" * round(share * width) + "." * (width - round(share * width))
+    g.add_row(Text("total", style="accent.b"), Text(tokens(r["total"])),
+              Text(f"[{bar}] {share:.0%} of {tokens(r['limit'])}"))
+    _out(conv, g)
+
+
+def c_compact(conv, arg):
+    if conv.running:
+        conv.say("/compact waits until the run ends (Esc stops it).", "warn")
+        return
+    if conv.session is None:
+        conv.say("No session to compact yet.")
+        return
+    from .. import loop
+    from .render import tokens
+    r = loop.compact_now(conv.session, conv.cfg, keep=arg)
+    if not r["stage"]:
+        conv.say(f"Nothing to compact ({tokens(r['before'])} tokens).")
+        return
+    conv.say(Text.assemble(("compacted ", "muted"), (f"{tokens(r['before'])} -> {tokens(r['after'])} tokens", "accent")))
 
 
 def c_verbose(conv, arg):
@@ -524,6 +565,8 @@ COMMANDS = {
     "mcp": ("", "MCP servers and whether each started", c_mcp),
     "hooks": ("", "the hooks", c_hooks),
     "cost": ("", "tokens, cache rate and cost so far", c_cost),
+    "context": ("", "what fills the context window", c_context),
+    "compact": ("[what to keep]", "shorten the history now", c_compact),
     "verbose": ("", "show tool arguments, results and reasoning", c_verbose),
     "theme": ("amber|ink|mono", "the colours", c_theme),
     "doctor": ("", "check keys, models, browser, Ollama", c_doctor),

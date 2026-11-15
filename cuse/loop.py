@@ -112,9 +112,14 @@ def run(goal: str, *, config: Config | None = None, approver=None, session: Sess
                 if server in config.mcp and not info["ok"]:
                     session.append("mcp", server=server, ok=False, error=info["error"])
     if extra is None:
-        from . import skills
-        extra = skills.extra(config.root, memory=config.memory if memory is None else memory,
-                             skills_index="skill_view" in tools)
+        from . import instructions, skills
+        # Project instructions (F1) only at the start of a new run: a resume or a follow-up
+        # already has its first message.
+        fresh = follow_up is None and not any(e["type"] == "system" for e in session.events())
+        rules = instructions.load(config.root, Path(workdir or Path.cwd())) if fresh else ""
+        extra = "\n\n".join(p for p in (rules, skills.extra(
+            config.root, memory=config.memory if memory is None else memory,
+            skills_index="skill_view" in tools)) if p)
     ctx = Context(goal=session.goal or goal, session=session, workdir=Path(workdir or Path.cwd()),
                   config=config, cancel=cancel or threading.Event(), state=dict(state or {}),
                   gate=gate, approver=approver, depth=depth)
@@ -129,6 +134,37 @@ def run(goal: str, *, config: Config | None = None, approver=None, session: Sess
                                "extra": extra, "add": run_.add_child,
                                "toolsets": {t.toolset for t in tools.values()}}
     return run_.go(extra)
+
+
+def context_report(session: Session, config: Config) -> dict:
+    """What fills the context of a session (for /context): estimated tokens of the system
+    prompt, the tool list (config.toolsets), the goal and first message, the rest of the
+    history, and the tool results; their total; and limits.context_tokens."""
+    messages = session.messages()
+    tools = registry.tools_for(set(config.toolsets) | {"core"})
+    parts = {"system prompt": 0, "tool list": int(len(json.dumps(registry.schemas(tools))) / context.CHARS_PER_TOKEN),
+             "goal and first message": 0, "history": 0, "tool results": 0}
+    first = True
+    for m in messages:
+        if m["role"] == "system":
+            key = "system prompt"
+        elif m["role"] == "user" and first:
+            key, first = "goal and first message", False
+        else:
+            key = "tool results" if m["role"] == "tool" else "history"
+        parts[key] += context.estimate([m])
+    return {"parts": parts, "total": sum(parts.values()), "limit": config.limit("context_tokens")}
+
+
+def compact_now(session: Session, config: Config, keep: str = "", helper=None) -> dict:
+    """Compact a session that is not running (for /compact): stage 1's stubs, then the
+    helper's summary of all but the newest messages; `keep` goes into the summarising
+    instruction. Returns tokens before and after, and the stage reached (0 for nothing)."""
+    before = context.estimate(session.messages())
+    helper = helper or _from_llm("provider", "helper", config)
+    event = context.compact(session, limit=0, helper=helper, keep=keep)
+    return {"before": before, "after": context.estimate(session.messages()),
+            "stage": event["stage"] if event else 0}
 
 
 class Run:
@@ -154,6 +190,7 @@ class Run:
         self.last_prompt = None         # (real prompt tokens, messages sent) of the last reply
         self.compacted_at = None        # the prompt size just after the last compaction
         self.over_limit_logged = False
+        self.early_at = None            # the prompt size after the last early stub pass (O4)
         self.waited = False             # the last surface-free call was wait: a re-read is no repeat
         self.allowed_notes: dict[str, str] = {}     # call id -> the gate's note on an allowed call
         self.pending: list[tuple[str, str]] = []    # reminders (kind, text) for the next call
@@ -240,7 +277,8 @@ class Run:
         if self.follow_up is not None:
             self.prior_tokens = sum(int((e.get("usage") or {}).get(k, 0)) for e in events
                                     if e["type"] == "end" for k in ("prompt", "completion"))
-            self.session.append("user", content=prompts.follow_up_message(self.follow_up),
+            old = [dict(s, status="done") for s in self.ctx.state.get("plan") or []]
+            self.session.append("user", content=prompts.follow_up_message(self.follow_up, render_plan(old) if old else ""),
                                 from_person=True, follow_up=True)
             self.planned = False        # a new request gets its own plan
             self.hook("run_start")
@@ -260,8 +298,18 @@ class Run:
                 return name
             if n >= 0.8 * cap and name not in self.warned:
                 self.warned.add(name)
-                self.remind("budget", prompts.BUDGET_WARNING.format(used=n, cap=cap, name=name))
+                line = prompts.BUDGET_WARNING.format(used=n, cap=cap, name=name)
+                full = self.context_full()
+                if full > 60:           # O12: say how full the context is when it matters
+                    line = line.replace(". Head", f"; context {full}% full. Head", 1)
+                self.remind("budget", line)
         return ""
+
+    def context_full(self) -> int:
+        """How full the context is, in percent of context_limit()."""
+        limit = self.context_limit()
+        size = context.tokens(self.session.messages(), self.last_prompt)
+        return int(100 * size / limit) if limit else 0
 
     def compact(self) -> None:
         """Shrink the history when the prompt has grown past limits.context_tokens.
@@ -273,6 +321,14 @@ class Run:
         limit = self.context_limit()
         messages = self.session.messages()
         size = context.tokens(messages, self.last_prompt)
+        # Stage 0 (O4): past half the limit, old long results become stubs early. Once per
+        # crossing: again only after the prompt has grown by a sixth of the limit since.
+        if size > limit // 2 and (self.early_at is None or size >= self.early_at + limit // 6):
+            before = context.estimate(messages)
+            if context.early(self.session):
+                self.last_prompt = None
+                size -= before - context.estimate(self.session.messages())
+            self.early_at = size
         if size <= limit:
             return
         if self.compacted_at is not None and size < self.compacted_at + limit // 3:
@@ -308,9 +364,11 @@ class Run:
         self.read_inbox()
         self.flush()
         messages = self.session.messages()
+        cap = self.ctx.config.limit("step_tokens") if tools else None     # O11: a step's reply is short
         for attempt in range(RETRIES + 1):
             try:
-                reply = _wait(lambda: self.driver.chat(messages, self.schemas if tools else None), self.ctx.cancel)
+                reply = _wait(lambda: self.driver.chat(messages, self.schemas if tools else None,
+                                                       max_tokens=cap), self.ctx.cancel)
                 break
             except ProviderError as e:
                 if attempt == RETRIES or getattr(e, "lasting", False):
@@ -323,6 +381,8 @@ class Run:
         self.count(reply.usage, reply.model)
         if tools:                       # the closing summary call is not a step
             self.steps += 1
+            if cap and reply.usage.completion >= cap and any(c.error for c in reply.tool_calls):
+                self.remind("cut", prompts.REPLY_CUT.format(cap=cap))
         self.last_prompt = (reply.usage.prompt, len(messages))
         self.session.append("assistant", message=reply.message, model=reply.model,
                             seconds=round(reply.seconds, 2), usage=asdict(reply.usage))

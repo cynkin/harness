@@ -92,3 +92,39 @@ Job 0 (the audit). Then O1, O8, O4, F1, F7, F8 (cheap, felt every run). Then O3 
 `local-harness.md` 3, F9, F10, F12, F13. Then F2, F3, F16, F20, F21. The rest follow their own
 designs. Each row is built from a short design section added to this file by whoever takes it,
 with settings, files and "Done when", before code.
+
+## Built 16 Nov
+
+**F1, project instructions.** `cuse/instructions.py` (`load(root, workdir)`) reads `<home>/CUSE.md`
+under "Your standing instructions from the person", then the first of `CUSE.md`, `AGENTS.md`,
+`CLAUDE.md` in the working folder under "Notes found in the working folder ..." wrapped in the
+`<data>` marker; each capped at 8000 characters with a note. `loop.run` puts them first in the
+first message's extra, before memory and skills, only on a new run (not resume or follow-up);
+sub-agents get them through `family["extra"]`.
+
+**O11, cap on the driver's reply.** `limits.step_tokens` (default 4000, `cuse/config.py`) goes
+as `max_tokens` on every step call in `Run.ask`. A reply whose tool arguments fail to parse and
+whose completion reached the cap gets the `prompts.REPLY_CUT` reminder: it was cut, write large
+content in smaller pieces.
+
+**O4, old results cleared early.** `context.early()` (stage 0) reuses stage 1's stubs with
+`old_only=True`, so nothing in the newest 12 messages changes. `Run.compact` runs it once the
+prompt passes half of `Run.context_limit()`, and again only after the prompt has grown by a
+sixth of the limit since; logged as a `compaction` event with `stage: 0`. The full text stays in
+the saved file the stub names.
+
+**O12, context percent.** The 80% budget warning from `Run.budget()` adds "context N% full"
+when the context is over 60% (`Run.context_full()`).
+
+**F8, `/compact [what to keep]` and `/context`.** `loop.context_report(session, config)` gives
+tokens by system prompt, tool list, goal and first message, history and tool results, with the
+total and the limit; `loop.compact_now(session, config, keep)` runs stage 1 and 2 on a stopped
+session, `keep` added to the summary instruction (`prompts.SUMMARY_KEEP`). The terminal commands
+are in `cuse/tui/commands.py`; both wait while a run goes. Not yet in the app.
+
+**O18, cache hit in `/cost`.** `/cost` shows the conversation's cache-hit percent and the last
+run's (from the session's last `end` event). The `/model` cache warning is not done.
+
+**Follow-up planning fault.** `prompts.follow_up_message` now says plainly that a new plan is
+needed (update_plan first, exactly one step in_progress), and shows the previous plan with every
+step marked done. The plan-first rule is unchanged.

@@ -48,9 +48,10 @@ def _surface(event: dict) -> str:
     return str(data.get("surface") or event["name"].split("_")[0])
 
 
-def stubs(session: Session) -> dict[int, str]:
+def stubs(session: Session, old_only: bool = False) -> dict[int, str]:
     """Stage 1: one-line stubs for every observation but the latest per surface, and for
-    every long result outside the newest messages."""
+    every long result outside the newest messages. `old_only` leaves the newest KEEP messages
+    alone whatever they are (the early pass, which must not touch the recent part)."""
     entries = session.entries()
     events = {e["seq"]: e for e in session.events()}
     recent = {seq for seq, _ in entries[-KEEP:]}
@@ -64,7 +65,7 @@ def stubs(session: Session) -> dict[int, str]:
     out = {}
     for seq, m in tools:
         event, text = events[seq], m["content"]
-        if seq in done:
+        if seq in done or (old_only and seq in recent):
             continue
         old_view = event.get("signature") and latest[_surface(event)] != seq and len(text) > SHORT_ENOUGH
         long_old = len(text) > LONG and seq not in recent
@@ -72,6 +73,16 @@ def stubs(session: Session) -> dict[int, str]:
             path = event.get("saved") or session.save_output(text)
             out[seq] = prompts.STUB.format(name=event["name"], chars=len(text), path=path)
     return out
+
+
+def early(session: Session) -> dict | None:
+    """Stage 0 (parity O4): stage 1's stubs for results older than the newest KEEP messages
+    only, run once the prompt passes half the limit, well before compaction is needed. Only
+    old messages change, so the cached prefix is disturbed once. The event, or None."""
+    found = stubs(session, old_only=True)
+    if not found:
+        return None
+    return session.append("compaction", stage=0, stubs={str(k): v for k, v in found.items()})
 
 
 def _transcript(messages: list[dict]) -> str:
@@ -87,9 +98,10 @@ def _transcript(messages: list[dict]) -> str:
 
 
 def compact(session: Session, *, limit: int, helper=None, tokens_now: int | None = None,
-            count: Callable[[Usage], None] | None = None) -> dict | None:
+            count: Callable[[Usage], None] | None = None, keep: str = "") -> dict | None:
     """Bring the history under `limit` tokens if it is over. Returns the last compaction
-    event written, or None when nothing was needed or possible."""
+    event written, or None when nothing was needed or possible. `keep`, the person's words
+    from /compact, is added to the summarising instruction."""
     if (tokens_now if tokens_now is not None else estimate(session.messages())) <= limit:
         return None
     event = None
@@ -111,7 +123,8 @@ def compact(session: Session, *, limit: int, helper=None, tokens_now: int | None
     if not covered:
         return event
     try:
-        reply = helper.chat([{"role": "system", "content": prompts.SUMMARY},
+        instruction = prompts.SUMMARY + (prompts.SUMMARY_KEEP.format(keep=keep.strip()) if keep.strip() else "")
+        reply = helper.chat([{"role": "system", "content": instruction},
                              {"role": "user", "content": _transcript([m for _, m in covered])}],
                             None, max_tokens=1500)
     except ProviderError:               # no helper reachable: stage 1 is all there is this time

@@ -9,6 +9,8 @@ from cuse.tools import registry
 
 from .test_loop import PLAN, Checker, Driver, Gate, Strong, add, done, reply
 
+DONE_PLAN = "[x] look\n[x] answer"    # PLAN, shown as finished in the follow-up message
+
 
 @pytest.fixture(autouse=True)
 def only_core_and_test_tools(monkeypatch):
@@ -43,7 +45,7 @@ def test_a_follow_up_continues_the_same_session_with_its_whole_history(tmp_path)
     assert (nxt.status, nxt.answer, nxt.session_id) == ("done", "43", out.session_id)
     sent = d2.seen[0]["messages"]
     assert sent[:len(before)] == before                 # the cached prefix is untouched
-    assert sent[len(before):] == [{"role": "user", "content": prompts.follow_up_message("now the second thing")}]
+    assert sent[len(before):] == [{"role": "user", "content": prompts.follow_up_message("now the second thing", DONE_PLAN)}]
     assert d2.seen[0]["tools"] == d1.seen[0]["tools"]
     events = s.events()
     assert sum(e["type"] == "system" for e in events) == 1 and s.goal == "write the first thing"
@@ -110,7 +112,7 @@ def test_two_follow_ups_in_a_row(tmp_path):
     assert nxt.status == "done"
     assert "third" in checker.asked[0] and "second" not in checker.asked[0]
     assert [m["content"] for m in d3.seen[0]["messages"] if m["role"] == "user"][-2:] == [
-        prompts.follow_up_message("second"), prompts.follow_up_message("third")]
+        prompts.follow_up_message("second", DONE_PLAN), prompts.follow_up_message("third", DONE_PLAN)]
 
 
 def test_a_follow_up_after_a_stopped_run(tmp_path):
@@ -132,3 +134,13 @@ def test_run_start_hooks_fire_for_a_follow_up(tmp_path):
     config.hooks = [{"on": "run_start", "run": f'"{sys.executable}" -c "import json,sys; print(json.load(sys.stdin)[\'request\'])"'}]
     nxt, d2, _, _ = again(tmp_path, config, out, "the next one", reply(PLAN), reply(done()))
     assert d2.seen[0]["messages"][-1]["content"] == prompts.HOOK_NOTE.format(note="the next one")
+
+
+def test_the_follow_up_message_asks_for_a_new_plan_and_shows_the_old_one_finished(tmp_path):
+    config, out, _ = first_run(tmp_path, reply(PLAN), reply(("echo", {"text": "one"})), reply(done()))
+    nxt, d2, _, _ = again(tmp_path, config, out, "next", reply(PLAN), reply(done()))
+    text = d2.seen[0]["messages"][-1]["content"]
+    assert "new plan" in text and "exactly one step in_progress" in text and "update_plan first" in text
+    assert "previous plan is finished:\n" + DONE_PLAN in text and "[>]" not in text
+    assert "previous plan" not in prompts.follow_up_message("x")
+    assert "exactly one step in_progress" in prompts.follow_up_message("x")

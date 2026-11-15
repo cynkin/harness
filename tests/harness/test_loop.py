@@ -128,7 +128,8 @@ def reminders(session):
 
 # ---- the happy path ---------------------------------------------------------------------------
 
-def test_a_run_plans_acts_and_finishes_verified(tmp_path):
+def test_a_run_plans_acts_and_finishes_verified(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)         # the repo's own CLAUDE.md would join the first message
     checker = Checker(True)
     out, driver, s = go(tmp_path, reply(PLAN), reply(("echo", {"text": "hi"})), reply(done()), checker=checker)
     assert (out.status, out.answer, out.verified, out.steps) == ("done", "42", "yes", 3)

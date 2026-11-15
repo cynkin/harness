@@ -60,9 +60,15 @@ def goal_message(goal: str, extra: str = "", workdir: str = "") -> str:
     return text + (f"\n\n{extra.strip()}" if extra.strip() else "")
 
 
-def follow_up_message(text: str) -> str:
-    """The person's next request in the same conversation, after a run ended."""
-    return f"Next request (the same conversation; everything above is still true):\n{text.strip()}"
+def follow_up_message(text: str, plan: str = "") -> str:
+    """The person's next request in the same conversation, after a run ended. `plan`, the
+    previous plan rendered with every step done, is shown as finished so the model does not
+    carry it on; a new plan is required either way."""
+    out = f"Next request (the same conversation; everything above is still true):\n{text.strip()}"
+    if plan.strip():
+        out += f"\n\n[harness] Your previous plan is finished:\n{plan.strip()}"
+    return out + ("\n\n[harness] Start with a new plan for this request: call update_plan first, "
+                  "with exactly one step in_progress and the rest pending. No other tool runs before it.")
 
 
 # Reminders: appended as a user message when due.
@@ -79,6 +85,9 @@ ADVICE = "[harness] Advice from a stronger model on how to get unstuck:\n{advice
 PLAN_ALONE = ("[harness] Your last two replies only updated the plan, which wastes a step each. "
               "Send update_plan in the same reply as your next action.")
 HOOK_NOTE = "[harness] A note from one of the person's hooks:\n{note}"
+REPLY_CUT = ("[harness] Your last reply was cut off at the length limit ({cap} tokens), so its tool "
+             "arguments were incomplete. Write large content in smaller pieces, over several "
+             "shorter calls.")
 RESUMED = ("[harness] The run was stopped and is now resumed. Things may have changed since: "
            "read the surface again before acting.")
 
@@ -118,5 +127,6 @@ SUMMARY = ("Summarise the earlier part of an agent's run so it can carry on with
            "In progress, Blocked, Decisions, Files and values, Next. Copy every value (numbers, "
            "names, paths, URLs, prices) exactly as the transcript has it. Do not add anything "
            "the transcript does not show.")
-SUMMARY_HEAD = "[harness] Summary of the earlier part of this run:\n"
+SUMMARY_KEEP = " The person asked that the summary keep, in full: {keep}"
+SUMMARY_HEAD ="[harness] Summary of the earlier part of this run:\n"
 STUB = "[{name} result of {chars} characters, shortened to save room; the full text is in {path}]"
