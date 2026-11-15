@@ -10,6 +10,9 @@ docs/designs/harness.md, "The loop":
   - after an action that failed or changed nothing, the rest of that reply's actions are skipped;
   - stalls and budgets produce reminders, never a silent stop;
   - the run ends only through finish (checked by the verifier), the budget, a stop, or an error.
+
+The person's hooks (cuse/hooks.py) run at run start, around each tool call, at finish and at
+the end; a follow-up (run(..., follow_up=text)) carries a finished session on with a new request.
 """
 from __future__ import annotations
 
@@ -24,7 +27,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Iterable
 
-from . import context, prompts, verify
+from . import context, hooks, prompts, verify
 from .config import Config, load as load_config
 from .session import Session
 from .tools import registry
@@ -62,8 +65,16 @@ def run(goal: str, *, config: Config | None = None, approver=None, session: Sess
         gate=None, checker=None, strong=None, helper=None,
         state: dict | None = None, cancel: threading.Event | None = None,
         workdir: Path | None = None, extra: str | None = None, memory: bool | None = None,
-        depth: int = 0) -> Outcome:
+        depth: int = 0, follow_up: str | None = None) -> Outcome:
     """Run `goal` to an Outcome. Pass `session` (from Session.load) to resume a stopped run.
+
+    `follow_up`, with `session`: the person's next request in the same conversation. It is
+    appended as a user message and the loop runs again on the whole history; the step and time
+    budgets start again, the token budget is the session's, and the finish is judged against
+    this request with the first goal as background. `goal` is then not used.
+
+    Toolsets: `toolsets` if given; else the driver provider's `toolsets` in cuse.toml, if it
+    has some (a small local model gets fewer tools); else config.toolsets.
 
     The model roles default to cuse.toml's; tests and callers may hand in their own. `state`
     seeds ctx.state (the CLI puts its ask_user there), `cancel` lets another thread stop the
@@ -73,7 +84,11 @@ def run(goal: str, *, config: Config | None = None, approver=None, session: Sess
     (tools/agents.py): it has no PARENT_ONLY tools and leaves the usage tally alone.
     """
     config = config or load_config()
+    if follow_up is not None and session is None:
+        raise ValueError("a follow-up continues a session: pass session=")
     session = session or Session.new(goal, root=config.root / "runs" / "sessions")
+    if toolsets is None and config.driver_provider().get("toolsets"):
+        toolsets = config.driver_provider()["toolsets"]
     if driver is None:
         from . import llm
         if depth == 0:
@@ -86,6 +101,16 @@ def run(goal: str, *, config: Config | None = None, approver=None, session: Sess
         gate = _default_gate(config, checker)
     tools = {t.name: t for t in registry.tools_for(set(toolsets or config.toolsets) | {"core"})
              if depth == 0 or t.name not in PARENT_ONLY}
+    # MCP servers' tools (docs/designs/mcp.md). A sub-agent cannot name "mcp" in its toolsets,
+    # so at depth 1 it gets them when the configured toolsets have them, as the parent does.
+    wants_mcp = "mcp" in set(toolsets or config.toolsets) or (depth > 0 and "mcp" in config.toolsets)
+    if wants_mcp and getattr(config, "mcp", None):
+        from . import mcp
+        tools.update({t.name: t for t in mcp.tools(config)})
+        if follow_up is None and depth == 0:
+            for server, info in sorted(mcp.status().items()):
+                if server in config.mcp and not info["ok"]:
+                    session.append("mcp", server=server, ok=False, error=info["error"])
     if extra is None:
         from . import skills
         extra = skills.extra(config.root, memory=config.memory if memory is None else memory,
@@ -93,7 +118,10 @@ def run(goal: str, *, config: Config | None = None, approver=None, session: Sess
     ctx = Context(goal=session.goal or goal, session=session, workdir=Path(workdir or Path.cwd()),
                   config=config, cancel=cancel or threading.Event(), state=dict(state or {}),
                   gate=gate, approver=approver, depth=depth)
-    run_ = Run(ctx, tools, driver=driver, checker=checker, strong=strong, helper=helper)
+    if follow_up is not None:
+        ctx.state["request"] = follow_up.strip()
+    run_ = Run(ctx, tools, driver=driver, checker=checker, strong=strong, helper=helper,
+               follow_up=follow_up)
     if "delegate" in tools:
         # What delegate hands a child: the same judges and first-message extra, and a way back
         # for the child's tokens and cost.
@@ -106,8 +134,15 @@ def run(goal: str, *, config: Config | None = None, approver=None, session: Sess
 class Run:
     """One run's moving parts. Everything the model sees goes through self.session first."""
 
-    def __init__(self, ctx: Context, tools: dict[str, Tool], *, driver, checker, strong, helper):
+    def __init__(self, ctx: Context, tools: dict[str, Tool], *, driver, checker, strong, helper,
+                 follow_up: str | None = None):
         self.ctx, self.session, self.tools = ctx, ctx.session, tools
+        self.follow_up = follow_up
+        self.hooks: list[hooks.Hook] = []   # read at the start of go()
+        # A provider may cap tool results lower than [limits] (a small local model's window).
+        self.result_chars = int(ctx.config.driver_provider().get("result_chars")
+                                or ctx.config.limit("result_chars"))
+        self.prior_tokens = 0           # tokens the session spent before this follow-up
         self.driver, self.checker, self.strong, self.helper = driver, checker, strong, helper
         self.schemas = registry.schemas(list(tools.values()))     # fixed for the run: cached prefix
         self.started = time.monotonic()
@@ -130,6 +165,7 @@ class Run:
         self.done_since = None          # the step at which every plan step was first seen done
         self.verified = ""
         self.planned = False
+        self.lone_plans = 0             # replies in a row that held only update_plan
         self.allowed: set[tuple[str, str]] = set()   # (tool, kind) the person allowed for the session
         # Stall detection: facts about the surface, never a judgement of the plan.
         self.signature = None           # fingerprint of the surface after the latest call
@@ -144,8 +180,18 @@ class Run:
 
     def go(self, extra: str = "") -> Outcome:
         try:
+            self.hooks = hooks.load(self.ctx.config)
+        except hooks.HookError as e:    # a bad entry is reported, never skipped
+            return self.end("error", str(e))
+        try:
             self.begin(extra)
             while True:
+                pause = self.ctx.state.get("pause")         # the app's Pause: wait between steps
+                if pause is not None and pause.is_set():
+                    paused_at = time.monotonic()
+                    while pause.is_set() and not self.ctx.cancel.wait(0.1):
+                        pass
+                    self.started += time.monotonic() - paused_at    # paused time is not run time
                 if self.ctx.cancel.is_set():
                     return self.end("stopped")
                 spent = self.budget()
@@ -165,6 +211,7 @@ class Run:
                 ended = self.act(reply.tool_calls)
                 if ended:
                     return ended
+                self.plan_alone(reply.tool_calls)
                 self.review()
         except KeyboardInterrupt:
             self.ctx.cancel.set()
@@ -175,11 +222,14 @@ class Run:
     # ---- start --------------------------------------------------------------------------------
 
     def begin(self, extra: str) -> None:
-        """A new run writes the fixed prefix; a resumed one gets its plan and notes back."""
+        """A new run writes the fixed prefix; a resumed one gets its plan and notes back; a
+        follow-up gets them too, then the person's new request at the end of the history (the
+        prefix is untouched, so it still caches) and must plan again for it."""
         events = self.session.events()
         if not any(e["type"] == "system" for e in events):
             self.session.append("system", content=prompts.SYSTEM)
             self.session.append("user", content=prompts.goal_message(self.ctx.goal, extra, str(self.ctx.workdir)))
+            self.hook("run_start")
             return
         for e in events:
             if e["type"] == "tool" and e.get("ok") and e.get("name") == "update_plan":
@@ -187,6 +237,14 @@ class Run:
                 self.planned = True
             elif e["type"] == "tool" and e.get("ok") and e.get("name") == "note":
                 self.ctx.state.setdefault("notes", []).append(e["args"]["text"])
+        if self.follow_up is not None:
+            self.prior_tokens = sum(int((e.get("usage") or {}).get(k, 0)) for e in events
+                                    if e["type"] == "end" for k in ("prompt", "completion"))
+            self.session.append("user", content=prompts.follow_up_message(self.follow_up),
+                                from_person=True, follow_up=True)
+            self.planned = False        # a new request gets its own plan
+            self.hook("run_start")
+            return
         self.remind("resumed", prompts.RESUMED)
 
     # ---- before each model call --------------------------------------------------------------
@@ -196,7 +254,7 @@ class Run:
         limit = self.ctx.config.limit
         used = {"steps": (self.steps, limit("steps")),
                 "seconds": (int(time.monotonic() - self.started), limit("seconds")),
-                "tokens": (self.usage.prompt + self.usage.completion, limit("tokens"))}
+                "tokens": (self.prior_tokens + self.usage.prompt + self.usage.completion, limit("tokens"))}
         for name, (n, cap) in used.items():
             if n >= cap:
                 return name
@@ -212,7 +270,7 @@ class Run:
         shrinks them, so a history may not get back under the limit. Compacting again on the
         next step would rewrite the summary every step and throw the cache away each time; so
         after a compaction the next waits until the history has grown by a third of the limit."""
-        limit = self.ctx.config.limit("context_tokens")
+        limit = self.context_limit()
         messages = self.session.messages()
         size = context.tokens(messages, self.last_prompt)
         if size <= limit:
@@ -228,6 +286,20 @@ class Run:
             self.over_limit_logged = True
             self.session.append("compaction_short", tokens=self.compacted_at, limit=limit,
                                 note="cannot get under the limit; carrying on over it")
+
+    def context_limit(self) -> int:
+        """limits.context_tokens, or less when the driver's window is smaller: 0.7 of it, the
+        rest left for the tool list and the reply. A local model given more than its window
+        silently drops the oldest part, which is the system prompt and the goal."""
+        limit = self.ctx.config.limit("context_tokens")
+        window = getattr(self.driver, "context_limit", None)
+        try:
+            window = window() if callable(window) else None
+        except Exception:
+            window = None
+        if isinstance(window, (int, float)) and not isinstance(window, bool) and window > 0:
+            limit = min(limit, int(0.7 * window))
+        return limit
 
     def ask(self, tools: bool = True):
         """One driver call. Returns None if the run was stopped meanwhile: the reply is dropped
@@ -273,14 +345,15 @@ class Run:
                 j += 1
             batch, i = calls[i:j], j
             prepared = [self.prepare(call, skip) for call in batch]
-            for call, (result, seconds, outside) in zip(batch, self.execute(batch, prepared)):
+            for call, prep, (result, seconds, outside) in zip(batch, prepared, self.execute(batch, prepared)):
                 tool = self.tools.get(call.name)
                 if call.name == "finish" and result.ok:
                     ended = self.finish(call)
                     if isinstance(ended, Outcome):
                         return ended
                     result = ended
-                self.record(call, result, seconds, outside, note=self.allowed_notes.pop(call.id, ""))
+                self.record(call, result, seconds, outside, note=self.allowed_notes.pop(call.id, ""),
+                            ran=isinstance(prep, Tool))
                 if tool and tool.effect != "read" and (not result.ok or result.changed is False):
                     skip = skip or prompts.SKIPPED.format(name=call.name)
         return None
@@ -311,8 +384,18 @@ class Run:
         return tool
 
     def permit(self, tool: Tool, args: dict) -> ToolResult | str | None:
-        """The gate's verdict, and the person's answer when it asks. None (or a note to put
-        before the tool's result) means go ahead; a ToolResult says why not."""
+        """The gate's verdict, the person's answer when it asks, then the before_tool hooks
+        (which can only say no). None (or a note to put before the tool's result) means go
+        ahead; a ToolResult says why not."""
+        verdict = self.gate_verdict(tool, args)
+        if isinstance(verdict, ToolResult):
+            return verdict
+        said = self.hook("before_tool", tool=tool.name, args=args)
+        if said.blocked:
+            return ToolResult(prompts.HOOK_BLOCKED.format(reason=said.reason), ok=False)
+        return verdict
+
+    def gate_verdict(self, tool: Tool, args: dict) -> ToolResult | str | None:
         if hasattr(self.ctx.gate, "backup_paths"):
             # The real gate: approve.decide also keeps "session"/"always" answers, copies the
             # files a call overwrites, and logs the approval itself.
@@ -379,11 +462,12 @@ class Run:
         return result, round(time.monotonic() - start, 2)
 
     def record(self, call: ToolCall, result: ToolResult, seconds: float = 0.0, outside: bool = False,
-               note: str = "") -> None:
+               note: str = "", ran: bool = False) -> None:
         """Log one result as the model will read it: long text cut to head, tail and a file;
         text from outside wrapped as data; the gate's note on an allowed call (a backup was
-        made) first, outside the wrapping, since the harness wrote it."""
-        text, saved, cap = result.text, None, self.ctx.config.limit("result_chars")
+        made) first, outside the wrapping, since the harness wrote it. A call that `ran` (not
+        refused or skipped) then goes to the after_tool hooks."""
+        text, saved, cap = result.text, None, self.result_chars
         if len(text) > cap:
             saved = self.session.save_output(text)
             head, tail = text[: cap * 2 // 3], text[-(cap // 4):]
@@ -398,6 +482,8 @@ class Run:
         if call.name == "update_plan" and result.ok:
             self.planned = True
         self.watch(call, result)
+        if ran and call.name != "finish":
+            self.hook("after_tool", tool=call.name, args=call.args, result=result)
 
     # ---- finishing ----------------------------------------------------------------------------
 
@@ -409,11 +495,17 @@ class Run:
             return self.end("gave_up", answer)
         # The same answer again: the checker rechecks the point it refused, not the whole thing.
         same = " ".join(answer.split()) == self.refused[0]
-        ok, reason = verify.check(self.ctx.goal, answer, evidence, self.ctx, self.checker,
-                                  earlier=self.refused[1] if same else "")
+        request = self.ctx.state.get("request")     # a follow-up: judged on it, the goal as background
+        ok, reason = verify.check(request or self.ctx.goal, answer, evidence, self.ctx, self.checker,
+                                  earlier=self.refused[1] if same else "",
+                                  background=self.ctx.goal if request else "")
         self.session.append("verify", ok=ok, reason=reason, recheck=same,
                             models=self.ctx.state.pop("last_check", None))
         if ok or self.refusals >= MAX_REFUSALS:
+            said = self.hook("finish", answer=answer)
+            if said.blocked:            # the person's own check: the run carries on
+                self.session.append("verify", ok=False, reason=said.reason, hook=True)
+                return ToolResult(prompts.HOOK_FINISH.format(reason=said.reason), ok=False)
             self.verified = ("unverified" if reason == verify.UNVERIFIED else "yes") if ok else f"doubted: {reason}"
             self.record(call, ToolResult(prompts.FINISH_ACCEPTED))
             return self.end("done", answer)
@@ -481,7 +573,10 @@ class Run:
         strong = self.strong or _from_llm("provider", "strong", self.ctx.config)
         if strong is None:
             return
-        facts = prompts.ADVICE_FACTS.format(goal=self.ctx.goal, plan=plan, steps="\n".join(self.last_steps))
+        goal = self.ctx.goal
+        if self.ctx.state.get("request"):
+            goal += f"\n\nLatest request: {self.ctx.state['request']}"
+        facts = prompts.ADVICE_FACTS.format(goal=goal, plan=plan, steps="\n".join(self.last_steps))
         try:
             reply = strong.chat([{"role": "system", "content": prompts.ADVISOR},
                                  {"role": "user", "content": facts}], None, max_tokens=600)
@@ -494,8 +589,28 @@ class Run:
 
     # ---- reminders, usage, the end ---------------------------------------------------------------
 
+    def plan_alone(self, calls: list[ToolCall]) -> None:
+        """A reply that only updates the plan wastes a step; the second in a row gets a reminder."""
+        if not all(c.name == "update_plan" for c in calls):
+            self.lone_plans = 0
+            return
+        self.lone_plans += 1
+        if self.lone_plans >= 2:
+            self.lone_plans = 0
+            self.remind("plan_alone", prompts.PLAN_ALONE)
+
     def remind(self, kind: str, text: str) -> None:
         self.pending.append((kind, text))
+
+    def hook(self, event: str, **payload) -> hooks.HookResult:
+        """The person's hooks of `event`; their notes become reminders. Never raises."""
+        try:
+            said = hooks.fire(event, self.ctx, self.hooks, **payload)
+        except Exception:               # a broken hook must not break the run
+            return hooks.HookResult()
+        for note in said.notes:
+            self.remind("hook", prompts.HOOK_NOTE.format(note=note))
+        return said
 
     def read_inbox(self) -> None:
         """The person's notes (ctx.state["inbox"], a queue.Queue another thread fills), each
@@ -579,6 +694,7 @@ class Run:
             usage["sub_agents"] = self.children
         seconds = round(time.monotonic() - self.started, 1)
         self.close()
+        self.hook("run_end", status=status, answer=answer)
         self.session.append("end", status=status, answer=answer, steps=self.steps, seconds=seconds,
                             usage=usage, verified=self.verified)
         return Outcome(status, answer, self.steps, seconds, usage, self.session.id, self.verified)

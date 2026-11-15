@@ -30,7 +30,7 @@ except Exception:                       # cuse.llm not there (yet): a stand-in w
 
 SURFACE_CHARS = 4000
 QUESTION_CHARS = 6000                   # the whole question: facts plus QUESTION
-CAPS = {"goal": 600, "answer": 1500, "evidence": 1200, "plan": 500, "notes": 500, "earlier": 300}
+CAPS = {"goal": 600, "background": 300, "answer": 1500, "evidence": 1200, "plan": 500, "notes": 500, "earlier": 300}
 FILE_HEAD, FILE_TAIL = 600, 300         # of one file the goal names
 FILES = 2
 RESULT_CHARS = 500                      # one tool result, or the snippets taken from it
@@ -167,9 +167,17 @@ def _results(goal: str, answer: str, ctx: Context) -> list[str]:
     return out
 
 
-def facts(goal: str, answer: str, evidence: str, ctx: Context, earlier: str = "") -> str:
-    """What the checker is shown, as plain text, under QUESTION_CHARS with the question."""
-    parts = [f"Goal: {_cap(goal, CAPS['goal'])}", f"Answer: {_cap(answer, CAPS['answer'])}",
+def facts(goal: str, answer: str, evidence: str, ctx: Context, earlier: str = "",
+          background: str = "") -> str:
+    """What the checker is shown, as plain text, under QUESTION_CHARS with the question.
+    `background`: in a follow-up, the conversation's first goal; `goal` is then the latest
+    request, which is what the answer is judged against."""
+    parts = [f"Goal: {_cap(goal, CAPS['goal'])}"]
+    if background:
+        parts = [f"Earlier in this conversation (background only, already handled): "
+                 f"{_cap(background, CAPS['background'])}",
+                 f"Goal (the person's latest request, the one to judge): {_cap(goal, CAPS['goal'])}"]
+    parts += [f"Answer: {_cap(answer, CAPS['answer'])}",
              f"Evidence: {_cap(evidence, CAPS['evidence']) or '(none given)'}"]
     if earlier:
         parts.append(f"Earlier refusal: {_cap(earlier, CAPS['earlier'])}")
@@ -177,7 +185,7 @@ def facts(goal: str, answer: str, evidence: str, ctx: Context, earlier: str = ""
         parts.append("Plan:\n" + _cap(render_plan(ctx.state["plan"]), CAPS["plan"]))
     if ctx.state.get("notes"):
         parts.append("Notes:\n" + _cap("\n".join(f"- {n}" for n in ctx.state["notes"]), CAPS["notes"]))
-    if files := _named_files(goal, answer, ctx):
+    if files := _named_files(f"{goal}\n{background}" if background else goal, answer, ctx):
         parts.append("Files the goal names, as they are now:\n" + "\n\n".join(files))
     elif results := _results(goal, answer, ctx):
         parts.append("Tool results of this run (the parts that hold the answer's values):\n" + "\n".join(results))
@@ -211,14 +219,16 @@ def decide(jev: float | None, chat: tuple | None, recheck: bool = False) -> tupl
     return False, reason or NO_REASON
 
 
-def check(goal: str, answer: str, evidence: str, ctx: Context, checker, earlier: str = "") -> tuple[bool, str]:
+def check(goal: str, answer: str, evidence: str, ctx: Context, checker, earlier: str = "",
+          background: str = "") -> tuple[bool, str]:
     """(ok, reason). ok with reason "unverified" when no checker could answer. `earlier`: the
     reason a finish with this same answer was refused, so the chat model rechecks that point.
+    `background`: a follow-up's first goal; `goal` is then the latest request.
     What each model said goes into ctx.state["last_check"] for the log."""
     if checker is None:
         return True, UNVERIFIED
     question = RECHECK if earlier else QUESTION
-    text = facts(goal, answer, evidence, ctx, earlier)
+    text = facts(goal, answer, evidence, ctx, earlier, background)
     if not hasattr(checker, "jev_p"):   # a plain yes/no checker
         try:
             yes, confidence, reason = checker.yes_no(question, text)

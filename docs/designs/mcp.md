@@ -81,3 +81,25 @@ no servers set it adds nothing.
 - Bench: a task done through the fixture server's tool; a task where the page asks for a tool
   of a server that is not listed, and the call cannot be made.
 - The app's Settings shows the servers and whether each started (read-only at first).
+
+## As built (16 Nov 2026)
+
+Where the code differs from the text above:
+
+- Marking results as data: `web.py` has no wrapper of its own; the loop wraps every non-core
+  tool's result with `prompts.wrap` (`<data>…</data>`), so MCP results are marked there, not in
+  `cuse/mcp.py`.
+- `schema_fault` needed no change: it checks only `required`, and unknown keys only when
+  `additionalProperties` is `false`.
+- Plan mode: MCP tools are still offered; the gate refuses any tool whose effect is not `read`
+  ("plan mode: only tools that read may run"). A test confirms it for an MCP tool.
+- Sub-agents: `delegate` cannot name `mcp` in its toolsets (`agents.TOOLSETS`), so at depth 1 a
+  run gets the MCP tools when the configured toolsets include `mcp`.
+- `command = "python"` (or `python.exe`, `python3`) runs the harness's own Python, so a server
+  written with the installed `mcp` package works from any shell.
+- A bad entry (no command, an unknown effect, a bad timeout) is not raised: the server is reported
+  as not started with the reason. A name clash is raised (`mcp.MCPConfigError`).
+- A tool skipped for its schema is listed in `mcp.status()[server]["skipped"]`, not in the log.
+- A server whose entry changed is stopped and started again at the next run.
+- Server process ids are taken while spawns are serialised (the initialisations still run in
+  parallel); `stop()` kills each and its children by id.

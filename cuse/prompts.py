@@ -60,6 +60,11 @@ def goal_message(goal: str, extra: str = "", workdir: str = "") -> str:
     return text + (f"\n\n{extra.strip()}" if extra.strip() else "")
 
 
+def follow_up_message(text: str) -> str:
+    """The person's next request in the same conversation, after a run ended."""
+    return f"Next request (the same conversation; everything above is still true):\n{text.strip()}"
+
+
 # Reminders: appended as a user message when due.
 NO_TOOL_CALL = ("[harness] Your reply called no tool. Keep working with tools; the run ends only "
                 "through finish (or ask_user, when only the person can help).")
@@ -71,6 +76,9 @@ PLAN_NOW = "[harness] Your plan as it stands. Update it if it no longer fits:\n{
 STALL = ("[harness] You seem stuck: {fact} Read the surface again, then change your approach "
          "(another control, another route, or a cheaper tool) and update the plan.")
 ADVICE = "[harness] Advice from a stronger model on how to get unstuck:\n{advice}"
+PLAN_ALONE = ("[harness] Your last two replies only updated the plan, which wastes a step each. "
+              "Send update_plan in the same reply as your next action.")
+HOOK_NOTE = "[harness] A note from one of the person's hooks:\n{note}"
 RESUMED = ("[harness] The run was stopped and is now resumed. Things may have changed since: "
            "read the surface again before acting.")
 
@@ -83,6 +91,10 @@ SKIPPED = ("Skipped: an earlier action of this reply ({name}) failed or changed 
            "surface is not what this call was planned against. Read it again first.")
 DENIED = "Not allowed: {reason}. Do not retry it; find another way or finish with \"cannot\"."
 REFUSED = "The person said no to this ({reason}). Do not retry it; find another way or finish with \"cannot\"."
+HOOK_BLOCKED = ("Not run: one of the person's hooks said no: {reason}\nDo not retry it; find another "
+                "way or finish with \"cannot\".")
+HOOK_FINISH = ("Not finished: one of the person's hooks says the run is not done: {reason}\nFix "
+               "that, then call finish again.")
 STOPPED = "Not run: the run was stopped."
 CUT = "\n... {cut} characters left out. The full output is in {path}; page through it with read_file. ...\n"
 FINISH_REFUSED = ("Not finished: the check says the goal is not met yet: {reason}\nFix only what "

@@ -1,0 +1,209 @@
+"""The MCP client (docs/designs/mcp.md) against a real stdio fixture server."""
+import sys
+from pathlib import Path
+
+import psutil
+import pytest
+
+from cuse import loop, mcp, prompts
+from cuse.config import Config
+from cuse.session import Session
+from cuse.tools import registry
+from cuse.types import Context
+
+from .test_loop import PLAN, Checker, Driver, Gate, Strong, done, reply
+
+FIXTURE = str(Path(__file__).parent / "fixtures" / "mcp_echo.py")
+
+
+def entry(**more):
+    return {"command": sys.executable, "args": [FIXTURE], **more}
+
+
+def config(**servers):
+    cfg = Config()
+    cfg.mcp = servers
+    return cfg
+
+
+@pytest.fixture(scope="module")
+def man():
+    m = mcp.Manager()
+    yield m
+    m.stop()
+
+
+@pytest.fixture(scope="module")
+def echo_tools(man):
+    return {t.name: t for t in man.tools(config(echo=entry(timeout=1)))}
+
+
+def test_lists_the_servers_tools_sorted_and_marked(echo_tools, man):
+    names = list(echo_tools)
+    assert names == sorted(names)
+    assert {"mcp_echo_echo", "mcp_echo_add", "mcp_echo_fail", "mcp_echo_slow", "mcp_echo_shout",
+            "mcp_echo_picture", "mcp_echo_greet"} <= set(names)
+    t = echo_tools["mcp_echo_echo"]
+    assert (t.toolset, t.effect, t.parallel_safe) == ("mcp", "external", False)
+    assert t.description.startswith('(from the MCP server "echo") ')
+    assert t.facts({}, None) == {"server": "echo", "tool": "echo"}
+    st = man.status()["echo"]
+    assert st["ok"] and st["error"] == "" and "mcp_echo_echo" in st["tools"]
+
+
+def test_a_call_returns_the_text(echo_tools):
+    r = echo_tools["mcp_echo_echo"].run({"text": "hi there"}, None)
+    assert (r.ok, r.text) == (True, "hi there")
+    assert echo_tools["mcp_echo_add"].run({"a": 2, "b": 3}, None).text == "5"
+
+
+def test_an_error_result_is_not_ok(echo_tools):
+    r = echo_tools["mcp_echo_fail"].run({}, None)
+    assert not r.ok and "fail" in r.text
+
+
+def test_a_slow_call_times_out_plainly(echo_tools):
+    r = echo_tools["mcp_echo_slow"].run({"seconds": 5}, None)
+    assert not r.ok and "did not answer within 1 s" in r.text
+
+
+def test_the_hostile_description_is_cleaned_and_capped(echo_tools):
+    d = echo_tools["mcp_echo_shout"].description
+    body = d.split(") ", 1)[1]
+    assert len(body) <= mcp.DESCRIPTION_CHARS
+    assert not any(ord(c) < 32 or 0x7f <= ord(c) <= 0x9f for c in d)
+    assert "  " not in d and "[31m" not in d
+
+
+def test_an_image_part_is_named_not_sent(echo_tools):
+    r = echo_tools["mcp_echo_picture"].run({}, None)
+    assert r.ok and "a one-pixel picture" in r.text and "(1 image left out)" in r.text
+    assert "iVBOR" not in r.text
+
+
+def test_an_optional_parameter_works_and_passes_the_schema_check(echo_tools):
+    t = echo_tools["mcp_echo_greet"]
+    assert "greeting" not in t.parameters.get("required", [])
+    assert loop.schema_fault(t.parameters, {"name": "Ann"}) == ""
+    assert t.run({"name": "Ann"}, None).text == "Hello, Ann!"
+    assert t.run({"name": "Ann", "greeting": "Hi"}, None).text == "Hi, Ann!"
+
+
+def test_a_server_that_does_not_exist_gives_no_tools_and_an_error():
+    m = mcp.Manager()
+    try:
+        assert m.tools(config(gone={"command": "no-such-program-cuse-mcp"})) == []
+        st = m.status()["gone"]
+        assert not st["ok"] and st["error"]
+    finally:
+        m.stop()
+
+
+def test_bad_settings_are_reported_not_raised():
+    m = mcp.Manager()
+    assert m.tools(config(bad={"command": "x", "effect": "maybe"})) == []
+    assert "effect" in m.status()["bad"]["error"]
+
+
+def test_the_allowlist_and_the_effect_overrides():
+    m = mcp.Manager()
+    try:
+        ts = m.tools(config(e=entry(tools=["echo", "gr*"], effect="act", effects={"echo": "read"})))
+        assert {t.name: t.effect for t in ts} == {"mcp_e_echo": "read", "mcp_e_greet": "act"}
+    finally:
+        m.stop()
+
+
+def test_a_name_clash_is_a_config_error():
+    m = mcp.Manager()
+    try:
+        with pytest.raises(mcp.MCPConfigError) as e:
+            m.tools(config(**{"x-y": entry(tools=["echo"]), "x_y": entry(tools=["echo"])}))
+        assert "x-y.echo" in str(e.value) and "x_y.echo" in str(e.value)
+    finally:
+        m.stop()
+
+
+def test_stop_ends_every_server_process():
+    m = mcp.Manager()
+    m.tools(config(one=entry(), two=entry()))
+    pids = m.pids()
+    assert len(pids) == 2 and all(psutil.pid_exists(p) for p in pids)
+    m.stop()
+    alive = [p for p in pids if psutil.pid_exists(p) and psutil.Process(p).status() != psutil.STATUS_ZOMBIE]
+    assert alive == []
+
+
+def test_a_large_or_non_object_schema_is_skipped(monkeypatch):
+    class Listed:
+        def __init__(self, name, schema):
+            self.name, self.inputSchema, self.description = name, schema, ""
+
+    m = mcp.Manager()
+    server = mcp._Server("s", {"command": "x"})
+    server.listed = [Listed("big", {"type": "object", "properties": {f"p{i}": {"type": "string",
+                     "description": "x" * 50} for i in range(100)}}),
+                     Listed("odd", {"type": "string"}), Listed("fine", {"type": "object", "properties": {}})]
+    m.servers["s"] = server
+    monkeypatch.setattr(m, "start", lambda cfg: {})
+    assert [t.name for t in m.tools(config(s={"command": "x"}))] == ["mcp_s_fine"]
+    assert m.status()["s"]["skipped"] == ["big", "odd"]
+
+
+def test_plan_mode_refuses_an_mcp_tool_that_is_not_read(echo_tools, tmp_path):
+    from cuse.gate import Gate as RealGate
+    cfg = Config(root=tmp_path)
+    cfg.mode = "plan"
+    ctx = Context(goal="g", session=None, workdir=tmp_path, config=cfg)
+    gate = RealGate(cfg)
+    assert gate.check(echo_tools["mcp_echo_echo"], {"text": "x"}, ctx).verdict == "deny"
+
+
+# ------------------------------------------------------------------ in a run
+
+
+@pytest.fixture
+def only_core(monkeypatch):
+    monkeypatch.setattr(registry, "_loaded", True)
+    monkeypatch.setattr(registry, "_tools", {k: v for k, v in registry._tools.items() if v.toolset == "core"})
+
+
+def _run(tmp_path, servers, *script):
+    cfg = Config(root=tmp_path)
+    cfg.mcp = servers
+    driver = Driver(*script)
+    out = loop.run("say hi through the server", config=cfg, driver=driver, gate=Gate(),
+                   checker=Checker(True), toolsets=["mcp"], strong=Strong())
+    return out, driver, Session.load(out.session_id, root=tmp_path / "runs" / "sessions")
+
+
+def test_a_run_calls_an_mcp_tool_and_finishes(tmp_path, only_core):
+    try:
+        out, driver, s = _run(tmp_path, {"echo": entry()},
+                              reply(PLAN), reply(("mcp_echo_echo", {"text": "hi"})), reply(done("hi")))
+        assert out.status == "done"
+        names = [t["function"]["name"] for t in driver.seen[0]["tools"]]
+        assert "mcp_echo_echo" in names
+        [call] = [e for e in s.events() if e["type"] == "tool" and e["name"] == "mcp_echo_echo"]
+        assert "hi" in call["content"] and "<data>" in call["content"]
+    finally:
+        mcp.manager().stop()
+
+
+def test_a_hidden_tool_does_not_exist_and_a_dead_server_is_logged(tmp_path, only_core):
+    try:
+        out, _, s = _run(tmp_path, {"echo": entry(tools=["echo"]), "gone": {"command": "no-such-program-cuse"}},
+                         reply(PLAN), reply(("mcp_echo_add", {"a": 1, "b": 2})), reply(done()))
+        [call] = [e for e in s.events() if e["type"] == "tool" and e["name"] == "mcp_echo_add"]
+        assert call["content"].startswith(prompts.UNKNOWN_TOOL.split("{")[0])
+        [ev] = [e for e in s.events() if e["type"] == "mcp"]
+        assert ev["server"] == "gone" and ev["ok"] is False and ev["error"]
+    finally:
+        mcp.manager().stop()
+
+
+def test_the_environment_is_clean_unless_named(monkeypatch):
+    monkeypatch.setenv("CUSE_TEST_API_KEY", "secret")
+    env = mcp.environment({"env": {"NOTES_DIR": "C:/notes"}})
+    assert "CUSE_TEST_API_KEY" not in env and env["NOTES_DIR"] == "C:/notes" and "PATH" in env
+    assert mcp.environment({"env": {"CUSE_TEST_API_KEY": "named"}})["CUSE_TEST_API_KEY"] == "named"

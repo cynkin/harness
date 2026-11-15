@@ -16,8 +16,11 @@ run = "python hooks/check.py"
 timeout = 10              # seconds; default 10, at most 120
 ```
 
-`Config.hooks` is the list as read, in file order. A bad entry (unknown `on`, no `run`) is a
-config error reported at run start, not skipped silently.
+`Config.hooks` is the list as read, in file order. A bad entry (unknown `on`, no `run`, an
+unknown key, a timeout that is not a positive number) is a config error reported at run start,
+not skipped silently: the run ends at once with status `error` and the reason as its answer,
+before the model is called. A timeout over 120 is cut to 120. `match` is ignored for events
+that are not about a tool.
 
 ## What a hook gets and says
 
@@ -32,7 +35,8 @@ folder, no window, and one JSON object on stdin:
 ```
 
 `tool` and `args` are present for tool events, `result` for `after_tool`, `answer` for `finish`
-and `run_end` (with `status`).
+and `run_end` (with `status`). In a follow-up (`docs/designs/terminal.md`) `goal` stays the
+conversation's first request and `request` holds the latest one.
 
 | Exit | Meaning |
 |---|---|
@@ -42,27 +46,37 @@ and `run_end` (with `status`).
 
 ## Where in the loop
 
-- `run_start`: in `Run.begin`, once, not on resume.
-- `before_tool`: in `Run.permit`, after the gate and the approver said yes. A block returns the
-  same refusal shape a "no" from the person does, so stall detection counts it.
-- `after_tool`: in `Run.record`, after the result is logged. Its note is a reminder.
-- `finish`: in `Run.finish`, after the verifier agreed. A block is logged as a `verify` event
-  with `ok: false` and the hook's reason, and the run carries on.
-- `run_end`: in `Run.end`. Cannot block.
+- `run_start`: in `Run.begin`, once for a new session and once for each follow-up; not on
+  resume.
+- `before_tool`: in `Run.permit`, after the gate and the approver said yes, for every tool the
+  `match` takes in (core tools too: left out, `match` means every tool). A block returns the
+  same refusal shape a "no" from the person does (`ok: false`, "do not retry"), so stall
+  detection counts it.
+- `after_tool`: in `Run.record`, after the result is logged, only for a call that ran (not one
+  refused, skipped or malformed) and never for `finish`. Its note is a reminder.
+- `finish`: in `Run.finish`, after the verifier agreed (or when a finish is accepted as
+  "doubted" after the verifier's refusals ran out). Not for `status: "cannot"`. A block is
+  logged as a `verify` event with `ok: false`, `hook: true` and the hook's reason, the model is
+  told the reason, and the run carries on. A hook's block does not count as a verifier refusal.
+- `run_end`: in `Run.end`, before the `end` event. Cannot block.
 
 Hooks run for sub-agents too (`depth` 1 in the payload). Hooks of one event run in file order;
 the first block wins and the rest are not run.
 
 ## The log
 
-Every hook that ran: `{"type": "hook", "on", "run", "tool", "code", "seconds", "blocked", "note"}`.
+Every hook that ran: `{"type": "hook", "on", "run", "tool", "code", "seconds", "blocked", "note"}`,
+plus `reason` (stderr) when it blocked and `error` when it failed (`code` is null on a timeout or
+when it could not start).
 A note reaches the model as a `reminder` event of kind `hook`. Hook output is the person's own
 text, so it is not wrapped as untrusted.
 
 ## Code
 
-- `cuse/hooks.py`: `load(config) -> list[Hook]`, `fire(event, ctx, **payload) -> HookResult`
-  (`blocked: bool`, `reason: str`, `notes: list[str]`). No model, no network.
+- `cuse/hooks.py`: `load(config) -> list[Hook]` (raises `HookError`),
+  `fire(event, ctx, hooks=None, **payload) -> HookResult` (`blocked: bool`, `reason: str`,
+  `notes: list[str]`); `hooks` left out are read from `ctx.config`. No model, no network. A hook
+  that runs too long is stopped with its children, by process id.
 - `cuse/config.py`: reads `[[hooks]]`.
 - `cuse/loop.py`: the five call sites above.
 
@@ -73,6 +87,12 @@ text, so it is not wrapped as untrusted.
   including through the shell (path and command text). See `docs/designs/gaps.md`, item 9.
 - Hooks are never read from the working folder or from anything a page or file supplied.
 - The app shows hooks read-only at first (Settings, Permissions); editing them is by file.
+
+## The bench
+
+A task sets its hooks in `[[task.hooks]]`, the same shape as `[[hooks]]`; the scripts are in
+`bench/hooks/`. Tasks `hooks-no-shell` and `hooks-finish-report`, set `hooks`.
+`scripts/bench_harness.py` must copy `task.hooks` into `cfg.hooks` (and not use the person's own).
 
 ## Done when
 

@@ -1,0 +1,347 @@
+"""The MCP client: tools of local stdio MCP servers beside the harness's own. See docs/designs/mcp.md.
+
+One Manager per process (manager()) runs an asyncio loop on a daemon thread. Each server lives in
+one task on that loop (the stdio client must be entered and left in the same task) until stop().
+Calls come from the run's threads through run_coroutine_threadsafe.
+"""
+from __future__ import annotations
+
+import asyncio
+import atexit
+import contextlib
+import fnmatch
+import json
+import os
+import re
+import sys
+import threading
+
+from .types import Tool, ToolResult
+
+START_SECONDS = 15
+CALL_SECONDS = 60
+DESCRIPTION_CHARS = 300
+SCHEMA_BYTES = 4096
+EFFECTS = ("read", "act", "write", "exec", "external")
+BASE_ENV = ("PATH", "SYSTEMROOT", "TEMP", "TMP", "USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA",
+            "PYTHONPATH")
+_CONTROL = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|[\x00-\x1f\x7f-\x9f]")
+
+
+class MCPConfigError(ValueError):
+    """A [mcp.*] setting that cannot work (a bad entry or a name clash)."""
+
+
+def tool_name(server: str, tool: str) -> str:
+    return re.sub(r"[^a-z0-9_]", "_", f"mcp_{server}_{tool}".lower())
+
+
+def clean_description(server: str, text: str) -> str:
+    """The server's description is untrusted: no control characters, one line, capped."""
+    text = " ".join(_CONTROL.sub(" ", text or "").split())
+    if len(text) > DESCRIPTION_CHARS:
+        text = text[:DESCRIPTION_CHARS - 1].rstrip() + "…"
+    return f'(from the MCP server "{server}") {text}'.rstrip()
+
+
+def check(name: str, entry) -> str:
+    """What is wrong with one [mcp.<name>] entry, or ""."""
+    if not isinstance(entry, dict):
+        return "the entry must be a table"
+    if not isinstance(entry.get("command"), str) or not entry["command"].strip():
+        return "command must be a non-empty string"
+    for key, kind in (("args", list), ("tools", list), ("env", dict), ("effects", dict)):
+        if key in entry and not isinstance(entry[key], kind):
+            return f"{key} must be a {'list' if kind is list else 'table'}"
+    effects = [entry.get("effect", "external"), *(entry.get("effects") or {}).values()]
+    bad = [e for e in effects if e not in EFFECTS]
+    if bad:
+        return f"effect {bad[0]!r} is not one of {', '.join(EFFECTS)}"
+    timeout = entry.get("timeout", CALL_SECONDS)
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
+        return "timeout must be a positive number of seconds"
+    return ""
+
+
+def environment(entry: dict) -> dict:
+    """A small clean base plus the entry's own env: keys are passed only when named there."""
+    env = {k: os.environ[k] for k in BASE_ENV if os.environ.get(k)}
+    env.update({str(k): str(v) for k, v in (entry.get("env") or {}).items()})
+    return env
+
+
+class _Server:
+    def __init__(self, name: str, entry: dict):
+        self.name, self.entry = name, entry
+        self.key = json.dumps(entry, sort_keys=True, default=str)
+        self.session = None
+        self.listed: list = []          # the server's tools as listed at start
+        self.pids: list[int] = []
+        self.done: asyncio.Event | None = None
+        self.task: asyncio.Task | None = None
+        self.dead = ""                  # why the server stopped answering
+
+
+class Manager:
+    def __init__(self):
+        self._lock = threading.RLock()
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._spawning = asyncio.Lock()
+        self.servers: dict[str, _Server] = {}
+        self.errors: dict[str, str] = {}
+        self.exposed: dict[str, list[str]] = {}
+        self.skipped: dict[str, list[str]] = {}
+
+    # ------------------------------------------------------------------ the loop thread
+    def _ensure_loop(self) -> asyncio.AbstractEventLoop:
+        with self._lock:
+            if self._loop is None:
+                loop = asyncio.new_event_loop()
+                threading.Thread(target=loop.run_forever, name="cuse-mcp", daemon=True).start()
+                self._loop = loop
+            return self._loop
+
+    def _call(self, coro, timeout: float):
+        return asyncio.run_coroutine_threadsafe(coro, self._ensure_loop()).result(timeout)
+
+    # ------------------------------------------------------------------ starting
+    def start(self, config) -> dict[str, str]:
+        """Start every configured server not yet running, in parallel. Returns {server: error}
+        for those that are not running."""
+        entries = dict(getattr(config, "mcp", None) or {})
+        with self._lock:
+            todo = []
+            for name, entry in entries.items():
+                fault = check(name, entry)
+                if fault:
+                    self.errors[name] = f"bad settings: {fault}"
+                    continue
+                old = self.servers.get(name)
+                if old and old.key == json.dumps(entry, sort_keys=True, default=str) and not old.dead:
+                    continue
+                if old:
+                    self._stop_one(old)
+                    self.servers.pop(name, None)
+                todo.append(_Server(name, entry))
+            if todo:
+                results = self._call(self._start_all(todo), START_SECONDS + 10)
+                for server, error in zip(todo, results):
+                    if error:
+                        self.errors[server.name] = error
+                    else:
+                        self.errors.pop(server.name, None)
+                        self.servers[server.name] = server
+            return {n: e for n, e in self.errors.items() if n in entries}
+
+    async def _start_all(self, servers: list[_Server]) -> list[str]:
+        return await asyncio.gather(*(self._start_one(s) for s in servers))
+
+    async def _start_one(self, server: _Server) -> str:
+        ready = asyncio.get_running_loop().create_future()
+        server.done = asyncio.Event()
+        server.task = asyncio.create_task(self._serve(server, ready))
+        try:
+            await asyncio.wait_for(asyncio.shield(ready), START_SECONDS)
+            return ""
+        except asyncio.TimeoutError:
+            server.task.cancel()
+            _kill(server.pids)
+            return f"did not start within {START_SECONDS} s"
+        except Exception as e:  # noqa: BLE001 - any failure to start is reported, not raised
+            return _plain(e)
+
+    async def _serve(self, server: _Server, ready: asyncio.Future) -> None:
+        from mcp import ClientSession, StdioServerParameters
+        from mcp.client.stdio import stdio_client
+        import psutil
+        entry = server.entry
+        command = entry["command"]
+        if command.lower() in ("python", "python.exe", "python3"):
+            command = sys.executable        # the harness's own Python, which has its packages
+        params = StdioServerParameters(command=command, args=[str(a) for a in entry.get("args") or []],
+                                       env=environment(entry), cwd=entry.get("cwd"))
+        stack = contextlib.AsyncExitStack()
+        try:
+            async with stack:
+                errlog = stack.enter_context(open(os.devnull, "w"))
+                async with self._spawning:  # one spawn at a time, so each new child is known as ours
+                    before = {p.pid for p in psutil.Process().children()}
+                    read, write = await stack.enter_async_context(stdio_client(params, errlog=errlog))
+                    server.pids = [p.pid for p in psutil.Process().children() if p.pid not in before]
+                session = await stack.enter_async_context(ClientSession(read, write))
+                await session.initialize()
+                server.listed = list((await session.list_tools()).tools)
+                server.session = session
+                if not ready.done():
+                    ready.set_result(True)
+                await server.done.wait()
+        except BaseException as e:  # noqa: BLE001 - kept for the start answer or the next call
+            server.dead = server.dead or _plain(e)
+            if not ready.done():
+                ready.set_exception(e if isinstance(e, Exception) else RuntimeError(_plain(e)))
+            if isinstance(e, (KeyboardInterrupt, SystemExit)):
+                raise
+        finally:
+            server.session = None
+            server.dead = server.dead or "the server stopped"
+
+    # ------------------------------------------------------------------ tools
+    def tools(self, config) -> list[Tool]:
+        """One Tool per allowed tool of every configured server that is running."""
+        entries = dict(getattr(config, "mcp", None) or {})
+        if not entries:
+            return []
+        self.start(config)
+        out: dict[str, Tool] = {}
+        origin: dict[str, str] = {}
+        with self._lock:
+            for name in sorted(entries):
+                server = self.servers.get(name)
+                if server is None:
+                    continue
+                entry = server.entry
+                allow = [str(g) for g in entry.get("tools") or ["*"]]
+                exposed, skipped = [], []
+                for listed in server.listed:
+                    if not any(fnmatch.fnmatchcase(listed.name, g) for g in allow):
+                        continue
+                    schema = getattr(listed, "input_schema", None) or getattr(listed, "inputSchema", None)
+                    schema = schema if isinstance(schema, dict) else None
+                    size = len(json.dumps(schema)) if schema is not None else 0
+                    if not schema or schema.get("type") != "object" or size >= SCHEMA_BYTES:
+                        skipped.append(listed.name)
+                        continue
+                    full = tool_name(name, listed.name)
+                    if full in out:
+                        raise MCPConfigError(f"MCP tool name clash: {origin[full]} and "
+                                             f"{name}.{listed.name} both become {full}")
+                    origin[full] = f"{name}.{listed.name}"
+                    effect = (entry.get("effects") or {}).get(listed.name) or entry.get("effect") or "external"
+                    out[full] = self._tool(server, listed.name, full, effect,
+                                           clean_description(name, listed.description or ""), schema)
+                    exposed.append(full)
+                self.exposed[name], self.skipped[name] = exposed, skipped
+        return sorted(out.values(), key=lambda t: t.name)
+
+    def _tool(self, server: _Server, tool: str, full: str, effect: str, description: str,
+              schema: dict) -> Tool:
+        name = server.name
+
+        def run(args: dict, ctx) -> ToolResult:
+            return self.call(name, tool, args)
+
+        return Tool(name=full, description=description, parameters=schema, run=run, toolset="mcp",
+                    effect=effect, parallel_safe=False,
+                    facts=lambda args, ctx: {"server": name, "tool": tool})
+
+    def call(self, name: str, tool: str, args: dict) -> ToolResult:
+        server = self.servers.get(name)
+        if server is None or server.session is None:
+            why = (server.dead if server else self.errors.get(name)) or "it is not running"
+            return ToolResult(f'The MCP server "{name}" cannot be reached: {why}.', ok=False)
+        timeout = float(server.entry.get("timeout", CALL_SECONDS))
+        try:
+            result = self._call(asyncio.wait_for(server.session.call_tool(tool, args or {}), timeout),
+                                timeout + 5)
+        except (asyncio.TimeoutError, TimeoutError):
+            return ToolResult(f'{tool} on the MCP server "{name}" did not answer within {timeout:g} s.',
+                              ok=False, data={"server": name, "tool": tool})
+        except Exception as e:  # noqa: BLE001 - a dead server or a protocol error is a plain answer
+            return ToolResult(f'The MCP server "{name}" failed: {_plain(e)}.', ok=False,
+                              data={"server": name, "tool": tool})
+        return render(result, name, tool)
+
+    # ------------------------------------------------------------------ status and stop
+    def status(self) -> dict:
+        with self._lock:
+            names = sorted(set(self.servers) | set(self.errors))
+            return {n: {"ok": n in self.servers and not self.servers[n].dead,
+                        "error": self.errors.get(n) or (self.servers[n].dead if n in self.servers else ""),
+                        "tools": list(self.exposed.get(n, [])), "skipped": list(self.skipped.get(n, []))}
+                    for n in names}
+
+    def pids(self) -> list[int]:
+        return [p for s in self.servers.values() for p in s.pids]
+
+    def _stop_one(self, server: _Server) -> None:
+        if self._loop is not None and server.done is not None:
+            try:
+                self._loop.call_soon_threadsafe(server.done.set)
+                if server.task is not None:
+                    asyncio.run_coroutine_threadsafe(_settle(server.task), self._loop).result(5)
+            except Exception:  # noqa: BLE001 - the process is ended by id below either way
+                pass
+        _kill(server.pids)
+
+    def stop(self) -> None:
+        """Close every session and end each server process and its children, by process id."""
+        with self._lock:
+            for server in list(self.servers.values()):
+                self._stop_one(server)
+            self.servers.clear()
+            self.exposed.clear()
+            self.skipped.clear()
+
+
+async def _settle(task: asyncio.Task) -> None:
+    try:
+        await asyncio.wait_for(task, 3)
+    except BaseException:  # noqa: BLE001
+        pass
+
+
+def _kill(pids: list[int]) -> None:
+    import psutil
+    for pid in pids:
+        try:
+            root = psutil.Process(pid)
+            procs = root.children(recursive=True) + [root]
+        except psutil.Error:
+            continue
+        for p in procs:
+            try:
+                p.kill()
+            except psutil.Error:
+                pass
+        psutil.wait_procs(procs, timeout=3)
+
+
+def _plain(e: BaseException) -> str:
+    while isinstance(e, BaseExceptionGroup) and e.exceptions:
+        e = e.exceptions[0]
+    text = str(e).strip()
+    return f"{type(e).__name__}: {text}" if text else type(e).__name__
+
+
+def render(result, server: str, tool: str) -> ToolResult:
+    """Text parts joined; other parts named, not sent. The loop marks it as outside data."""
+    texts, other = [], {}
+    for part in getattr(result, "content", None) or []:
+        kind = getattr(part, "type", "")
+        if kind == "text":
+            texts.append(part.text)
+        else:
+            other[kind or "other"] = other.get(kind or "other", 0) + 1
+    notes = [f"({n} {k}{'s' if n > 1 else ''} left out)" for k, n in other.items()]
+    text = "\n".join(texts + notes).strip() or "(the tool returned nothing)"
+    ok = not (getattr(result, "is_error", None) or getattr(result, "isError", False))
+    return ToolResult(text, ok=ok, data={"server": server, "tool": tool})
+
+
+_manager: Manager | None = None
+
+
+def manager() -> Manager:
+    global _manager
+    if _manager is None:
+        _manager = Manager()
+        atexit.register(_manager.stop)
+    return _manager
+
+
+def tools(config) -> list[Tool]:
+    return manager().tools(config)
+
+
+def status() -> dict:
+    return manager().status()

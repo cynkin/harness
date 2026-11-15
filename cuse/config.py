@@ -31,7 +31,7 @@ DEFAULT_LIMITS = {
     "steps": 60, "seconds": 900, "tokens": 2_000_000,
     "result_chars": 6000, "context_tokens": 60_000, "approval_seconds": 300,
 }
-DEFAULT_TOOLSETS = ["core", "browser", "app", "shell", "files", "web", "system", "agents", "memory"]
+DEFAULT_TOOLSETS = ["core", "browser", "app", "shell", "files", "web", "system", "agents", "memory", "mcp"]
 
 
 @dataclass
@@ -43,6 +43,8 @@ class Config:
     mode: str = "ask"                                              # ask | goal | plan
     memory: bool = True                                            # read memory/MEMORY.md at run start
     browser: dict = field(default_factory=dict)                    # how the browser is reached
+    hooks: list[dict] = field(default_factory=list)                # [[hooks]] as read; cuse.hooks checks them
+    mcp: dict[str, dict] = field(default_factory=dict)             # [mcp.<name>] as read; cuse.mcp checks them
     policy_path: Path = ROOT / "policy.toml"
     root: Path = ROOT
 
@@ -52,6 +54,11 @@ class Config:
 
     def limit(self, name: str) -> int:
         return int(self.limits.get(name, DEFAULT_LIMITS[name]))
+
+    def driver_provider(self) -> dict:
+        """The settings of the provider of the driver chain's first model ({} if none)."""
+        chain = self.chain("driver")
+        return dict(self.providers.get(chain[0].split(":", 1)[0]) or {}) if chain else {}
 
 
 def load(path: Path | None = None) -> Config:
@@ -65,4 +72,8 @@ def load(path: Path | None = None) -> Config:
     cfg.mode = data.get("mode", "ask")
     cfg.memory = bool(data.get("memory", True))
     cfg.browser = dict(data.get("browser") or {})
+    hooks = data.get("hooks") or []
+    cfg.hooks = list(hooks) if isinstance(hooks, list) else [hooks]     # a bad shape is reported at run start
+    mcp = data.get("mcp") or {}
+    cfg.mcp = dict(mcp) if isinstance(mcp, dict) else {}
     return cfg

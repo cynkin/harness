@@ -86,7 +86,8 @@ def finish(args: dict, ctx: Context) -> ToolResult:
 register(Tool(
     name="update_plan",
     description=("Write or rewrite your plan: a few short steps, exactly one in_progress (or all "
-                 "done). Your first call must be this; call it again whenever the plan changes."),
+                 "done). Your first call must be this; call it again whenever the plan changes. "
+                 "Send it in the same reply as your next action, never alone."),
     parameters=params({"steps": {
         "type": "array", "description": "The whole plan, in order.",
         "items": params({"text": {"type": "string"},
