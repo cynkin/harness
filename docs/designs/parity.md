@@ -7,60 +7,75 @@ hard deny.
 
 How sure this is: the Claude Code column is from its documentation and from working in it.
 The `dsh` column is weak: its docs could not be read (`docs/improvements.md`, "What the
-comparison rests on"). **Job 0, before any building: one low-effort builder reads the dsh
-repository's README and source tree and Claude Code's docs index, and for every row below
-writes "have / partly / missing" against cuse's code, adding rows this list missed.** Its
-output replaces the Status column. Rows already designed elsewhere point there.
+comparison rests on"). **Job 0 was done on 16 Nov**: the "In cuse" column below is now from the
+code, rows F25 on and O17 on were added, and the evidence, sources and what could not be read
+are in `docs/status/parity-audit.md`. The dsh docs still could not be read past its README.
+Rows already designed elsewhere point there.
 
 ## Features
 
 | # | Feature | From | In cuse | Design |
 |---|---|---|---|---|
-| F1 | Project instructions file read at run start, with a hierarchy (home, then working folder, then subfolders as files there are touched) | CC (`CLAUDE.md`), dsh | missing | `CUSE.md`; also reads `AGENTS.md` and `CLAUDE.md` if present. Home file is trusted; a working-folder file is shown to the model as the project's notes, and cannot grant permissions. Cap 8 KB each. |
+| F1 | Project instructions file read at run start, with a hierarchy (home, then working folder, then subfolders as files there are touched) | CC (`CLAUDE.md`), dsh | missing (no project file read) | `CUSE.md`; also reads `AGENTS.md` and `CLAUDE.md` if present. Home file is trusted; a working-folder file is shown to the model as the project's notes, and cannot grant permissions. Cap 8 KB each. |
 | F2 | Custom slash commands (a markdown file is a prompt with arguments) | CC | missing | `<home>/commands/*.md` and `<workdir>/.cuse/commands/`; `/name args` in the terminal and the app's composer. |
-| F3 | Custom sub-agent types (a file names a prompt, tools, model) | CC | partly (`delegate` only) | `<home>/agents/*.md` with front matter `tools`, `model`, `mode`; `delegate(agent="name", ...)`. A sub-agent can never have more tools or a looser mode than its parent. |
-| F4 | Hooks | CC | building | `hooks.md` |
-| F5 | MCP | CC, dsh | building | `mcp.md` |
-| F6 | Checkpoints and rewind (files and conversation) | CC | partly (undo) | `app-controls.md` 1; `/rewind` in the terminal. |
-| F7 | Fork and continue sessions; `--continue` (last session) | CC | partly (resume) | `Session.fork(seq)`; `cuse -c`, `cuse --fork id`. |
-| F8 | Manual `/compact [what to keep]` and `/context` (what fills the window) | CC | missing | terminal and app; `/context` shows tokens by system, tools, history, results. |
-| F9 | Permission modes beyond ask/goal/plan: accept edits in the working folder without asking; a per-run allowlist typed by the person | CC | partly | mode `edits` (file writes inside the working folder allowed, the rest as `ask`); `/allow <rule>` for this run. |
-| F10 | Settings hierarchy: defaults, home, project, command line | CC | partly | `<workdir>/.cuse/cuse.toml` may narrow (fewer tools, stricter mode), never widen, what the home file allows. |
-| F11 | Streaming output (the answer and reasoning appear as written) | CC, dsh | missing | O1 below. |
-| F12 | Images in: paste or attach a screenshot or file to a goal | CC | missing | terminal `@image.png`, app paste; sent to a vision-capable driver, else described by the vision role first. |
-| F13 | Headless and SDK use: `--output-format stream-json`, a Python API | CC | partly (`--json`) | `cuse -p "goal" --stream-json` prints each log event as a line; `import cuse; cuse.run(...)` documented and stable. |
+| F3 | Custom sub-agent types (a file names a prompt, tools, model) | CC | partly (`delegate`, no agent files) | `<home>/agents/*.md` with front matter `tools`, `model`, `mode`; `delegate(agent="name", ...)`. A sub-agent can never have more tools or a looser mode than its parent. |
+| F4 | Hooks | CC | have (`hooks.py`, `/hooks`) | `hooks.md` |
+| F5 | MCP | CC, dsh | have (`mcp.py`, `/mcp`) | `mcp.md` |
+| F6 | Checkpoints and rewind (files and conversation) | CC | partly (`undo.py`, `/undo`; no rewind) | `app-controls.md` 1; `/rewind` in the terminal. |
+| F7 | Fork and continue sessions; `--continue` (last session) | CC | partly (`Session.fork` in app; CLI `--resume` only) | `Session.fork(seq)`; `cuse -c`, `cuse --fork id`. |
+| F8 | Manual `/compact [what to keep]` and `/context` (what fills the window) | CC | missing (auto compaction only) | terminal and app; `/context` shows tokens by system, tools, history, results. |
+| F9 | Permission modes beyond ask/goal/plan: accept edits in the working folder without asking; a per-run allowlist typed by the person | CC | partly (ask, goal, plan; no `edits`) | mode `edits` (file writes inside the working folder allowed, the rest as `ask`); `/allow <rule>` for this run. |
+| F10 | Settings hierarchy: defaults, home, project, command line | CC | partly (one home `cuse.toml` plus flags) | `<workdir>/.cuse/cuse.toml` may narrow (fewer tools, stricter mode), never widen, what the home file allows. |
+| F11 | Streaming output (the answer and reasoning appear as written) | CC, dsh | missing (`stream: False`) | O1 below. |
+| F12 | Images in: paste or attach a screenshot or file to a goal | CC | partly (images from `look`; no attach) | terminal `@image.png`, app paste; sent to a vision-capable driver, else described by the vision role first. |
+| F13 | Headless and SDK use: `--output-format stream-json`, a Python API | CC | partly (`--json`, `--plain`; no API) | `cuse -p "goal" --stream-json` prints each log event as a line; `import cuse; cuse.run(...)` documented and stable. |
 | F14 | Background shells and tasks the model can check later | CC | have (`shell_output`); no pane | `next-features.md` 7 |
-| F15 | Code tools: exact-replace edit, multi-edit, glob, grep, notebook edit, LSP diagnostics | CC | to audit | Job 0 checks `tools/files.py`; add what is missing. LSP: later. |
+| F15 | Code tools: exact-replace edit, multi-edit, glob, grep, notebook edit, LSP diagnostics | CC | partly (replace, glob, grep; no multi-edit, notebook) | Job 0 checks `tools/files.py`; add what is missing. LSP: later. |
 | F16 | Git worktree isolation for parallel sub-agents | CC | missing | `delegate(isolate=true)` runs the child in a worktree when the working folder is a git repo, and reports the branch. |
-| F17 | Scheduled and looping runs | CC | designed | `next-features.md` 5 |
-| F18 | Remote control from a phone | CC | designed | `mobile.md` |
-| F19 | Sandbox for shell commands | CC, dsh | designed | `next-features.md` 9 |
+| F17 | Scheduled and looping runs | CC | missing (designed) | `next-features.md` 5 |
+| F18 | Remote control from a phone | CC | missing (designed) | `mobile.md` |
+| F19 | Sandbox for shell commands | CC, dsh | missing (designed; gate only) | `next-features.md` 9 |
 | F20 | Status line and output styles (terse, explaining) | CC | missing | terminal status line (model, mode, cost, context %); `style = "terse" \| "teach"` adds one paragraph to the system prompt. |
-| F21 | Model and effort switching mid-session; fallback model | CC | partly (chains) | `/model`, `/effort low\|high` (maps to thinking on or off and the `strong` role). |
-| F22 | Self-review before finishing code work (`/review`, security review) | CC | partly (verifier) | a shipped skill and command, not a mechanism. |
-| F23 | Session replay (step through a past run), run teams, sandbox policies | dsh (unconfirmed) | missing | Replay is the Traces view (`app-controls.md` 2). Teams and policies: Job 0 confirms what they are before any design. |
-| F24 | Plugins and a marketplace | CC | not building | `improvements.md`, "Deliberately not building". |
+| F21 | Model and effort switching mid-session; fallback model | CC | partly (`/model` per role; no effort) | `/model`, `/effort low\|high` (maps to thinking on or off and the `strong` role). |
+| F22 | Self-review before finishing code work (`/review`, security review) | CC | partly (`verify.py` checker) | a shipped skill and command, not a mechanism. |
+| F23 | Session replay (step through a past run), run teams, sandbox policies | dsh (unconfirmed) | missing (dsh claims unconfirmed) | Replay is the Traces view (`app-controls.md` 2). Teams and policies: Job 0 confirms what they are before any design. |
+| F24 | Plugins and a marketplace | CC | missing (not building) | `improvements.md`, "Deliberately not building". |
+| F25 | Agent teams: several instances share a task list and message each other | CC | partly (`delegate`; children cannot talk) | a shared plan file in the session folder the children read and append to; no new permissions, each child keeps its parent's mode. |
+| F26 | Structured output: the final answer validated against a JSON schema | CC (SDK) | missing | `cuse -p goal --schema s.json`; `finish` refused until the answer parses; no gate change. |
+| F27 | Trace export (OpenTelemetry) of steps, tools and cost | CC | missing | the log events mapped to OTLP spans when `[telemetry] endpoint` is set; off by default, never sends goal text unless asked. |
+| F28 | Channels: outside events (webhooks, chat) pushed into a running session | CC | partly (`read_inbox`) | a local inbox folder or MCP server writes to the inbox; pushed text is content, never a permission. |
+| F29 | Advisor: a stronger model consulted for a plan or when stuck | CC | have (`Loop.advise`, `strong` role) | keep. |
+| F30 | Auto memory across sessions | CC | have (`remember`, `memory_rewrite`) | keep. |
+| F31 | `/loop` and `/goal`: repeat a prompt, or keep working until a condition holds | CC | missing | with F17; the condition checked by the verifier, the budget still caps it. |
+| F32 | Deep links that open a session with a folder and a prompt | CC | missing | `cuse://run?dir=..&goal=..` opens the app with the goal typed, never started unasked. |
+| F33 | Web interface served locally, opened in the browser | dsh (README) | have (`cuse/app/server.py`) | keep. |
+| F34 | Everything-is-a-plugin core (Cordis) with a plugin topic for discovery | dsh (README) | missing (not building) | as F24. |
+| F35 | Headless one-task profile and a Python SDK package | dsh (unconfirmed: secondary guide only) | partly | as F13. |
+| F36 | Launch through Ollama with model choice and passthrough arguments | dsh (Ollama docs) | partly (`ollama` provider in `llm.py`) | keep; document `--driver ollama:model`. |
 
 ## Optimisations
 
 | # | Optimisation | From | In cuse | Design |
 |---|---|---|---|---|
 | O1 | **Streaming** with early stop: the reply is read as it arrives; a cancelled run stops paying at once; a tool call starts when its arguments are complete | CC, dsh | missing | `llm.py` SSE for `openai` and NDJSON for `ollama`; `Reply` assembled from deltas; the session listener gets `delta` events (not logged). |
-| O2 | Prompt caching with a fixed prefix | CC, dsh | have (95%) | keep; add a test that fails if the prefix changes between steps. |
+| O2 | Prompt caching with a fixed prefix | CC, dsh | have (fixed schemas, `loop.py`) | keep; add a test that fails if the prefix changes between steps. |
 | O3 | **Deferred tool schemas**: only names and one line each for rarely used tools until asked for | CC | missing | `local-harness.md` 3 (`tool_search`), on for all tiers when the tool list passes 6k tokens. |
-| O4 | **Old tool results cleared** before any summarising (the cheapest compaction) | CC | partly (stage 1 stubs) | audit that stage 1 runs early and keeps the last N results; results over the cap are saved to a file with a pointer. |
-| O5 | Parallel read-only tool calls | CC | have | keep; measure how often the model uses it and say so in the prompt once. |
-| O6 | Sub-agents to keep bulky reading out of the main context | CC | have | default for "read many files/pages" in the prompt's guidance. |
-| O7 | A cheap model for side jobs (titles, summaries, compaction) | CC | have (helper) | keep. |
+| O4 | **Old tool results cleared** before any summarising (the cheapest compaction) | CC | partly (stubs only when compaction triggers) | audit that stage 1 runs early and keeps the last N results; results over the cap are saved to a file with a pointer. |
+| O5 | Parallel read-only tool calls | CC | have (`Loop.parallel`) | keep; measure how often the model uses it and say so in the prompt once. |
+| O6 | Sub-agents to keep bulky reading out of the main context | CC | have (`delegate`) | default for "read many files/pages" in the prompt's guidance. |
+| O7 | A cheap model for side jobs (titles, summaries, compaction) | CC | have (helper role) | keep. |
 | O8 | **File-read dedupe**: a second read of an unchanged file returns "unchanged since step N" | CC | missing | `files_read` keeps a hash per path in `ctx.state`. Same for an unchanged page. |
-| O9 | Edits as exact replacements, not whole-file rewrites | CC | to audit | F15. |
-| O10 | Thinking only where it pays (plan, stall, finish) | CC (effort), dsh | partly | `thinking` on for the first step, after a stall and before `finish`; off otherwise. Measure cost and pass rate both ways. |
-| O11 | Output caps and "be brief" between tool calls | CC | to audit | `max_tokens` per step; the prompt already asks for no narration. |
-| O12 | Token-budget awareness: the model is told what is left when it matters | CC | partly (`budget()`) | keep; add context-percent to it. |
-| O13 | Batch several independent actions in one reply (browser: fill a form in one call) | CC (`browser_batch`) | to audit | `browser_fill(fields=[...])` if not there; fewer round trips. |
-| O14 | Web results trimmed to the question (fetch with a prompt) | CC | to audit | `web_fetch(url, question)` answered by the helper, the page saved to a file. |
-| O15 | Connection reuse, retries with backoff, provider fallback | all | have | keep. |
-| O16 | Resume without re-reading: messages derived from the log | CC | have | keep. |
+| O9 | Edits as exact replacements, not whole-file rewrites | CC | have (`edit_file` exact replace) | F15. |
+| O10 | Thinking only where it pays (plan, stall, finish) | CC (effort), dsh | partly (`think` setting only, not per step) | `thinking` on for the first step, after a stall and before `finish`; off otherwise. Measure cost and pass rate both ways. |
+| O11 | Output caps and "be brief" between tool calls | CC | partly (caps on side calls, not driver) | `max_tokens` per step; the prompt already asks for no narration. |
+| O12 | Token-budget awareness: the model is told what is left when it matters | CC | partly (`budget()`, no context %) | keep; add context-percent to it. |
+| O13 | Batch several independent actions in one reply (browser: fill a form in one call) | CC (`browser_batch`) | partly (`browser_fill` one field per call) | `browser_fill(fields=[...])` if not there; fewer round trips. |
+| O14 | Web results trimmed to the question (fetch with a prompt) | CC | missing (`web_fetch` pages by offset) | `web_fetch(url, question)` answered by the helper, the page saved to a file. |
+| O15 | Connection reuse, retries with backoff, provider fallback | all | have (backoff, chains, pooled session) | keep. |
+| O16 | Resume without re-reading: messages derived from the log | CC | have (`Session.messages()`) | keep. |
+| O17 | Code mode: the model writes one script that makes several tool calls in a step | CC (experimental) | missing | later; each call in the script still passes the gate one by one, so no rule loosens. |
+| O18 | Cache hit rate shown, and a warning that switching model mid-session rebuilds the cache | CC | partly (`prompt_cache_hit_tokens` counted) | show hit % in `/cost`; `/model` says the cache restarts. |
+| O19 | Tool search over very large tool sets | CC (SDK) | missing | same as O3. |
 
 ## Freedom with safety: the rule for every row
 
