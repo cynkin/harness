@@ -1,0 +1,83 @@
+# Hooks (15 Nov 2026)
+
+Item 1 of `docs/improvements.md`. The person's own commands, run by the harness at fixed points
+of a run. A hook can stop a tool call, stop a finish, or hand the model a note. It can never
+grant anything: the gate has already decided before a hook is asked.
+
+## Settings
+
+In `cuse.toml`, any number of entries:
+
+```toml
+[[hooks]]
+on = "before_tool"        # run_start | before_tool | after_tool | finish | run_end
+match = "shell_run"       # a tool-name glob (fnmatch). Tool events only. Left out: every tool
+run = "python hooks/check.py"
+timeout = 10              # seconds; default 10, at most 120
+```
+
+`Config.hooks` is the list as read, in file order. A bad entry (unknown `on`, no `run`) is a
+config error reported at run start, not skipped silently.
+
+## What a hook gets and says
+
+The command runs through the system shell with the home folder (`config.root`) as its working
+folder, no window, and one JSON object on stdin:
+
+```json
+{"event": "before_tool", "session": "<id>", "goal": "...", "workdir": "...", "depth": 0,
+ "tool": "shell_run", "args": {...},
+ "result": {"ok": true, "changed": null, "text": "first 4000 chars"},
+ "answer": "the finish answer"}
+```
+
+`tool` and `args` are present for tool events, `result` for `after_tool`, `answer` for `finish`
+and `run_end` (with `status`).
+
+| Exit | Meaning |
+|---|---|
+| 0 | Go on. If stdout is not empty, its first 1000 characters reach the model as a note. |
+| 2 | Block. `before_tool`: the call is not made; the model reads stderr as the reason. `finish`: the run does not end; the model reads stderr as what is missing. For the other events 2 is treated as an error. |
+| other, or timeout | An error. It is logged and the run goes on (a broken hook must not break runs). |
+
+## Where in the loop
+
+- `run_start`: in `Run.begin`, once, not on resume.
+- `before_tool`: in `Run.permit`, after the gate and the approver said yes. A block returns the
+  same refusal shape a "no" from the person does, so stall detection counts it.
+- `after_tool`: in `Run.record`, after the result is logged. Its note is a reminder.
+- `finish`: in `Run.finish`, after the verifier agreed. A block is logged as a `verify` event
+  with `ok: false` and the hook's reason, and the run carries on.
+- `run_end`: in `Run.end`. Cannot block.
+
+Hooks run for sub-agents too (`depth` 1 in the payload). Hooks of one event run in file order;
+the first block wins and the rest are not run.
+
+## The log
+
+Every hook that ran: `{"type": "hook", "on", "run", "tool", "code", "seconds", "blocked", "note"}`.
+A note reaches the model as a `reminder` event of kind `hook`. Hook output is the person's own
+text, so it is not wrapped as untrusted.
+
+## Code
+
+- `cuse/hooks.py`: `load(config) -> list[Hook]`, `fire(event, ctx, **payload) -> HookResult`
+  (`blocked: bool`, `reason: str`, `notes: list[str]`). No model, no network.
+- `cuse/config.py`: reads `[[hooks]]`.
+- `cuse/loop.py`: the five call sites above.
+
+## Safety
+
+- A run must not be able to write its own hooks. The gate hard-denies any write, move or delete
+  of `cuse.toml`, `policy.toml`, `keys.dat` and every file a hook's `run` names, by any tool,
+  including through the shell (path and command text). See `docs/designs/gaps.md`, item 9.
+- Hooks are never read from the working folder or from anything a page or file supplied.
+- The app shows hooks read-only at first (Settings, Permissions); editing them is by file.
+
+## Done when
+
+- Unit tests: each exit code at each event; timeout; glob match; order; a bad entry.
+- Bench: a task where a `before_tool` hook blocks `shell_run` and the agent finishes another way;
+  a task where a `finish` hook blocks once (a file is missing), the agent fixes it, and the
+  second finish passes.
+- A hook that crashes does not change the outcome of an otherwise passing task.
