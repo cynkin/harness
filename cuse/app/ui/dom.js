@@ -41,6 +41,34 @@ export function button(text, onclick, { kind = '', icon: ic, ...extra } = {}) {
   return h('button', { class: `btn ${kind}`.trim(), type: 'button', onclick, ...extra }, ic ? icon(ic) : null, h('span', null, text));
 }
 
+/**
+ * Copy reliably in browsers and desktop webviews. Some webviews expose
+ * navigator.clipboard but reject writes unless a permission is explicitly
+ * granted, so keep the selection-based path as a deliberate fallback.
+ */
+export async function copyText(value) {
+  const text = String(value ?? '');
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch { /* use the webview-safe fallback below */ }
+
+  const area = document.createElement('textarea');
+  area.value = text;
+  area.setAttribute('readonly', '');
+  area.setAttribute('aria-hidden', 'true');
+  area.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;pointer-events:none';
+  document.body.append(area);
+  area.select();
+  area.setSelectionRange(0, text.length);
+  let copied = false;
+  try { copied = document.execCommand('copy'); } catch { /* clipboard is unavailable */ }
+  area.remove();
+  return copied;
+}
+
 // --- formatting ---
 
 export function toMs(t) {

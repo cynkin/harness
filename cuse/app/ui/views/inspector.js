@@ -7,7 +7,7 @@ import { planOf, skeleton, errorBox } from './run.js';
 import { toast, togglePanel } from '../app.js';
 
 const TOOL_WORD = { write_file: 'Written', edit_file: 'Edited', shell_run: 'Changed by a command', download: 'Downloaded' };
-const TABS =[['plan', 'Plan'], ['changes', 'Changes'], ['details', 'Details']];
+const TABS =[['plan', 'Plan'], ['changes', 'Changes'], ['artifacts', 'Artifacts'], ['details', 'Details']];
 let el = {};
 
 export function mountInspector(panel) {
@@ -36,7 +36,7 @@ function render() {
   }, label)));
   el.body.setAttribute('aria-labelledby', `tab-${state.inspectorTab}`);
   if (!state.current || state.view !== 'run') return clear(el.body, h('p', { class: 'empty' }, 'Open a run to see its plan, changes and details.'));
-  ({ plan, changes, details })[state.inspectorTab]();
+  ({ plan, changes, artifacts, details })[state.inspectorTab]();
 }
 
 function plan() {
@@ -85,6 +85,25 @@ async function changes() {
       h('div', { class: 'change-meta' }, h('span', { class: 'small muted' }, `${TOOL_WORD[c.tool] || c.tool || 'Changed'} · ${clockTime(c.when)}`), h('span', { class: 'spacer' }),
         c.undone ? h('span', { class: 'small muted' }, 'Undone')
           : button('Undo', (ev) => undo(c.n, ev.currentTarget), { kind: 'quiet small', icon: 'undo', 'aria-label': `Undo change ${c.n} to ${(c.paths || []).map(basename).join(', ')}` }))))));
+}
+
+async function artifacts() {
+  const id = state.current;
+  const r = runOf(id);
+  if (r.changes === null) {
+    clear(el.body, skeleton(3));
+    try { r.changes = await get(`/api/sessions/${enc(id)}/changes`); r.changesError = ''; }
+    catch (e) { r.changes = []; r.changesError = e.message; }
+  }
+  if (r.changesError) return clear(el.body, errorBox(`Artifacts could not be loaded. ${r.changesError}`, () => { r.changes = null; artifacts(); }));
+  const files = [...new Set(r.changes.flatMap((c) => c.paths || []))];
+  clear(el.body,
+    h('div', { class: 'artifact-intro' }, icon('layers'), h('div', null, h('strong', null, 'Run evidence'), h('p', { class: 'small muted' }, 'Files changed by this run appear here. Screenshots, downloads, DOM snapshots, and reports will join them when your artifact API is connected.'))),
+    files.length ? h('ul', { class: 'artifact-list', 'aria-label': 'Files changed by this run' }, files.map((path) => h('li', null,
+      h('div', { class: 'artifact-file' }, icon('file'), h('span', { class: 'ell mono', title: path }, basename(path))),
+      button('Preview', () => toast('Artifact preview is a UI placeholder — connect your file preview API when it is ready.'), { kind: 'quiet small', icon: 'eye' }))))
+      : h('p', { class: 'empty' }, 'No files were changed in this run yet.'),
+    h('section', { class: 'artifact-placeholder' }, icon('spark'), h('div', null, h('h3', null, 'Evidence gallery'), h('p', null, 'Reserve this space for screenshots, browser snapshots, downloads, and verifier evidence.')), button('Open trace', () => toast('Trace linking is a UI placeholder — connect your Harness trace API when it is ready.'), { kind: 'quiet small', icon: 'branch' })));
 }
 
 function details() {

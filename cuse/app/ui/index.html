@@ -12,10 +12,22 @@
 <body>
 <a class="skip" href="#composer">Skip to the task field</a>
 <div id="app" class="app left-open">
-  <header class="topbar" data-tauri-drag-region>
-    <div class="topbar-left" id="topbar-left"></div>
-    <div class="topbar-title" data-tauri-drag-region><span id="title" class="ell" data-tauri-drag-region></span></div>
-    <div class="topbar-right" id="topbar-right"></div>
+  <header class="topbar pywebview-drag-region" data-tauri-drag-region>
+    <div class="topbar-left pywebview-drag-region" id="topbar-left">
+      <div class="app-brand pywebview-drag-region" aria-label="cuse">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><span>cuse</span>
+      </div>
+      <div id="topbar-left-actions"></div>
+    </div>
+    <div class="topbar-title pywebview-drag-region" data-tauri-drag-region><span id="title" class="ell pywebview-drag-region" data-tauri-drag-region></span></div>
+    <div class="topbar-right" id="topbar-right">
+      <div id="topbar-actions"></div>
+      <div class="window-controls" role="group" aria-label="Window controls" hidden>
+        <button class="window-control minimize" type="button" aria-label="Minimize window" title="Minimize" onclick="window.cuseWindow('minimize')"></button>
+        <button class="window-control maximize" type="button" aria-label="Maximize or restore window" title="Maximize or restore" onclick="window.cuseWindow('toggle_maximize')"></button>
+        <button class="window-control close" type="button" aria-label="Close window" title="Close" onclick="window.cuseWindow('close')"></button>
+      </div>
+    </div>
   </header>
   <div class="frame">
     <aside id="left" class="side left" aria-label="Runs"></aside>
@@ -26,6 +38,7 @@
     </main>
     <aside id="right" class="side right" aria-label="Inspector" hidden></aside>
   </div>
+  <footer id="telemetry" class="telemetry" aria-label="Live session metrics"></footer>
 </div>
 <div id="layer"></div>
 <div id="toasts" class="toasts" aria-live="polite"></div>

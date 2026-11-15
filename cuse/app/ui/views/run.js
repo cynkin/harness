@@ -1,5 +1,5 @@
 // The centre: one run's header, transcript, waiting cards, and the composer.
-import { h, clear, button, iconButton, duration, money, count, clockTime, clip, prose, STATUS, statusDot, isLive, toMs } from '../dom.js';
+import { h, clear, button, iconButton, duration, money, count, clockTime, clip, prose, STATUS, statusDot, isLive, toMs, copyText } from '../dom.js';
 import { icon } from '../icons.js';
 import { state, set, on, run as runOf, currentSession, touch } from '../store.js';
 import { get, post, del, enc } from '../api.js';
@@ -72,11 +72,27 @@ function render() {
 function renderHome() {
   el.header = null;
   const recent = state.sessions.slice(0, 5);
+  const starters = [
+    ['globe', 'Research something', 'Gather facts from the web and save a concise answer.', 'Research a topic on the web and write the key findings to a file in my working folder.'],
+    ['file', 'Organise files', 'Sort a folder, rename documents, or make an index.', 'Look through my working folder, organise the files into sensible groups, and write an index of what you changed.'],
+    ['app', 'Work in an app', 'Use a desktop app with approvals before anything risky.', 'Open the relevant desktop app and help me complete this task: '],
+  ];
   clear(el.column, h('div', { class: 'home' },
-    h('h1', { class: 'home-title' }, 'What should this PC do?'),
-    h('p', { class: 'muted' }, 'Describe a task below. It runs on this PC and asks before anything risky.'),
+    h('div', { class: 'home-kicker' }, 'Ready when you are'),
+    h('h1', { class: 'home-title' },
+      h('span', { class: 'title-line title-line-one' }, 'What will you set'),
+      h('span', { class: 'title-line title-line-two' }, 'in motion?')),
+    h('p', { class: 'muted home-copy' }, 'Start with a clear outcome. You stay in control whenever a task needs approval.'),
+    h('div', { class: 'home-signals', 'aria-label': 'Available capabilities' },
+      h('span', null, h('i', { 'aria-hidden': 'true' }), 'Research'),
+      h('span', null, h('i', { 'aria-hidden': 'true' }), 'Desktop control'),
+      h('span', null, h('i', { 'aria-hidden': 'true' }), 'File work')),
+    h('div', { class: 'starter-grid', role: 'group', 'aria-label': 'Task ideas' }, starters.map(([name, title, detail, goal]) =>
+      h('button', { class: 'starter-card', type: 'button', onclick: () => openNewTask(goal) },
+        h('span', { class: 'starter-icon', 'aria-hidden': 'true' }, icon(name)),
+        h('span', { class: 'starter-copy' }, h('strong', null, title), h('span', null, detail)), icon('chevronRight')))),
     recent.length ? h('div', { class: 'home-recent' },
-      h('h2', { class: 'label' }, 'Recent'),
+      h('div', { class: 'home-recent-head' }, h('h2', { class: 'label' }, 'Recent activity'), h('span', { class: 'small muted' }, `${recent.length} shown`)),
       recent.map((s) => h('button', { class: 'home-row', type: 'button', onclick: () => set({ current: s.id }) },
         statusDot(s.status), h('span', { class: 'ell' }, s.goal), h('span', { class: 'muted small' }, STATUS[s.status] || '')))) : null));
   el.planLine.hidden = true;
@@ -101,7 +117,9 @@ function renderHeader() {
   ].filter(Boolean);
   const actions = [];
   if (status === 'stopped') actions.push(button('Resume', () => act('resume'), { icon: 'play' }));
+  if (status && !isLive(status)) actions.push(button('Run again', () => openNewTask(goal), { icon: 'play', kind: 'quiet' }));
   if (s?.workdir || s?.folder) actions.push(button('Show folder', () => post('/api/reveal', { path: s.folder || s.workdir }).catch(fail), { icon: 'folder', kind: 'quiet' }));
+  if (status && !isLive(status)) actions.push(button('Export', () => preview('Run export'), { icon: 'download', kind: 'quiet', title: 'Export is ready for your session-report backend' }));
   if (status && !isLive(status)) actions.push(removeButton());
   clear(el.header,
     h('h1', { class: 'goal' }, goal),
@@ -129,6 +147,7 @@ async function act(what) {
 }
 
 const fail = (e) => toast(e.message, 'error');
+const preview = (name) => toast(`${name} is a UI placeholder — connect your run-control API when it is ready.`);
 
 // --- transcript ---
 
@@ -250,8 +269,9 @@ function block(title, text) {
   return wrap;
 }
 
-function copy(text) {
-  navigator.clipboard?.writeText(text).then(() => toast('Copied.'), () => toast('Copying is not allowed here.', 'error'));
+async function copy(text) {
+  if (await copyText(text)) toast('Copied to clipboard.');
+  else toast('Clipboard access is unavailable in this window.', 'error');
 }
 
 function noteRow(e) {
@@ -371,10 +391,11 @@ function renderPlanLine() {
 function composer() {
   const ta = h('textarea', { class: 'composer-input', rows: 1, id: 'composer', 'aria-label': 'Task' });
   const hint = h('span', { class: 'small muted hint' });
+  const context = h('span', { class: 'composer-context' });
   const stop = button('Stop', () => stopCurrent(), { icon: 'stop', kind: 'quiet', 'aria-keyshortcuts': 'Control+.' });
   const options = button('Options', () => openNewTask(ta.value), { kind: 'quiet' });
   const send = button('Start task', () => submit(), { kind: 'primary', 'aria-keyshortcuts': 'Control+Enter' });
-  const root = h('div', { class: 'composer' }, ta, h('div', { class: 'composer-bar' }, hint, h('span', { class: 'spacer' }), options, stop, send));
+  const root = h('div', { class: 'composer' }, ta, h('div', { class: 'composer-bar' }, hint, context, h('span', { class: 'spacer' }), options, stop, send));
   const grow = () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 200) + 'px'; };
   ta.addEventListener('input', grow);
   ta.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); submit(); } });
@@ -408,6 +429,11 @@ function composer() {
     send.lastChild.textContent = l ? 'Send note' : 'Start task';
     stop.hidden = !l; options.hidden = l;
     hint.textContent = l ? 'The agent reads notes before its next step' : 'Ctrl+Enter to start';
+    context.hidden = l;
+    if (!l) {
+      const mode = state.info?.config?.mode || 'ask';
+      context.textContent = mode === 'plan' ? 'Plan only' : mode === 'goal' ? 'Follows your goal' : 'Asks before risky actions';
+    }
   }
   return { root, update, input: ta };
 }

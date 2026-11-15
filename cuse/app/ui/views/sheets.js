@@ -3,7 +3,7 @@ import { h, clear, button, iconButton, statusDot, STATUS, shortDate } from '../d
 import { icon } from '../icons.js';
 import { state, set } from '../store.js';
 import { get, post, put, enc } from '../api.js';
-import { startTask, openSettings, togglePanel, setTheme, toast, refreshInfo } from '../app.js';
+import { startTask, openSettings, openHarness, togglePanel, setTheme, toast, refreshInfo } from '../app.js';
 import { stopCurrent } from './run.js';
 import { focusSearch } from './sessions.js';
 
@@ -52,15 +52,23 @@ function trap(ev, box) {
 const MODES = [['ask', 'Ask before risky actions'], ['goal', 'Follow the goal'], ['plan', 'Plan only']];
 const TOOLSETS = { core: 'Core', browser: 'Browser', app: 'Apps', shell: 'Shell', files: 'Files', web: 'Web', system: 'System', agents: 'Sub-agents', memory: 'Memory' };
 
+// The unsent goal is kept on this device; storage may be off, so neither call may throw.
+function readDraft() { try { return localStorage.getItem('cuse.task-draft') || ''; } catch { return ''; } }
+function writeDraft(text) {
+  try { text ? localStorage.setItem('cuse.task-draft', text) : localStorage.removeItem('cuse.task-draft'); } catch { /* storage is off */ }
+}
+
 export function openNewTask(goal = '') {
   const cfg = state.info?.config || {};
   const models = [...new Set(Object.values(cfg.models || {}).flat())];
-  const goalEl = h('textarea', { class: 'input goal-input', rows: 4, placeholder: 'For example: find the cheapest flight from Leeds to Lisbon next Friday and write the options to flights.txt', 'aria-label': 'Goal', autofocus: true }, goal);
-  goalEl.value = goal;
+  const draft = goal || readDraft();
+  const goalEl = h('textarea', { class: 'input goal-input', rows: 4, placeholder: 'For example: find the cheapest flight from Leeds to Lisbon next Friday and write the options to flights.txt', 'aria-label': 'Goal', autofocus: true }, draft);
+  goalEl.value = draft;
   const mode = select('Mode', MODES, cfg.mode || 'ask');
   const folder = h('input', { class: 'input', type: 'text', value: state.info?.workdir || '', 'aria-label': 'Working folder', spellcheck: 'false' });
   const model = select('Model', [['', `Default${cfg.models?.driver?.[0] ? ` (${cfg.models.driver[0]})` : ''}`], ...models.map((m) => [m, m])], '');
-  const browser = select('Browser', [['hidden', 'Hidden browser'], ['visible', 'Visible browser']], cfg.browser?.visible ? 'visible' : 'hidden');
+  const browserUse = cfg.browser?.use || 'own';
+  const browser = select('Browser', [['headless', 'Hidden browser'], ['own', 'Separate visible browser'], ['everyday', 'Your current browser (experimental)']], browserUse);
   const on = new Set(cfg.toolsets || Object.keys(TOOLSETS));
   const chips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Tool sets' }, Object.entries(TOOLSETS).map(([k, label]) =>
     h('label', { class: 'chip' }, h('input', { type: 'checkbox', checked: on.has(k), value: k, disabled: k === 'core' }), h('span', null, label))));
@@ -75,16 +83,25 @@ export function openNewTask(goal = '') {
         goal: text, mode: mode.value, workdir: folder.value.trim() || undefined, driver: model.value || undefined,
         browser: browser.value, toolsets: [...chips.querySelectorAll('input:checked')].map((x) => x.value),
       });
+      writeDraft(null);
       s.close();
     } catch (e) { err.textContent = e.message; err.hidden = false; startBtn.disabled = false; }
   };
+  goalEl.addEventListener('input', () => writeDraft(goalEl.value));
   goalEl.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); go(); } });
+  const folderField = h('label', { class: 'field grow' },
+    h('span', { class: 'field-label' }, 'Working folder'),
+    h('span', { class: 'field-inline' }, folder, button('Browse', () => toast('Folder picking is ready for your native-shell backend.', 'info'), { kind: 'quiet small', icon: 'folder' })));
+  const browserHint = h('p', { class: 'small muted browser-note' },
+    browserUse === 'everyday'
+      ? 'Your current browser is selected. It is experimental: use a separate browser for safer task isolation.'
+      : 'A separate visible browser keeps the task easy to supervise; hidden mode is best for unattended evaluation.');
   const s = sheet({
     title: 'New task', wide: true, body: h('div', { class: 'sheet-body' },
       goalEl,
       h('div', { class: 'choices' },
         field('Mode', mode), field('Model', model), field('Browser', browser),
-        h('label', { class: 'field grow' }, h('span', { class: 'field-label' }, 'Working folder'), folder)),
+        folderField, browserHint),
       h('div', { class: 'field' }, h('span', { class: 'field-label' }, 'Tool sets'), chips),
       err,
       h('div', { class: 'sheet-foot' }, h('span', { class: 'small muted' }, 'Ctrl+Enter to start'), h('span', { class: 'spacer' }),
@@ -167,16 +184,25 @@ export function showResult(el, r) {
 export function openPalette() {
   const actions = [
     ['New task', 'Ctrl N', () => openNewTask()],
+    ['Open Harness', 'Ctrl Shift H', () => openHarness()],
     ['Search runs', 'Ctrl F', () => { if (!state.panels.left) togglePanel('left'); focusSearch(); }],
     ['Show or hide runs', 'Ctrl B', () => togglePanel('left')],
     ['Show or hide the inspector', 'Ctrl I', () => togglePanel('right')],
     ['Stop the run', 'Ctrl .', () => stopCurrent()],
+    ['Duplicate current task', '', () => openNewTask(state.sessions.find((s) => s.id === state.current)?.goal || '')],
+    ['Export current run', '', () => toast('Export is a UI placeholder — connect your session export API when it is ready.')],
     ['Settings', '', () => openSettings()],
     ['Settings: models and keys', '', () => openSettings('models')],
     ['Settings: permissions', '', () => openSettings('permissions')],
     ['Theme: follow the system', '', () => setTheme('system')],
     ['Theme: light', '', () => setTheme('light')],
     ['Theme: dark', '', () => setTheme('dark')],
+    ['Theme: pink dark', '', () => setTheme('pink-dark')],
+    ['Theme: green dark', '', () => setTheme('green-dark')],
+    ['Theme: green light', '', () => setTheme('green-light')],
+    ['Theme: violet dark', '', () => setTheme('violet-dark')],
+    ['Theme: amber dark', '', () => setTheme('amber-dark')],
+    ['Theme: ocean light', '', () => setTheme('ocean-light')],
   ];
   const input = h('input', { class: 'palette-input', type: 'text', placeholder: 'Type a command or a run', 'aria-label': 'Command', role: 'combobox', 'aria-expanded': 'true', 'aria-controls': 'palette-list', autofocus: true });
   const list = h('ul', { class: 'palette-list', id: 'palette-list', role: 'listbox', 'aria-label': 'Results' });

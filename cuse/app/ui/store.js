@@ -7,9 +7,12 @@ export const state = {
   sessionsStatus: 'loading', // loading | ready | error
   sessionsError: '',
   query: '',
+  sessionFilter: 'all',       // all | live | needs_attention | finished
+  pinnedSessions: load('cuse.pinned-sessions', []),
   current: null,            // the session shown
-  view: 'run',              // run | settings
+  view: 'run',              // run | settings | harness
   section: 'models',
+  harnessTab: 'overview',   // overview | suites | runs | traces | datasets | baselines | schedules
   panels: load('cuse.panels', { left: true, right: false }),
   inspectorTab: 'plan',
   runs: new Map(),          // id -> { events, status, pending, status: loading|ready|error, error }

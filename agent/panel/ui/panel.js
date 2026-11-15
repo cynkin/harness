@@ -8,10 +8,20 @@ const TOKEN = new URLSearchParams(location.search).get("token") || "";
 const PILL = [360, 64];
 // The panel's own look, in its storage (Display tab): per viewer, nothing a run needs.
 const DEFAULT_SETTINGS = { zoom: 1, width: 384, height: 664, fixed: true, corner: "br",
-  edge: true, motion: "flow", working: "#5EE6C0", waiting: "#FFB547", outline: true,
+  edge: false, motion: "flow", working: "#5EE6C0", waiting: "#FFB547", outline: true,
   pointer: true };
 let SET = { ...DEFAULT_SETTINGS };
 try { SET = { ...DEFAULT_SETTINGS, ...JSON.parse(localStorage.getItem("cuse.settings") || "{}") }; } catch (e) { /* none */ }
+// The illuminated screen border was visually intrusive, especially while a run
+// waited for an answer. Treat it as an opt-in preference even for profiles that
+// were created before it became opt-in; people can turn it back on in Display.
+try {
+  if (!localStorage.getItem("cuse.screen-edge-preference-v2")) {
+    SET.edge = false;
+    localStorage.setItem("cuse.screen-edge-preference-v2", "1");
+    localStorage.setItem("cuse.settings", JSON.stringify(SET));
+  }
+} catch (e) { /* storage is optional */ }
 const $ = (id) => document.getElementById(id);
 const body = document.body;
 

@@ -45,7 +45,7 @@ import time
 from ctypes import wintypes
 
 TITLE = "cuse edge"
-DEFAULTS = {"edge": True, "motion": "flow", "working": "#5EE6C0", "waiting": "#FFB547", "danger": "#FF3B3B",
+DEFAULTS = {"edge": False, "motion": "flow", "working": "#5EE6C0", "waiting": "#FFB547", "danger": "#FF3B3B",
             "outline": True, "pointer": True}
 THICK = 22                  # px at 100%
 FPS = 30

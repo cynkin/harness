@@ -133,6 +133,11 @@ def test_the_edges_run_red_while_hands_asks():
     assert "danger" in edge.DEFAULTS
 
 
+def test_screen_edge_overlay_is_opt_in():
+    """A desktop-wide visual effect must never appear without a person's choice."""
+    assert edge.DEFAULTS["edge"] is False
+
+
 def test_the_hook_backs_up_on_a_yes_and_denies_on_a_no(tmp_path, monkeypatch):
     from agent.hands import hook
     monkeypatch.setattr(hook, "BACKUPS", tmp_path / "backups")

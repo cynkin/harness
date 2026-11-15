@@ -3,13 +3,13 @@ import { h, clear, button, iconButton } from '../dom.js';
 import { icon } from '../icons.js';
 import { state, set, on } from '../store.js';
 import { get, put, post, del, enc } from '../api.js';
-import { toast, refreshInfo, closeSettings } from '../app.js';
+import { toast, refreshInfo, closeSettings, setTheme } from '../app.js';
 import { skeleton, errorBox } from './run.js';
 import { showResult } from './sheets.js';
 
 const SECTIONS = [
   ['models', 'Models and keys', 'cpu'], ['permissions', 'Permissions', 'shield'], ['limits', 'Limits', 'gauge'],
-  ['memory', 'Memory', 'bookmark'], ['skills', 'Skills', 'book'], ['about', 'About', 'info'],
+  ['workspace', 'Workspace', 'folder'], ['memory', 'Memory', 'bookmark'], ['skills', 'Skills', 'book'], ['appearance', 'Appearance', 'sun'], ['about', 'About', 'info'],
 ];
 const ROLES = { driver: 'Main model', strong: 'For hard steps', helper: 'Sub-agents', checker: 'Checks the result', vision: 'Reads the screen' };
 
@@ -19,7 +19,7 @@ export function mountSettings(main) {
   el.root = h('div', { class: 'settings', hidden: true });
   main.append(el.root);
   on(['view', 'section'], render);
-  on(['info'], () => { if (state.view === 'settings' && ['models', 'permissions', 'limits', 'about'].includes(state.section)) render(); });
+  on(['info'], () => { if (state.view === 'settings' && ['models', 'permissions', 'limits', 'workspace', 'about'].includes(state.section)) render(); });
 }
 
 function render() {
@@ -35,7 +35,7 @@ function render() {
   clear(el.root, nav, h('div', { class: 'set-scroll' }, el.page));
   const title = SECTIONS.find(([k]) => k === state.section)?.[1] || '';
   el.page.append(h('h1', { class: 'set-title' }, title));
-  ({ models, permissions, limits, memory, skills, about })[state.section]?.();
+  ({ models, permissions, limits, workspace, memory, skills, appearance, about })[state.section]?.();
 }
 
 const section = (title, ...kids) => h('section', { class: 'set-section' }, title ? h('h2', null, title) : null, kids);
@@ -171,6 +171,51 @@ function limits() {
   }, { kind: 'primary' }))));
 }
 
+// --- Workspace ---
+
+function workspace() {
+  const cfg = state.info?.config || {};
+  const use = h('select', { class: 'input', 'aria-label': 'Default browser context' },
+    h('option', { value: 'headless', selected: cfg.browser?.use === 'headless' }, 'Hidden browser'),
+    h('option', { value: 'own', selected: (cfg.browser?.use || 'own') === 'own' }, 'Separate visible browser'),
+    h('option', { value: 'everyday', selected: cfg.browser?.use === 'everyday' }, 'Your current browser (experimental)'));
+  const workdir = state.info?.workdir || '—';
+  el.page.append(
+    section('Default browser', field('Browser context', use, 'Visible uses a separate browser window. Your current browser is experimental because it can contain personal tabs.'),
+      h('div', { class: 'row' }, button('Save browser default', () => saveSettings({ browser: { use: use.value } }, 'Browser default'), { kind: 'primary' }))),
+    section('Workspace', h('div', { class: 'details' },
+      h('div', { class: 'drow' }, h('dt', null, 'Default working folder'), h('dd', { class: 'mono wrap' }, workdir, workdir !== '—' ? button('Show in Explorer', () => post('/api/reveal', { path: workdir }).catch(fail), { kind: 'link' }) : null)),
+      h('div', { class: 'drow' }, h('dt', null, 'Project organization'), h('dd', null, 'Pins and task drafts stay local to this device. Project folders and shared workspaces need your backend.'))),
+    ),
+    section('Diagnostics', h('p', { class: 'small muted' }, 'Add a read-only doctor report for browser readiness, providers, storage, policy, and evaluation queue health.'),
+      h('div', { class: 'row' }, button('Run diagnostics', () => toast('Diagnostics is a UI placeholder — connect your doctor API when it is ready.'), { kind: 'quiet', icon: 'spark' }), button('Export support bundle', () => toast('Support export is a UI placeholder — connect your redacted diagnostics API when it is ready.'), { kind: 'quiet', icon: 'download' }))));
+}
+
+// --- Appearance ---
+
+function appearance() {
+  const choices = [
+    ['system', 'Use system setting', 'Follow Windows'],
+    ['light', 'Light', 'Neutral light surfaces with an ink-blue accent'],
+    ['dark', 'Dark', 'Neutral dark surfaces with an ink-blue accent'],
+    ['pink-dark', 'Pink dark', 'Deep plum surfaces with muted pink controls'],
+    ['green-dark', 'Green dark', 'Dark surfaces with a green accent'],
+    ['green-light', 'Green light', 'Light surfaces with a fresh green accent'],
+    ['violet-dark', 'Violet dark', 'Black surfaces with a rich ultraviolet accent'],
+    ['amber-dark', 'Amber dark', 'Warm dark surfaces with a confident amber accent'],
+    ['ocean-light', 'Ocean light', 'Crisp pale blue surfaces with a deep ocean accent'],
+  ];
+  const picker = h('div', { class: 'theme-cards', role: 'radiogroup', 'aria-label': 'Theme' }, choices.map(([value, title, detail]) =>
+    h('button', {
+      class: `theme-card${state.theme === value ? ' on' : ''}`, type: 'button', role: 'radio', 'data-theme-value': value,
+      'aria-checked': String(state.theme === value), onclick: () => { setTheme(value); render(); },
+    }, h('span', { class: 'theme-swatch', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')),
+    h('span', { class: 'theme-copy' }, h('strong', null, title), h('span', { class: 'small muted' }, detail)))));
+  el.page.append(section('Colour theme',
+    h('p', { class: 'muted' }, 'Choose the palette used across the desktop app. Your choice is saved on this device.'),
+    picker));
+}
+
 // --- Memory ---
 
 async function memory() {
@@ -236,7 +281,7 @@ function editSkill(slot, s, edit) {
 
 function about() {
   const i = state.info || {};
-  const keys = [['Ctrl+N', 'New task'], ['Ctrl+K', 'Command palette'], ['Ctrl+F', 'Search runs'], ['Ctrl+B', 'Show or hide runs'], ['Ctrl+I', 'Show or hide the inspector'],
+  const keys = [['Ctrl+N', 'New task'], ['Ctrl+K', 'Command palette'], ['Ctrl+Shift+H', 'Open Harness'], ['Ctrl+F', 'Search runs'], ['Ctrl+B', 'Show or hide runs'], ['Ctrl+I', 'Show or hide the inspector'],
     ['Ctrl+Enter', 'Start a task or send a note'], ['Ctrl+.', 'Stop the run'], ['1 to 4', 'Answer a permission request'], ['Esc', 'Close a sheet or go back']];
   el.page.append(
     section('', h('dl', { class: 'details' },

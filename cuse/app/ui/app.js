@@ -1,5 +1,5 @@
 // The app: boot, the event stream, panels, theme, keyboard. Views live in views/.
-import { h, clear, iconButton, isLive } from './dom.js';
+import { h, clear, iconButton, isLive, count, duration, toMs } from './dom.js';
 import { icon } from './icons.js';
 import { state, set, on, touch, save, run as runOf, currentSession } from './store.js';
 import { get, post, enc, hasToken, openStream } from './api.js';
@@ -7,6 +7,7 @@ import { mountRun, stopCurrent, focusComposer, errorBox, answer } from './views/
 import { mountSessions, focusSearch } from './views/sessions.js';
 import { mountInspector } from './views/inspector.js';
 import { mountSettings } from './views/settings.js';
+import { mountHarness } from './views/harness.js';
 import { openNewTask as newTaskSheet, openFirstRun, openPalette, sheetOpen, closeSheet } from './views/sheets.js';
 
 const $ = (id) => document.getElementById(id);
@@ -77,10 +78,22 @@ export function openSettings(section) {
   set({ view: 'settings', ...(typeof section === 'string' ? { section } : {}) });
 }
 export const closeSettings = () => set({ view: 'run' });
+// A click handler passes its event: only a string names a tab.
+export const openHarness = (tab) => set({ view: 'harness', harnessTab: typeof tab === 'string' ? tab : 'overview' });
 
 export function togglePanel(side) {
   set({ panels: { ...state.panels, [side]: !state.panels[side] } });
   save('cuse.panels', state.panels);
+}
+
+export function setSessionFilter(sessionFilter) { set({ sessionFilter }); }
+
+export function togglePinnedSession(id) {
+  const pinned = new Set(state.pinnedSessions || []);
+  pinned.has(id) ? pinned.delete(id) : pinned.add(id);
+  const next = [...pinned];
+  save('cuse.pinned-sessions', next);
+  set({ pinnedSessions: next });
 }
 
 export function setTheme(theme) {
@@ -140,8 +153,8 @@ function renderChrome() {
   $('strip').hidden = !!state.panels.left;
   $('right').hidden = !state.panels.right;
   const s = currentSession();
-  $('title').textContent = state.view === 'settings' ? 'Settings' : s ? s.goal : state.current ? '' : 'New task';
-  document.title = state.view === 'settings' ? 'Settings · cuse' : s ? `${s.goal.slice(0, 60)} · cuse` : 'cuse';
+  $('title').textContent = state.view === 'settings' ? 'Settings' : state.view === 'harness' ? 'Harness' : s ? s.goal : state.current ? '' : 'New task';
+  document.title = state.view === 'settings' ? 'Settings · cuse' : state.view === 'harness' ? 'Harness · cuse' : s ? `${s.goal.slice(0, 60)} · cuse` : 'cuse';
   $('run-view').hidden = state.view !== 'run';
 }
 
@@ -154,11 +167,44 @@ function renderConnection() {
   } else clear(b);
 }
 
+function renderTelemetry() {
+  const bar = $('telemetry');
+  if (!bar) return;
+  const session = currentSession();
+  const run = session ? state.runs.get(session.id) : null;
+  const events = run?.events || [];
+  // The end event carries the run's total; before it, add up the model replies (not both).
+  const end = events.findLast?.((event) => event.type === 'end' && event.usage);
+  const used = (u) => (u?.prompt || 0) + (u?.completion || 0);
+  const tokens = end ? used(end.usage) : events.reduce((total, event) => total + (event.type === 'assistant' ? used(event.usage) : 0), 0);
+  const tokenLimit = state.info?.config?.limits?.tokens || 0;
+  const liveRuns = state.sessions.filter((item) => isLive(item.status)).length;
+  const seconds = session && isLive(run?.status || session.status) && session.started ? (Date.now() - toMs(session.started)) / 1000 : session?.seconds;
+  const connection = state.connection === 'open' ? ['online', 'Connected'] : state.connection === 'lost' ? ['lost', 'Reconnecting'] : ['connecting', 'Connecting'];
+  const runLabel = liveRuns ? `${liveRuns} active run${liveRuns === 1 ? '' : 's'}` : 'No active runs';
+  const context = tokens ? `${count(tokens)}${tokenLimit ? ` / ${count(tokenLimit)}` : ''} tokens` : 'No tokens used yet';
+  clear(bar,
+    h('span', { class: `telemetry-item ${connection[0]}` }, h('i', { 'aria-hidden': 'true' }), connection[1]),
+    h('span', { class: 'telemetry-item' }, icon('play'), h('b', null, runLabel)),
+    h('span', { class: 'telemetry-item' }, icon('clock'), 'This run', h('b', null, session ? duration(seconds) || '—' : '—')),
+    h('span', { class: `telemetry-item usage${session?.status === 'out_of_budget' ? ' limit' : ''}` }, icon('gauge'), h('b', null, session?.status === 'out_of_budget' ? 'Usage limit reached' : context)));
+}
+
 function applyTheme() {
   const t = state.theme;
-  if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
+  if (['light', 'dark', 'pink-dark', 'green-dark', 'green-light', 'violet-dark', 'amber-dark', 'ocean-light'].includes(t)) document.documentElement.dataset.theme = t;
   else delete document.documentElement.dataset.theme;
 }
+
+// The frameless development window (window.py) exposes minimize, toggle_maximize and close.
+// Anywhere else (a browser, the Tauri shell with its own frame) the controls stay hidden.
+window.cuseWindow = (action) => window.pywebview?.api?.[action]?.();
+function showWindowControls() {
+  const ok = typeof window.pywebview?.api?.minimize === 'function';
+  $('app').classList.toggle('has-window-controls', ok);
+  document.querySelector('.window-controls').hidden = !ok;
+}
+window.addEventListener('pywebviewready', showWindowControls);
 
 // --- keyboard ---
 
@@ -167,6 +213,7 @@ function onKey(ev) {
   const k = ev.key.toLowerCase();
   if (ctrl && k === 'k') { ev.preventDefault(); if (sheetOpen()) closeSheet(); else openPalette(); return; }
   if (sheetOpen()) return;
+  if (ctrl && ev.shiftKey && k === 'h') { ev.preventDefault(); openHarness(); return; }
   if (ctrl && k === 'n') { ev.preventDefault(); openNewTask(); }
   else if (ctrl && k === 'f') { ev.preventDefault(); if (!state.panels.left) togglePanel('left'); requestAnimationFrame(focusSearch); }
   else if (ctrl && k === 'b') { ev.preventDefault(); togglePanel('left'); }
@@ -174,7 +221,7 @@ function onKey(ev) {
   else if (ctrl && k === '.') { ev.preventDefault(); stopCurrent(); }
   else if (ctrl && k === ',') { ev.preventDefault(); openSettings(); }
   else if (k === 'escape') {
-    if (state.view === 'settings') { ev.preventDefault(); closeSettings(); }
+    if (state.view === 'settings' || state.view === 'harness') { ev.preventDefault(); closeSettings(); }
     else if (window.innerWidth < 1100 && state.panels.right) togglePanel('right');
   } else if (!ctrl && !ev.altKey && /^[1-4]$/.test(ev.key) && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '')) {
     const r = state.current && state.runs.get(state.current);
@@ -186,17 +233,25 @@ function onKey(ev) {
 // --- boot ---
 
 async function boot() {
-  $('topbar-left').append(iconButton('panelLeft', 'Show or hide runs (Ctrl+B)', () => togglePanel('left'), { id: 'toggle-left', 'aria-pressed': 'true' }));
-  $('topbar-right').append(iconButton('panelRight', 'Show or hide the inspector (Ctrl+I)', () => togglePanel('right'), { id: 'toggle-right', 'aria-pressed': 'false' }));
+  $('topbar-left-actions').append(iconButton('panelLeft', 'Show or hide runs (Ctrl+B)', () => togglePanel('left'), { id: 'toggle-left', 'aria-pressed': 'true' }));
+  $('topbar-actions').append(
+    iconButton('command', 'Open command palette (Ctrl+K)', () => openPalette()),
+    iconButton('gauge', 'Open Harness workspace (Ctrl+Shift+H)', () => openHarness(), { id: 'open-harness', 'aria-keyshortcuts': 'Control+Shift+H' }),
+    iconButton('panelRight', 'Show or hide the inspector (Ctrl+I)', () => togglePanel('right'), { id: 'toggle-right', 'aria-pressed': 'false' }),
+  );
   mountRun($('run-view'));
   mountSessions($('left'), $('strip'));
   mountInspector($('right'));
   mountSettings($('main'));
+  mountHarness($('main'));
   on(['panels', 'current', 'view', 'sessions'], renderChrome);
   on(['connection'], renderConnection);
+  on(['connection', 'sessions', 'current', 'events', 'runstatus', 'info'], renderTelemetry);
   on(['theme'], applyTheme);
   applyTheme();
   renderChrome();
+  renderTelemetry();
+  showWindowControls();
   document.addEventListener('keydown', onKey);
   matchMedia('(max-width: 1099px)').addEventListener('change', renderChrome);
 
@@ -213,6 +268,7 @@ async function boot() {
   if (pick) set({ current: pick.id });
   else touch('current');
   setInterval(() => { if (state.sessions.some((s) => isLive(s.status))) refreshSessions(); }, 15000);
+  setInterval(renderTelemetry, 1000);
 }
 
 function fatal(text) {
