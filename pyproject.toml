@@ -21,6 +21,8 @@ dependencies = [
     "pywebview ; sys_platform == 'win32'",      # the cuse panel's window (agent/panel), WebView2
     "psutil",                                   # processes and connections, read-only (agent/investigate)
     "mcp>=2.3",                                 # the investigator's live channel (agent/investigate/server.py)
+    "rich>=13",                                 # the terminal interface draws (cuse/tui)
+    "prompt_toolkit>=3.0.40",                   # the terminal interface reads input (cuse/tui)
 ]
 
 [project.optional-dependencies]

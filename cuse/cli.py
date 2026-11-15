@@ -7,12 +7,18 @@
     python -m cuse --driver ollama:qwen3:14b "goal"
     python -m cuse --no-memory --toolsets files,web "goal"   no memory read; only these tools
 
-Progress is one line per event, read off the session log as it is written.
+    python -m cuse                           the conversation (in a terminal)
+    python -m cuse sessions | search "words" | doctor
+
+In a terminal the run is drawn by cuse/tui (docs/designs/terminal.md). With --plain, --json,
+--quiet, NO_COLOR, or output that is not a terminal, progress is one line per event, read off the
+session log as it is written: exactly what scripts have always parsed.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -64,10 +70,16 @@ def ask_user(question: str) -> str:
         return ""
 
 
+SUBCOMMANDS = ("sessions", "search", "doctor")
+
+
 def main(argv=None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] in SUBCOMMANDS:             # only as a word of its own: "search the web" is a goal
+        return subcommand(argv[0], argv[1:])
     parser = argparse.ArgumentParser(prog="cuse", description="Give this PC a goal.")
     parser.add_argument("goal", nargs="*")
     parser.add_argument("--resume", metavar="SESSION")
@@ -81,6 +93,10 @@ def main(argv=None) -> int:
     parser.add_argument("--no-memory", action="store_true", help="do not read memory/MEMORY.md")
     parser.add_argument("--quiet", action="store_true")
     parser.add_argument("--json", action="store_true", help="print the outcome as one JSON line")
+    parser.add_argument("--plain", action="store_true", help="one line per event, no drawing")
+    parser.add_argument("--no-banner", action="store_true", help="no start screen")
+    parser.add_argument("--theme", choices=("amber", "ink", "mono"))
+    parser.add_argument("--verbose", action="store_true", help="show tool arguments, results and reasoning")
     args = parser.parse_args(argv)
 
     cfg = config_module.load()
@@ -96,6 +112,9 @@ def main(argv=None) -> int:
         cfg.limits["steps"] = args.steps
     if args.toolsets:
         cfg.toolsets = [s.strip() for s in args.toolsets.split(",") if s.strip()]
+
+    if drawn(args):
+        return terminal(args, cfg)
 
     root = cfg.root / "runs" / "sessions"
     if args.resume:
@@ -128,6 +147,62 @@ def main(argv=None) -> int:
                 f"{u.get('cache_hit', 0):.0%} cached, ${u.get('cost', 0):.4f}")
         print(outcome.answer)
     return 0 if outcome.status == "done" else 1
+
+
+def drawn(args) -> bool:
+    """The terminal interface, or the plain lines? Plain whenever a script may be reading."""
+    if args.plain or args.json or args.quiet or os.getenv("NO_COLOR"):
+        return False
+    try:
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            return False
+        import prompt_toolkit  # noqa: F401
+        import rich  # noqa: F401
+    except (ImportError, AttributeError, ValueError):
+        return False
+    return True
+
+
+def terminal(args, cfg) -> int:
+    from .tui.app import Conversation
+    conv = Conversation(cfg, workdir=args.workdir or Path.cwd(), theme=args.theme,
+                        verbose=args.verbose, show_banner=False if args.no_banner else None,
+                        yes=args.yes)
+    if args.resume:
+        return conv.once(None, session=Session.load(args.resume, root=cfg.root / "runs" / "sessions"))
+    goal = " ".join(args.goal).strip()
+    if goal:
+        return conv.once(goal)
+    return conv.converse()
+
+
+def subcommand(name: str, rest: list[str]) -> int:
+    """`cuse sessions`, `cuse search "words"`, `cuse doctor`: the conversation's listings."""
+    from rich.console import Console
+    from rich.padding import Padding
+    from .tui import commands, theme
+    cfg = config_module.load()
+    th = theme.make(None, getattr(sys.stdout, "encoding", "utf-8"))
+    console = Console(highlight=False, legacy_windows=False, theme=th.rich())
+    root = cfg.root / "runs" / "sessions"
+    if name == "sessions":
+        rows = commands.recent(root, int(rest[0]) if rest and rest[0].isdigit() else 20)
+        if not rows:
+            console.print("No sessions yet.")
+            return 0
+        for r in rows:
+            console.print(f"{r['id']}  {r['status']:<13} {' '.join(str(r['goal']).split())}",
+                          highlight=False, markup=False, no_wrap=True, overflow="ellipsis")
+        return 0
+    if name == "search":
+        query = " ".join(rest).strip()
+        if not query:
+            console.print("usage: cuse search \"words\"")
+            return 2
+        return 0 if commands.search_results(console, root, query, th.marks) else 1
+    rows = commands.doctor_rows(cfg)
+    console.print(Padding(commands.doctor_table(rows, th.marks), (1, 0, 1, 2)))
+    return 0 if all(ok is not False for _, ok, _ in rows) else 1
 
 
 if __name__ == "__main__":

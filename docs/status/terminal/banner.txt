@@ -1,0 +1,21 @@
+
+   ██████╗██╗   ██╗███████╗███████╗
+  ██╔════╝██║   ██║██╔════╝██╔════╝    cuse 0.1.0
+  ██║     ██║   ██║███████╗█████╗      An agent that works this PC for you
+  ██║     ██║   ██║╚════██║██╔══╝      13 tools · 3 skills · 0 MCP
+  ╚██████╗╚██████╔╝███████║███████╗    /help for commands · Esc stops a run
+   ╚═════╝ ╚═════╝ ╚══════╝╚══════╝
+
+  ╭────────────────────────────────────────────────────────────────────────────────────────────────╮
+  │                                                                                                │
+  │  model    deepseek-flash        Tools                                                          │
+  │  mode     ask                   core   ask user, finish, note, update plan, wait               │
+  │  folder   …cratchpad\tui\live   shell  output, run                                             │
+  │  session  new                   files  edit, find files, list dir, read, search text, write    │
+  │                                                                                                │
+  │                                 Skills                                                         │
+  │                                 aseprite-draw-via-lua-batch, notepad,                          │
+  │                                 scrapethissite-oscars-ajax                                     │
+  │                                                                                                │
+  ╰────────────────────────────────────────────────────────────────────────────────────────────────╯
+

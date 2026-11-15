@@ -1,0 +1,376 @@
+"""Session log events drawn for a terminal with rich.
+
+Everything is printed once, in order, and never redrawn: a step is one line (mark, plain-words
+summary, time at the right), the plan is a compact row when it changes, what the model says is
+dim, the end is one line of facts and the answer as markdown. The step in progress is not
+printed here: status() gives its text for the live line the conversation draws.
+
+The same Renderer replays a recorded log (live=False), which is how it is tested.
+"""
+from __future__ import annotations
+
+import json
+import re
+import time
+
+from rich.console import Console
+from rich.markdown import Markdown
+from rich.padding import Padding
+from rich.table import Table
+from rich.text import Text
+
+from .. import summary
+from .theme import Theme
+
+STATUS = {"done": "Done", "gave_up": "Gave up", "out_of_budget": "Out of budget",
+          "stopped": "Stopped", "error": "Error"}
+SHOWN_REMINDERS = {"budget", "stall", "resumed"}     # other reminders only with /verbose
+
+
+def tokens(n: int) -> str:
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.1f}M"
+    if n >= 1000:
+        return f"{n / 1000:.1f}k".replace(".0k", "k")
+    return str(n)
+
+
+def duration(seconds: float) -> str:
+    s = int(round(seconds or 0))
+    if s < 60:
+        return f"{s}s"
+    m, s = divmod(s, 60)
+    return f"{m}m {s:02d}s" if m < 60 else f"{m // 60}h {m % 60:02d}m"
+
+
+def money(usd: float) -> str:
+    usd = usd or 0.0
+    return f"${usd:.4f}" if usd < 0.01 else f"${usd:.3f}" if usd < 1 else f"${usd:.2f}"
+
+
+def verified_words(v: str) -> str:
+    v = v or ""
+    if v == "yes":
+        return "checked"
+    if v == "unverified":
+        return "not checked"
+    if v.startswith("doubted"):
+        return "doubted"
+    return ""
+
+
+def hard_breaks(text: str) -> str:
+    """Keep the answer's own line breaks: two lines from the model stay two lines, not one
+    paragraph. Code blocks are left alone."""
+    out, fence = [], False
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if line.lstrip().startswith("```"):
+            fence = not fence
+        nxt = lines[i + 1] if i + 1 < len(lines) else ""
+        if not fence and line.strip() and nxt.strip() and not line.endswith("  "):
+            line += "  "
+        out.append(line)
+    return "\n".join(out)
+
+
+def _args(value) -> dict:
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str):
+        try:
+            v = json.loads(value)
+            return v if isinstance(v, dict) else {}
+        except ValueError:
+            return {}
+    return {}
+
+
+def _first_line(text: str, n: int = 200) -> str:
+    text = re.sub(r"</?data>", "", str(text or "")).strip()
+    line = next((l.strip() for l in text.splitlines() if l.strip()), "")
+    return summary.clip(line, n)
+
+
+def _cost(model: str, usage: dict) -> float:
+    try:
+        from ..llm import cost
+        from ..types import Usage
+        return cost(model or "", Usage(int(usage.get("prompt", 0)), int(usage.get("cached", 0)),
+                                       int(usage.get("completion", 0))))
+    except Exception:
+        return 0.0
+
+
+class Renderer:
+    def __init__(self, console: Console, theme: Theme, *, verbose: bool = False, live: bool = True):
+        self.console, self.theme, self.verbose, self.live = console, theme, verbose, live
+        self.plan: list[dict] | None = None
+        self.reply_seconds: dict[str, float] = {}     # call id -> the model's time, on its first call
+        self.calls: dict[str, tuple[str, dict]] = {}  # call id -> (name, args) not yet answered
+        self.change: int | None = None                # a backup made for the next tool line
+        self.ended = False
+        self.begin_run()
+
+    # ---- the live line ----------------------------------------------------------------------
+
+    def begin_run(self, now: float | None = None) -> None:
+        self.started = now if now is not None else time.time()
+        self.steps = 0
+        self.cost = 0.0
+        self.activity = "Thinking"
+        self.waiting = False
+
+    def status(self, now: float | None = None) -> tuple[str, str]:
+        """(what is going on, "step 6 · 14s · $0.002") for the live line."""
+        now = now if now is not None else time.time()
+        sep = f" {self.theme.marks['sep']} "
+        right = sep.join([f"step {max(self.steps, 1)}", duration(now - self.started), money(self.cost)])
+        doing = "Waiting for your answer" if self.waiting else self.activity
+        return doing, right
+
+    # ---- events -----------------------------------------------------------------------------
+
+    def replay(self, events: list[dict]) -> None:
+        for e in events:
+            self.event(e)
+
+    def event(self, e: dict) -> None:
+        kind = e.get("type")
+        handler = getattr(self, f"_on_{kind}", None)
+        if handler:
+            handler(e)
+        elif self.verbose and kind not in ("start", "system"):
+            self._note(f"{kind}")
+
+    def _print(self, *things, **kw) -> None:
+        self.console.print(*things, **kw)
+
+    def _note(self, text: str, style: str = "muted") -> None:
+        self._print(Padding(Text(f"{self.theme.marks['sep']} {text}", style=style), (0, 0, 0, 4)))
+
+    def _row(self, mark: str, mark_style: str, text: Text, right: str = "") -> None:
+        g = Table.grid(expand=True, padding=0)
+        g.add_column(width=4, no_wrap=True)
+        g.add_column(ratio=1, no_wrap=True, overflow="ellipsis")
+        g.add_column(justify="right", no_wrap=True)
+        g.add_row(Text(f"  {mark} ", style=mark_style), text, Text(f"  {right}" if right else "", style="muted"))
+        self._print(g)
+
+    def _indented(self, text: Text | str, style: str = "muted", indent: int = 4) -> None:
+        t = text if isinstance(text, Text) else Text(text, style=style)
+        self._print(Padding(t, (0, 0, 0, indent)))
+
+    # start, system: nothing to show
+
+    def _on_user(self, e: dict) -> None:
+        # The person's own words: live, the conversation already shows what was typed.
+        text = re.sub(r"^[^\n]*:\n", "", e.get("content", ""), count=1)
+        if e.get("follow_up"):
+            if not self.live:
+                self._print(Text.assemble((f"{self.theme.marks['prompt']} ", "accent.b"),
+                                          (summary.clip(text, 400), "bold")))
+            self.ended = False
+            self.begin_run(None if self.live else e.get("t"))
+            return
+        if e.get("from_person"):                    # a note sent while the run worked
+            if not self.live:
+                self._indented(Text.assemble((f"{self.theme.marks['prompt']} ", "accent"),
+                                             (summary.clip(text, 400), "")), indent=2)
+            return
+        self.ended = False                          # the goal message: a run begins
+        self.begin_run(None if self.live else e.get("t"))
+
+    def _on_hook(self, e: dict) -> None:
+        m = self.theme.marks
+        if e.get("blocked"):
+            self._row(m["fail"], "warn", Text.assemble(("Blocked by a hook", ""),
+                                                       (f"  {_first_line(e.get('reason', ''), 200)}", "muted")))
+        elif e.get("error"):
+            self._note(f"A hook failed ({e.get('on', '')}): {_first_line(e.get('error', ''), 200)}", "warn")
+        elif self.verbose:
+            self._note(f"hook {e.get('on', '')}: {summary.clip(e.get('run', ''), 80)}")
+
+    def _on_mcp(self, e: dict) -> None:
+        if not e.get("ok", True):
+            self._note(f"MCP server {e.get('server', '')} did not start: "
+                       f"{_first_line(e.get('error', ''), 200)}", "warn")
+        elif self.verbose:
+            self._note(f"MCP server {e.get('server', '')} started")
+
+    def _on_assistant(self, e: dict) -> None:
+        self.steps += 1
+        self.cost += _cost(e.get("model", ""), e.get("usage") or {})
+        message = e.get("message") or {}
+        reasoning = message.get("reasoning_content")
+        if self.verbose and reasoning:
+            self._indented(Text(summary.clip(reasoning.strip(), 1200), style="muted italic"))
+        content = (message.get("content") or "").strip()
+        if content:
+            self._indented(Text(content, style="muted"))
+        calls = message.get("tool_calls") or []
+        for i, c in enumerate(calls):
+            fn = c.get("function") or {}
+            self.calls[c.get("id", "")] = (fn.get("name", ""), _args(fn.get("arguments")))
+            if i == 0:
+                self.reply_seconds[c.get("id", "")] = float(e.get("seconds") or 0)
+        first = next((self.calls[c.get("id", "")] for c in calls
+                      if (c.get("function") or {}).get("name") not in ("update_plan",)), None)
+        if first:
+            self.activity = summary.ongoing(summary.summarize(first[0], first[1]).text)
+        elif calls:
+            self.activity = "Planning"
+        else:
+            self.activity = "Thinking"
+
+    def _on_tool(self, e: dict) -> None:
+        name = e.get("name", "")
+        args = _args(e.get("args"))
+        self.calls.pop(e.get("call_id", ""), None)
+        seconds = float(e.get("seconds") or 0) + self.reply_seconds.pop(e.get("call_id", ""), 0.0)
+        if self.calls:                                 # the next call of the same reply
+            nxt = next(iter(self.calls.values()))
+            self.activity = summary.ongoing(summary.summarize(nxt[0], nxt[1]).text)
+        else:
+            self.activity = "Thinking"
+        if name == "update_plan" and e.get("ok"):
+            self._plan(args.get("steps") or [])
+            return
+        if name == "finish" and e.get("ok"):
+            return
+        m = self.theme.marks
+        s = summary.summarize(name, args, e.get("content"))
+        if not e.get("ok"):
+            mark, style = m["fail"], "fail"
+        elif e.get("changed") is False:
+            mark, style = m["same"], "warn"
+        else:
+            mark, style = m["done"], "ok"
+        text = Text(s.text)
+        if s.detail:
+            text.append(f"  {s.detail}", style="muted")
+        self._row(mark, style, text, f"{seconds:.1f}s")
+        if not e.get("ok"):
+            self._indented(_first_line(e.get("content", ""), 300))
+        elif e.get("changed") is False:
+            self._indented("changed nothing")
+        if self.change is not None:
+            self._indented(f"backed up first as change {self.change} {m['sep']} /undo puts it back")
+            self.change = None
+        if self.verbose:
+            shown = json.dumps(args, ensure_ascii=False, default=str)
+            self._indented(Text(summary.clip(shown, 400), style="muted"))
+            result = re.sub(r"</?data>", "", str(e.get("content", ""))).strip()
+            if result:
+                self._indented(Text(summary.clip(result, 800), style="muted"), indent=6)
+
+    def _plan(self, steps: list[dict]) -> None:
+        if steps == self.plan:
+            return
+        self.plan = [dict(s) for s in steps]
+        m = self.theme.marks
+        self._print(Text.assemble(("  ", ""), (m["dot"], "accent"), (" Plan", "bold")))
+        items = []
+        for s in steps:
+            status = s.get("status")
+            if status == "done":
+                items.append((m["done"], "ok", s.get("text", ""), "muted"))
+            elif status == "in_progress":
+                items.append((m["now"], "accent", s.get("text", ""), "bold"))
+            else:
+                items.append((m["todo"], "muted", s.get("text", ""), ""))
+        row = Text("    ")
+        for i, (mark, ms, text, ts) in enumerate(items):
+            if i:
+                row.append("    ")
+            row.append(mark, style=ms)
+            row.append(" " + text, style=ts)
+        if row.cell_len <= self.console.width:
+            self._print(row, no_wrap=True, overflow="ellipsis")
+            return
+        g = Table.grid(padding=(0, 1))
+        g.add_column(width=5, justify="right", no_wrap=True)
+        g.add_column(ratio=1)
+        for mark, ms, text, ts in items:
+            g.add_row(Text(mark, style=ms), Text(text, style=ts))
+        self._print(g)
+
+    def _on_approval(self, e: dict) -> None:
+        m = self.theme.marks
+        if e.get("verdict") == "deny":
+            text = Text("Refused: ")
+            text.append(e.get("reason", "") or "the gate said no")
+            self._row(m["fail"], "fail", text)
+            return
+        if e.get("verdict") == "ask" and "answer" in e:
+            answer = e.get("answer") or "no"
+            words = summary.ANSWER.get(answer, answer)
+            text = Text(words, style="bold" if answer != "no" else "")
+            reason = e.get("note") or e.get("reason") or ""
+            if reason:
+                text.append(f"  {reason}", style="muted")
+            if answer == "no":
+                self._row(m["fail"], "fail", text)
+            else:
+                self._row(m["done"], "accent", text)
+
+    def _on_change(self, e: dict) -> None:
+        self.change = e.get("n")
+
+    def _on_reminder(self, e: dict) -> None:
+        kinds = set(e.get("kinds") or [])
+        if self.verbose or kinds & SHOWN_REMINDERS:
+            what = summary.note_text(e)
+            if "budget" in kinds:
+                what = "Budget: " + _first_line(e.get("content", ""), 160)
+            elif "stall" in kinds:
+                what = "Stalled: " + _first_line(e.get("content", ""), 160)
+            elif "resumed" in kinds:
+                what = "Picked up where it stopped"
+            self._note(what)
+
+    def _on_verify(self, e: dict) -> None:
+        if not e.get("ok"):
+            self._indented(Text.assemble((f"{self.theme.marks['warn']} ", "warn"),
+                                         ("The check did not agree: ", "warn"),
+                                         (_first_line(e.get("reason", ""), 240), "muted")), indent=2)
+        elif self.verbose:
+            self._note(summary.note_text(e))
+
+    def _on_compaction(self, e: dict) -> None:
+        self._note(summary.note_text(e))
+
+    _on_compaction_short = _on_compaction
+    _on_retry = _on_compaction
+
+    def _on_end(self, e: dict) -> None:
+        self.ended = True
+        self.calls.clear()
+        m = self.theme.marks
+        status = e.get("status", "")
+        u = e.get("usage") or {}
+        mark, style = ((m["done"], "ok") if status == "done" else
+                       (m["same"], "warn") if status == "stopped" else (m["fail"], "fail"))
+        facts = [STATUS.get(status, status.replace("_", " ").capitalize())]
+        v = verified_words(e.get("verified", ""))
+        if v:
+            facts.append(v)
+        facts.append(f"{e.get('steps', 0)} step{'' if e.get('steps') == 1 else 's'}")
+        facts.append(duration(e.get("seconds", 0)))
+        total = int(u.get("prompt", 0)) + int(u.get("completion", 0))
+        if total:
+            facts.append(f"{tokens(total)} tokens ({float(u.get('cache_hit', 0)):.0%} cached)")
+        if u.get("cost") is not None:
+            facts.append(money(float(u.get("cost") or 0)))
+        line = Text()
+        line.append(facts[0], style=f"bold {style}" if self.theme.accent else "bold")
+        line.append("".join(f" {m['sep']} {f}" for f in facts[1:]), style="muted")
+        self._print("")
+        self._row(mark, style, line)
+        answer = (e.get("answer") or "").strip()
+        if answer:
+            self._print(Padding(Markdown(hard_breaks(answer)), (0, 2, 0, 4)))
+        doubt = e.get("verified", "")
+        if doubt.startswith("doubted"):
+            self._indented(Text(doubt, style="warn"))
+        self._print("")

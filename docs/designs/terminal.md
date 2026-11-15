@@ -52,8 +52,9 @@ as Hermes Agent's and Claude Code's, and stays readable in a plain pipe.
   servers and skills, in two columns, the way Hermes lists them. `--no-banner` and a setting
   turn it off. Narrow terminals (under 80 columns) get a one-line header instead.
 - **A step** is one line: a mark (`✓` done, `✗` failed, `–` changed nothing), a plain-words
-  summary, the time right-aligned. The summaries are the app's: port `cuse/app/ui/summary.js`
-  to `cuse/summary.py` and use it in both `--plain` and rich output (the app keeps its own JS).
+  summary, the time right-aligned. The summaries are the app's: `cuse/app/ui/summary.js` is
+  ported to `cuse/summary.py` and used in the drawn output (the app keeps its own JS). `--plain`
+  stays the old one-line-per-event text, byte for byte, because scripts parse it.
 - **The step in progress** is a spinner line with step number, elapsed time and cost. It is the
   only live region; everything above it is already printed, so nothing ever redraws scrollback.
 - **The plan** is printed when it changes, as one compact row (or a short list when it does not
@@ -72,7 +73,9 @@ as Hermes Agent's and Claude Code's, and stays readable in a plain pipe.
 ## The conversation
 
 - The prompt is `› `. Enter sends; `Alt+Enter` or a trailing `\` makes a new line; pasted
-  multi-line text stays one message. History is kept in `<home>/history` (up arrow, `Ctrl+R`).
+  multi-line text stays one message. History is kept in `<home>/runs/terminal/history` (up
+  arrow, `Ctrl+R`); the theme and banner settings in `<home>/runs/terminal/settings.json`
+  (under `runs/`, so a git checkout stays clean).
 - **A follow-up continues the same session.** After a run ends, the next message goes to the
   same session with its whole history. This needs one addition to the loop:
 
@@ -113,6 +116,9 @@ as Hermes Agent's and Claude Code's, and stays readable in a plain pipe.
 | `/exit` | leave |
 
 `cuse search "words"`, `cuse sessions`, `cuse doctor` are the same things without the conversation.
+They are subcommands only as a word of their own: `cuse "search the web for x"` is a goal.
+While a run goes, only `/help`, `/verbose`, `/plan`, `/cost`, `/changes` and `/theme` work; the
+rest say they wait for the run to end.
 
 ## Ubuntu
 
@@ -129,6 +135,26 @@ as Hermes Agent's and Claude Code's, and stays readable in a plain pipe.
   modules blocked.
 - Install: `pipx install .` (or `pip install cuse` once published). Tested under WSL Ubuntu if
   no Ubuntu machine is at hand; say which in the status.
+
+## As built (16 Nov)
+
+- `cuse/cli.py` keeps the old parser and `show()`; `drawn()` picks the terminal interface only when
+  stdin and stdout are terminals and none of `--plain`, `--json`, `--quiet`, `NO_COLOR` is set.
+  New flags: `--plain`, `--no-banner`, `--theme`, `--verbose`. `--yes` in the terminal answers
+  approvals "once" without a panel. The working folder is the current folder unless `--workdir`.
+- `cuse "goal"` in a terminal draws the one-line header (not the full banner), runs, exits with 0
+  only for `done`. `--resume <id>` carries a stopped session on, drawn.
+- The live line is prompt_toolkit's prompt message: the spinner line above `› `. The spinner is
+  a pulsing dot (`·•●•`), not Braille, which conhost's default font lacks.
+- The approval panel names the call in plain words (`Write notes.txt in <folder>`), the gate's
+  reason, and the keys; the answered approval is then one line from the log event. `y s a n`
+  answer too. No answer in `limits.approval_seconds` is a no.
+- `/resume` replays the session's log, then carries a stopped one on at once, or makes a finished
+  one current so the next message is a follow-up. `/resume n` picks from `/sessions`.
+- A follow-up whose loop has no `follow_up` parameter starts a new session and says so (a dim line).
+- Tests: `tests/harness/test_tui_render.py` (stored files under `tests/harness/fixtures/terminal/`,
+  `CUSE_UPDATE_EXPECTED=1` rewrites them), `test_tui_app.py` (pipe input), `test_cli_plain.py`,
+  `test_summary.py`, `test_tui_portable.py`.
 
 ## Done when
 
