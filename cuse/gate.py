@@ -1253,10 +1253,17 @@ def _open(call: Call, url: str, workdir: str, ctx=None) -> None:
                  f"{scheme or 'schemeless'}: address")
 
 
-def classify(tool, args: dict, ctx) -> Call:
+def classify(tool, args: dict, ctx, facts: dict | None = None) -> Call:
     """The call's kinds and facts, by rule. Pure apart from looking at files."""
     call = Call()
-    f = tool.facts(args, ctx) if tool.facts else None
+    f = facts if facts is not None else tool.facts(args, ctx) if tool.facts else None
+    if f and f.get("parts"):
+        # One call that does several things (move_file: a write and a delete; browser_fill_form:
+        # several fields) is judged as each of them, as if made one by one, and gets every verdict.
+        for part_args, part_facts in f["parts"]:
+            _merge(call, classify(tool, part_args, ctx, part_facts))
+        call.subject = " ; ".join(dict.fromkeys(s for s in call.subject.split(" ; ") if s))
+        return call
     workdir = str(getattr(ctx, "workdir", "") or os.getcwd())
     if f is None:
         strings = [v for v in args.values() if isinstance(v, str)]
@@ -1300,6 +1307,19 @@ def classify(tool, args: dict, ctx) -> Call:
     if f.get("kind") in DEFAULT and not call.hard:
         call.add(f["kind"], str(f.get("why") or f"it is a {f['kind']} action"))
     return call
+
+
+def _merge(call: Call, part: Call) -> None:
+    """Add one part's findings to the whole call: the first refusal and question stand."""
+    call.hard, call.secret_host = call.hard or part.hard, call.secret_host or part.secret_host
+    for kind, why in part.kinds.items():
+        call.add(kind, why)
+    call.subject = f"{call.subject} ; {part.subject}" if call.subject else part.subject
+    call.backup += part.backup
+    call.places += part.places
+    call.creates += part.creates
+    if call.question is None and part.question is not None:
+        call.question, call.no_checker, call.checker_down = part.question, part.no_checker, part.checker_down
 
 
 def _kinds(call: Call) -> list[str]:

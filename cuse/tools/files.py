@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import fnmatch
 import functools
+import hashlib
 import mimetypes
 import os
 import re
@@ -128,6 +129,33 @@ def _read_marks(ctx: Context) -> set:
     return ctx.state.setdefault("files_read", set())
 
 
+def _log_counts(ctx: Context) -> tuple[int, int]:
+    """(model steps so far, compactions so far) from the session log."""
+    try:
+        events = ctx.session.events()
+    except Exception:
+        return 0, 0
+    return (sum(1 for e in events if e.get("type") == "assistant"),
+            sum(1 for e in events if e.get("type") == "compaction"))
+
+
+def _seen_before(p: Path, data: bytes, span: tuple, ctx: Context) -> str:
+    """O8: the step at which this same range of this unchanged file was read, or "". A compaction
+    since then may have stubbed that result, so the file is sent again after one."""
+    st = p.stat()
+    stamp = (st.st_mtime_ns, st.st_size, hashlib.sha1(data).hexdigest())
+    step, compactions = _log_counts(ctx)
+    seen = ctx.state.setdefault("files_seen", {})
+    old = seen.get(str(p))
+    if old and old["stamp"] == stamp and span in old["ranges"] and old["compactions"] == compactions:
+        return str(old["steps"][span])
+    if not old or old["stamp"] != stamp or old["compactions"] != compactions:
+        old = seen[str(p)] = {"stamp": stamp, "ranges": set(), "steps": {}, "compactions": compactions}
+    old["ranges"].add(span)
+    old["steps"][span] = step
+    return ""
+
+
 # ------------------------------------------------------------------ read_file
 
 @safe("Check the path with list_dir or find_files.")
@@ -157,6 +185,9 @@ def read_file(args: dict, ctx: Context) -> ToolResult:
         text, note = _decode(data), ""
     lines = text.splitlines()
     _read_marks(ctx).add(str(p))
+    if (step := _seen_before(p, data if suffix not in (".pdf", ".docx") else p.read_bytes(), (offset, limit), ctx)):
+        return ToolResult(f"{p}: unchanged since you read it at step {step}; those lines "
+                          f"({offset} on) are as that result showed.", data={"path": str(p), "unchanged": True})
     total = len(lines)
     if total == 0:
         return ToolResult(f"{p}: the file is empty.")
@@ -196,26 +227,74 @@ def edit_file(args: dict, ctx: Context) -> ToolResult:
     if str(p) not in _read_marks(ctx):
         return ToolResult(f"read {p} with read_file first, then edit it with text copied from what you read.",
                           ok=False)
-    if not old:
-        return ToolResult("old is empty: give the exact text to replace (use write_file to write a whole file).",
-                          ok=False)
+    edits = [(str(e.get("old") or ""), str(e.get("new") or "")) for e in args.get("edits") or []
+             if isinstance(e, dict)]
+    if old or not edits:
+        edits = [(old, new)] + edits
     data = p.read_bytes()
     encoding = _encoding(data)          # written back the way it was
     text = data.decode(encoding, errors="replace")
-    count = text.count(old)
-    if count == 0 and "\r\n" in text and "\r\n" not in old:
-        # The file has Windows line ends; the model wrote plain \n.
-        old, new = old.replace("\n", "\r\n"), new.replace("\n", "\r\n")
+    lines = []
+    for n, (old, new) in enumerate(edits, 1):   # all or nothing: the file is written once, at the end
+        which = f"edit {n} of {len(edits)}: " if len(edits) > 1 else ""
+        if not old:
+            return ToolResult(f"{which}old is empty: give the exact text to replace (use write_file to write a "
+                              f"whole file). Nothing was changed.", ok=False)
         count = text.count(old)
-    if count != 1:
-        why = "does not occur" if count == 0 else f"occurs {count} times"
-        return ToolResult(f"old {why} in {p}; it must occur exactly once. "
-                          + ("Copy it exactly from read_file's output (without the line numbers)."
-                             if count == 0 else "Include more surrounding text so it is unique."), ok=False)
-    line = text[:text.index(old)].count("\n") + 1
-    text = text.replace(old, new, 1)
+        if count == 0 and "\r\n" in text and "\r\n" not in old:
+            # The file has Windows line ends; the model wrote plain \n.
+            old, new = old.replace("\n", "\r\n"), new.replace("\n", "\r\n")
+            count = text.count(old)
+        if count != 1:
+            why = "does not occur" if count == 0 else f"occurs {count} times"
+            return ToolResult(f"{which}old {why} in {p}; it must occur exactly once. "
+                              + ("Copy it exactly from read_file's output (without the line numbers)."
+                                 if count == 0 else "Include more surrounding text so it is unique.")
+                              + (" Nothing was changed." if len(edits) > 1 else ""), ok=False)
+        lines.append(text[:text.index(old)].count("\n") + 1)
+        text = text.replace(old, new, 1)
     p.write_bytes(text.encode(encoding, errors="replace"))
-    return ToolResult(f"edited {p}: replaced 1 occurrence at line {line}", changed=True, data={"path": str(p)})
+    where = f"line {lines[0]}" if len(lines) == 1 else "lines " + ", ".join(map(str, lines))
+    return ToolResult(f"edited {p}: replaced {len(lines)} occurrence{'s' if len(lines) > 1 else ''} at {where}",
+                      changed=True, data={"path": str(p)})
+
+
+def edit_facts(args: dict, ctx: Context) -> dict:
+    """Each replacement's new text is judged as the gate judges edit_file's `new`."""
+    out = file_facts(args, ctx)
+    news = [args.get("new") or ""] + [str(e.get("new") or "") for e in args.get("edits") or []
+                                      if isinstance(e, dict)]
+    return dict(out, parts=[({"new": n}, dict(out)) for n in news]) if len(news) > 1 else out
+
+
+def move_facts(args: dict, ctx: Context) -> dict:
+    """move_file is judged as two calls: a write of the destination and a delete of the source."""
+    src, dst = resolve(args.get("source", ""), ctx), resolve(args.get("destination", ""), ctx)
+    if dst.is_dir():
+        dst = dst / src.name
+    write = {"path": str(dst), "exists": dst.exists()}
+    return dict(write, parts=[({}, write), ({}, {"path": str(src), "exists": src.exists(), "deletes": True})])
+
+
+@safe("Check both paths with list_dir.")
+def move_file(args: dict, ctx: Context) -> ToolResult:
+    src, dst = resolve(args["source"], ctx), resolve(args["destination"], ctx)
+    if not src.exists():
+        return ToolResult(f"{src} does not exist. Look for it with find_files or list_dir.", ok=False)
+    if dst.is_dir():
+        dst = dst / src.name
+    if dst == src:
+        return ToolResult(f"source and destination are the same: {src}.", ok=False)
+    if dst.is_dir() or (src.is_dir() and dst.exists()):
+        return ToolResult(f"{dst} is a folder that is there already; give a new name.", ok=False)
+    replaced = dst.exists()                 # the gate copied it first (a backup), like a write
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    os.replace(src, dst) if not src.is_dir() else src.rename(dst)
+    marks = _read_marks(ctx)
+    if str(src) in marks:
+        marks.add(str(dst))
+    return ToolResult(f"moved {src} to {dst}" + (" (replaced the file that was there)" if replaced else ""),
+                      changed=True, data={"source": str(src), "path": str(dst), "replaced": replaced})
 
 
 # ------------------------------------------------------------------ list_dir, find_files, search_text
@@ -385,12 +464,26 @@ register(Tool(
 
 register(Tool(
     name="edit_file",
-    description="Replace one exact piece of text in a file you read with read_file this run. `old` must "
-                "occur exactly once; copy it from read_file's output without the line numbers.",
+    description="Edit the text contents of a file you read with read_file this run (to rename or move a "
+                "file, use move_file). Replaces `old` with `new`; `old` must occur exactly once; copy it from "
+                "read_file's output without the line numbers. Several changes at once: put them in `edits`, "
+                "applied in order, all or nothing (leave old and new empty then).",
     parameters=params({"path": _path("File path to edit."),
                        "old": {"type": "string", "description": "Exact text to replace (unique in the file)."},
-                       "new": {"type": "string", "description": "The text to put in its place."}}),
-    run=edit_file, toolset="files", effect="write", facts=file_facts))
+                       "new": {"type": "string", "description": "The text to put in its place."},
+                       "edits": {"type": "array", "description": "More replacements, in order; [] for none.",
+                                 "items": {"type": "object", "properties": {"old": {"type": "string"},
+                                                                            "new": {"type": "string"}},
+                                           "required": ["old", "new"], "additionalProperties": False}}}),
+    run=edit_file, toolset="files", effect="write", facts=edit_facts))
+
+register(Tool(
+    name="move_file",
+    description="Move or rename a file or folder. A destination that is a folder keeps the name; a file "
+                "already at the destination is replaced (a copy is kept first).",
+    parameters=params({"source": _path("File or folder to move."),
+                       "destination": _path("New path, or a folder to move it into.")}),
+    run=move_file, toolset="files", effect="write", facts=move_facts))
 
 register(Tool(
     name="list_dir",

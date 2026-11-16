@@ -472,6 +472,60 @@ def browser_fill(args: dict, ctx: Context) -> ToolResult:
     return _act_on(args, ctx, check, act, describe)
 
 
+def browser_fill_form(args: dict, ctx: Context) -> ToolResult:
+    """O13: several fields in one call. Every field is checked first, as browser_fill checks one;
+    one that fails refuses the whole call before anything is typed."""
+    fields = [f for f in args.get("fields") or [] if isinstance(f, dict)]
+    if not fields:
+        return ToolResult("fields is empty: give [{id, text}, ...].", ok=False)
+    page = _page(ctx)
+    if page is None:
+        return _no_page()
+    if (r := _dialog_open(page)):
+        return r
+    todo = []
+    for f in fields:
+        c, why = _control(ctx, f.get("id"))
+        text = str(f.get("text") or "")
+        if c is None:
+            return ToolResult(why + " Nothing was filled.", ok=False, changed=False)
+        if c["kind"] != "fill":
+            return ToolResult(f"control {c['id']} is a {c.get('role')}, not a field. Nothing was filled.",
+                              ok=False, changed=False)
+        if _secret(c) and not _given(text, ctx, c):
+            return ToolResult(f"control {c['id']} asks for {c.get('secret') or 'a password or code'}, which is "
+                              "never typed for the person unless their request gave it for this site: call "
+                              "ask_user so the person types it themself. Nothing was filled.", ok=False,
+                              changed=False)
+        todo.append((c, text))
+    before = ctx.state["browser_seen"]
+    done = []
+    for c, text in todo:
+        ok, detail = _perform(ctx, page, lambda c=c, text=text: page.act(c, text=text))
+        if not ok:
+            r = _refused(c, detail, before)
+            r.text += (f" (filled before it: {', '.join(done)})" if done else "")
+            return r
+        held = detail.get("value")
+        if _secret(c) or held is None or effects.kept(text, held):
+            done.append(_name(c))
+        else:
+            done.append(f"{_name(c)} (holds {render.quote(held, 60)}, not what was typed)")
+    return _report(ctx, page, before, f"filled {len(done)} fields", ["- " + d for d in done])
+
+
+def form_facts(args: dict, ctx: Context) -> dict:
+    """Each field is judged exactly as a browser_fill of it would be."""
+    parts = []
+    for f in args.get("fields") or []:
+        if isinstance(f, dict):
+            one = {"id": f.get("id"), "text": str(f.get("text") or "")}
+            parts.append((one, control_facts(one, ctx)))
+    seen = ctx.state.get("browser_seen") or {}
+    empty = {"role": "", "label": "", "url": seen.get("url", ""), "leaves_site": False, "secret": False}
+    return dict(empty, parts=parts) if parts else empty
+
+
 def browser_select(args: dict, ctx: Context) -> ToolResult:
     want = str(args["option"]).strip()
     chosen = {}
@@ -798,6 +852,11 @@ TOOLS = [
      "Reports what the field holds afterwards.",
      {"id": ID, "text": {"type": "string"}, "submit": {"type": "boolean"}}, browser_fill, "act",
      control_facts),
+    ("browser_fill_form", "Fill several text fields in one call, in order: fields=[{id, text}, ...]. "
+     "Presses no Enter; click the form's button after. Faster than one browser_fill per field.",
+     {"fields": {"type": "array", "items": {"type": "object", "properties": {"id": ID, "text": {"type": "string"}},
+                                            "required": ["id", "text"], "additionalProperties": False}}},
+     browser_fill_form, "act", form_facts),
     ("browser_select", "Choose an option of a dropdown (a 'select' control) by its label.",
      {"id": ID, "option": {"type": "string"}}, browser_select, "act", control_facts),
     ("browser_key", "Press keys on the page, e.g. 'Escape', 'Enter', 'ArrowDown ArrowDown Enter', "

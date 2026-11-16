@@ -142,3 +142,20 @@ the last 60 characters or "calling <tool>" on the spinner line and `/verbose` pr
 line by line; the app forwards `{"type": "delta"}` at most 20 a second per session
 (`runs.Deltas`) to a live row in the run view, cleared by the logged assistant event. Deltas are
 never logged. Not done: a tool call starting before the whole reply has arrived.
+
+**O8, F15, O13, O14 and `move_file` (W4).** `read_file` keeps `files_seen` in `ctx.state`
+(mtime, size, sha1, the ranges read and the step of each, the compaction count); the same range
+of an unchanged file returns "unchanged since you read it at step N", and any compaction since
+sends it again. `edit_file` takes `edits: [{old, new}]` after `old`/`new`, applied in order and
+written once, all or nothing; its description says text contents only. `move_file(source,
+destination)`: the gate judges it as a write of the destination plus a delete of the source
+(facts `parts`, see below), so the outside-folder, harness-settings and backup verdicts are the
+ones those calls get. `web_fetch(url, offset, question)`: with a question the helper (the run's
+family helper, else the `helper` role) answers from the first 60 000 characters wrapped in
+`<data>`; the full text is saved with `session.save_output` and its path is in the result,
+which the loop wraps as data like any web result. The helper's tokens are in the result's data
+only: they are not yet added to the run's cost (that needs `loop.py`). `browser_fill_form(fields:
+[{id, text}])` checks every field as `browser_fill` does before typing any and presses no Enter.
+Gate: a tool's facts may carry `parts: [(args, facts)]`; `classify` judges each part as its own
+call and merges them (`_merge`: first hard deny and first question stand, kinds, backups, places
+and creates added). `edit_file` with several edits uses it so every `new` is checked.
