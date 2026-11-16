@@ -13,6 +13,7 @@ from ..types import Tool
 MODULES = ("core", "browser", "app", "shell", "files", "web", "system", "agents", "memory")
 _tools: dict[str, Tool] = {}
 _loaded = False
+failed: dict[str, str] = {}   # module -> why it could not load (cuse doctor prints it)
 
 
 def register(tool: Tool) -> Tool:
@@ -21,17 +22,21 @@ def register(tool: Tool) -> Tool:
 
 
 def load() -> None:
-    """Import every tool module once. A module that is not there yet is skipped."""
+    """Import every tool module once. A module that is not there yet is skipped; one that needs a
+    library this system lacks (winreg, uiautomation off Windows) is skipped and its reason kept."""
     global _loaded
     if _loaded:
         return
     _loaded = True
     for name in MODULES:
+        module = f"{__package__}.{name}"
         try:
-            importlib.import_module(f"{__package__}.{name}")
+            importlib.import_module(module)
         except ModuleNotFoundError as e:
-            if e.name != f"{__package__}.{name}":
-                raise
+            if e.name != module:
+                failed[module] = f"{type(e).__name__}: {e}"
+        except ImportError as e:
+            failed[module] = f"{type(e).__name__}: {e}"
 
 
 def get(name: str) -> Tool | None:

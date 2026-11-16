@@ -19,6 +19,7 @@ already watches for (os_input = True).
 import base64
 import ctypes
 import json
+import sys
 import time
 from ctypes import wintypes
 from pathlib import Path
@@ -31,10 +32,13 @@ from .page import SCRIPTS, Dom, PageChanged
 
 SCRIPT = Path(__file__).resolve().parents[2] / "extension" / "page.js"
 
-user32 = ctypes.windll.user32
-user32.WindowFromPoint.restype = wintypes.HWND
-user32.GetAncestor.restype = wintypes.HWND
-user32.GetForegroundWindow.restype = wintypes.HWND
+if sys.platform == "win32":
+    user32 = ctypes.windll.user32
+    user32.WindowFromPoint.restype = wintypes.HWND
+    user32.GetAncestor.restype = wintypes.HWND
+    user32.GetForegroundWindow.restype = wintypes.HWND
+else:                           # the extension tab drives Windows' own windows only
+    user32 = None
 GA_ROOT = 2
 SW_RESTORE = 9
 KEYS = {"Enter": "enter", "Escape": "esc"}

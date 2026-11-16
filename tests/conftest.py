@@ -69,21 +69,34 @@ def no_advisor(monkeypatch):
     monkeypatch.setattr(config, "LOCAL_TEXT", True)
     # Nor the vision model's look at a stuck screen: a test that turns the
     # advisor on is about the advisor, and stands in its own look if it wants one.
-    from agent import vision
-    monkeypatch.setattr(vision, "next_move", lambda *a, **k: "NONE")
+    if vision := _maybe("agent.vision"):
+        monkeypatch.setattr(vision, "next_move", lambda *a, **k: "NONE")
     # Nor OCR of whatever this machine's screen shows: a nameless stand-in
     # control would be labelled by it. A test about OCR reads its own image.
-    from agent.native import ocr
-    monkeypatch.setattr(ocr, "_read", lambda image: [])
+    if ocr := _maybe("agent.native.ocr"):
+        monkeypatch.setattr(ocr, "_read", lambda image: [])
     # Nor which apps this machine has that are built on Chromium: an app a
     # test opens is a plain one unless the test says otherwise.
-    from agent import surface
-    monkeypatch.setattr(surface, "chromium_exe", lambda name: None)
+    if surface := _maybe("agent.surface"):
+        monkeypatch.setattr(surface, "chromium_exe", lambda name: None)
+
+
+def _maybe(name):
+    """The module, or None off Windows where it needs uiautomation, pyautogui or windll."""
+    import importlib
+    try:
+        return importlib.import_module(name)
+    except Exception:               # off Windows pyautogui may also fail on the X display
+        if os.name == "nt":
+            raise
+        return None
 
 
 @pytest.fixture(autouse=True)
 def typing_only_into_own_windows(monkeypatch):
-    from agent import primitives
+    primitives = _maybe("agent.primitives")
+    if primitives is None:
+        return
     real = primitives.type_text
 
     def guarded(text, *a, **k):
@@ -94,8 +107,8 @@ def typing_only_into_own_windows(monkeypatch):
     monkeypatch.setattr(primitives, "type_text", guarded)
 
 
-from agent import primitives as _primitives
-REAL_SCREEN_LOCKED = _primitives.screen_locked      # for the tests of the check itself
+_primitives = _maybe("agent.primitives")
+REAL_SCREEN_LOCKED = _primitives.screen_locked if _primitives else None  # for the tests of the check itself
 
 
 @pytest.fixture(autouse=True)
@@ -103,7 +116,9 @@ def unlocked(monkeypatch):
     """Whether this machine's screen happens to be locked is not the test's business."""
     if os.getenv("CUSE_DESKTOP_TESTS"):
         return
-    from agent import primitives
+    primitives = _primitives
+    if primitives is None:
+        return
     monkeypatch.setattr(primitives, "screen_locked", lambda: False)
     monkeypatch.setattr(primitives, "stop_asked", lambda: False)     # nor where the pointer is
 

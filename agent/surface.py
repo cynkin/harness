@@ -21,8 +21,8 @@ import os
 import re
 import subprocess
 import time
+import sys
 import urllib.request
-import winreg
 from ctypes import wintypes
 from functools import lru_cache
 from pathlib import Path
@@ -32,8 +32,11 @@ from .native.window import Window, _pid, process_name
 from .web.cdp import CDP
 from .web.page import Page
 
-user32 = ctypes.windll.user32
-user32.GetForegroundWindow.restype = wintypes.HWND
+if sys.platform == "win32":
+    user32 = ctypes.windll.user32
+    user32.GetForegroundWindow.restype = wintypes.HWND
+else:                           # off Windows nothing here is called; the module only imports
+    user32 = None
 
 
 def _title(hwnd):
@@ -302,6 +305,10 @@ def browser_exe(name):
     """The browser `name`'s program, from Windows' own App Paths, or None."""
     exe = next((exe for word, exe in BROWSER_EXE.items() if word in name.lower()), None)
     if not exe:
+        return None
+    try:
+        import winreg
+    except ImportError:         # not Windows: there are no App Paths
         return None
     for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
         try:

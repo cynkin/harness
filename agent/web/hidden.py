@@ -106,8 +106,11 @@ def seed_profile(folder):
     The browser keeps the answer in Local State (password_manager.os_password_blank and
     os_password_last_changed) and does not ask again until the password changes, so a new
     profile is started with the answer an older profile already has. Only those two
-    values are copied. True when the profile was seeded.
+    values are copied. True when the profile was seeded. Off Windows there is no such
+    sign-in to spare: nothing is done, False.
     """
+    if os.name != "nt":
+        return False
     for donor in DONORS:
         try:
             known = json.loads(donor.read_text(encoding="utf-8")).get("password_manager") or {}

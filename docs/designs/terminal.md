@@ -135,6 +135,15 @@ rest say they wait for the run to end.
   modules blocked.
 - Install: `pipx install .` (or `pip install cuse` once published). Tested under WSL Ubuntu if
   no Ubuntu machine is at hand; say which in the status.
+- As built (W3, 16 Nov): `registry.load()` skips a tool module that fails to import and keeps
+  `registry.failed = {module: reason}`; `doctor.missing_tools` lists them (in `--security`).
+  `agent/browser.py` imports `surface` inside `start()`; `surface.py` and `web/tab.py` touch
+  `windll` only on win32 and import `winreg` inside `browser_exe`. `agent/shell.py` and
+  `tools/shell.py`: off Windows the only shell is `bash` (`shutil.which("bash")`), the `shell`
+  enum is `["bash"]` and an empty `shell` means bash; processes get their own session and are
+  stopped with `killpg` by PID. `store`: no keys file off Windows (reads give none, writes say to
+  use the environment). `seed_profile` returns False off Windows. A git checkout with
+  `cuse.toml` is still its own home, on Linux too (an editable install from /mnt/e uses the repo).
 
 ## As built (16 Nov)
 

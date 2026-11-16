@@ -15,7 +15,7 @@ import subprocess
 import sys
 import time
 
-from . import config, surface
+from . import config
 
 BROWSERS = {
     "chrome": {"exe": "chrome.exe", "port": lambda: config.CDP_PORT,
@@ -44,6 +44,7 @@ def find(browser="chrome"):
 def start(url="about:blank", browser="chrome", timeout=20):
     """Start cuse's copy of `browser`, or use it when it is already running.
     Returns its CDP address."""
+    from . import surface      # here, not at the top: it needs Windows-only modules
     port = BROWSERS[browser]["port"]()
     if ws := surface.debugger(port):
         return ws

@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import re
 import subprocess
+import sys
 import threading
 import time
 
@@ -21,7 +22,8 @@ DEFAULT_TIMEOUT = 60
 MAX_TIMEOUT = 600
 OUTPUT_CHARS = 40_000           # kept from one call; the loop files anything past its own cap
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07]*(?:\x07|\x1b\\)|\x1b[@-_]")
-SHELLS = ("powershell", "bash")
+WINDOWS = sys.platform == "win32"
+SHELLS = ("powershell", "bash") if WINDOWS else ("bash",)   # off Windows: the system's /bin/bash
 
 
 def clean(text: str) -> str:
@@ -44,7 +46,11 @@ def shell_facts(args: dict, ctx: Context) -> dict:
 
 def _kill_tree(pid: int) -> None:
     """The process and what it started, by PID."""
-    subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True)
+    if WINDOWS:
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True)
+    else:
+        from agent.shell import kill_tree
+        kill_tree(pid)
 
 
 # ------------------------------------------------------------------ in the foreground
@@ -52,8 +58,10 @@ def _kill_tree(pid: int) -> None:
 @safe("Check the command and the shell.")
 def shell_run(args: dict, ctx: Context) -> ToolResult:
     command, shell = (args.get("command") or "").strip(), (args.get("shell") or "").strip().lower()
+    if not WINDOWS and not shell:
+        shell = "bash"
     if shell not in SHELLS:
-        return ToolResult(f"shell is {shell!r}: use powershell or bash.", ok=False)
+        return ToolResult(f"shell is {shell!r}: use {' or '.join(SHELLS)}.", ok=False)
     if not command:
         return ToolResult("command is empty.", ok=False)
     timeout = min(int(args.get("timeout") or 0) or DEFAULT_TIMEOUT, MAX_TIMEOUT)
@@ -84,8 +92,15 @@ def _argv(shell: str, command: str) -> tuple[list[str], bytes | None]:
     from agent.shell import bash_exe
     exe = bash_exe()
     if exe is None:
-        raise RuntimeError("bash is not installed (Git for Windows); use powershell")
+        raise RuntimeError("bash is not installed (Git for Windows); use powershell" if WINDOWS
+                           else "bash is not installed")
     return [exe, "-s"], command.encode("utf-8")
+
+
+def _detached() -> dict:
+    if WINDOWS:
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
+    return {"start_new_session": True}
 
 
 class Background:
@@ -95,9 +110,7 @@ class Background:
         self.id, self.command, self.shell = id, command, shell
         argv, stdin = _argv(shell, command)
         self.proc = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE if stdin else subprocess.DEVNULL,
-                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                     creationflags=subprocess.CREATE_NEW_PROCESS_GROUP
-                                     | subprocess.CREATE_NO_WINDOW)
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **_detached())
         if stdin:
             self.proc.stdin.write(stdin)
             self.proc.stdin.close()
@@ -162,12 +175,14 @@ def close(ctx: Context) -> None:
 
 register(Tool(
     name="shell_run",
-    description="Run one command in PowerShell 5.1 or Git bash and get its exit code and output. "
+    description=("Run one command in PowerShell 5.1 or Git bash" if WINDOWS else "Run one command in bash")
+                + " and get its exit code and output. "
                 "Commands already start in the working folder: no cd needed. A server, a watcher or anything longer than the timeout: "
                 "background=true, then read it with shell_output.",
     parameters=params({
         "command": {"type": "string", "description": "The command; a pipeline or a few joined with ; is one."},
-        "shell": {"type": "string", "enum": list(SHELLS), "description": "powershell or bash."},
+        "shell": {"type": "string", "enum": list(SHELLS),
+                  "description": "powershell or bash." if WINDOWS else "bash."},
         "timeout": {"type": "integer", "description": f"Seconds before it is killed; 0 = {DEFAULT_TIMEOUT}, "
                                                       f"at most {MAX_TIMEOUT}. Ignored in the background."},
         "background": {"type": "boolean", "description": "true: start it and return an id at once."}}),

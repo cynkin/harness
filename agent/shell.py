@@ -9,14 +9,36 @@ local model choosing one command at a time) moved to
 legacy/agent_engine/shell_agent.py when that engine was retired.
 """
 import base64
+import os
 import re
 import shutil
+import signal
 import subprocess
+import sys
 from pathlib import Path
 
 TIMEOUT = 60                # seconds a command may run; a loop that never ends is killed
 OUTPUT_CHARS = 2000         # of a command's output, to the model
-SHELLS = ("powershell", "bash")
+WINDOWS = sys.platform == "win32"
+SHELLS = ("powershell", "bash") if WINDOWS else ("bash",)
+
+
+def detached():
+    """Popen arguments that give a command its own process group, so it can be stopped by PID tree."""
+    if WINDOWS:
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
+    return {"start_new_session": True}
+
+
+def kill_tree(pid):
+    """The process and what it started, by PID: never a program by name."""
+    if WINDOWS:
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True)
+        return
+    try:
+        os.killpg(pid, signal.SIGKILL)    # its own session: the group id is its PID
+    except OSError:
+        pass
 
 
 # ------------------------------------------------------------------ the PC
@@ -31,6 +53,8 @@ def known_folders(home=None):
     the person's (OneDrive moves Desktop and Documents)."""
     if home is not None:
         return {name: Path(home) / name for name in KNOWN}
+    if not WINDOWS:
+        return {name: Path.home() / name for name in KNOWN}
     import ctypes
     from ctypes import wintypes
     out = {}
@@ -55,7 +79,10 @@ def msys(path):
 
 
 def bash_exe():
-    """Git's bash (never WSL's C:\\Windows\\System32\\bash.exe), or None."""
+    """Git's bash (never WSL's C:\\Windows\\System32\\bash.exe), or None. Off Windows: the
+    system's bash."""
+    if not WINDOWS:
+        return shutil.which("bash") or ("/bin/bash" if Path("/bin/bash").exists() else None)
     git = shutil.which("git")
     for candidate in ([Path(git).resolve().parent.parent / "bin" / "bash.exe"] if git else []) + \
                      [Path(r"C:\Program Files\Git\bin\bash.exe")]:
@@ -87,17 +114,16 @@ def execute(shell, command, cwd, env=None, timeout=TIMEOUT):
     else:
         exe = bash_exe()
         if exe is None:
-            return 127, "bash is not installed (Git for Windows)"
+            return 127, "bash is not installed (Git for Windows)" if WINDOWS else "bash is not installed"
         args, stdin = [exe, "-s"], command.encode("utf-8")
     proc = subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.PIPE if stdin else subprocess.DEVNULL,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW)
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **detached())
     try:
         out, _ = proc.communicate(stdin, timeout=timeout)
         code = proc.returncode
     except subprocess.TimeoutExpired:
         # Its own process and what it started, by PID: never a program by name.
-        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+        kill_tree(proc.pid)
         out, _ = proc.communicate()
         code = None
     return code, _clean(out.decode("utf-8", errors="replace"))

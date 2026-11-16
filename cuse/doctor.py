@@ -190,17 +190,26 @@ def _owner() -> str:
 
 def others_can_write(folder: Path) -> bool:
     """Can a user other than the owner and the administrators write `folder`?"""
-    if sys.platform != "win32":
+    return bool(other_writers(folder))
+
+
+def other_writers(folder: Path, icacls: str | None = None) -> list[str]:
+    """Who besides the owner and the administrators may write `folder` (lower-case names as
+    icacls gives them; off Windows "group" / "others"). `icacls`: its output, for tests."""
+    if sys.platform != "win32" and icacls is None:
         try:
-            return bool(folder.stat().st_mode & (stat.S_IWGRP | stat.S_IWOTH))
+            mode = folder.stat().st_mode
         except OSError:
-            return False
-    try:
-        res = subprocess.run(["icacls", str(folder)], capture_output=True, text=True, timeout=20)
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    text = res.stdout.replace(str(folder), "", 1)
+            return []
+        return [w for w, bit in (("group", stat.S_IWGRP), ("others", stat.S_IWOTH)) if mode & bit]
+    if icacls is None:
+        try:
+            icacls = subprocess.run(["icacls", str(folder)], capture_output=True, text=True, timeout=20).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            return []
+    text = icacls.replace(str(folder), "", 1)
     me = _owner()
+    out: list[str] = []
     for line in text.splitlines():
         line = line.strip()
         if ":" not in line or line.lower().startswith("successfully"):
@@ -211,9 +220,30 @@ def others_can_write(folder: Path) -> bool:
             continue
         if "(io)" in rights.lower():        # inherit-only: applies to children, not the folder
             continue
-        if WRITE_RIGHTS.search(rights):
-            return True
-    return False
+        if WRITE_RIGHTS.search(rights) and who not in out:
+            out.append(who)
+    return out
+
+
+# Built-in groups that hold every signed-in account: writing through them needs a second account.
+BUILTIN_GROUPS = ("nt authority\\authenticated users", "builtin\\users", "users", "authenticated users")
+
+
+def real_users() -> int | None:
+    """Enabled local accounts that are not built in (relative id 1000 and up), by Get-LocalUser
+    (read-only). None when it cannot be told (not Windows, PowerShell missing or failing)."""
+    if sys.platform != "win32":
+        return None
+    cmd = ["powershell", "-NoProfile", "-Command",
+           "Get-LocalUser | Where-Object Enabled | ForEach-Object { $_.SID.Value }"]
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if res.returncode != 0:
+        return None
+    rids = [line.strip().rsplit("-", 1)[-1] for line in res.stdout.splitlines() if line.strip()]
+    return sum(1 for r in rids if r.isdigit() and int(r) >= 1000)
 
 
 def _command_paths(command, args, cwd: Path) -> list[Path]:
@@ -273,18 +303,41 @@ def schedule_yes(config) -> list[Finding]:
 
 # ---- 8. the home folder writable by others --------------------------------------------------------
 
-def home_writable(config) -> list[Finding]:
+def home_writable(config, writers: list[str] | None = None, users: int | None = -1) -> list[Finding]:
+    """High, unless the only other writers are the built-in groups of signed-in accounts and this
+    PC has one real account: then nobody else can sign in to use that access (low)."""
     root = Path(config.root)
-    if root.exists() and others_can_write(root):
-        return [Finding("high", f"the home folder {root} can be written by other users of this PC",
-                        f"remove write access for other users on {root} (icacls / chmod go-w)")]
-    return []
+    if not root.exists():
+        return []
+    writers = other_writers(root) if writers is None else writers
+    if not writers:
+        return []
+    fix = f"remove write access for other users on {root} (icacls / chmod go-w)"
+    if all(w in BUILTIN_GROUPS for w in writers) and (real_users() if users == -1 else users) == 1:
+        return [Finding("low", f"the home folder {root} can be written by every signed-in account "
+                               f"({', '.join(writers)}); this PC has one account, so it matters only if "
+                               f"someone else uses the PC", fix)]
+    return [Finding("high", f"the home folder {root} can be written by other users of this PC", fix)]
+
+
+def failed_tool_modules() -> dict[str, str]:
+    """Tool modules that could not load on this system, {module: reason} (off Windows: the app
+    toolset, which needs uiautomation). Their tools are simply not offered."""
+    from .tools import registry
+    registry.load()
+    return dict(registry.failed)
+
+
+def missing_tools(config) -> list[Finding]:
+    return [Finding("low", f"the tools of {module} are not offered here: {reason}",
+                    "install what it needs, or ignore this if the tools are not wanted on this system")
+            for module, reason in sorted(failed_tool_modules().items())]
 
 
 def security(config, *, temp: Path | None = None, browser_lines: list[str] | None = None) -> list[Finding]:
     """Every security finding, worst first. Read-only."""
     out = (allow_rules(config) + goal_mode(config) + plain_keys(config) + debug_port(config, browser_lines)
            + unseeded_profiles(config, temp) + writable_commands(config) + schedule_yes(config)
-           + home_writable(config))
+           + home_writable(config) + missing_tools(config))
     order = {"high": 0, "medium": 1, "low": 2}
     return sorted(out, key=lambda f: order[f.severity])

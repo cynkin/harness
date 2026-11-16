@@ -124,7 +124,7 @@ def _keys_path(root: Path | None) -> Path:
 
 def _read_keys(root: Path | None = None) -> dict[str, str]:
     path = _keys_path(root)
-    if not path.is_file():
+    if os.name != "nt" or not path.is_file():     # DPAPI is Windows': elsewhere keys come from the env
         return {}
     try:
         return dict(json.loads(_crypt(path.read_bytes(), protect=False).decode("utf-8")))
@@ -133,6 +133,9 @@ def _read_keys(root: Path | None = None) -> dict[str, str]:
 
 
 def _write_keys(keys: dict[str, str], root: Path | None = None) -> None:
+    if os.name != "nt":
+        raise OSError("Stored keys need Windows; on this system set the provider's key variable "
+                      "in the environment or in .env.")
     path = _keys_path(root)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")

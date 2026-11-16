@@ -15,11 +15,14 @@ def home() -> Path:
     """The folder that holds cuse.toml, policy.toml, keys.dat, runs/, memory/ and skills/.
 
     CUSE_HOME when set; a git checkout with its cuse.toml keeps using the repo; an installed
-    copy uses %APPDATA%\\cuse (the desktop app writes its defaults there on first use)."""
+    copy uses %APPDATA%\\cuse (the desktop app writes its defaults there on first use); off
+    Windows, $XDG_CONFIG_HOME/cuse or ~/.config/cuse."""
     if os.getenv("CUSE_HOME"):
         return Path(os.environ["CUSE_HOME"]).expanduser().resolve()
     if (CODE / "cuse.toml").exists() and (CODE / ".git").exists():
         return CODE
+    if os.name != "nt":
+        return Path(os.getenv("XDG_CONFIG_HOME") or Path.home() / ".config") / "cuse"
     base = os.getenv("APPDATA") or str(Path.home() / "AppData" / "Roaming")
     return Path(base) / "cuse"
 
@@ -33,6 +36,9 @@ DEFAULT_LIMITS = {
     "step_tokens": 4000,
 }
 DEFAULT_TOOLSETS = ["core", "browser", "app", "shell", "files", "web", "system", "agents", "memory", "mcp"]
+# The permission modes, strictest first: a project file may only move a run to the left.
+MODES = ("plan", "ask", "edits", "goal")
+PROJECT_FILE = Path(".cuse") / "cuse.toml"
 
 
 @dataclass
@@ -41,7 +47,11 @@ class Config:
     providers: dict[str, dict] = field(default_factory=dict)       # name -> {url, key_env, kind, ...}
     limits: dict[str, int] = field(default_factory=lambda: dict(DEFAULT_LIMITS))
     toolsets: list[str] = field(default_factory=lambda: list(DEFAULT_TOOLSETS))
-    mode: str = "ask"                                              # ask | goal | plan
+    mode: str = "ask"                                              # one of MODES
+    # Rules this conversation adds to policy.toml: "deny"/"ask" from the project file, "allow"
+    # from /allow (never from a file). The gate reads them; they are never saved.
+    extra_rules: dict[str, list[str]] = field(default_factory=lambda: {"deny": [], "ask": [], "allow": []})
+    ignored: list[str] = field(default_factory=list)               # project-file keys that would widen
     memory: bool = True                                            # read memory/MEMORY.md at run start
     browser: dict = field(default_factory=dict)                    # how the browser is reached
     hooks: list[dict] = field(default_factory=list)                # [[hooks]] as read; cuse.hooks checks them
@@ -63,7 +73,57 @@ class Config:
         return dict(self.providers.get(chain[0].split(":", 1)[0]) or {}) if chain else {}
 
 
-def load(path: Path | None = None) -> Config:
+def load(path: Path | None = None, workdir: Path | None = None) -> Config:
+    """The home cuse.toml; then, with `workdir`, <workdir>/.cuse/cuse.toml, which may only narrow."""
+    cfg = _load_home(path)
+    project = Path(workdir) / PROJECT_FILE if workdir else None
+    if project and project.is_file():
+        try:
+            narrow(cfg, tomllib.loads(project.read_text(encoding="utf-8")))
+        except (OSError, ValueError) as e:
+            cfg.ignored.append(f"the whole file ({type(e).__name__})")
+    return cfg
+
+
+def narrow(cfg: Config, data: dict) -> None:
+    """Apply a project file (content from the working folder, so never trusted to widen): it may
+    remove tool sets, pick a stricter mode, lower limits, turn memory off and add deny and ask
+    rules. Every other key, and any value that would widen, is left out and named in cfg.ignored."""
+    for key, value in data.items():
+        if key == "toolsets" and isinstance(value, list):
+            cfg.ignored += [f"toolsets {v!r} (not on in the home file)" for v in value if v not in cfg.toolsets]
+            cfg.toolsets = [t for t in cfg.toolsets if t in value or t == "core"]
+        elif key == "mode" and value in MODES and MODES.index(value) <= MODES.index(cfg.mode if cfg.mode in MODES else "ask"):
+            cfg.mode = value
+        elif key == "limits" and isinstance(value, dict):
+            for name, n in value.items():
+                if name in DEFAULT_LIMITS and isinstance(n, int) and not isinstance(n, bool) and 0 < n <= cfg.limit(name):
+                    cfg.limits[name] = n
+                else:
+                    cfg.ignored.append(f"limits.{name} = {n!r}")
+        elif key == "memory" and value is False:
+            cfg.memory = False
+        elif key == "harness" and isinstance(value, dict):
+            for verdict, rules in value.items():
+                if verdict in ("deny", "ask") and isinstance(rules, list):
+                    cfg.extra_rules.setdefault(verdict, []).extend(str(r) for r in rules)
+                else:
+                    cfg.ignored.append(f"harness.{verdict}")
+        elif key in ("hooks", "mcp", "models", "providers", "profiles") and isinstance(value, dict):
+            cfg.ignored += [f"{key}.{name}" for name in value] or [key]
+        else:
+            cfg.ignored.append(f"{key} = {value!r}" if isinstance(value, (str, int, bool)) else key)
+
+
+def ignored_line(cfg: Config) -> str:
+    """The one line said at run start when the project file tried to widen anything."""
+    ignored = getattr(cfg, "ignored", None)
+    if not ignored:
+        return ""
+    return f"{PROJECT_FILE.as_posix()} may only narrow the home settings; ignored: " + "; ".join(ignored)
+
+
+def _load_home(path: Path | None = None) -> Config:
     path = Path(path or os.getenv("CUSE_CONFIG") or ROOT / "cuse.toml")
     data = tomllib.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     cfg = Config()
