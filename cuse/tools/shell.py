@@ -8,11 +8,15 @@ stops what is still running when the run ends.
 from __future__ import annotations
 
 import base64
+import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+from pathlib import Path
 
 from ..types import Context, Tool, ToolResult
 from .files import safe
@@ -65,6 +69,13 @@ def shell_run(args: dict, ctx: Context) -> ToolResult:
     if not command:
         return ToolResult("command is empty.", ok=False)
     timeout = min(int(args.get("timeout") or 0) or DEFAULT_TIMEOUT, MAX_TIMEOUT)
+    if _sandboxed(ctx):
+        why = _sandbox_refusal(shell, ctx)
+        if why:
+            return ToolResult(why, ok=False, data={"sandboxed": True})
+        if args.get("background"):
+            return _start(command, shell, ctx)
+        return _run_sandboxed(command, shell, ctx, timeout)
     if args.get("background"):
         return _start(command, shell, ctx)
     from agent.shell import execute
@@ -73,6 +84,84 @@ def shell_run(args: dict, ctx: Context) -> ToolResult:
     seconds = time.perf_counter() - started
     output = cut(clean(output)) or "(printed nothing)"
     data = {"exit": code, "seconds": round(seconds, 1)}
+    if code is None:
+        return ToolResult(f"stopped after {timeout} s: the command was still running and was killed. "
+                          f"Output so far:\n{output}\nFor a long or endless command use background=true "
+                          f"and read it with shell_output, or give a larger timeout.", ok=False, data=data)
+    return ToolResult(f"exit {code}\n{output}", ok=code == 0, changed=None, data=data)
+
+
+# ------------------------------------------------------------------ in the sandbox (docs/designs/sandbox.md)
+
+SANDBOX_PRELUDE = ("$null = New-PSDrive -Name work -PSProvider FileSystem -Scope Global "
+                   "-Root ([Environment]::CurrentDirectory); Set-Location work:\\\n")
+
+
+def _sandboxed(ctx: Context) -> bool:
+    return (getattr(ctx.config, "sandbox", None) or {}).get("shell") == "on"
+
+
+def _sandbox_refusal(shell: str, ctx: Context) -> str:
+    """Why a command may not run with the sandbox on, or "". Fails closed."""
+    if shell == "bash":
+        return "bash cannot run in the sandbox yet; use powershell."
+    from .. import sandbox
+    ok, why = sandbox.available()
+    if not ok:
+        return f"the sandbox is on but cannot run here, so the command was not run: {why}"
+    try:
+        _sandbox_folders(ctx)
+    except Exception as e:
+        return f"the sandbox could not be prepared, so the command was not run: {e}"
+    return ""
+
+
+def _sandbox_folders(ctx: Context) -> Path:
+    """The run's sandbox temp folder; on first use it and the working folder are granted M,
+    taken back in close()."""
+    box = ctx.state.get("sandbox")
+    if box is None:
+        from .. import sandbox
+        base = getattr(ctx.session, "dir", None)
+        tmp = Path(base) / "sandbox-tmp" if base else Path(tempfile.mkdtemp(prefix="cuse-sbx-"))
+        tmp.mkdir(parents=True, exist_ok=True)
+        box = {"tmp": tmp, "granted": []}
+        ctx.state["sandbox"] = box
+        for folder in (Path(ctx.workdir), tmp):
+            sandbox.grant(folder, "M")
+            box["granted"].append(folder)
+    return box["tmp"]
+
+
+def _sandbox_start(command: str, shell: str, ctx: Context):
+    from .. import sandbox
+    # PowerShell checks every folder above its location by listing it, which the container may
+    # not, and falls back to C:\. A drive rooted at the working folder needs no listing above it.
+    argv, stdin = _argv(shell, SANDBOX_PRELUDE + command)
+    argv[0] = rf"{os.environ.get('SystemRoot', r'C:\Windows')}\System32\WindowsPowerShell\v1.0\powershell.exe"
+    # The gate's facts for shell_run do not say whether a command needs the network (a fetch or a
+    # package install), so the network stays off until step 3 of the design passes it here.
+    return sandbox.run(subprocess.list2cmdline(argv), str(ctx.workdir), tmp=_sandbox_folders(ctx),
+                       network=False, stdin=stdin)
+
+
+def _run_sandboxed(command: str, shell: str, ctx: Context, timeout: int) -> ToolResult:
+    from agent.shell import _clean
+    started = time.perf_counter()
+    try:
+        proc = _sandbox_start(command, shell, ctx)
+    except OSError as e:
+        return ToolResult(f"the sandbox could not start the command: {e}", ok=False, data={"sandboxed": True})
+    try:
+        out, _ = proc.communicate(timeout=timeout)
+        code = proc.returncode
+    except subprocess.TimeoutExpired:
+        proc.kill()                     # the whole job: the command and all it started
+        out, _ = proc.communicate()
+        code = None
+    seconds = time.perf_counter() - started
+    output = cut(clean(_clean(out.decode("utf-8", errors="replace")))) or "(printed nothing)"
+    data = {"exit": code, "seconds": round(seconds, 1), "sandboxed": True}
     if code is None:
         return ToolResult(f"stopped after {timeout} s: the command was still running and was killed. "
                           f"Output so far:\n{output}\nFor a long or endless command use background=true "
@@ -106,14 +195,17 @@ def _detached() -> dict:
 class Background:
     """A detached command and the output it has printed, read by a thread as it comes."""
 
-    def __init__(self, id: str, command: str, shell: str, cwd: str):
+    def __init__(self, id: str, command: str, shell: str, cwd: str, proc=None):
         self.id, self.command, self.shell = id, command, shell
-        argv, stdin = _argv(shell, command)
-        self.proc = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE if stdin else subprocess.DEVNULL,
-                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **_detached())
-        if stdin:
-            self.proc.stdin.write(stdin)
-            self.proc.stdin.close()
+        if proc is not None:            # started in the sandbox
+            self.proc = proc
+        else:
+            argv, stdin = _argv(shell, command)
+            self.proc = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE if stdin else subprocess.DEVNULL,
+                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **_detached())
+            if stdin:
+                self.proc.stdin.write(stdin)
+                self.proc.stdin.close()
         self.chunks: list[str] = []
         self.read_upto = 0
         self.lock = threading.Lock()
@@ -132,20 +224,30 @@ class Background:
 
     def stop(self) -> None:
         if self.proc.poll() is None:
-            _kill_tree(self.proc.pid)
+            if getattr(self.proc, "sandboxed", False):
+                self.proc.kill()        # its job: the command and all it started
+            else:
+                _kill_tree(self.proc.pid)
 
 
 def _start(command: str, shell: str, ctx: Context) -> ToolResult:
     shells = ctx.state.setdefault("shells", {})
     id = f"bg{len(shells) + 1}"
-    job = Background(id, command, shell, str(ctx.workdir))
+    sandboxed = _sandboxed(ctx)
+    if sandboxed:
+        try:
+            job = Background(id, command, shell, str(ctx.workdir), proc=_sandbox_start(command, shell, ctx))
+        except OSError as e:
+            return ToolResult(f"the sandbox could not start the command: {e}", ok=False, data={"sandboxed": True})
+    else:
+        job = Background(id, command, shell, str(ctx.workdir))
     shells[id] = job
     time.sleep(0.5)             # a command that fails at once says so now
     first = clean(job.new_output())
     state = "still running" if job.proc.poll() is None else f"already ended, exit {job.proc.returncode}"
     return ToolResult(f"started in the background as {id} ({state}). Read its output with "
                       f"shell_output(\"{id}\")." + (f"\nFirst output:\n{cut(first)}" if first else ""),
-                      data={"id": id, "pid": job.proc.pid})
+                      data={"id": id, "pid": job.proc.pid, **({"sandboxed": True} if sandboxed else {})})
 
 
 @safe("Check the id: shell_run with background=true gives it.")
@@ -171,6 +273,15 @@ def close(ctx: Context) -> None:
             job.stop()
         except Exception:
             pass
+    box = ctx.state.pop("sandbox", None)
+    if box:                             # take back the grants of this run, then its temp folder
+        from .. import sandbox
+        for folder in box["granted"]:
+            try:
+                sandbox.revoke(folder)
+            except Exception:
+                pass
+        shutil.rmtree(box["tmp"], ignore_errors=True)
 
 
 register(Tool(

@@ -1,0 +1,76 @@
+"""The shell sandbox (docs/designs/sandbox.md): the platform's own walls around shell commands.
+
+    ok, why = available()
+    proc = run(command_line, cwd, tmp=tmp, network=False)     # a Popen-like Process
+    cleanup()                                                  # this process's grants, and stale ones
+
+Windows: an AppContainer in a job (windows.py). Linux: not built yet.
+"""
+from __future__ import annotations
+
+import sys
+import threading
+from pathlib import Path
+
+_lock = threading.Lock()
+_sandbox = None
+_available: tuple[bool, str] | None = None
+
+
+def get():
+    """The one Sandbox of this process (its stale grants swept on first use)."""
+    global _sandbox
+    with _lock:
+        if _sandbox is None:
+            if sys.platform != "win32":
+                raise OSError("the sandbox is not built for this system yet")
+            from .windows import Sandbox
+            sb = Sandbox()
+            sb.sweep()
+            _sandbox = sb
+        return _sandbox
+
+
+def available() -> tuple[bool, str]:
+    """(True, "") when commands can be sandboxed here, else (False, why)."""
+    global _available
+    if _available is None:
+        if sys.platform != "win32":
+            _available = (False, "the sandbox is not built for Linux yet")
+        elif sys.getwindowsversion().major < 10:
+            _available = (False, "the sandbox needs Windows 10 or later")
+        else:
+            try:
+                get()
+                _available = (True, "")
+            except Exception as e:
+                _available = (False, f"the sandbox could not be set up: {e}")
+    return _available
+
+
+def run(command_line: str, cwd, *, tmp: Path, network: bool = False, stdin: bytes | None = None):
+    """Start `command_line` in the sandbox in `cwd`, with TEMP and HOME at `tmp`. The caller has
+    granted `cwd` and `tmp` (grant/revoke below)."""
+    sb = get()
+    return sb.start(command_line, cwd, env=sb.env(Path(tmp)), network=network, stdin=stdin)
+
+
+def grant(path, rights: str) -> None:
+    get().grant(Path(path), rights)
+
+
+def revoke(path) -> None:
+    get().revoke(Path(path))
+
+
+def cleanup() -> None:
+    """Revoke every grant this process still holds, and the stale ones of ended processes."""
+    if _sandbox is None:
+        return
+    for p in _sandbox.mine():
+        try:
+            _sandbox.revoke(Path(p))
+        except Exception:
+            pass
+    _sandbox._tools = None                  # granted again on the next start
+    _sandbox.sweep()

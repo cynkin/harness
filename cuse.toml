@@ -69,6 +69,12 @@ approval_seconds = 300
 # own: cuse's own Chrome profile.  everyday: the person's running Chrome over CDP.  headless: no window.
 use = "own"
 
+# The shell sandbox (docs/designs/sandbox.md): shell_run's PowerShell commands run in a Windows
+# AppContainer in a job, able to write only the working folder and a temp folder, no network.
+# Bash is refused while it is on. If the sandbox cannot be set up, commands do not run.
+# [sandbox]
+# shell = "off"             # "on" | "off"
+
 # Hooks: your own commands at fixed points of a run (docs/designs/hooks.md). Each gets one JSON
 # object on stdin and runs in this folder. Exit 0 goes on (stdout is a note for the model);
 # exit 2 blocks a before_tool call or a finish (stderr says why); anything else is logged and

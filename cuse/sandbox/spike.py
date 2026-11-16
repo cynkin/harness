@@ -20,88 +20,18 @@ import time
 from ctypes import wintypes as w
 from pathlib import Path
 
+from .windows import (CREATE_NO_WINDOW, EXTENDED_STARTUPINFO_PRESENT, INTERNET_CLIENT,  # noqa: F401
+                      PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, SE_GROUP_ENABLED,
+                      SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES, STARTUPINFOEXW, adv, clean_env, grant, k32,
+                      revoke, userenv)
+from .windows import container_sid as _container_sid
+
 NAME = "cuse.sandbox.spike"
-PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES = 0x00020009
-EXTENDED_STARTUPINFO_PRESENT = 0x00080000
-CREATE_NO_WINDOW = 0x08000000
-INTERNET_CLIENT = "S-1-15-3-1"
-SE_GROUP_ENABLED = 0x4
-
-k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-adv = ctypes.WinDLL("advapi32", use_last_error=True)
-userenv = ctypes.WinDLL("userenv", use_last_error=True)
-
-
-class SID_AND_ATTRIBUTES(ctypes.Structure):
-    _fields_ = [("Sid", ctypes.c_void_p), ("Attributes", w.DWORD)]
-
-
-class SECURITY_CAPABILITIES(ctypes.Structure):
-    _fields_ = [("AppContainerSid", ctypes.c_void_p), ("Capabilities", ctypes.POINTER(SID_AND_ATTRIBUTES)),
-                ("CapabilityCount", w.DWORD), ("Reserved", w.DWORD)]
-
-
-class STARTUPINFOW(ctypes.Structure):
-    _fields_ = [("cb", w.DWORD), ("lpReserved", w.LPWSTR), ("lpDesktop", w.LPWSTR), ("lpTitle", w.LPWSTR),
-                ("dwX", w.DWORD), ("dwY", w.DWORD), ("dwXSize", w.DWORD), ("dwYSize", w.DWORD),
-                ("dwXCountChars", w.DWORD), ("dwYCountChars", w.DWORD), ("dwFillAttribute", w.DWORD),
-                ("dwFlags", w.DWORD), ("wShowWindow", w.WORD), ("cbReserved2", w.WORD),
-                ("lpReserved2", ctypes.c_void_p), ("hStdInput", w.HANDLE), ("hStdOutput", w.HANDLE),
-                ("hStdError", w.HANDLE)]
-
-
-class STARTUPINFOEXW(ctypes.Structure):
-    _fields_ = [("StartupInfo", STARTUPINFOW), ("lpAttributeList", ctypes.c_void_p)]
-
-
-class PROCESS_INFORMATION(ctypes.Structure):
-    _fields_ = [("hProcess", w.HANDLE), ("hThread", w.HANDLE), ("dwProcessId", w.DWORD), ("dwThreadId", w.DWORD)]
-
-
-userenv.CreateAppContainerProfile.argtypes = [w.LPCWSTR, w.LPCWSTR, w.LPCWSTR, ctypes.c_void_p, w.DWORD,
-                                              ctypes.POINTER(ctypes.c_void_p)]
-userenv.CreateAppContainerProfile.restype = ctypes.c_long
-userenv.DeriveAppContainerSidFromAppContainerName.argtypes = [w.LPCWSTR, ctypes.POINTER(ctypes.c_void_p)]
-userenv.DeriveAppContainerSidFromAppContainerName.restype = ctypes.c_long
-userenv.DeleteAppContainerProfile.argtypes = [w.LPCWSTR]
-userenv.DeleteAppContainerProfile.restype = ctypes.c_long
-adv.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(w.LPWSTR)]
-adv.ConvertStringSidToSidW.argtypes = [w.LPCWSTR, ctypes.POINTER(ctypes.c_void_p)]
-k32.InitializeProcThreadAttributeList.argtypes = [ctypes.c_void_p, w.DWORD, w.DWORD, ctypes.POINTER(ctypes.c_size_t)]
-k32.UpdateProcThreadAttribute.argtypes = [ctypes.c_void_p, w.DWORD, ctypes.c_size_t, ctypes.c_void_p,
-                                          ctypes.c_size_t, ctypes.c_void_p, ctypes.c_void_p]
-k32.DeleteProcThreadAttributeList.argtypes = [ctypes.c_void_p]
-k32.CreateProcessW.argtypes = [w.LPCWSTR, w.LPWSTR, ctypes.c_void_p, ctypes.c_void_p, w.BOOL, w.DWORD,
-                               ctypes.c_void_p, w.LPCWSTR, ctypes.c_void_p, ctypes.POINTER(PROCESS_INFORMATION)]
-k32.WaitForSingleObject.argtypes = [w.HANDLE, w.DWORD]
-k32.TerminateProcess.argtypes = [w.HANDLE, w.UINT]
-k32.GetExitCodeProcess.argtypes = [w.HANDLE, ctypes.POINTER(w.DWORD)]
-k32.CloseHandle.argtypes = [w.HANDLE]
 
 
 def container_sid() -> tuple[ctypes.c_void_p, str]:
-    """The container's SID (made on first use), as a pointer and as text."""
-    sid = ctypes.c_void_p()
-    hr = userenv.CreateAppContainerProfile(NAME, NAME, "cuse sandbox spike", None, 0, ctypes.byref(sid))
-    if hr != 0:                                 # it exists already
-        hr = userenv.DeriveAppContainerSidFromAppContainerName(NAME, ctypes.byref(sid))
-        if hr != 0:
-            raise OSError(f"no AppContainer SID (HRESULT {hr & 0xFFFFFFFF:#x})")
-    text = w.LPWSTR()
-    if not adv.ConvertSidToStringSidW(sid, ctypes.byref(text)):
-        raise ctypes.WinError(ctypes.get_last_error())
-    return sid, text.value
-
-
-def grant(path: Path, sid: str, rights: str) -> bool:
-    """icacls grant to the container on a folder and what is in it. rights: M or RX."""
-    r = subprocess.run(["icacls", str(path), "/grant", f"*{sid}:(OI)(CI)({rights})", "/Q"],
-                       capture_output=True, text=True)
-    return r.returncode == 0
-
-
-def revoke(path: Path, sid: str) -> None:
-    subprocess.run(["icacls", str(path), "/remove", f"*{sid}", "/Q"], capture_output=True, text=True)
+    """The spike's own container (a name apart from the real one, deleted at the end)."""
+    return _container_sid(NAME)
 
 
 def run(command: str, sid: ctypes.c_void_p, cwd: Path, *, network: bool = False, timeout: float = 30,
@@ -158,18 +88,6 @@ def run(command: str, sid: ctypes.c_void_p, cwd: Path, *, network: bool = False,
     except OSError:
         text = ""
     return code, text, seconds
-
-
-def clean_env(tmp: Path, extra_path: list[str]) -> dict:
-    root = os.environ.get("SystemRoot", r"C:\Windows")
-    path = ";".join([*extra_path, rf"{root}\System32", root, rf"{root}\System32\WindowsPowerShell\v1.0"])
-    return {"SystemRoot": root, "SystemDrive": os.environ.get("SystemDrive", "C:"), "PATH": path,
-            "PATHEXT": ".COM;.EXE;.BAT;.CMD", "ComSpec": rf"{root}\System32\cmd.exe",
-            "TEMP": str(tmp), "TMP": str(tmp), "USERPROFILE": str(tmp), "HOME": str(tmp),
-            # CreateProcess refuses an AppContainer start without LOCALAPPDATA (error 203), and
-            # rewrites it to the container's own folder under ...\Packages\<name>\AC.
-            "LOCALAPPDATA": os.environ.get("LOCALAPPDATA", str(tmp)),
-            "PYTHONNOUSERSITE": "1", "PYTHONIOENCODING": "utf-8"}
 
 
 def can_read(target: Path) -> str:

@@ -92,8 +92,40 @@ Found on the way: `CreateProcess` fails with error 203 for an AppContainer when 
 environment block has no `LOCALAPPDATA`; Windows then rewrites it to the container's own
 folder (`Packages/<name>/AC` under it). A clean environment must carry it.
 
-Not yet tried: the job object and its UI limits, pipes for output (the spike writes output to
-a file), `pwsh`, Node, Git itself, and the attack list in step 6.
+Not yet tried: `pwsh`, Node, Git itself, and the attack list in step 6. (The job object, its UI
+limits and output pipes were tried in step 2: they work; see "As built, step 2".)
+
+### As built, step 2 (16 Nov)
+
+- `cuse/sandbox/windows.py`: `Sandbox(name)` (profile made or found; `sid`, `sid_text`),
+  `grant`/`revoke` (icacls `/grant *SID:(OI)(CI)(M|RX)` and `/remove *SID`, refusing any SID
+  that is not `S-1-15-2-...`), recorded in `<home>/sandbox.json` as `{path, rights, pid,
+  started}` (the file is deleted when empty); `sweep()` revokes records whose process has ended
+  (pid gone, or reused: its start is later than the grant). A path held by another live record
+  keeps its entry. Refused: a drive root, the profile, `%APPDATA%`, `%LOCALAPPDATA%`, cuse's
+  home, any folder holding one of those, and any folder holding `cuse.toml` or `keys.dat`.
+- `start()`: `CreateProcessW` suspended, with the capabilities attribute and a handle-list
+  attribute (only the two pipe ends are inherited), one pipe for stdout and stderr and one for
+  stdin; then a job (kill on close, 64 processes, 2 GB, all eight UI limits) and resume. None of
+  the UI limits stopped PowerShell 5.1 or Python, so none is dropped. When the command's own
+  process ends, the job is terminated, so nothing it left running holds the pipe or lives on.
+- Tool folders: the folders of `python`, `git`, `node`, `npm`, `pwsh` and this Python's two
+  prefixes (and their `Scripts`) go on `PATH`; those outside Windows and Program Files are
+  granted RX once per process, revoked at exit and by `sweep()`. Granting a large folder (the
+  base Python) takes a few seconds the first time in a process (icacls writes every file).
+- `cuse/tools/shell.py`, with `[sandbox] shell = "on"`: the working folder and
+  `<session>/sandbox-tmp` (a `mkdtemp` folder without a session) are granted M on the first
+  call and revoked, the temp folder removed, in `close()`. Bash is refused. `available()` false
+  fails closed. Every result's `data` has `"sandboxed": true`. With the setting off nothing of
+  this runs.
+- **Found:** PowerShell 5.1 checks each folder above its location by listing it, which the
+  container may not, and silently falls back to `C:\`; `Set-Location` to the real path is
+  denied the same way. Each sandboxed command therefore starts with a PowerShell drive rooted at
+  the working folder (`work:\`); relative paths, absolute paths inside the folder and native
+  programs all work, but `Get-Location` shows `work:\`.
+- **Network:** the gate's facts for `shell_run` say nothing about the network, so every
+  sandboxed command runs with the network off until step 3 passes the gate's `package` /
+  fetch verdict to the tool.
 
 ## Ubuntu: bubblewrap
 
