@@ -75,6 +75,9 @@ class Decision:
     verdict: str                    # allow | ask | deny
     kind: str = ""
     reason: str = ""
+    source: str = ""                # the policy layer whose rule decided (cuse.policy.SOURCES), or ""
+    rule: str = ""                  # that rule's text
+    where: str = ""                 # "file:line" of that rule
 
 
 @dataclass

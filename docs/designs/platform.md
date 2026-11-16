@@ -307,3 +307,30 @@ start at run begin, kept for the process.
 - 8: a server whose tool description changes after approval loses that tool until re-approved;
   an idle server stops; an oversized result goes to a file.
 - Each part has a `docs/status/` file saying what was run and what was not.
+
+## As built (17 Nov 2026): the core of section 2, by the lead
+
+- `cuse/policy.py`: `Rule` (text, verdict, source, where), `Layers`, `read_org` (strict: unknown
+  table, key or lock, or a wrong type, is a `PolicyError` naming file and line), `layers(config)`
+  (organization and user rules), `apply_locks`, `provenance(decision)`, `org_path()` (never from
+  the environment).
+- `Decision` has `source`, `rule`, `where`. The gate's rule section reads the layers; the
+  project's deny/ask and `/allow` are still read live from `config.extra_rules`. The `approval`
+  log event stores the three fields. `Gate.can_always(decision)` is false for an organization or
+  project ask; `remember("always")` then saves nothing.
+- A broken organization file: every call is denied with the file and line. `toolsets_denied`
+  is also refused in the gate, and `mode_max` is applied when a `Gate` is made, so both hold for
+  a `Config` built by hand.
+- `tests/harness/test_policy_layers.py`: 17 tests, with 300 random worlds for "a lower layer
+  never widens" and "an organization deny or ask always holds".
+- One thing the property test made plain: a rule on the kind `delete` does not cover a run
+  deleting a file that same run created (the gate does not call that a delete). An
+  administrator who wants every `del` asked writes a tool rule such as `shell_run(*del *)`.
+
+Left for the Opus lead (W16): the schema module for `cuse.toml` and `cuse config check|schema`;
+`cuse policy explain`; the trust store (section 0); the run refusing to start, with the reason,
+when `layers.problem` is set (today each call is refused); the provenance line and the hidden
+"Always" in the app's and the terminal's approval prompts (`policy.provenance`,
+`gate.can_always`); locked settings greyed in Settings; the doctor check on the organization
+file's permissions; `plugins_allowed`, `project_trust` and `remote` are read and validated but
+nothing enforces them yet.

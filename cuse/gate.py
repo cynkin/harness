@@ -30,6 +30,7 @@ from urllib.request import url2pathname
 from agent import commands
 from agent.hands import risk
 
+from . import policy
 from .types import Decision
 
 # ---------------------------------------------------------------- kinds, as data
@@ -1506,6 +1507,8 @@ def plain(decision: Decision, call, mode: str = "ask") -> str:
     """One short sentence on what the call does and why it is asked or refused (at most ~WORDS
     words, a file by its name). The model reads the same sentence when it is refused."""
     reason, kind = decision.reason or "", decision.kind
+    if kind == "error" and getattr(decision, "source", "") == "organization":
+        return reason[:1].upper() + reason[1:]
     if kind == "error":
         return "The gate failed, so it is not run."
     if kind == "outside_sandbox":
@@ -1514,7 +1517,9 @@ def plain(decision: Decision, call, mode: str = "ask") -> str:
         what = re.sub(r"\s*\([^)]*\)", "", _short_paths(reason.split(";")[0])).removeprefix("it ")
         text = "Never allowed: " + _cap(what, WORDS - 4).rstrip(".") + "."      # (the details) are in the request
         return text + (" Use ask_user." if "ask_user" in reason else "")
-    if reason.startswith("policy.toml") or reason.startswith("plan mode"):
+    if reason.startswith(("policy.toml", "plan mode", "organization policy", "project rule")):
+        reason = (reason.replace("organization policy", "Your organization's rule")
+                  .replace("project rule (.cuse/cuse.toml)", "This project's rule"))
         return _cap(_short_paths(reason.replace("policy.toml [harness]", "Your rule")))
     if reason.startswith("the checker thinks"):     # its own words say what the call does
         said = reason.split("): ", 1)[1] if "): " in reason else KIND_WHY.get(kind, "does something")
@@ -1539,7 +1544,10 @@ class Gate:
     def __init__(self, config, checker=None):
         self.config = config
         self.checker = checker
-        self.rules = load_rules(config.policy_path)
+        self.rules = load_rules(config.policy_path)      # the user's file, as before (settings read it)
+        self.layers = policy.layers(config)              # organization and user rules, each with its source
+        if self.layers.locks:                            # the caps hold even for a Config built by hand
+            policy.apply_locks(config, self.layers.locks)
 
     # -- the check
 
@@ -1559,16 +1567,18 @@ class Gate:
         # Keep the log readable: an ask or a deny, and an allow that a rule or a remembered answer
         # made; a plain allow (nothing to ask) is not an approval event.
         if decision.verdict != "allow":
-            decision = Decision(decision.verdict, decision.kind, plain(decision, call, self.config.mode))
+            decision = Decision(decision.verdict, decision.kind, plain(decision, call, self.config.mode),
+                                decision.source, decision.rule, decision.where)
         if self._loggable(decision, call, tool, ctx):
+            came = {k: getattr(decision, k) for k in ("source", "rule", "where") if getattr(decision, k)}
             _log(ctx, "approval", tool=tool.name, kind=decision.kind, verdict=decision.verdict,
-                 reason=decision.reason, confidence=confidence)
+                 reason=decision.reason, confidence=confidence, **came)
         return decision
 
     def _loggable(self, decision, call, tool, ctx) -> bool:
         if decision.verdict != "allow":
             return True
-        if decision.reason.startswith(("policy.toml", "/allow")):
+        if decision.rule or decision.reason.startswith(("policy.toml", "/allow")):
             return True
         if call is not None and "package" in call.kinds:    # an auto-install is always noted
             return True
@@ -1584,24 +1594,45 @@ class Gate:
         primary = min(kinds, key=SEVERITY.index) if kinds else ""
         if call.hard:
             return Decision("deny", "hard_deny", call.hard), None
-        for rule in self.rules["deny"] + self._extra("deny"):
-            if _matches(rule, tool, call, allow=False):
-                return Decision("deny", primary, f"policy.toml [harness] denies it: {rule}"), None
+        # The layers (cuse.policy): a deny or an ask from any of them, then an allow from the
+        # organization, the user or this conversation. A project file never allows.
+        layers = self.layers
+        if layers.problem:
+            return Decision("deny", "error", layers.problem, "organization"), None
+        if layers.toolset_denied(getattr(tool, "toolset", "")):
+            return Decision("deny", primary, f"organization policy turns the {tool.toolset} tools off",
+                            "organization", f"toolsets_denied: {tool.toolset}"), None
+
+        def made(r):
+            return Decision(r.verdict, primary, r.reason(), r.source, r.text, r.where)
+
+        def rules(verdict):
+            """The organization's rules, then the user's (self.rules, which "always" and the
+            settings change), then the project's (read live: they are per conversation)."""
+            where = {r.text: r.where for r in layers.of(verdict) if r.source == "user"}
+            return ([r for r in layers.of(verdict) if r.source == "organization"]
+                    + [policy.Rule(t, verdict, "user", where.get(t, "")) for t in self.rules[verdict]]
+                    + ([] if verdict == "allow" else [policy.Rule(t, verdict, "project") for t in self._extra(verdict)]))
+        for r in rules("deny"):
+            if _matches(r.text, tool, call, allow=False):
+                return made(r), None
         if self.config.mode == "plan" and tool.effect != "read":
             return Decision("deny", primary, "plan mode: only tools that read may run"), None
-        for rule in self.rules["ask"] + self._extra("ask"):
-            if _matches(rule, tool, call, allow=False):
-                return Decision("ask", primary, f"policy.toml [harness] asks first: {rule}"), None
+        for r in rules("ask"):
+            if _matches(r.text, tool, call, allow=False):
+                return made(r), None
         locked = bool(NEVER_ALLOWED & set(kinds))
-        for rule in [] if locked else self.rules["allow"]:
-            if _matches(rule, tool, call, allow=True):
-                return Decision("allow", primary, f"policy.toml [harness] allows it: {rule}"), None
-        if not locked and (covered := _allowed_by_kinds(self.rules["allow"], call)):
-            return Decision("allow", primary, f"policy.toml [harness] allows {covered}"), None
+        filed = [] if locked else rules("allow")
+        for r in filed:
+            if _matches(r.text, tool, call, allow=True):
+                return made(r), None
+        if not locked and (covered := _allowed_by_kinds([r.text for r in filed], call)):
+            return Decision("allow", primary, f"policy.toml [harness] allows {covered}", "user", covered), None
         if call.question is None and not NEVER_RULED & set(kinds):     # never a click the checker judges
             for rule in self._extra("allow"):
                 if _matches(rule, tool, call, allow=True):
-                    return Decision("allow", primary, f"/allow for this conversation: {rule}"), None
+                    return Decision("allow", primary, f"/allow for this conversation: {rule}",
+                                    "session", rule), None
 
         # The kinds, by the mode. The worst verdict decides; the most severe kind among them names it.
         session = _session(ctx)
@@ -1727,12 +1758,20 @@ class Gate:
                 _folders(ctx).update(_norm(p) for p in call.places)
             else:
                 session.add((tool.name, kind))
-        if answer != "always" or decision.kind == "hard_deny":
+        if answer != "always" or decision.kind == "hard_deny" or not self.can_always(decision):
             return ""
         rule = self.always_rule(tool, args, ctx, call)
         save_allow(self.config.policy_path, rule, decision.kind)
         self.rules = load_rules(self.config.policy_path)
+        self.layers = policy.layers(self.config)
         return rule
+
+    def can_always(self, decision: Decision) -> bool:
+        """Would a saved "always" take effect? Not for an ask the organization or the project
+        wrote (their ask is checked before any allow), nor for a kind no rule may allow."""
+        if decision.source in ("organization", "project"):
+            return False
+        return decision.kind not in NEVER_ALLOWED
 
     def always_rule(self, tool, args, ctx, call: Call | None = None) -> str:
         """The allow rule an "always" answer saves: this tool on exactly this subject."""
