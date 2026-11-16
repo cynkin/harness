@@ -177,6 +177,14 @@ limits and output pipes were tried in step 2: they work; see "As built, step 2".
   " (ran outside the sandbox)" to a `shell_run` line when `data["sandboxed"]` is a bool; without
   the key (sandbox off) the line is unchanged. Callers: `tui/render.py`, `app/ui/views/run.js`.
 
+### Step 6, the attacks (16 Nov)
+
+`tests/harness/test_sandbox_attacks.py`: 32 attacks covering links, subst, UNC and device paths,
+ADS, schtasks, WMI, COM, the clipboard, windows, pipes, loopback with the network off and on,
+the registry, other processes, icacls, resources, the harness's files and Python-level tricks.
+No escape. Results and findings are in `docs/status/sandbox-attacks.md` (it replaces "into
+`docs/status/sandbox.md`" below).
+
 ## Ubuntu: bubblewrap
 
 `bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs $HOME
