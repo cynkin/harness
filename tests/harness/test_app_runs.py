@@ -17,6 +17,9 @@ from tests.harness.test_loop import PLAN, Checker, Driver, Gate, Strong, add, do
 
 @pytest.fixture(autouse=True)
 def only_core_and_test_tools(monkeypatch):
+    # Load everything first: a tool module imported while the registry is narrowed registers
+    # into the narrowed dict, which is thrown away, and is never registered again.
+    registry.load()
     monkeypatch.setattr(registry, "_loaded", True)
     monkeypatch.setattr(registry, "_tools", {k: v for k, v in registry._tools.items() if v.toolset == "core"})
     add("echo")
