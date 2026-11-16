@@ -46,6 +46,7 @@ class Config:
     browser: dict = field(default_factory=dict)                    # how the browser is reached
     hooks: list[dict] = field(default_factory=list)                # [[hooks]] as read; cuse.hooks checks them
     mcp: dict[str, dict] = field(default_factory=dict)             # [mcp.<name>] as read; cuse.mcp checks them
+    profiles: dict[str, dict] = field(default_factory=dict)        # [profiles."pattern"]: llm.profile reads them
     policy_path: Path = ROOT / "policy.toml"
     root: Path = ROOT
 
@@ -77,4 +78,6 @@ def load(path: Path | None = None) -> Config:
     cfg.hooks = list(hooks) if isinstance(hooks, list) else [hooks]     # a bad shape is reported at run start
     mcp = data.get("mcp") or {}
     cfg.mcp = dict(mcp) if isinstance(mcp, dict) else {}
+    profiles = data.get("profiles") or {}
+    cfg.profiles = {k: dict(v) for k, v in profiles.items() if isinstance(v, dict)} if isinstance(profiles, dict) else {}
     return cfg
