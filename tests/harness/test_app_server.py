@@ -163,7 +163,8 @@ def test_create_stream_events_and_finish(make):
     assert events["events"][0]["type"] == "start" and events["events"][-1]["type"] == "end"
     after = c.call("GET", f"/api/sessions/{sid}/events?after=3")[1]["events"]
     assert after[0]["seq"] == 4
-    wait_for(lambda: {"type": "status", "session": sid, "status": "done"} in stream.messages)
+    wait_for(lambda: {"type": "status", "session": sid, "status": "done"}
+             in [{k: v for k, v in m.items() if k != "paused_seconds"} for m in stream.messages])
     assert any(m["type"] == "event" and m["event"]["type"] == "end" for m in stream.messages)
     rows = c.call("GET", "/api/sessions?q=answer")[1]
     assert rows[0]["id"] == sid and rows[0]["status"] == "done"

@@ -1,7 +1,7 @@
 // Centred sheets: New task, first run, the command palette. One at a time.
 import { h, clear, button, iconButton, statusDot, STATUS, shortDate } from '../dom.js';
 import { icon } from '../icons.js';
-import { state, set } from '../store.js';
+import { state, set, MODES } from '../store.js';
 import { get, post, put, enc } from '../api.js';
 import { startTask, openSettings, openHarness, togglePanel, setTheme, toast, refreshInfo } from '../app.js';
 import { stopCurrent, exportRun } from './run.js';
@@ -53,7 +53,6 @@ function trap(ev, box) {
 
 // --- New task ---
 
-const MODES = [['ask', 'Ask before risky actions'], ['edits', 'Edit files without asking'], ['goal', 'Follow the goal'], ['plan', 'Plan only']];
 const TOOLSETS = { core: 'Core', browser: 'Browser', app: 'Apps', shell: 'Shell', files: 'Files', web: 'Web', system: 'System', agents: 'Sub-agents', memory: 'Memory' };
 
 // The unsent goal is kept on this device; storage may be off, so neither call may throw.
@@ -68,7 +67,7 @@ export function openNewTask(goal = '') {
   const draft = goal || readDraft();
   const goalEl = h('textarea', { class: 'input goal-input', rows: 4, placeholder: 'For example: find the cheapest flight from Leeds to Lisbon next Friday and write the options to flights.txt', 'aria-label': 'Goal', autofocus: true }, draft);
   goalEl.value = draft;
-  const mode = select('Mode', MODES, cfg.mode || 'ask');
+  const mode = select('Mode', MODES.map(([k, t]) => [k, t]), cfg.mode || 'ask');
   const folder = h('input', { class: 'input', type: 'text', value: state.info?.workdir || '', 'aria-label': 'Working folder', spellcheck: 'false' });
   const model = select('Model', [['', `Default${cfg.models?.driver?.[0] ? ` (${cfg.models.driver[0]})` : ''}`], ...models.map((m) => [m, m])], '');
   const browserUse = cfg.browser?.use || 'own';

@@ -16,6 +16,7 @@ import json
 import mimetypes
 import queue
 import random
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -397,7 +398,7 @@ def answer_request(rid, body):
 
 def meta(s):
     return {k: s[k] for k in ("id", "goal", "status", "started", "ended", "steps", "seconds", "cost", "verified",
-                              "mode", "workdir", "toolsets", "model")}
+                              "mode", "workdir", "toolsets", "model")} | {"paused_seconds": s.get("paused_seconds", 0)}
 
 
 def seed():
@@ -559,7 +560,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True})
         if key == ("POST", "pick-folder"):
             return self._send(200, {"path": WORKDIR})
-        if key == ("GET", "doctor"):
+        if key == ("GET", "doctor") and len(p) == 1:
             return self._send(200, {"rows": [
                 {"what": "settings", "ok": True, "detail": "cuse.toml (mock)"},
                 {"what": "model driver", "ok": True, "detail": "deepseek:deepseek-flash (key stored by the app)"},
@@ -567,6 +568,18 @@ class Handler(BaseHTTPRequestHandler):
                 {"what": "Ollama", "ok": None, "detail": "not used by any role"},
                 {"what": "home", "ok": True, "detail": "(mock home, writable)"},
                 {"what": "versions", "ok": True, "detail": "cuse 0.1.0 (mock)"}]})
+        if p == ["doctor", "security"] and method == "GET":
+            return self._send(200, {"rows": [
+                {"severity": "medium", "what": "mode is goal in cuse.toml (mock)", "fix": "use ask unless the goals are trusted"},
+                {"severity": "low", "what": "<b>the tools of app are not offered</b> (mock: markup shown as text)", "fix": "install uiautomation"}]})
+        if key == ("GET", "mcp"):
+            return self._send(200, {"servers": [
+                {"name": "files", "configured": True, "command": "python mcp_files.py", "state": "not started yet",
+                 "error": "", "tools": [], "skipped": []},
+                {"name": "broken", "configured": True, "command": "nope", "state": "failed",
+                 "error": "FileNotFoundError: <script>nope</script>", "tools": [], "skipped": []}]})
+        if key == ("GET", "hooks"):
+            return self._send(200, {"hooks": [{"on": "before_tool", "match": "shell_*", "run": "python check.py", "timeout": 10}]})
         if p[0] == "harness":
             return self.harness(method, p[1:], qs, body)
         return self._err(404, "no such endpoint")
@@ -598,6 +611,9 @@ class Handler(BaseHTTPRequestHandler):
             if method == "GET":
                 q = qs.get("q", [""])[0].lower()
                 rows = [meta(s) for s in SESSIONS.values() if q in s["goal"].lower()]
+                if q:       # as cuse/search.py: matched words in [brackets]
+                    for r in rows:
+                        r["snippets"] = [re.sub(re.escape(q), lambda m: f"[{m.group(0)}]", r["goal"], flags=re.I)]
                 return self._send(200, sorted(rows, key=lambda r: -r["started"]))
             goal = (body.get("goal") or "").strip()
             if not goal:
@@ -683,6 +699,14 @@ class Handler(BaseHTTPRequestHandler):
             paths = {x for c in s["changes"] for x in c["paths"]}
             return self._send(200, [{"path": p, "name": p.split("\\")[-1].split("/")[-1], "how": "backup", "exists": True,
                                      "size": 48, "image": False} for p in sorted(paths)])
+        if method == "GET" and sub == "context":
+            parts = {"system prompt": 1800, "tool list": 2400, "goal and first message": 120,
+                     "history": 40 * len(s["events"]), "tool results": 90 * len(s["events"])}
+            return self._send(200, {"parts": parts, "total": sum(parts.values()), "limit": 60000})
+        if method == "POST" and sub == "compact":
+            if s["status"] in ("running", "waiting", "paused"):
+                return self._err(409, "Compact a run that is not going; stop it first.")
+            return self._send(200, {"before": 6000, "after": 2100, "stage": 2})
         if method == "GET" and sub == "export":
             fmt = qs.get("format", ["md"])[0]
             if fmt == "json":

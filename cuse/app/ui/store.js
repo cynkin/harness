@@ -75,4 +75,13 @@ export function run(id) {
   return state.runs.get(id);
 }
 
-export const currentSession = () => state.sessions.find((s) => s.id === state.current) || null;
+// The modes, strictest first (cuse.config.MODES), with the words the interface uses for them.
+export const MODES = [
+  ['plan', 'Plan only', 'Reads and plans; changes nothing on this PC.'],
+  ['ask', 'Ask before risky actions', 'Downloads, sending, deleting and risky apps wait for your yes.'],
+  ['edits', 'Edit files freely, ask for the rest', 'Writes and changes files in the working folder unasked (copies kept); everything else as Ask.'],
+  ['goal', 'Follow the goal', 'What the goal asks for counts as your yes. Anything beyond it is still asked.'],
+];
+export const modeLabel = (m) => (MODES.find(([k]) => k === m) || [])[1] || m || '—';
+
+export const currentSession =() => state.sessions.find((s) => s.id === state.current) || null;

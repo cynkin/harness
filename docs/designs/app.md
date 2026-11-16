@@ -44,7 +44,7 @@ packaging/        cuse-server.spec (PyInstaller, the sidecar)
 | Method and path | Does |
 |---|---|
 | `GET /api/state` | `{version, home, workdir, config: {mode, toolsets, limits, browser, memory, models: {role: [..]}}, providers: [{name, kind, url, has_key}]}` |
-| `GET /api/sessions?q=` | newest first: `[{id, goal, status, started, ended, steps, seconds, cost, verified, folder, mode, workdir, toolsets, model}]`; `started`/`ended` are seconds since the epoch (as is every event's `t`). status: `running`, `waiting` (on the person), `paused`, `done`, `gave_up`, `stopped`, `error`, `out_of_budget` |
+| `GET /api/sessions?q=` | newest first: `[{id, goal, status, started, ended, steps, seconds, cost, verified, folder, mode, workdir, toolsets, model, paused_seconds}]` (with `q`, also `snippets`, matched words in `[ ]`, shown bold from text nodes under the session); `started`/`ended` are seconds since the epoch (as is every event's `t`). status: `running`, `waiting` (on the person), `paused`, `done`, `gave_up`, `stopped`, `error`, `out_of_budget` |
 | `POST /api/sessions` | `{goal, mode?, driver?, workdir?, toolsets?, browser?}` → `{id}`; the run starts |
 | `GET /api/sessions/{id}/events?after=seq` | `{events: [...], status, pending: [...]}`: the session log as written |
 | `POST /api/sessions/{id}/stop` | stops the run |
@@ -62,6 +62,11 @@ packaging/        cuse-server.spec (PyInstaller, the sidecar)
 | `GET /api/sessions/{id}/export?format=md\|json` | `{filename, kind, content}` |
 | `POST /api/pick-folder` | `{start?}` → `{path}` ("" when cancelled): the native folder dialog |
 | `GET /api/doctor` | `{rows: [{what, ok, detail}]}`: the checks of `cuse doctor` plus home and versions |
+| `GET /api/doctor/security` | `{rows: [{severity, what, fix}]}`: `cuse.doctor.security`, worst first; read-only (Settings, About, "Security check") |
+| `GET /api/mcp` | `{servers: [{name, configured, command, state, error, tools, skipped}]}`: `mcp.manager().status()` merged with `[mcp.*]`; `state` is `running`, `failed` or `not started yet` (Settings, Connections) |
+| `GET /api/hooks` | `{hooks: [{on, match, run, timeout}]}`: `Config.hooks`, read-only (Settings, Connections) |
+| `GET /api/sessions/{id}/context` | `{parts, total, limit}`: `loop.context_report` (inspector, Details, a stacked bar) |
+| `POST /api/sessions/{id}/compact` | `{keep?}` → `{before, after, stage}`: `loop.compact_now`; 409 while the run is going |
 | `GET /api/harness/overview?days=`, `/suites`, `/runs`, `/runs/{id}`, `/compare?a=&b=`; `POST /api/harness/suites/{set}/run` | the Harness views (docs/designs/app-controls.md, section 2) |
 | `POST /api/requests/{rid}` | answers a pending request: `{answer: once\|session\|always\|no}` or `{text}` |
 | `GET /api/stream` | server-sent events, one JSON object each (below) |
@@ -77,11 +82,18 @@ The stream carries:
 
 ```
 {"type": "event",   "session": id, "event": {...}}        every session-log event as it is written
-{"type": "status",  "session": id, "status": "..."}
+{"type": "status",  "session": id, "status": "...", "paused_seconds": n}   the header's clock subtracts paused time
 {"type": "request", "session": id, "request": {"id", "kind": "approval", "tool", "args", "why", "what"}}
 {"type": "request", "session": id, "request": {"id", "kind": "question", "question"}}
 {"type": "settled", "session": id, "id": rid}             a request was answered or timed out
 ```
+
+A run's settings are `config.load(workdir=<its working folder>)`: the project file may only narrow,
+and a run's own mode or tool sets cannot widen what it narrowed. What it tried to widen is the
+`project_settings` event, drawn as a harness note at the top of the transcript. Every mode of
+`config.MODES` is accepted; the interface names them from one list in `ui/store.js`. The streamed
+reply row shows the newest lines only (at most five), is never announced piece by piece, and is
+cleared when the run stops.
 
 A request that gets no answer in `limits.approval_seconds` is a "no". A message from the person
 enters the log as a `user` event before the next model call (`loop` reads `ctx.state["inbox"]`).
@@ -120,7 +132,8 @@ with sensible defaults: mode (Ask before risky actions / Follow the goal / Plan 
 folder, model, browser (hidden / visible), and which tool sets are on.
 
 Settings is a page with sections: Models and keys (per provider: key, test button, the model for
-each role), Permissions (mode; the rules, editable), Limits, Memory, Skills, About.
+each role), Permissions (mode; the rules, editable), Limits, Memory, Skills, Connections (MCP
+servers and hooks, read-only: edited in `cuse.toml`), About (with the Security check).
 
 First run: a short sheet that asks for one model (a key for a hosted one, or a local Ollama
 address), tests it, and ends. Nothing else is asked.

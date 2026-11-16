@@ -1,7 +1,7 @@
 // The right panel: Plan, Changes (with Undo), Details.
-import { h, clear, button, iconButton, basename, clockTime, duration, money, count, STATUS, isLive, toMs } from '../dom.js';
+import { h, clear, button, iconButton, basename, clockTime, duration, money, count, STATUS, isLive, toMs, liveSeconds } from '../dom.js';
 import { icon } from '../icons.js';
-import { state, set, on, run as runOf, currentSession } from '../store.js';
+import { state, set, on, run as runOf, currentSession, modeLabel } from '../store.js';
 import { get, post, enc } from '../api.js';
 import { planOf, skeleton, errorBox } from './run.js';
 import { toast, togglePanel, openTrace } from '../app.js';
@@ -135,13 +135,12 @@ function details() {
   let tokens = end?.usage ? (end.usage.prompt || 0) + (end.usage.completion || 0) : 0;
   if (!tokens) for (const e of r.events) if (e.type === 'assistant' && e.usage) tokens += (e.usage.prompt || 0) + (e.usage.completion || 0);
   const status = r.status || s.status;
-  const secs = isLive(status) && s.started ? (Date.now() - toMs(s.started)) / 1000 : s.seconds;
-  const MODES = { ask: 'Ask before risky actions', goal: 'Follow the goal', plan: 'Plan only' };
+  const secs = isLive(status) && s.started ? liveSeconds(s.started, status, s.paused) : s.seconds;
   const folder = s.workdir || state.info?.workdir;
   clear(el.body, h('dl', { class: 'details' },
     row('Status', STATUS[status] || status || '—'),
     row('Model', model, 'mono'),
-    row('Mode', MODES[s.mode || cfg.mode] || s.mode || cfg.mode || '—'),
+    row('Mode', modeLabel(s.mode || cfg.mode)),
     h('div', { class: 'drow' }, h('dt', null, 'Working folder'), h('dd', null,
       h('span', { class: 'mono wrap' }, folder || '—'),
       folder ? button('Show in Explorer', () => post('/api/reveal', { path: folder }).catch((e) => toast(e.message, 'error')), { kind: 'link' }) : null)),
@@ -151,7 +150,49 @@ function details() {
       meter('Time', secs || 0, lim.seconds, (v) => duration(v)),
       meter('Tokens', tokens, lim.tokens, count))),
     row('Cost', s.cost != null ? money(s.cost) : '—'),
-    row('Run', s.id || state.current, 'mono small')));
+    row('Run', s.id || state.current, 'mono small')),
+    contextBlock(state.current, r, isLive(status)));
+}
+
+// --- Context: what fills the model's context (loop.context_report), and Compact for a run not going.
+
+const PARTS = [['system prompt', 'System prompt'], ['tool list', 'Tool list'], ['goal and first message', 'Goal'],
+  ['history', 'History'], ['tool results', 'Tool results']];
+
+function contextBlock(id, r, live) {
+  const box = h('div', { class: 'ctx' });
+  if (!r.context || Date.now() - (r.contextAt || 0) > 10000) {
+    if (!r.contextLoading) {
+      r.contextLoading = true;
+      get(`/api/sessions/${enc(id)}/context`)
+        .then((c) => { r.context = c; r.contextError = ''; })
+        .catch((e) => { r.contextError = e.message; })
+        .finally(() => { r.contextAt = Date.now(); r.contextLoading = false; if (state.current === id && state.inspectorTab === 'details') render(); });
+    }
+  }
+  const c = r.context;
+  if (!c) return clear(box, h('h3', { class: 'label' }, 'Context'), r.contextError ? h('p', { class: 'small error-text' }, r.contextError) : skeleton(1));
+  const scale = Math.max(c.limit || 0, c.total || 0) || 1;
+  const bar = h('div', { class: 'ctx-bar', role: 'img', 'aria-label': `${count(c.total)} of ${count(c.limit)} tokens in the context` },
+    PARTS.map(([k], i) => h('span', { class: `ctx-seg s${i}`, style: `width:${(((c.parts || {})[k] || 0) / scale * 100).toFixed(2)}%` })));
+  const legend = h('ul', { class: 'ctx-legend' }, PARTS.map(([k, label], i) =>
+    h('li', null, h('i', { class: `ctx-seg s${i}`, 'aria-hidden': 'true' }), h('span', null, label), h('span', { class: 'muted' }, count((c.parts || {})[k] || 0)))));
+  const said = h('p', { class: 'small muted', 'aria-live': 'polite' }, r.compacted || '');
+  const keep = h('input', { class: 'input', type: 'text', placeholder: 'What to keep (optional)', 'aria-label': 'What the summary should keep' });
+  const go = button('Compact', async () => {
+    go.disabled = true; said.textContent = 'Compacting…';
+    try {
+      const res = await post(`/api/sessions/${enc(id)}/compact`, { keep: keep.value.trim() });
+      r.compacted = res.stage ? `Compacted: ${count(res.before)} to ${count(res.after)} tokens.` : `Nothing to compact (${count(res.before)} tokens).`;
+      r.context = null;
+    } catch (e) { r.compacted = ''; toast(e.message, 'error'); }
+    go.disabled = false;
+    if (state.current === id && state.inspectorTab === 'details') render();
+  }, { kind: 'quiet small', title: 'Summarise older messages so a resumed run starts with a smaller context' });
+  return clear(box, h('h3', { class: 'label' }, 'Context'),
+    h('p', { class: 'small' }, `${count(c.total)} of ${count(c.limit)} tokens (estimated)`), bar, legend,
+    live ? h('p', { class: 'small muted' }, 'Compact is available when the run is not going.') : h('div', { class: 'ctx-compact' }, keep, go),
+    said);
 }
 
 const row = (k, v, cls = '') => h('div', { class: 'drow' }, h('dt', null, k), h('dd', { class: cls }, String(v)));

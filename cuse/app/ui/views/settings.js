@@ -1,7 +1,7 @@
 // Settings: a page with sections. Models and keys, Permissions, Limits, Memory, Skills, About.
 import { h, clear, button, iconButton } from '../dom.js';
 import { icon } from '../icons.js';
-import { state, set, on } from '../store.js';
+import { state, set, on, MODES } from '../store.js';
 import { get, put, post, del, enc } from '../api.js';
 import { toast, refreshInfo, closeSettings, setTheme, setReduceMotion } from '../app.js';
 import { skeleton, errorBox } from './run.js';
@@ -9,7 +9,7 @@ import { showResult, openDiagnostics } from './sheets.js';
 
 const SECTIONS = [
   ['models', 'Models and keys', 'cpu'], ['permissions', 'Permissions', 'shield'], ['limits', 'Limits', 'gauge'],
-  ['workspace', 'Workspace', 'folder'], ['memory', 'Memory', 'bookmark'], ['skills', 'Skills', 'book'], ['appearance', 'Appearance', 'sun'], ['about', 'About', 'info'],
+  ['workspace', 'Workspace', 'folder'], ['memory', 'Memory', 'bookmark'], ['skills', 'Skills', 'book'], ['connections', 'Connections', 'branch'], ['appearance', 'Appearance', 'sun'], ['about', 'About', 'info'],
 ];
 const ROLES = { driver: 'Main model', strong: 'For hard steps', helper: 'Sub-agents', checker: 'Checks the result', vision: 'Reads the screen' };
 
@@ -35,7 +35,7 @@ function render() {
   clear(el.root, nav, h('div', { class: 'set-scroll' }, el.page));
   const title = SECTIONS.find(([k]) => k === state.section)?.[1] || '';
   el.page.append(h('h1', { class: 'set-title' }, title));
-  ({ models, permissions, limits, workspace, memory, skills, appearance, about })[state.section]?.();
+  ({ models, permissions, limits, workspace, memory, skills, connections, appearance, about })[state.section]?.();
 }
 
 const section = (title, ...kids) => h('section', { class: 'set-section' }, title ? h('h2', null, title) : null, kids);
@@ -102,12 +102,7 @@ function providerCard(p) {
 
 // --- Permissions ---
 
-const MODE_INFO = [
-  ['ask', 'Ask before risky actions', 'Downloads, sending, deleting and risky apps wait for your yes.'],
-  ['edits', 'Edit files without asking', 'Writes and changes files in the working folder unasked (copies kept); everything else as Ask.'],
-  ['goal', 'Follow the goal', 'What the goal asks for counts as your yes. Anything beyond it is still asked.'],
-  ['plan', 'Plan only', 'Reads and plans; changes nothing on this PC.'],
-];
+const MODE_INFO = MODES;
 const LISTS = [['deny', 'Never allow', 'Blocked whatever the goal says.'], ['ask', 'Ask first', 'Always waits for your answer.'], ['allow', 'Allow', 'Never asked about.']];
 
 async function permissions() {
@@ -296,4 +291,46 @@ function about() {
       h('div', { class: 'drow' }, h('dt', null, 'Data folder'), h('dd', { class: 'mono wrap' }, i.home || '—')),
       h('div', { class: 'drow' }, h('dt', null, 'Default working folder'), h('dd', { class: 'mono wrap' }, i.workdir || '—')))),
     section('Keyboard', h('dl', { class: 'keys' }, keys.map(([k, t]) => h('div', { class: 'drow' }, h('dt', null, h('kbd', null, k)), h('dd', null, t))))));
+  const found = h('div', { 'aria-live': 'polite' });
+  const run = button('Security check', async () => {
+    run.disabled = true;
+    clear(found, skeleton(3));
+    try {
+      const { rows } = await get('/api/doctor/security');
+      clear(found, rows.length ? h('table', { class: 'sec-table' },
+        h('thead', null, h('tr', null, h('th', null, 'Severity'), h('th', null, 'What'), h('th', null, 'Fix'))),
+        h('tbody', null, rows.map((r) => h('tr', null,
+          h('td', null, h('span', { class: `sev ${['high', 'medium', 'low'].includes(r.severity) ? r.severity : ''}` }, r.severity)),
+          h('td', null, r.what), h('td', { class: 'small' }, r.fix)))))
+        : h('p', { class: 'empty' }, 'No findings.'));
+    } catch (e) { clear(found, errorBox(`The check could not run. ${e.message}`, () => run.click())); }
+    run.disabled = false;
+  }, { kind: 'quiet', icon: 'shield' });
+  el.page.append(section('Security check',
+    h('p', { class: 'small muted' }, 'The checks of cuse doctor --security: allow rules, the goal mode, keys in plain text, the browser’s debug port, profiles, writable commands and the home folder. It only reads; fix what it finds yourself.'),
+    h('div', { class: 'row' }, run), found));
+}
+
+// --- Connections (read-only: edited in cuse.toml) ---
+
+async function connections() {
+  const servers = h('div', null, skeleton(2));
+  const hooks = h('div', null, skeleton(2));
+  el.page.append(
+    h('p', { class: 'small muted' }, 'MCP servers and hooks are edited in cuse.toml in the data folder; this page only shows them.'),
+    section('MCP servers', servers), section('Hooks', hooks));
+  get('/api/mcp').then(({ servers: rows }) => clear(servers, rows.length ? h('dl', { class: 'details' }, rows.map((s) =>
+    h('div', { class: 'drow' }, h('dt', { class: 'mono' }, s.name), h('dd', null,
+      h('div', null, s.state === 'running' ? `Running, ${s.tools.length} tool${s.tools.length === 1 ? '' : 's'}` : s.state === 'failed' ? 'Failed' : 'Not started yet'),
+      s.command ? h('div', { class: 'mono small muted wrap' }, s.command) : null,
+      s.error ? h('div', { class: 'small error-text wrap' }, s.error) : null,
+      s.tools.length ? h('div', { class: 'mono small muted wrap' }, s.tools.join(', ')) : null))))
+    : h('p', { class: 'empty' }, 'No MCP servers. Add one as [mcp.<name>] in cuse.toml.')))
+    .catch((e) => clear(servers, errorBox(`The servers could not be loaded. ${e.message}`, () => render())));
+  get('/api/hooks').then(({ hooks: rows }) => clear(hooks, rows.length ? h('dl', { class: 'details' }, rows.map((k) =>
+    h('div', { class: 'drow' }, h('dt', null, String(k.on ?? '—')), h('dd', null,
+      h('div', { class: 'mono wrap' }, String(k.run ?? '')),
+      h('div', { class: 'small muted' }, [k.match ? `matches ${k.match}` : 'every tool', k.timeout ? `${k.timeout} s at most` : ''].filter(Boolean).join(' · '))))))
+    : h('p', { class: 'empty' }, 'No hooks. Add one as [[hooks]] in cuse.toml.')))
+    .catch((e) => clear(hooks, errorBox(`The hooks could not be loaded. ${e.message}`, () => render())));
 }

@@ -116,7 +116,7 @@ def test_a_run_starts_streams_its_events_and_finishes(tmp_path):
     h = Harness(tmp_path, [reply(PLAN), reply(("echo", {"text": "hi"})), reply(done())])
     sid = h.runs.start("find the answer")
     assert h.finished(sid) == "done"
-    msgs = h.messages()
+    msgs = [{k: v for k, v in m.items() if k != "paused_seconds"} for m in h.messages()]   # paused time: test_app_catchup
     assert {"type": "status", "session": sid, "status": "running"} in msgs
     kinds = [m["event"]["type"] for m in msgs if m["type"] == "event"]
     assert kinds[0] == "system" and kinds[-1] == "end"     # "start" is written before the listener

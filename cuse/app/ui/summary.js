@@ -80,6 +80,7 @@ export function noteText(e) {
   switch (e.type) {
     case 'reminder': return (e.kinds || []).includes('plan') ? 'Reminded the agent of its plan' : 'Reminded the agent';
     case 'compaction': return 'Shortened older results to save room';
+    case 'project_settings': return e.note || 'The project file tried to widen the settings; those keys were ignored';
     case 'compaction_short': return 'Could not shorten the history enough; carried on';
     case 'retry': return `Retried the model${e.attempt ? ` (attempt ${e.attempt})` : ''}${e.reason ? `: ${e.reason}` : ''}`;
     case 'verify': return e.ok ? 'The check agreed' : 'The check did not agree; the agent carried on';

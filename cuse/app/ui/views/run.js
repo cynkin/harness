@@ -1,7 +1,7 @@
 // The centre: one run's header, transcript, waiting cards, and the composer.
-import { h, clear, button, iconButton, duration, money, count, clockTime, clip, prose, STATUS, statusDot, isLive, toMs, copyText } from '../dom.js';
+import { h, clear, button, iconButton, duration, money, count, clockTime, clip, prose, STATUS, statusDot, isLive, toMs, copyText, liveSeconds } from '../dom.js';
 import { icon } from '../icons.js';
-import { state, set, on, run as runOf, currentSession, touch } from '../store.js';
+import { state, set, on, run as runOf, currentSession, touch, modeLabel } from '../store.js';
 import { get, post, del, enc } from '../api.js';
 import { summarize, noteText, ANSWER } from '../summary.js';
 import { toast, openNewTask, startTask, loadRun, refreshSessions, openTrace } from '../app.js';
@@ -51,7 +51,7 @@ function render() {
   el.log = h('div', { class: 'transcript', role: 'log', 'aria-label': 'Steps of this run' });
   el.more = h('div', { class: 'more-slot' });
   el.pending = h('div', { class: 'pending' });
-  el.stream = h('div', { class: 'row note streaming', hidden: true });
+  el.stream = h('div', { class: 'say streaming', hidden: true, 'aria-hidden': 'true' });   // the logged reply is announced, not each piece
   clear(el.column, el.header, el.more, el.log, el.stream, el.pending);
   renderHeader();
   if (r.load === 'idle' || r.load === 'loading') {
@@ -110,7 +110,7 @@ function renderHeader() {
   const goal = s?.goal || r.events.find((e) => e.type === 'start')?.goal || 'Untitled run';
   const status = r.status || s?.status;
   const started = toMs(s?.started);
-  const secs = isLive(status) && started ? (Date.now() - started) / 1000 : s?.seconds;
+  const secs = isLive(status) && started ? liveSeconds(started, status, s?.paused) : s?.seconds;
   const facts = [
     h('span', { class: 'status' }, statusDot(status), STATUS[status] || status || ''),
     secs != null ? h('span', null, duration(secs)) : null,
@@ -283,7 +283,9 @@ function renderStream() {
   const s = runOf(shown).stream;
   const text = s && (s.tool ? `Calling ${s.tool}` : (s.text || s.reasoning).trim());
   el.stream.hidden = !text;
-  el.stream.textContent = text ? text.slice(-600) : '';
+  // The tail only, cut at a word so the row does not start mid-word; same text, no rewrite (no flicker).
+  const tail = text && text.length > 600 ? `…${text.slice(-600).replace(/^\S*\s/, '')}` : (text || '');
+  if (el.stream.textContent !== tail) el.stream.textContent = tail;
   el.stream.classList.toggle('muted', !!(s && !s.text && !s.tool));
   if (text && atBottom) requestAnimationFrame(() => scrollToEnd(false));
 }
@@ -320,6 +322,8 @@ function rowFor(e, ctx, r) {
     case 'fork': return h('div', { class: 'hnote fork-note', dataset: { say: 'Rewound from an earlier run' } },
       h('span', { class: 'hnote-line' }, h('span', { class: 'chev' }, icon('undo')), h('span', null, 'Rewound to here from an earlier run.'),
         button('Open the original', () => set({ current: e.source }), { kind: 'link' })));
+    case 'project_settings':       // logged at run start: the project file's widening keys, ignored
+      return noteRow({ type: e.type, note: e.note, content: (e.ignored || []).map(String).join('\n') });
     case 'change': case 'start': case 'system': return null;
     default: return NOTES.has(e.type) ? noteRow(e) : noteRow(e);
   }
@@ -537,7 +541,7 @@ function composer() {
     context.hidden = l || f;
     if (!l && !f) {
       const mode = state.info?.config?.mode || 'ask';
-      context.textContent = mode === 'plan' ? 'Plan only' : mode === 'goal' ? 'Follows your goal' : 'Asks before risky actions';
+      context.textContent = modeLabel(mode);
     }
   }
   return { root, update, input: ta };

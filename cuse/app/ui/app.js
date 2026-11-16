@@ -1,5 +1,5 @@
 // The app: boot, the event stream, panels, theme, keyboard. Views live in views/.
-import { h, clear, iconButton, isLive, count, duration, toMs } from './dom.js';
+import { h, clear, iconButton, isLive, count, duration, toMs, liveSeconds } from './dom.js';
 import { icon } from './icons.js';
 import { state, set, on, touch, save, run as runOf, currentSession } from './store.js';
 import { get, post, enc, hasToken, openStream } from './api.js';
@@ -33,7 +33,11 @@ let refreshing = null;
 export function refreshSessions() {
   if (refreshing) return refreshing;
   refreshing = get(`/api/sessions${state.query ? `?q=${enc(state.query)}` : ''}`)
-    .then((sessions) => set({ sessions, sessionsStatus: 'ready' }))
+    .then((sessions) => {
+      const at = Date.now();
+      for (const s of sessions) s.paused = { seconds: s.paused_seconds || 0, at };
+      set({ sessions, sessionsStatus: 'ready' });
+    })
     .catch((e) => set({ sessionsStatus: 'error', sessionsError: e.message }))
     .finally(() => { refreshing = null; });
   return refreshing;
@@ -137,9 +141,15 @@ function onMessage(m) {
   } else if (m.type === 'status') {
     if (r) r.status = m.status;
     const s = state.sessions.find((x) => x.id === m.session);
-    if (s) s.status = m.status; else refreshSessions();
+    if (s) {
+      s.status = m.status;
+      if (m.paused_seconds != null) s.paused = { seconds: m.paused_seconds, at: Date.now() };
+    } else refreshSessions();
     touch('sessions', 'runstatus');
-    if (!isLive(m.status)) refreshSessions();
+    if (!isLive(m.status)) {
+      refreshSessions();
+      if (r && r.stream) { r.stream = null; touch('delta'); }    // a run stopped mid-reply leaves no half row
+    }
   } else if (m.type === 'request') {
     if (r && !r.pending.some((p) => p.id === m.request.id)) { r.pending.push(m.request); touch('pending'); }
     const s = state.sessions.find((x) => x.id === m.session);
@@ -197,7 +207,7 @@ function renderTelemetry() {
   const tokens = end ? used(end.usage) : events.reduce((total, event) => total + (event.type === 'assistant' ? used(event.usage) : 0), 0);
   const tokenLimit = state.info?.config?.limits?.tokens || 0;
   const liveRuns = state.sessions.filter((item) => isLive(item.status)).length;
-  const seconds = session && isLive(run?.status || session.status) && session.started ? (Date.now() - toMs(session.started)) / 1000 : session?.seconds;
+  const seconds = session && isLive(run?.status || session.status) && session.started ? liveSeconds(session.started, run?.status || session.status, session.paused) : session?.seconds;
   const connection = state.connection === 'open' ? ['online', 'Connected'] : state.connection === 'lost' ? ['lost', 'Reconnecting'] : ['connecting', 'Connecting'];
   const runLabel = liveRuns ? `${liveRuns} active run${liveRuns === 1 ? '' : 's'}` : 'No active runs';
   const context = tokens ? `${count(tokens)}${tokenLimit ? ` / ${count(tokenLimit)}` : ''} tokens` : 'No tokens used yet';

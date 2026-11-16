@@ -88,7 +88,15 @@ function sessionRow(s) {
       title: s.goal, onclick: () => set({ current: s.id, view: 'run' }),
     }, statusDot(s.status), h('span', { class: 'sgoal' }, s.goal), h('span', { class: 'stime' }, shortDate(s.started)),
     h('span', { class: 'sr-only' }, `, ${STATUS[s.status] || s.status}`)),
+    state.query && s.snippets?.length ? h('div', { class: 'ssnips' }, s.snippets.filter(Boolean).slice(0, 2).map(snippet)) : null,
     h('button', { class: `pin-run${pinned ? ' on' : ''}`, type: 'button', 'aria-label': `${pinned ? 'Unpin' : 'Pin'} ${s.goal}`, title: pinned ? 'Unpin run' : 'Pin run', 'aria-pressed': String(pinned), onclick: () => togglePinnedSession(s.id) }, icon('pin')));
+}
+
+// A search snippet: the index marks matched words as [word]; they are drawn bold, the rest as
+// plain text. Every piece is a text node: a snippet is the run's own text, never markup.
+function snippet(text) {
+  const parts = String(text).split(/\[([^\[\]]*)\]/);
+  return h('div', { class: 'ssnip small muted' }, parts.map((p, i) => (i % 2 ? h('b', null, p) : p)));
 }
 
 function listKeys(ev) {

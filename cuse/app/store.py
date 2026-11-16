@@ -30,7 +30,7 @@ NAME = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")      # a provider or role name
 DEFAULT_TOML = """\
 # cuse's settings, written by the desktop app. Comments and lines you add are kept.
 
-mode = "ask"            # ask | goal (the goal's own words are the yes) | plan (read-only)
+mode = "ask"            # plan (read-only) | ask | edits (files in the working folder freely) | goal
 memory = true           # read memory/MEMORY.md into the first message
 toolsets = ["core", "browser", "app", "shell", "files", "web", "system", "agents", "memory"]
 
@@ -236,7 +236,7 @@ def _save_toml(path: Path, text: str) -> None:
 
 # ---------------------------------------------------------------- settings
 
-MODES = ("ask", "goal", "plan")
+MODES = config_module.MODES
 BROWSER_USE = ("own", "everyday", "headless")
 PROVIDER_FIELDS = {"kind": str, "url": str, "key_env": str, "timeout": (int, float), "num_ctx": int}
 

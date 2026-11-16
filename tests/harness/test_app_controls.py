@@ -39,7 +39,8 @@ def test_pause_waits_between_steps_and_resume_carries_on(tmp_path):
     assert [e["on"] for e in events if e["type"] == "pause"] == [True, False]
     end = [e for e in events if e["type"] == "end"][0]
     assert end["seconds"] < 1.0                         # paused time is not run time
-    assert {"type": "status", "session": sid, "status": "paused"} in h.messages()
+    assert {"type": "status", "session": sid, "status": "paused"} in [
+        {k: v for k, v in m.items() if k != "paused_seconds"} for m in h.messages()]
 
 
 def test_stop_while_paused_ends_the_run(tmp_path):

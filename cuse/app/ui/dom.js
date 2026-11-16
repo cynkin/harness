@@ -162,3 +162,14 @@ export function prose(text) {
 }
 
 export const isLive =(status) => status === 'running' || status === 'waiting' || status === 'paused';
+
+/** A going run's seconds so far, less the time it spent paused. `paused` is the newest
+ * {seconds, at} the server sent (summary or status message); while paused, the pause grows. */
+export function liveSeconds(started, status, paused) {
+  const t0 = toMs(started);
+  if (!t0) return null;
+  const now = Date.now();
+  let off = paused?.seconds || 0;
+  if (status === 'paused' && paused?.at) off += (now - paused.at) / 1000;
+  return Math.max(0, (now - t0) / 1000 - off);
+}

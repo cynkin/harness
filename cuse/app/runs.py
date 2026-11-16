@@ -6,6 +6,7 @@ reads before each model call. At most MAX_RUNNING runs go at once.
 """
 from __future__ import annotations
 
+import inspect
 import json
 import queue
 import re
@@ -16,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .. import loop, undo
-from ..config import Config, load as load_config
+from ..config import MODES, Config, load as load_config
 from ..session import Session
 from .approver import AppApprover, Requests
 
@@ -161,11 +162,37 @@ class Runs:
             self.hub.publish({"type": "request", "session": session, "request": request.body})
         else:
             self.hub.publish({"type": "settled", "session": session, "id": request.id})
-        self.hub.publish({"type": "status", "session": session, "status": self.status(session)})
+        self.hub.publish(self.status_message(session))
+
+    def status_message(self, sid: str) -> dict:
+        """The stream's status message: the status and the seconds spent paused so far."""
+        status = self.status(sid)
+        return {"type": "status", "session": sid, "status": status,
+                "paused_seconds": self.paused_seconds(sid, status=status)}
+
+    def paused_seconds(self, sid: str, events: list[dict] | None = None, status: str | None = None) -> float:
+        """Seconds between `pause {on: true}` and the next `pause {on: false}`; a pause still
+        open counts up to now while the run is paused."""
+        try:
+            events = self.events(sid) if events is None else events
+        except (Refused, OSError):
+            return 0.0
+        total, since = 0.0, None
+        for e in events:
+            if e.get("type") != "pause" or not isinstance(e.get("t"), (int, float)):
+                continue
+            if e.get("on") and since is None:
+                since = e["t"]
+            elif not e.get("on") and since is not None:
+                total += max(0.0, e["t"] - since)
+                since = None
+        if since is not None and (status or self.status(sid)) == "paused":
+            total += max(0.0, time.time() - since)
+        return round(total, 1)
 
     def hello(self) -> list[dict]:
         """What a newly connected stream is told first: the live runs and their open requests."""
-        out = [{"type": "status", "session": sid, "status": self.status(sid)} for sid in list(self.live)]
+        out = [self.status_message(sid) for sid in list(self.live)]
         for sid in list(self.live):
             out += [{"type": "request", "session": sid, "request": r} for r in self.requests.pending(sid)]
         return out
@@ -177,7 +204,7 @@ class Runs:
         if not goal:
             raise Refused("Give a goal.", 400)
         options = {k: v for k, v in (options or {}).items() if k in OPTIONS and v not in (None, "")}
-        cfg = self._configure(self.config(), options)          # checks the options first
+        cfg = self._configure(self._settings(options), options)          # checks the options first
         with self.lock:
             self._room()
             session = Session.new(goal, root=Path(cfg.root) / "runs" / "sessions")
@@ -192,7 +219,7 @@ class Runs:
                 raise Refused("That run is still going.")
             session = self._load(sid)
             options = self._options(sid)
-            cfg = self._configure(self.config(), options)
+            cfg = self._configure(self._settings(options), options)
             self._room()
             self._launch(session, cfg, options)
 
@@ -237,7 +264,7 @@ class Runs:
             return
         (live.pause.set if on else live.pause.clear)()
         live.session.append("pause", on=on)
-        self.hub.publish({"type": "status", "session": sid, "status": self.status(sid)})
+        self.hub.publish(self.status_message(sid))
 
     def checkpoint(self, sid: str, label: str = "") -> dict:
         """A named point in the run, with the file backups made so far (undo.mark)."""
@@ -270,7 +297,7 @@ class Runs:
                 raise Refused("That run is still going; send a note instead.")
             session = self._load(sid)
             options = self._options(sid)
-            cfg = self._configure(self.config(), options)
+            cfg = self._configure(self._settings(options), options)
             self._room()
             self._launch(session, cfg, options, follow_up=text)
 
@@ -323,12 +350,30 @@ class Runs:
             raise Refused(f"{self.max_running} tasks are already running, the most at once. "
                           "Stop one or wait for one to finish.", 429)
 
+    def _settings(self, options: dict) -> Config:
+        """The settings for a run in its working folder: the home file, narrowed by the folder's
+        project file (config.load(workdir=...)); what it tried to widen is in cfg.ignored."""
+        cfg = self.config()
+        if "workdir" in inspect.signature(self.config).parameters:
+            wd = options.get("workdir")
+            folder = Path(str(wd)) if wd else self.workdir(cfg)
+            if folder.is_dir():
+                home, cfg = cfg, self.config(workdir=folder.resolve())
+                # What the project file narrowed, so a run's own choices cannot widen it again.
+                cfg.app_narrowed = {"mode": cfg.mode if MODES.index(cfg.mode) < MODES.index(home.mode) else None,
+                                    "toolsets": set(cfg.toolsets) if set(cfg.toolsets) != set(home.toolsets) else None}
+        return cfg
+
     def _configure(self, cfg: Config, options: dict) -> Config:
         """The run's own Config: the settings with this run's choices on top."""
         if "mode" in options:
-            if options["mode"] not in ("ask", "goal", "plan"):
-                raise Refused("mode must be ask, goal or plan.", 400)
-            cfg.mode = options["mode"]
+            if options["mode"] not in MODES:
+                raise Refused(f"mode must be one of {', '.join(MODES)}.", 400)
+            narrowed = getattr(cfg, "app_narrowed", {})
+            if narrowed.get("mode") and MODES.index(options["mode"]) > MODES.index(narrowed["mode"]):
+                cfg.ignored.append(f"the run's mode {options['mode']!r} (the project file sets {narrowed['mode']!r})")
+            else:
+                cfg.mode = options["mode"]
         if "driver" in options:
             spec = str(options["driver"])
             if spec.partition(":")[0] not in cfg.providers or not spec.partition(":")[2]:
@@ -337,7 +382,12 @@ class Runs:
         if "toolsets" in options:
             if not isinstance(options["toolsets"], list):
                 raise Refused("toolsets must be a list.", 400)
-            cfg.toolsets = [str(t) for t in options["toolsets"]]
+            wanted = [str(t) for t in options["toolsets"]]
+            allowed = getattr(cfg, "app_narrowed", {}).get("toolsets")
+            if allowed is not None:
+                cfg.ignored += [f"the run's tool set {t!r} (not in the project file)" for t in wanted if t not in allowed]
+                wanted = [t for t in wanted if t in allowed]
+            cfg.toolsets = wanted
         if "browser" in options:
             if options["browser"] not in ("own", "everyday", "headless", "hidden", "visible"):
                 raise Refused("browser must be own, everyday, headless, hidden or visible.", 400)
@@ -378,12 +428,12 @@ class Runs:
                 with self.lock:
                     if self.live.get(sid) is live:
                         del self.live[sid]
-                self.hub.publish({"type": "status", "session": sid, "status": self.status(sid)})
+                self.hub.publish(self.status_message(sid))
 
         live.thread = threading.Thread(target=work, daemon=True, name=f"run-{sid}")
         self.live[sid] = live
         live.thread.start()
-        self.hub.publish({"type": "status", "session": sid, "status": "running"})
+        self.hub.publish({**self.status_message(sid), "status": "running"})
 
     @staticmethod
     def workdir(cfg: Config) -> Path:
@@ -432,7 +482,9 @@ class Runs:
         events = self.events(sid)
         start = events[0] if events else {}
         end = next((e for e in reversed(events) if e["type"] == "end"), None) if not self.running(sid) else None
-        return {"id": sid, "goal": start.get("goal", ""), "status": self.status(sid),
+        status = self.status(sid)
+        return {"id": sid, "goal": start.get("goal", ""), "status": status,
+                "paused_seconds": self.paused_seconds(sid, events, status),
                 **self.details(sid, start),
                 "started": start.get("t"), "ended": end and end.get("t"),
                 "steps": end.get("steps") if end else sum(e["type"] == "assistant" for e in events),

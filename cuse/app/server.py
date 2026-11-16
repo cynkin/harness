@@ -536,6 +536,64 @@ def doctor(app, **_):
     return {"rows": rows}
 
 
+@route("GET", "/api/doctor/security")
+def doctor_security(app, **_):
+    """cuse.doctor.security: the findings, worst first. Read-only: nothing is fixed from here."""
+    from .. import doctor as doctor_module
+    return {"rows": [{"severity": f.severity, "what": f.what, "fix": f.fix}
+                     for f in doctor_module.security(app.config())]}
+
+
+# ---- connections: MCP servers and hooks, read-only (edited in cuse.toml)
+
+@route("GET", "/api/mcp")
+def mcp_status(app, **_):
+    """Each configured MCP server with the manager's status; one not started yet says so."""
+    from .. import mcp
+    cfg = app.config()
+    status = mcp.manager().status()
+    rows = []
+    for name in sorted(set(cfg.mcp or {}) | set(status)):
+        info = status.get(name)
+        spec = (cfg.mcp or {}).get(name) or {}
+        rows.append({"name": name, "configured": name in (cfg.mcp or {}),
+                     "command": str(spec.get("command") or "") if isinstance(spec, dict) else "",
+                     "state": "not started yet" if info is None else "running" if info["ok"] else "failed",
+                     "error": str((info or {}).get("error") or ""), "tools": list((info or {}).get("tools") or []),
+                     "skipped": list((info or {}).get("skipped") or [])})
+    return {"servers": rows}
+
+
+@route("GET", "/api/hooks")
+def hooks_list(app, **_):
+    return {"hooks": [{k: h.get(k) for k in ("on", "match", "run", "timeout")}
+                      for h in (app.config().hooks or []) if isinstance(h, dict)]}
+
+
+# ---- context and compaction of a session (loop.context_report, loop.compact_now)
+
+def _run_config(app, sid):
+    options = app.runs._options(sid)
+    return app.runs._configure(app.runs._settings(options), options)
+
+
+@route("GET", "/api/sessions/{sid}/context")
+def session_context(app, sid, **_):
+    from .. import loop
+    session = app.runs.live[sid].session if sid in app.runs.live else app.runs._load(sid)
+    return loop.context_report(session, _run_config(app, sid))
+
+
+@route("POST", "/api/sessions/{sid}/compact")
+def session_compact(app, sid, body, **_):
+    from .. import loop
+    app.runs.dir(sid)
+    if sid in app.runs.live:
+        raise ApiError(409, "Compact a run that is not going; stop it first.")
+    keep = " ".join(str(body.get("keep") or "").split())[:500]
+    return loop.compact_now(app.runs._load(sid), _run_config(app, sid), keep=keep)
+
+
 # ---- the Harness views (cuse/app/harness_data.py)
 
 def _days(query) -> int:
