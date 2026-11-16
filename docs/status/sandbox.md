@@ -1,7 +1,32 @@
 # Shell sandbox: status (16 Nov 2026)
 
-Design: `docs/designs/sandbox.md`. Steps done: 1 (spike), 2 (Windows runner and `shell_run`).
-Off by default (`[sandbox] shell = "off"`); the gate rule (step 3) is not built.
+Design: `docs/designs/sandbox.md`. Steps done: 1 (spike), 2 (Windows runner and `shell_run`),
+3 (the gate and the sandbox together; pip inside the container still fails, see below).
+Off by default (`[sandbox] shell = "off"`).
+
+## Step 3: built (`tests/harness/test_sandbox_gate.py`)
+
+| Part | Tests |
+|---|---|
+| `gate_last` from `Run.call_tool`, cleared after; `shell_run` not parallel-safe | `test_the_loop_hands_the_verdict_to_the_tool_and_clears_it` |
+| `network` from the gate (package, fetchers) | `test_network_comes_from_the_gate` (5 cases) |
+| Package env (`.cuse-packages`) | `test_pip_installs_inside_the_working_folder`: **xfail**, see Known |
+| `outside_sandbox`: bash, writes outside | `test_bash_is_outside_the_sandbox`, `test_a_write_outside_the_folder_is_outside_the_sandbox` |
+| Never allowed by goal/edits mode, policy allow (tool and kind), `/allow`, a session answer | `test_nothing_allows_outside_sandbox` (5), `test_a_session_answer_does_not_cover_the_next_one` |
+| A yes runs that call unsandboxed; bash without one refused | `test_an_approved_outside_command_runs_unsandboxed`, `test_bash_without_a_yes_is_refused` |
+| Relaxed rule, on/off | `test_contained_kinds_relax_only_with_the_sandbox_on` (overwrite, unasked_change; checker not asked), `test_package_allowed_both_ways`, `test_kinds_the_sandbox_does_not_contain_ask_both_ways` (delete, URL install, winget, system), `test_sending_data_out_is_still_judged`, `test_hard_deny_unchanged` |
+
+Bench, sandbox on (deepseek, temp cuse.toml via `CUSE_CONFIG`), against the last runs with it off
+(16 Nov 05:50 files, 05:40 mixed):
+
+| Set | Passed on / off | Asked on / off (all refused by the approver) | Shell sandboxed | Ran outside |
+|---|---|---|---|---|
+| files | 8/8 / 8/8 | 1 / 2 | 24 | 0 |
+| mixed | 8/8 / 8/8 | 4 / 5 | 22 | 0 |
+
+Off, 4 of the 7 questions were `overwrite`/`unasked_change` on shell lines; on, none were. The 5
+asked with it on: `delete` x2, `outside_read` x1 (shell), and `skill_save` `outside_workdir` x2
+(not the shell). Mixed (browser, headless, seeded): bad-password counter 0 before and after.
 
 ## Step 2: built
 
@@ -27,8 +52,16 @@ No grant left on the bench folders or tool folders afterwards; `sandbox.json` go
 
 - PowerShell's location is a drive `work:\` rooted at the working folder (PowerShell 5.1 falls
   back to `C:\` otherwise: it lists every folder above its location). `Get-Location` shows `work:\`.
-- Network is always off in the sandbox: the gate's facts do not tell the tool which commands
-  fetch or install. `pip install` / `npm install` will fail with the sandbox on until step 3.
+- `pip install` fails inside the container on Python 3.13+ (here 3.14): `tempfile.mkdtemp` makes
+  its folder with mode 0o700, which on Windows sets an ACL for the user, SYSTEM and Administrators
+  only, so the container's SID cannot write the folder it just made. Also Windows rewrites
+  `TEMP`/`TMP` to `...\Packages\cuse.sandbox\AC\Temp`. Any Python in the sandbox that uses
+  `mkdtemp` fails the same way. Not fixed, no grant widened; needs a decision (e.g. a
+  `sitecustomize` in `.cuse-packages\python` that makes mkdtemp folders with inherited ACLs).
+- No "sandboxed" word on shell steps yet: `summarize` gets args and text, not `data`; its
+  callers are in `cuse/app/`.
+- A program with a window is not `outside_sandbox`: the gate knows nothing of GUI programs on
+  the shell.
 - `node` here is an nvm shim; its folder is granted, the real Node folder it points at is not
   (untested).
 - The first sandboxed command in a process takes a few seconds: icacls writes the RX entry on

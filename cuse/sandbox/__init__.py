@@ -52,7 +52,16 @@ def run(command_line: str, cwd, *, tmp: Path, network: bool = False, stdin: byte
     """Start `command_line` in the sandbox in `cwd`, with TEMP and HOME at `tmp`. The caller has
     granted `cwd` and `tmp` (grant/revoke below)."""
     sb = get()
-    return sb.start(command_line, cwd, env=sb.env(Path(tmp)), network=network, stdin=stdin)
+    env = {**sb.env(Path(tmp)), **package_env(Path(cwd), Path(tmp))}
+    return sb.start(command_line, cwd, env=env, network=network, stdin=stdin)
+
+
+def package_env(cwd: Path, tmp: Path) -> dict:
+    """pip and npm install into <cwd>/.cuse-packages, never into the person's Python or Node."""
+    py, node = cwd / ".cuse-packages" / "python", cwd / ".cuse-packages" / "node"
+    return {"PIP_TARGET": str(py), "PYTHONPATH": str(py), "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+            "PIP_NO_CACHE_DIR": "1", "npm_config_prefix": str(node),
+            "npm_config_cache": str(tmp / "npm-cache"), "NODE_PATH": str(node / "node_modules")}
 
 
 def grant(path, rights: str) -> None:

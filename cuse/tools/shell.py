@@ -69,7 +69,8 @@ def shell_run(args: dict, ctx: Context) -> ToolResult:
     if not command:
         return ToolResult("command is empty.", ok=False)
     timeout = min(int(args.get("timeout") or 0) or DEFAULT_TIMEOUT, MAX_TIMEOUT)
-    if _sandboxed(ctx):
+    outside = _sandboxed(ctx) and _approved_outside(ctx)
+    if _sandboxed(ctx) and not outside:
         why = _sandbox_refusal(shell, ctx)
         if why:
             return ToolResult(why, ok=False, data={"sandboxed": True})
@@ -77,13 +78,13 @@ def shell_run(args: dict, ctx: Context) -> ToolResult:
             return _start(command, shell, ctx)
         return _run_sandboxed(command, shell, ctx, timeout)
     if args.get("background"):
-        return _start(command, shell, ctx)
+        return _start(command, shell, ctx, outside=outside)
     from agent.shell import execute
     started = time.perf_counter()
     code, output = execute(shell, command, str(ctx.workdir), timeout=timeout)
     seconds = time.perf_counter() - started
     output = cut(clean(output)) or "(printed nothing)"
-    data = {"exit": code, "seconds": round(seconds, 1)}
+    data = {"exit": code, "seconds": round(seconds, 1), **({"sandboxed": False} if outside else {})}
     if code is None:
         return ToolResult(f"stopped after {timeout} s: the command was still running and was killed. "
                           f"Output so far:\n{output}\nFor a long or endless command use background=true "
@@ -101,10 +102,23 @@ def _sandboxed(ctx: Context) -> bool:
     return (getattr(ctx.config, "sandbox", None) or {}).get("shell") == "on"
 
 
+def _approved_outside(ctx: Context) -> bool:
+    """The person said yes to `outside_sandbox` for this very call (the loop's gate_last)."""
+    last = ctx.state.get("gate_last") or {}
+    return last.get("tool") == "shell_run" and bool(last.get("outside_sandbox"))
+
+
+def _network(ctx: Context) -> bool:
+    """The gate judged this call a registry install or a fetch (the loop's gate_last)."""
+    last = ctx.state.get("gate_last") or {}
+    return last.get("tool") == "shell_run" and bool(last.get("network"))
+
+
 def _sandbox_refusal(shell: str, ctx: Context) -> str:
     """Why a command may not run with the sandbox on, or "". Fails closed."""
     if shell == "bash":
-        return "bash cannot run in the sandbox yet; use powershell."
+        return ("bash cannot run in the sandbox yet; it runs only outside it, with the person's yes. "
+                "Use powershell.")
     from .. import sandbox
     ok, why = sandbox.available()
     if not ok:
@@ -139,10 +153,9 @@ def _sandbox_start(command: str, shell: str, ctx: Context):
     # not, and falls back to C:\. A drive rooted at the working folder needs no listing above it.
     argv, stdin = _argv(shell, SANDBOX_PRELUDE + command)
     argv[0] = rf"{os.environ.get('SystemRoot', r'C:\Windows')}\System32\WindowsPowerShell\v1.0\powershell.exe"
-    # The gate's facts for shell_run do not say whether a command needs the network (a fetch or a
-    # package install), so the network stays off until step 3 of the design passes it here.
+    # The network is on only when the gate judged the call a registry install or a fetch.
     return sandbox.run(subprocess.list2cmdline(argv), str(ctx.workdir), tmp=_sandbox_folders(ctx),
-                       network=False, stdin=stdin)
+                       network=_network(ctx), stdin=stdin)
 
 
 def _run_sandboxed(command: str, shell: str, ctx: Context, timeout: int) -> ToolResult:
@@ -230,10 +243,10 @@ class Background:
                 _kill_tree(self.proc.pid)
 
 
-def _start(command: str, shell: str, ctx: Context) -> ToolResult:
+def _start(command: str, shell: str, ctx: Context, outside: bool = False) -> ToolResult:
     shells = ctx.state.setdefault("shells", {})
     id = f"bg{len(shells) + 1}"
-    sandboxed = _sandboxed(ctx)
+    sandboxed = _sandboxed(ctx) and not outside
     if sandboxed:
         try:
             job = Background(id, command, shell, str(ctx.workdir), proc=_sandbox_start(command, shell, ctx))
@@ -247,7 +260,8 @@ def _start(command: str, shell: str, ctx: Context) -> ToolResult:
     state = "still running" if job.proc.poll() is None else f"already ended, exit {job.proc.returncode}"
     return ToolResult(f"started in the background as {id} ({state}). Read its output with "
                       f"shell_output(\"{id}\")." + (f"\nFirst output:\n{cut(first)}" if first else ""),
-                      data={"id": id, "pid": job.proc.pid, **({"sandboxed": True} if sandboxed else {})})
+                      data={"id": id, "pid": job.proc.pid, **({"sandboxed": True} if sandboxed else
+                                                              {"sandboxed": False} if outside else {})})
 
 
 @safe("Check the id: shell_run with background=true gives it.")

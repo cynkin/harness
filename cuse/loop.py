@@ -576,11 +576,18 @@ class Run:
     def call_tool(self, tool: Tool, args: dict) -> tuple[ToolResult, float]:
         start = time.monotonic()
         try:
+            if tool.effect == "exec" and hasattr(self.ctx.gate, "backup_paths"):
+                # The gate's verdict reaches the shell tool with no model between (sandbox.md, step 3).
+                # One slot: exec tools are not parallel-safe, so they run one at a time.
+                from .gate import network_needed
+                self.ctx.state["gate_last"] = network_needed(tool, args, self.ctx)
             result = tool.run(args, self.ctx)
         except KeyboardInterrupt:
             raise
         except Exception as e:
             result = ToolResult(f"{tool.name} failed: {type(e).__name__}: {e}", ok=False)
+        finally:
+            self.ctx.state.pop("gate_last", None)
         if not isinstance(result, ToolResult):
             result = ToolResult(str(result))
         return result, round(time.monotonic() - start, 2)

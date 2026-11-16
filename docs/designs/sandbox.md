@@ -127,6 +127,42 @@ limits and output pipes were tried in step 2: they work; see "As built, step 2".
   sandboxed command runs with the network off until step 3 passes the gate's `package` /
   fetch verdict to the tool.
 
+### As built, step 3 (16 Nov)
+
+- **The verdict reaches the tool.** `Run.call_tool` (loop.py), for an `exec` tool under the real
+  gate, puts `gate.network_needed(tool, args, ctx)` into `ctx.state["gate_last"]` =
+  `{tool, kinds, network, outside_sandbox}` just before the tool runs and pops it after. It
+  re-classifies the call (the gate is pure apart from looking at files); a call that reached
+  `call_tool` was allowed or approved, so `outside_sandbox` in its kinds means the person said
+  yes. `network` is true for a registry `package` install, a command whose segment is one of the
+  gate's `FETCHERS`, or `RUNS_FETCHED`. One slot: `shell_run` is not parallel-safe.
+- **Packages.** `sandbox.run` adds `package_env(cwd, tmp)`: `PIP_TARGET` and `PYTHONPATH` =
+  `<workdir>\.cuse-packages\python`, `PIP_DISABLE_PIP_VERSION_CHECK=1`, `PIP_NO_CACHE_DIR=1`,
+  `npm_config_prefix` = `...\node`, `npm_config_cache` = `<run temp>\npm-cache`, `NODE_PATH` =
+  `...\node\node_modules`.
+  **Found:** `pip install` still fails inside the container on Python 3.13+: `tempfile.mkdtemp`
+  makes its folder with mode 0o700, which on Windows 3.13+ sets an ACL for the user, SYSTEM and
+  Administrators only; the container's own SID is left out of the folder it just made, so pip
+  cannot write into its own temp folder (`PermissionError` on `pip-unpack-*`). Also: Windows
+  rewrites `TEMP`/`TMP` to the container's `...\Packages\cuse.sandbox\AC\Temp`, not the run's
+  temp folder. Not fixed (no grant widened); the live test is an xfail with this reason.
+- **`outside_sandbox`** (gate.py): `DEFAULT` "ask", third in `SEVERITY`, in `NEVER_RULED` and in
+  a new `NEVER_ALLOWED` that skips policy.toml allow rules (tool and kind rules), `/allow` and a
+  remembered "session" answer. The checker never answers it (not a `goal` kind); `edits` mode
+  touches only overwrite/delete. Raised in `classify` for a shell call, sandbox on, when the
+  shell is bash or the line has `outside_workdir` (the gate's own write places). A program with
+  a window: the gate knows nothing of it for the shell, so that case is left out. The reason
+  reads "This command needs to run outside the sandbox: <why>." and is shown uncut. On a yes,
+  `shell_run` takes the unsandboxed path for that call only, `data["sandboxed"] = false`.
+  Without a yes (no loop, or no gate), bash with the sandbox on is still refused.
+- **The relaxed rule.** `_contained(call, ctx)`: no `outside_sandbox` and nothing the gate sees
+  sending data out (`FETCHERS` + `SENDS`). Then, in `_sandboxed_shell` (one place), the kinds
+  `unasked_change`, `overwrite` and `package` are dropped and the checker's shell question is
+  skipped. `install` from a file, URL or git address, `delete`, `system`, credentials, hard
+  denies and the rest are unchanged. Sandbox off: none of this runs.
+- Not done: the "sandboxed" word on shell steps in `summary.py`/`summary.js`: `summarize` gets
+  the call's args and text, not its `data`, and its callers are in `cuse/app/` (not this order's).
+
 ## Ubuntu: bubblewrap
 
 `bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs $HOME

@@ -52,17 +52,20 @@ DEFAULT = {
     "secret": "deny",           # a placeholder typed into a password field: only a rule allows it
     "goal_secret": "ask",       # a secret the person gave in the request, typed on the site it names:
                                 # allowed in `goal` mode, asked otherwise (by code, not the checker)
+    "outside_sandbox": "ask",   # sandbox on: this one command must run without it (docs/designs/sandbox.md)
 }
 KINDS = ("purchase", "message", "delete", "overwrite", "account", "install", "system", "leave_site",
          "download", "local_file", "outside_workdir", "outside_read", "private_read", "credentials",
          "package")
 # Which kind names the decision when a call is several (a shell line that deletes and copies).
-SEVERITY = ["secret", "goal_secret", "system", "install", "credentials", "delete", "purchase", "account",
+SEVERITY = ["secret", "goal_secret", "outside_sandbox", "system", "install", "credentials", "delete", "purchase", "account",
             "private_read", "unasked_change", "message", "outside_workdir", "outside_read", "overwrite",
             "local_file", "leave_site", "download", "package", "create", "read", ""]
 RANK = {"allow": 0, "ask": 1, "deny": 2}
 # Kinds a rule this conversation adds (/allow) never allows; they stay asked or refused.
-NEVER_RULED = {"purchase", "credentials", "secret", "account", "system"}
+NEVER_RULED = {"purchase", "credentials", "secret", "account", "system", "outside_sandbox"}
+# Kinds no rule at all allows (policy.toml, /allow, a remembered answer): asked every time.
+NEVER_ALLOWED = {"outside_sandbox"}
 
 # The yes/no question put to the checker in `goal` mode, once per run and kind.
 GOAL_QUESTIONS = {
@@ -1295,6 +1298,8 @@ def classify(tool, args: dict, ctx, facts: dict | None = None) -> Call:
                              f"it; read it with read_file" + OWN_SETTINGS)
     elif "command" in f:
         _shell(call, str(f.get("command") or ""), str(f.get("cwd") or workdir), ctx)
+        if sandbox_on(ctx) and not call.hard:
+            _sandboxed_shell(call, f, ctx)
     elif "role" in f or "label" in f:
         _browser(call, tool, args, f, ctx)
     elif "path" in f:
@@ -1314,6 +1319,58 @@ def classify(tool, args: dict, ctx, facts: dict | None = None) -> Call:
     if f.get("kind") in DEFAULT and not call.hard:
         call.add(f["kind"], str(f.get("why") or f"it is a {f['kind']} action"))
     return call
+
+
+def sandbox_on(ctx) -> bool:
+    return (getattr(getattr(ctx, "config", None), "sandbox", None) or {}).get("shell") == "on"
+
+
+# Kinds the sandbox itself contains for a shell command (docs/designs/sandbox.md, step 3).
+CONTAINED = ("unasked_change", "overwrite", "package")
+
+
+def _sends(command: str, cwd: str) -> bool:
+    return any(s.cmd in FETCHERS and SENDS.search(s.text) for s in segments(command, cwd))
+
+
+def _fetches(command: str, cwd: str) -> bool:
+    """The command reaches the web itself (curl, wget, Invoke-WebRequest, or runs what it fetched).
+    Such a command is given the network, so the container does not hold it: an address can carry
+    data out. It is judged as it is with the sandbox off. A registry install is not one of these."""
+    return bool(RUNS_FETCHED.search(command)) or any(s.cmd in FETCHERS for s in segments(command, cwd))
+
+
+def _contained(call: Call, ctx) -> bool:
+    """Sandbox on: a shell command whose only reach is what the container holds, so the kinds
+    in CONTAINED and the checker's question no longer ask. Not when it sends data out."""
+    return ("outside_sandbox" not in call.kinds and not _sends(call.subject, call.cwd)
+            and not _fetches(call.subject, call.cwd))
+
+
+def _sandboxed_shell(call: Call, f: dict, ctx) -> None:
+    """Sandbox on: what the container cannot hold is `outside_sandbox`; the rest is relaxed."""
+    why = ("Git Bash cannot run in the sandbox yet" if str(f.get("shell") or "").lower() == "bash" else
+           call.kinds["outside_workdir"].removeprefix("it ").split(KEEP)[0]
+           if "outside_workdir" in call.kinds else "")
+    if why:
+        call.add("outside_sandbox", f"This command needs to run outside the sandbox: {why}.")
+    if _contained(call, ctx):
+        for kind in CONTAINED:
+            call.kinds.pop(kind, None)
+        call.question = None
+
+
+def network_needed(tool, args: dict, ctx) -> dict:
+    """What the loop hands a shell tool after the gate let it run: the kinds, and whether the
+    command may use the network (a registry install, or a command the gate sees fetching)."""
+    f = tool.facts(args, ctx) if getattr(tool, "facts", None) else None
+    call = classify(tool, args or {}, ctx, f)
+    command = str((f or {}).get("command") or args.get("command") or "")
+    cwd = str((f or {}).get("cwd") or getattr(ctx, "workdir", "") or os.getcwd())
+    fetch = bool(RUNS_FETCHED.search(command)) or any(s.cmd in FETCHERS for s in segments(command, cwd))
+    install_kind, _ = _install_of(command, segments(command, cwd))
+    return {"tool": tool.name, "kinds": list(call.kinds), "network": fetch or install_kind == "package",
+            "outside_sandbox": "outside_sandbox" in call.kinds}
 
 
 def _merge(call: Call, part: Call) -> None:
@@ -1451,6 +1508,8 @@ def plain(decision: Decision, call, mode: str = "ask") -> str:
     reason, kind = decision.reason or "", decision.kind
     if kind == "error":
         return "The gate failed, so it is not run."
+    if kind == "outside_sandbox":
+        return reason
     if kind == "hard_deny":
         what = re.sub(r"\s*\([^)]*\)", "", _short_paths(reason.split(";")[0])).removeprefix("it ")
         text = "Never allowed: " + _cap(what, WORDS - 4).rstrip(".") + "."      # (the details) are in the request
@@ -1533,10 +1592,11 @@ class Gate:
         for rule in self.rules["ask"] + self._extra("ask"):
             if _matches(rule, tool, call, allow=False):
                 return Decision("ask", primary, f"policy.toml [harness] asks first: {rule}"), None
-        for rule in self.rules["allow"]:
+        locked = bool(NEVER_ALLOWED & set(kinds))
+        for rule in [] if locked else self.rules["allow"]:
             if _matches(rule, tool, call, allow=True):
                 return Decision("allow", primary, f"policy.toml [harness] allows it: {rule}"), None
-        if covered := _allowed_by_kinds(self.rules["allow"], call):
+        if not locked and (covered := _allowed_by_kinds(self.rules["allow"], call)):
             return Decision("allow", primary, f"policy.toml [harness] allows {covered}"), None
         if call.question is None and not NEVER_RULED & set(kinds):     # never a click the checker judges
             for rule in self._extra("allow"):
@@ -1548,7 +1608,7 @@ class Gate:
         verdicts, confidence = {}, None
         for kind in kinds:
             verdict, conf = self._by_mode(kind, call, ctx)
-            if verdict == "ask" and _remembered(tool, kind, call, ctx):
+            if verdict == "ask" and kind not in NEVER_ALLOWED and _remembered(tool, kind, call, ctx):
                 verdict = "allow"
             verdicts[kind] = verdict
             confidence = conf if conf is not None else confidence
