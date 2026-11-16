@@ -15,6 +15,7 @@ from pathlib import Path
 _lock = threading.Lock()
 _sandbox = None
 _available: tuple[bool, str] | None = None
+SITE = Path(__file__).resolve().parent / "site"      # only sitecustomize.py; granted RX (windows.py)
 
 
 def get():
@@ -59,7 +60,8 @@ def run(command_line: str, cwd, *, tmp: Path, network: bool = False, stdin: byte
 def package_env(cwd: Path, tmp: Path) -> dict:
     """pip and npm install into <cwd>/.cuse-packages, never into the person's Python or Node."""
     py, node = cwd / ".cuse-packages" / "python", cwd / ".cuse-packages" / "node"
-    return {"PIP_TARGET": str(py), "PYTHONPATH": str(py), "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+    # SITE first: its sitecustomize lets mkdtemp folders inherit the container's access (site/).
+    return {"PIP_TARGET": str(py), "PYTHONPATH": f"{SITE};{py}","PIP_DISABLE_PIP_VERSION_CHECK": "1",
             "PIP_NO_CACHE_DIR": "1", "npm_config_prefix": str(node),
             "npm_config_cache": str(tmp / "npm-cache"), "NODE_PATH": str(node / "node_modules")}
 

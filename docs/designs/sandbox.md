@@ -160,8 +160,22 @@ limits and output pipes were tried in step 2: they work; see "As built, step 2".
   `unasked_change`, `overwrite` and `package` are dropped and the checker's shell question is
   skipped. `install` from a file, URL or git address, `delete`, `system`, credentials, hard
   denies and the rest are unchanged. Sandbox off: none of this runs.
-- Not done: the "sandboxed" word on shell steps in `summary.py`/`summary.js`: `summarize` gets
-  the call's args and text, not its `data`, and its callers are in `cuse/app/` (not this order's).
+- Not done in step 3: the "sandboxed" word (done in 3b).
+
+### As built, step 3b (16 Nov)
+
+- **pip and mkdtemp.** `cuse/sandbox/site/` holds only `sitecustomize.py`: on win32 with Python
+  3.13+ it wraps `os.mkdir` so a call with `mode == 0o700` is made without it (the folder
+  inherits its parent's access list, which holds the container's grant). Nothing else changes;
+  it never raises. `package_env` puts that folder first on `PYTHONPATH`
+  (`<site>;<workdir>\.cuse-packages\python`), so only Python processes started in the sandbox
+  load it. `Sandbox.tools()` grants RX on that folder alone (with the tool folders, revoked at
+  exit); `refused()` accepts it. The release build ships it as a data file
+  (`build_server_nuitka.ps1`, `cuse/sandbox/site/sitecustomize.py`). `pip install` in the
+  sandbox now passes live, with nothing written under `sys.prefix` or the user site.
+- **The word.** `summarize(name, args, content, data)` (Python and JS) adds " (sandboxed)" or
+  " (ran outside the sandbox)" to a `shell_run` line when `data["sandboxed"]` is a bool; without
+  the key (sandbox off) the line is unchanged. Callers: `tui/render.py`, `app/ui/views/run.js`.
 
 ## Ubuntu: bubblewrap
 

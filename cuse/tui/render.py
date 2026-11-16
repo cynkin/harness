@@ -266,7 +266,7 @@ class Renderer:
         if name == "finish" and e.get("ok"):
             return
         m = self.theme.marks
-        s = summary.summarize(name, args, e.get("content"))
+        s = summary.summarize(name, args, e.get("content"), e.get("data"))
         if not e.get("ok"):
             mark, style = m["fail"], "fail"
         elif e.get("changed") is False:

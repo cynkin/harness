@@ -330,7 +330,7 @@ function rowFor(e, ctx, r) {
 }
 
 function toolRow(e) {
-  const s = summarize(e.name, e.args, e.content);
+  const s = summarize(e.name, e.args, e.content, e.data);
   const failed = e.ok === false, nochange = e.changed === false;
   const body = h('div', { class: 'step-body', hidden: true });
   const line = h('button', { class: 'step-line', type: 'button', 'aria-expanded': 'false' },

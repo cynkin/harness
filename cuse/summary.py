@@ -124,8 +124,23 @@ TABLE = {
 }
 
 
-def summarize(name: str | None, args, content=None) -> Summary:
-    """The icon, the sentence and an optional second line for one tool call."""
+def sandbox_word(name: str | None, data) -> str:
+    """" (sandboxed)" / " (ran outside the sandbox)" for a shell step whose result data says so;
+    "" when the sandbox is off (no key) or for any other tool."""
+    if name != "shell_run" or not isinstance(data, dict) or not isinstance(data.get("sandboxed"), bool):
+        return ""
+    return " (sandboxed)" if data["sandboxed"] else " (ran outside the sandbox)"
+
+
+def summarize(name: str | None, args, content=None, data=None) -> Summary:
+    """The icon, the sentence and an optional second line for one tool call. `data`: the
+    result's data, for the sandbox word on a shell step."""
+    s = _summarize(name, args, content)
+    s.text += sandbox_word(name, data)
+    return s
+
+
+def _summarize(name: str | None, args, content=None) -> Summary:
     row = TABLE.get(name or "")
     a = args if isinstance(args, dict) else {}
     if row is None:

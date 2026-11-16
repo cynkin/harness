@@ -23,8 +23,12 @@ Any button whose backend is not there yet is not shown. No toast may tell the pe
 "connect an API".
 
 As built (16 Nov):
-- The pause is logged by the app as `{"type": "pause", "on": true|false}`; the loop's wait is
-  one place at the top of `Run.go`'s step loop and moves `Run.started` on by the paused time.
+- The pause is logged by the app as `{"type": "pause", "on": true|false}`; the loop waits
+  (`Run.hold`) at the top of `Run.go`'s step loop and again in `Run.act` after the model's reply,
+  before its first tool runs (a pause pressed during the model call holds that reply's tools).
+  Both move `Run.started` on by the paused time; a stop while paused runs none of the tools.
+  A run that ends with a pause open writes `pause {on: false}` before `end`; `paused_seconds`
+  also closes an unclosed pause at the `end` event.
 - A checkpoint's `backup` field is `undo.mark()`; Rewind calls `undo.restore_after(mark)` (newest
   change first) and `Session.fork(seq)`, which writes the log up to `seq` and a
   `{"type": "fork", "source", "at"}` event. The fork is continued with

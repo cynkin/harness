@@ -402,6 +402,8 @@ class Sandbox:
         once per process and revoked at exit."""
         if self._tools is None:
             on_path, grants = tool_folders()
+            # The sandbox's own site folder (sitecustomize.py only, on PYTHONPATH), RX on it alone.
+            grants = [*grants, str(Path(__file__).resolve().parent / "site")]
             granted = []
             for p in grants:
                 try:

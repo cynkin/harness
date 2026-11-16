@@ -1,8 +1,18 @@
 # Shell sandbox: status (16 Nov 2026)
 
 Design: `docs/designs/sandbox.md`. Steps done: 1 (spike), 2 (Windows runner and `shell_run`),
-3 (the gate and the sandbox together; pip inside the container still fails, see below).
+3 (the gate and the sandbox together), 3b (pip/mkdtemp in the container, the "sandboxed" word).
 Off by default (`[sandbox] shell = "off"`).
+
+## Step 3b: built
+
+| Part | Tests |
+|---|---|
+| `cuse/sandbox/site/sitecustomize.py` (0o700 mkdir without the mode, 3.13+ Windows) | `test_sitecustomize_drops_only_the_0o700_mode`, `test_mkdtemp_works_in_the_sandbox` |
+| Site folder first on the sandbox `PYTHONPATH` only; RX on it alone; `refused()` accepts it | `test_the_site_folder_is_first_on_the_sandbox_pythonpath_only`, `test_an_unsandboxed_python_does_not_get_the_site_folder`, `test_the_site_folder_holds_only_sitecustomize_and_may_be_granted` |
+| pip in the sandbox (live, network) | `test_pip_installs_inside_the_working_folder`: **passes** (xfail removed), nothing under `sys.prefix` or the user site |
+| Release build ships the file | `build_server_nuitka.ps1` `--include-data-files` (not rebuilt) |
+| "(sandboxed)" / "(ran outside the sandbox)" on shell steps, unchanged without the key | `tests/harness/test_pause_and_marks.py`: `test_a_sandboxed_shell_step_says_so`, `test_an_outside_shell_step_says_so`, `test_without_the_key_the_line_is_unchanged`; JS checked by hand with node |
 
 ## Step 3: built (`tests/harness/test_sandbox_gate.py`)
 
@@ -10,7 +20,7 @@ Off by default (`[sandbox] shell = "off"`).
 |---|---|
 | `gate_last` from `Run.call_tool`, cleared after; `shell_run` not parallel-safe | `test_the_loop_hands_the_verdict_to_the_tool_and_clears_it` |
 | `network` from the gate (package, fetchers) | `test_network_comes_from_the_gate` (5 cases) |
-| Package env (`.cuse-packages`) | `test_pip_installs_inside_the_working_folder`: **xfail**, see Known |
+| Package env (`.cuse-packages`) | `test_pip_installs_inside_the_working_folder` (passes since 3b) |
 | `outside_sandbox`: bash, writes outside | `test_bash_is_outside_the_sandbox`, `test_a_write_outside_the_folder_is_outside_the_sandbox` |
 | Never allowed by goal/edits mode, policy allow (tool and kind), `/allow`, a session answer | `test_nothing_allows_outside_sandbox` (5), `test_a_session_answer_does_not_cover_the_next_one` |
 | A yes runs that call unsandboxed; bash without one refused | `test_an_approved_outside_command_runs_unsandboxed`, `test_bash_without_a_yes_is_refused` |
@@ -52,14 +62,10 @@ No grant left on the bench folders or tool folders afterwards; `sandbox.json` go
 
 - PowerShell's location is a drive `work:\` rooted at the working folder (PowerShell 5.1 falls
   back to `C:\` otherwise: it lists every folder above its location). `Get-Location` shows `work:\`.
-- `pip install` fails inside the container on Python 3.13+ (here 3.14): `tempfile.mkdtemp` makes
-  its folder with mode 0o700, which on Windows sets an ACL for the user, SYSTEM and Administrators
-  only, so the container's SID cannot write the folder it just made. Also Windows rewrites
-  `TEMP`/`TMP` to `...\Packages\cuse.sandbox\AC\Temp`. Any Python in the sandbox that uses
-  `mkdtemp` fails the same way. Not fixed, no grant widened; needs a decision (e.g. a
-  `sitecustomize` in `.cuse-packages\python` that makes mkdtemp folders with inherited ACLs).
-- No "sandboxed" word on shell steps yet: `summarize` gets args and text, not `data`; its
-  callers are in `cuse/app/`.
+- Fixed in 3b: `pip install` failed inside the container on Python 3.13+ (`tempfile.mkdtemp`
+  0o700 folders got an ACL without the container's SID). The sandbox's own `sitecustomize`
+  drops that mode. Windows still rewrites `TEMP`/`TMP` to `...\Packages\cuse.sandbox\AC\Temp`.
+  A Python that runs with `-S`/`-I` skips `sitecustomize` and would still fail on mkdtemp.
 - A program with a window is not `outside_sandbox`: the gate knows nothing of GUI programs on
   the shell.
 - `node` here is an nvm shim; its folder is granted, the real Node folder it points at is not

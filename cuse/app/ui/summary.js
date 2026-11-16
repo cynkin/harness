@@ -63,8 +63,21 @@ const TABLE = {
 
 function lower(s) { return s ? s.charAt(0).toLowerCase() + s.slice(1) : s; }
 
-/** {icon, text, detail} for a tool event. */
-export function summarize(name, args, content) {
+/** " (sandboxed)" / " (ran outside the sandbox)" for a shell step whose result data says so;
+ * "" with the sandbox off (no key) or for another tool. */
+export function sandboxWord(name, data) {
+  if (name !== 'shell_run' || !data || typeof data.sandboxed !== 'boolean') return '';
+  return data.sandboxed ? ' (sandboxed)' : ' (ran outside the sandbox)';
+}
+
+/** {icon, text, detail} for a tool event; `data` (optional) is the result's data. */
+export function summarize(name, args, content, data) {
+  const s = summarizeBare(name, args, content);
+  s.text += sandboxWord(name, data);
+  return s;
+}
+
+function summarizeBare(name, args, content) {
   const row = TABLE[name];
   const a = args && typeof args === 'object' ? args : {};
   if (!row) return { icon: name?.startsWith('browser_') ? 'globe' : name?.startsWith('app_') ? 'app' : 'dot', text: name || 'A tool', detail: null };

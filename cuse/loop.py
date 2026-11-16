@@ -238,12 +238,7 @@ class Run:
         try:
             self.begin(extra)
             while True:
-                pause = self.ctx.state.get("pause")         # the app's Pause: wait between steps
-                if pause is not None and pause.is_set():
-                    paused_at = time.monotonic()
-                    while pause.is_set() and not self.ctx.cancel.wait(0.1):
-                        pass
-                    self.started += time.monotonic() - paused_at    # paused time is not run time
+                self.hold()
                 if self.ctx.cancel.is_set():
                     return self.end("stopped")
                 spent = self.budget()
@@ -270,6 +265,16 @@ class Run:
             return self.end("stopped")
         except ProviderError as e:
             return self.end("error", f"No model could be reached: {e}")
+
+    def hold(self) -> None:
+        """The app's Pause: wait while it is set (or until a stop). Called at the top of a step
+        and again before a reply's first tool runs. Paused time is not run time."""
+        pause = self.ctx.state.get("pause")
+        if pause is not None and pause.is_set():
+            paused_at = time.monotonic()
+            while pause.is_set() and not self.ctx.cancel.wait(0.1):
+                pass
+            self.started += time.monotonic() - paused_at
 
     # ---- start --------------------------------------------------------------------------------
 
@@ -445,6 +450,7 @@ class Run:
         """Run the calls of one reply in order; neighbouring parallel-safe calls run together.
         Returns an Outcome if the run ended (finish accepted), else None."""
         skip = ""                       # why the remaining action calls are skipped
+        self.hold()                     # a pause pressed while the model replied holds its tools
         i = 0
         while i < len(calls):
             if self.ctx.cancel.is_set():    # go() ends the run as stopped
@@ -845,6 +851,10 @@ class Run:
         seconds = round(time.monotonic() - self.started, 1)
         self.close()
         self.hook("run_end", status=status, answer=answer)
+        pause = self.ctx.state.get("pause")
+        if pause is not None and pause.is_set():    # ended while paused: close the pause first
+            pause.clear()
+            self.session.append("pause", on=False)
         self.session.append("end", status=status, answer=answer, steps=self.steps, seconds=seconds,
                             usage=usage, verified=self.verified)
         return Outcome(status, answer, self.steps, seconds, usage, self.session.id, self.verified)

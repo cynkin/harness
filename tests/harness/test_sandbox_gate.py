@@ -197,10 +197,56 @@ def _listing(folders) -> set:
     return {str(p) for f in folders if Path(f).is_dir() for p in Path(f).iterdir()}
 
 
+def test_the_site_folder_holds_only_sitecustomize_and_may_be_granted():
+    from cuse.sandbox import SITE
+    assert sorted(p.name for p in SITE.iterdir() if p.name != "__pycache__") == ["sitecustomize.py"]
+    if sys.platform == "win32":
+        from cuse.sandbox.windows import refused
+        assert refused(SITE, ROOT) == ""
+
+
+def test_the_site_folder_is_first_on_the_sandbox_pythonpath_only(tmp_path):
+    import os
+    from cuse.sandbox import SITE, package_env
+    assert package_env(tmp_path, tmp_path)["PYTHONPATH"].split(";")[0] == str(SITE)
+    assert str(SITE) not in os.environ.get("PYTHONPATH", "")
+
+
 @win
-@pytest.mark.xfail(sys.version_info >= (3, 13), reason="Python 3.13+ makes mkdtemp folders (0o700) with an "
-                   "ACL for the user only, which leaves out the container's own SID: pip cannot use its "
-                   "temp folder in the sandbox (docs/status/sandbox.md)")
+def test_an_unsandboxed_python_does_not_get_the_site_folder(sctx):
+    from cuse.sandbox import SITE
+    sctx.state["gate_last"] = {"tool": "shell_run", "kinds": ["outside_sandbox"], "network": False,
+                               "outside_sandbox": True}
+    r = registry.get("shell_run").run({"command": 'python -c "import sys; print(sys.path)"',
+                                       "shell": "powershell"}, sctx)
+    assert r.ok and r.data["sandboxed"] is False, r.text
+    assert str(SITE).lower() not in r.text.lower().replace("\\\\", "\\")
+
+
+@win
+def test_mkdtemp_works_in_the_sandbox(sctx):
+    r = registry.get("shell_run").run({"command": 'python -c "import tempfile,os; d=tempfile.mkdtemp(); '
+                                                  'open(os.path.join(d,\'f\'),\'w\').write(\'x\'); print(\'made\')"',
+                                       "shell": "powershell"}, sctx)
+    assert r.ok and r.data["sandboxed"] is True and "made" in r.text, r.text
+
+
+def test_sitecustomize_drops_only_the_0o700_mode(monkeypatch):
+    import importlib.util
+    import os
+    from cuse.sandbox import SITE
+    calls = []
+    monkeypatch.setattr(os, "mkdir", lambda path, mode=0o777, *, dir_fd=None: calls.append((path, mode)))
+    spec = importlib.util.spec_from_file_location("_cuse_sitecustomize_test", SITE / "sitecustomize.py")
+    spec.loader.exec_module(importlib.util.module_from_spec(spec))
+    os.mkdir("a", 0o700)
+    os.mkdir("b", 0o755)
+    os.mkdir("c")
+    patched = sys.platform == "win32" and sys.version_info >= (3, 13)
+    assert calls == [("a", 0o777 if patched else 0o700), ("b", 0o755), ("c", 0o777)]
+
+
+@win
 def test_pip_installs_inside_the_working_folder(sctx):
     if not _online():
         pytest.skip("offline")

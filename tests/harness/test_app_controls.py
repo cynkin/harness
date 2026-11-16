@@ -30,9 +30,9 @@ def test_pause_waits_between_steps_and_resume_carries_on(tmp_path):
     h.runs.pause(sid)
     assert h.runs.status(sid) == "paused"
     go_on.set()                                         # the call under way finishes...
-    wait_for(lambda: any(e["type"] == "tool" and e["name"] == "echo" for e in h.runs.events(sid)))
     time.sleep(1.2)
     assert len(h.drivers[0].seen) == 2                  # ...and no next step starts while paused
+    assert not any(e["type"] == "tool" and e["name"] == "echo" for e in h.runs.events(sid))   # nor its tool
     h.runs.pause(sid, False)
     assert h.finished(sid) == "done"
     events = h.runs.events(sid)

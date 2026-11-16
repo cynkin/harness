@@ -172,13 +172,17 @@ class Runs:
 
     def paused_seconds(self, sid: str, events: list[dict] | None = None, status: str | None = None) -> float:
         """Seconds between `pause {on: true}` and the next `pause {on: false}`; a pause still
-        open counts up to now while the run is paused."""
+        open counts up to now while the run is paused, or up to the session's `end` event."""
         try:
             events = self.events(sid) if events is None else events
         except (Refused, OSError):
             return 0.0
         total, since = 0.0, None
         for e in events:
+            if e.get("type") == "end" and since is not None and isinstance(e.get("t"), (int, float)):
+                total += max(0.0, e["t"] - since)       # a pause left open when the run ended
+                since = None
+                continue
             if e.get("type") != "pause" or not isinstance(e.get("t"), (int, float)):
                 continue
             if e.get("on") and since is None:
