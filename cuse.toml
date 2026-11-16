@@ -32,6 +32,8 @@ url = "http://{host}:11434"         # {host}: the first of HOSTS in .env that an
 key_env = ""
 timeout = 300
 num_ctx = 32768
+temperature = 0.2
+think = false                       # qwen3 thinking: 5x slower per step, no gain (docs/status/local-models.md)
 # When an ollama model drives (first in [models.driver]): fewer tools and shorter tool results,
 # so a small model chooses well and its window lasts. --toolsets still wins.
 toolsets = ["core", "files", "shell", "web"]

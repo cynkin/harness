@@ -186,7 +186,7 @@ def test_ollama_native_round_trip(fake):
         history, [{"type": "function", "function": {"name": "add"}}], thinking=True, max_tokens=99)
     path, body = fake.seen[0]
     assert path == "/api/chat" and body["model"] == "qwen3:14b"
-    assert body["options"] == {"num_ctx": 32768, "num_predict": 99} and body["think"] is True
+    assert body["options"] == {"temperature": 0.2, "num_ctx": 32768, "num_predict": 99} and body["think"] is True
     sent = body["messages"]
     assert sent[0] == {"role": "user", "content": "look", "images": ["QUJD"]}
     assert sent[1]["tool_calls"] == [{"function": {"name": "add", "arguments": {"a": 1}}}]

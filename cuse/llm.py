@@ -7,7 +7,9 @@ Every model is named "provider:model" in cuse.toml; the provider says how to rea
                     port 11434). Its /v1 ignores a context size sent with the request: tried
                     13 Nov on Ollama 0.40.16, `options.num_ctx` 8192 over /v1 loaded the model
                     at the server's default, while /api/chat loaded it at 8192. So num_ctx from
-                    cuse.toml only takes effect through /api/chat.
+                    cuse.toml only takes effect through /api/chat. The provider's `temperature`
+                    (default 0.2), `top_p` and `think` (used when the caller leaves thinking
+                    open) go with every request; hosted providers get none of these.
     kind "jev"      TypeSafe's Jev: answers yes/no questions with a probability; never chats.
 
 The history is always kept in the OpenAI shape; the Ollama route converts on the way in
@@ -33,6 +35,7 @@ NETWORK_WAIT = 60.0
 NETWORK_BACKOFF = (2, 4, 8, 15)  # waits between rounds of the chain; the last repeats
 _HTTP = requests.Session()
 _sleep = time.sleep             # tests replace it
+OLLAMA_TEMPERATURE = 0.2        # sent to Ollama unless the provider sets `temperature`
 
 
 class ProviderError(Exception):
@@ -164,6 +167,10 @@ class Provider:
              max_tokens: int | None = None, thinking: bool | None = None) -> Reply:
         raise NotImplementedError
 
+    def context_limit(self) -> int | None:
+        """The model's context window in tokens when it is smaller than any limit of ours."""
+        return None
+
 
 class Model(Provider):
     """One "provider:model" from cuse.toml. Retries 429/5xx and dropped connections twice;
@@ -182,6 +189,12 @@ class Model(Provider):
             self.kind = "ollama"            # Ollama's /v1 drops num_ctx: see the module docstring
         self.url = url
         self.timeout = float(p.get("timeout", 120))
+
+    def context_limit(self) -> int | None:
+        """The context window this model is loaded with (`num_ctx` in cuse.toml), or None when
+        the provider sets none (a hosted model: its window is far larger than our limits)."""
+        n = self.settings.get("num_ctx")
+        return int(n) if n else None
 
     def _key(self) -> str | None:
         env = self.settings.get("key_env") or ""
@@ -287,7 +300,11 @@ class Model(Provider):
                      model=self.spec)
 
     def _chat_ollama(self, messages, tools, max_tokens, thinking, json_mode) -> Reply:
-        options = {}
+        # Sampling: Ollama's own default temperature (0.8) makes a small model invent tool names
+        # and arguments; 0.2 unless cuse.toml says otherwise (docs/designs/local-models.md).
+        options = {"temperature": float(self.settings.get("temperature", OLLAMA_TEMPERATURE))}
+        if self.settings.get("top_p") is not None:
+            options["top_p"] = float(self.settings["top_p"])
         if self.settings.get("num_ctx"):
             options["num_ctx"] = int(self.settings["num_ctx"])
         if max_tokens:
@@ -295,6 +312,8 @@ class Model(Provider):
         body = {"model": self.model, "messages": _to_ollama(messages), "stream": False, "options": options}
         if tools:
             body["tools"] = tools
+        if thinking is None and self.settings.get("think") is not None:
+            thinking = bool(self.settings["think"])     # the caller left it open: cuse.toml decides
         if thinking is not None:
             body["think"] = thinking
         if json_mode:
@@ -378,6 +397,12 @@ class Chain(Provider):
     def __init__(self, models: list[Model], role: str = ""):
         self.models = models
         self.role = role
+
+    def context_limit(self) -> int | None:
+        """The smallest context window among the chain's models, or None when none sets one:
+        a run must fit whichever model the chain falls to."""
+        limits = [n for n in (m.context_limit() for m in self.models) if n]
+        return min(limits) if limits else None
 
     def chat(self, messages, tools=None, *, max_tokens=None, thinking=None) -> Reply:
         waited, round_ = 0.0, 0
