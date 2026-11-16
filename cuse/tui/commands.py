@@ -20,7 +20,7 @@ from rich.text import Text
 
 
 ROLES = ("driver", "strong", "helper", "checker", "vision")
-MODES = ("ask", "goal", "plan")
+from ..config import MODES                      # plan, ask, edits, goal: strictest first
 DURING_RUN = {"help", "verbose", "plan", "cost", "changes", "theme"}
 
 
@@ -334,10 +334,45 @@ def c_mode(conv, arg):
         conv.say(Text.assemble(("mode ", "muted"), (conv.cfg.mode, "accent")))
         return
     if arg not in MODES:
-        conv.say("ask, goal or plan.", "warn")
+        conv.say(", ".join(MODES) + " (strictest first).", "warn")
         return
     conv.cfg.mode = arg
     conv.say(Text.assemble(("mode ", "muted"), (arg, "accent")))
+
+
+def c_fork(conv, arg):
+    """Copy a session (this one, or n / id) and go on in the copy; the source is not changed."""
+    from ..session import Session
+    sid = _pick(conv, arg) if arg.strip() else (conv.session.id if conv.session else _pick(conv, ""))
+    if not sid:
+        conv.say("No session to fork. /sessions lists them; /fork n or /fork <id>.", "warn")
+        return
+    fork = Session.load(sid, root=conv.root).fork_last()
+    conv.session = fork
+    conv.say(Text.assemble(("Forked ", "muted"), (sid, "accent"), (" into ", "muted"), (fork.id, "accent"),
+                           (": your next message continues the copy.", "muted")))
+
+
+# Kinds an /allow rule never allows, whatever it names (cuse.gate also refuses them).
+NEVER_ALLOWED = ("purchase", "credentials", "secret", "account", "system")
+
+
+def c_allow(conv, arg):
+    """/allow <rule>: an allow rule for this conversation only, in policy.toml's grammar."""
+    from ..gate import RULE
+    rule = arg.strip()
+    rules = conv.cfg.extra_rules.setdefault("allow", [])
+    if not rule:
+        conv.say(("allow rules for this conversation: " + ", ".join(rules)) if rules
+                 else "/allow <rule>, e.g. /allow shell_run(git *) or /allow download", "muted")
+        return
+    if rule in NEVER_ALLOWED or rule == "hard_deny" or not RULE.match(rule):
+        conv.say(f"{rule!r} cannot be allowed by a rule here"
+                 + (" (money, logins, secrets, accounts and Windows itself are always asked)."
+                    if rule in NEVER_ALLOWED else "."), "warn")
+        return
+    rules.append(rule)
+    conv.say(Text.assemble(("allowed ", "muted"), (rule, "accent"), (" for this conversation", "muted")))
 
 
 def c_tools(conv, arg):
@@ -572,7 +607,9 @@ COMMANDS = {
     "resume": ("[n|id]", "carry a run on", c_resume),
     "search": ("words", "search past runs", c_search),
     "model": ("[role] [provider:model]", "show or set a role's model", c_model),
-    "mode": ("ask|goal|plan", "the permission mode", c_mode),
+    "mode": ("|".join(MODES), "the permission mode", c_mode),
+    "allow": ("<rule>", "allow a rule for this conversation", c_allow),
+    "fork": ("[n|id]", "copy a session and go on in the copy", c_fork),
     "tools": ("[+set|-set]", "tool sets on and off", c_tools),
     "plan": ("", "the current plan", c_plan),
     "undo": ("[n]", "undo the last change, or change n", c_undo),

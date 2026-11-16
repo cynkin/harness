@@ -7,7 +7,8 @@ changes, a pipe that empties its own file, "the model may only raise"). Strictes
 1. HARD_DENY: never a choice, whatever a rule, a mode or an answer says.
 2. Rules in policy.toml [harness]: deny, then ask, then allow. An allow never beats a deny.
 3. The call's kinds, worked out by rule from tool.effect and tool.facts(), never by a model.
-4. The mode: ask (default) | goal (the request's own words are the yes for some kinds) | plan.
+4. The mode: ask (default) | goal (the request's own words are the yes for some kinds) | plan |
+   edits (as ask, but a file tool's writes inside the working folder go ahead).
 5. The checker, which may only raise allow to ask, never lower anything.
 
 The gate failing is a no, never a silent yes: any error inside check() is a deny.
@@ -60,6 +61,8 @@ SEVERITY = ["secret", "goal_secret", "system", "install", "credentials", "delete
             "private_read", "unasked_change", "message", "outside_workdir", "outside_read", "overwrite",
             "local_file", "leave_site", "download", "package", "create", "read", ""]
 RANK = {"allow": 0, "ask": 1, "deny": 2}
+# Kinds a rule this conversation adds (/allow) never allows; they stay asked or refused.
+NEVER_RULED = {"purchase", "credentials", "secret", "account", "system"}
 
 # The yes/no question put to the checker in `goal` mode, once per run and kind.
 GOAL_QUESTIONS = {
@@ -839,6 +842,8 @@ class Call:
     places: list = field(default_factory=list)       # folders outside the run's own it writes in
     creates: list = field(default_factory=list)      # new files it makes, kept once it is allowed
     secret_host: str = ""                            # a page where a secret was refused, kept on deny
+    writes: list = field(default_factory=list)       # paths a file tool writes (for `edits` mode)
+    removes: list = field(default_factory=list)      # paths a file tool removes (a move's source)
 
     def add(self, kind: str, why: str) -> None:
         self.kinds.setdefault(kind, why)
@@ -1080,6 +1085,8 @@ def _file(call: Call, tool, f: dict, ctx, args: dict | None = None) -> None:
         call.hard = f"it writes {why}"
         return
     mine = _key(p) in _created(ctx)              # made by this run: its own to change, no copy
+    if tool.effect == "write":
+        (call.removes if f.get("deletes") else call.writes).append(p)
     if f.get("deletes"):
         if why := protected_root(p):
             call.hard = f"it deletes {why}"
@@ -1318,6 +1325,8 @@ def _merge(call: Call, part: Call) -> None:
     call.backup += part.backup
     call.places += part.places
     call.creates += part.creates
+    call.writes += part.writes
+    call.removes += part.removes
     if call.question is None and part.question is not None:
         call.question, call.no_checker, call.checker_down = part.question, part.no_checker, part.checker_down
 
@@ -1500,7 +1509,7 @@ class Gate:
     def _loggable(self, decision, call, tool, ctx) -> bool:
         if decision.verdict != "allow":
             return True
-        if decision.reason.startswith("policy.toml"):
+        if decision.reason.startswith(("policy.toml", "/allow")):
             return True
         if call is not None and "package" in call.kinds:    # an auto-install is always noted
             return True
@@ -1516,12 +1525,12 @@ class Gate:
         primary = min(kinds, key=SEVERITY.index) if kinds else ""
         if call.hard:
             return Decision("deny", "hard_deny", call.hard), None
-        for rule in self.rules["deny"]:
+        for rule in self.rules["deny"] + self._extra("deny"):
             if _matches(rule, tool, call, allow=False):
                 return Decision("deny", primary, f"policy.toml [harness] denies it: {rule}"), None
         if self.config.mode == "plan" and tool.effect != "read":
             return Decision("deny", primary, "plan mode: only tools that read may run"), None
-        for rule in self.rules["ask"]:
+        for rule in self.rules["ask"] + self._extra("ask"):
             if _matches(rule, tool, call, allow=False):
                 return Decision("ask", primary, f"policy.toml [harness] asks first: {rule}"), None
         for rule in self.rules["allow"]:
@@ -1529,6 +1538,10 @@ class Gate:
                 return Decision("allow", primary, f"policy.toml [harness] allows it: {rule}"), None
         if covered := _allowed_by_kinds(self.rules["allow"], call):
             return Decision("allow", primary, f"policy.toml [harness] allows {covered}"), None
+        if call.question is None and not NEVER_RULED & set(kinds):     # never a click the checker judges
+            for rule in self._extra("allow"):
+                if _matches(rule, tool, call, allow=True):
+                    return Decision("allow", primary, f"/allow for this conversation: {rule}"), None
 
         # The kinds, by the mode. The worst verdict decides; the most severe kind among them names it.
         session = _session(ctx)
@@ -1572,6 +1585,8 @@ class Gate:
         default = DEFAULT.get(kind, "ask")
         if kind == "goal_secret":                    # the value and the site were checked by code
             return ("allow" if self.config.mode == "goal" else "ask"), None
+        if self.config.mode == "edits" and kind in ("overwrite", "delete") and _edits_inside(call, ctx):
+            return "allow", None
         if default != "goal":
             return default, None
         if self.config.mode != "goal" or self.checker is None:
@@ -1635,6 +1650,10 @@ class Gate:
             cache[key] = kind
         return cache[key]
 
+    def _extra(self, verdict: str) -> list[str]:
+        """This conversation's rules: deny/ask from the project file, allow from /allow."""
+        return [str(r) for r in (getattr(self.config, "extra_rules", None) or {}).get(verdict) or []]
+
     # -- answers
 
     def remember(self, answer: str, tool, args: dict, ctx, decision: Decision) -> str:
@@ -1663,6 +1682,13 @@ class Gate:
     def backup_paths(self, tool, args, ctx) -> list[str]:
         """The existing files an allowed call would overwrite or delete (copied first)."""
         return classify(tool, args, ctx).backup
+
+
+def _edits_inside(call: Call, ctx) -> bool:
+    """`edits` mode: the call is a file tool's write (a move: and its source), every path in the
+    working folder. A removal alone (a delete) is not an edit."""
+    root = [_resolved(getattr(ctx, "workdir", "") or os.getcwd())]
+    return bool(call.writes) and all(inside(p, root) for p in call.writes + call.removes)
 
 
 def _session(ctx) -> set:

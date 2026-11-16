@@ -25,6 +25,7 @@ Event types (every event also has "seq", its line number from 0, and "t", the ti
 from __future__ import annotations
 
 import json
+import os
 import secrets
 import threading
 import time
@@ -45,8 +46,9 @@ class Session:
         self.listener = None            # called with each new event (the CLI shows progress with it)
 
     @classmethod
-    def new(cls, goal: str, root: Path = Path("runs/sessions")) -> "Session":
-        """A fresh session. Ids sort by the time they were made."""
+    def new(cls, goal: str, root: Path = Path("runs/sessions"), workdir: Path | str | None = None) -> "Session":
+        """A fresh session. Ids sort by the time they were made. `workdir` goes in the start
+        event, so `cuse -c` can find the newest session of a working folder."""
         global _last_stamp
         with _stamp_lock:               # strictly increasing within this process, even in one microsecond
             micros = _last_stamp = max(time.time_ns() // 1000, _last_stamp + 1)
@@ -54,8 +56,35 @@ class Session:
                + f"-{micros % 1_000_000:06d}-{secrets.token_hex(2)}")
         session = cls(sid, Path(root) / sid)
         session.dir.mkdir(parents=True, exist_ok=False)
-        session.append("start", goal=goal)
+        session.append("start", goal=goal, **({"workdir": str(Path(workdir).resolve())} if workdir else {}))
         return session
+
+    @staticmethod
+    def newest(root: Path, workdir: Path | str) -> str | None:
+        """The id of the newest session started in `workdir` (by its start event), or None."""
+        root, want = Path(root), os.path.normcase(str(Path(workdir).resolve()))
+        if not root.is_dir():
+            return None
+        for path in sorted((p for p in root.iterdir() if (p / "events.jsonl").is_file()), reverse=True):
+            try:
+                with open(path / "events.jsonl", encoding="utf-8") as f:
+                    start = json.loads(f.readline() or "{}")
+            except (OSError, ValueError):
+                continue
+            if start.get("workdir") and os.path.normcase(start["workdir"]) == want:
+                return path.name
+        return None
+
+    def fork_last(self) -> "Session":
+        """A fork of the whole log (cuse --fork, /fork): the conversation goes on in the copy."""
+        if not self._events:
+            raise ValueError(f"session {self.id} is empty")
+        return self.fork(self._events[-1]["seq"])
+
+    def ended(self) -> bool:
+        """Did the run end (finished, gave up, ran out), rather than stop or crash midway?"""
+        ends = [e for e in self._events if e["type"] == "end"]
+        return bool(ends) and ends[-1].get("status") != "stopped"
 
     @classmethod
     def load(cls, session_id: str, root: Path = Path("runs/sessions")) -> "Session":

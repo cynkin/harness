@@ -306,8 +306,17 @@ One gate replaces `policy.py` words, `commands.py` regexes and `hands/risk.py`.
    browser actions by the control's role and label and by whether the target leaves the site).
 4. **The checker may only raise** a verdict, never lower it. If the checker cannot be reached,
    `read` effects pass and everything else that would have been checked is asked.
-5. **Modes**: `ask` (default), `goal` (the goal's own words are the yes for `message`,
-   `overwrite`, `download`; never for money, credentials or deletes), `plan` (read-only tools only).
+5. **Modes**, strictest first: `plan` (read-only tools only), `ask` (default), `edits` (as `ask`,
+   but a file tool's write, edit, create or move with every path inside the working folder goes
+   ahead unasked; an overwrite is still backed up; a delete, a shell command, a write outside the
+   folder and every hard deny get exactly what `ask` gives), `goal` (the goal's own words are the
+   yes for `message`, `overwrite`, `download`; never for money, credentials or deletes).
+   `/allow <rule>` adds an allow rule for the conversation only (policy.toml grammar, never
+   saved); it never allows a hard deny, a call the checker judges, or the kinds `purchase`,
+   `credentials`, `secret`, `account`, `system`. A project file `<workdir>/.cuse/cuse.toml` is
+   read after the home file and may only narrow: fewer tool sets, a stricter mode, lower limits,
+   memory off, more `[harness]` deny and ask rules; every other key is ignored and named in one
+   line at run start (`project_settings` event). The command line still sets what the person types.
 6. **Answers**: once, session, always (saved as an allow rule), no. No approver: deny. No answer
    in 300 s: deny.
 7. **Before a write** to an existing file the gate copies it to the session's `backup/` and logs a

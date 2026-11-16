@@ -26,5 +26,5 @@ the question form of `web_fetch`. Bad-password counter 0 before and after.
 
 ## Not done
 
-- The helper's tokens from `web_fetch` with a question are not added to the run's cost (needs
+- Done in W5: the helper's tokens from `web_fetch` with a question are added to the run's usage (was: needs
   `loop.py`).

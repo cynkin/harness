@@ -53,7 +53,7 @@ function trap(ev, box) {
 
 // --- New task ---
 
-const MODES = [['ask', 'Ask before risky actions'], ['goal', 'Follow the goal'], ['plan', 'Plan only']];
+const MODES = [['ask', 'Ask before risky actions'], ['edits', 'Edit files without asking'], ['goal', 'Follow the goal'], ['plan', 'Plan only']];
 const TOOLSETS = { core: 'Core', browser: 'Browser', app: 'Apps', shell: 'Shell', files: 'Files', web: 'Web', system: 'System', agents: 'Sub-agents', memory: 'Memory' };
 
 // The unsent goal is kept on this device; storage may be off, so neither call may throw.

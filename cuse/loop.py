@@ -86,7 +86,11 @@ def run(goal: str, *, config: Config | None = None, approver=None, session: Sess
     config = config or load_config()
     if follow_up is not None and session is None:
         raise ValueError("a follow-up continues a session: pass session=")
-    session = session or Session.new(goal, root=config.root / "runs" / "sessions")
+    session = session or Session.new(goal, root=config.root / "runs" / "sessions", workdir=workdir or Path.cwd())
+    if depth == 0 and follow_up is None and not any(e["type"] == "system" for e in session.events()):
+        from .config import ignored_line
+        if line := ignored_line(config):   # the project file tried to widen: said once, at run start
+            session.append("project_settings", ignored=list(config.ignored), note=line)
     if toolsets is None:                # the driver's profile (which includes its provider's)
         chain = config.chain("driver")
         toolsets = ((_from_llm("profile", chain[0], config) if chain else None) or {}).get("toolsets") \
@@ -202,6 +206,8 @@ class Run:
         self.early_at = None            # the prompt size after the last early stub pass (O4)
         self.waited = False             # the last surface-free call was wait: a re-read is no repeat
         self.allowed_notes: dict[str, str] = {}     # call id -> the gate's note on an allowed call
+        self.last_decision: Decision | None = None   # the gate's decision on the call being prepared
+        self.masked: set[str] = set()   # call ids whose `text` the log keeps as ••• (a goal secret)
         self.pending: list[tuple[str, str]] = []    # reminders (kind, text) for the next call
         self.warned: set[str] = set()   # budgets already at 80%
         self.silent = 0                 # replies in a row without a tool call
@@ -484,7 +490,10 @@ class Run:
             return ToolResult(prompts.BAD_ARGS.format(name=call.name, fault=fault), ok=False)
         if skip and tool.effect != "read":
             return ToolResult(skip, ok=False)
+        self.last_decision = None
         verdict = self.permit(tool, call.args)
+        if self.last_decision is not None and self.last_decision.kind == "goal_secret":
+            self.masked.add(call.id)
         if isinstance(verdict, ToolResult):
             return verdict
         if verdict:                     # allowed, with a note for the model (a backup was made)
@@ -508,10 +517,14 @@ class Run:
             # The real gate: approve.decide also keeps "session"/"always" answers, copies the
             # files a call overwrites, and logs the approval itself.
             from . import approve
+            seen = _Seen(self.ctx.gate)
             try:
-                allowed, message = approve.decide(self.ctx.gate, self.ctx.approver, tool, args, self.ctx)
+                allowed, message = approve.decide(seen, self.ctx.approver, tool, args, self.ctx)
             except Exception as e:      # a broken gate fails closed
                 allowed, message = False, f"Not run: the permission check failed ({type(e).__name__}: {e})."
+            self.last_decision = d = seen.decision
+            if not allowed and d is not None and d.verdict == "ask" and d.kind == "unasked_change":
+                message = prompts.UNASKED_REFUSED.format(reason=d.reason)
             if allowed:
                 return message or None
             return ToolResult(message, ok=False)
@@ -519,6 +532,7 @@ class Run:
             decision = self.ctx.gate.check(tool, args, self.ctx)
         except Exception as e:          # a broken gate fails closed
             decision = Decision("deny", "", f"the permission check failed ({type(e).__name__}: {e})")
+        self.last_decision = decision
         answer = ""
         if decision.verdict == "ask":
             if (tool.name, decision.kind) in self.allowed:
@@ -532,7 +546,8 @@ class Run:
                     answer = "no"
             if answer in ("session", "always"):
                 self.allowed.add((tool.name, decision.kind))
-        self.session.append("approval", tool=tool.name, args=args, verdict=decision.verdict,
+        self.session.append("approval", tool=tool.name, verdict=decision.verdict,
+                            args=_mask(args) if decision.kind == "goal_secret" else args,
                             kind=decision.kind, reason=decision.reason, answer=answer)
         reason = decision.reason or decision.kind or "no reason given"
         if decision.verdict == "allow":
@@ -540,7 +555,8 @@ class Run:
         if decision.verdict == "ask" and answer in ("once", "session", "always"):
             return None
         if decision.verdict == "ask":
-            return ToolResult(prompts.REFUSED.format(reason=reason), ok=False)
+            refused = prompts.UNASKED_REFUSED if decision.kind == "unasked_change" else prompts.REFUSED
+            return ToolResult(refused.format(reason=reason), ok=False)
         return ToolResult(prompts.DENIED.format(reason=reason), ok=False)
 
     def execute(self, batch: list[ToolCall], prepared: list) -> list[tuple[ToolResult, float, bool]]:
@@ -584,7 +600,15 @@ class Run:
             text = prompts.wrap(text)
         if note:
             text = f"{note}\n{text}"
-        self.session.append("tool", call_id=call.id, name=call.name, args=call.args, content=text,
+        if call.name == "web_fetch" and isinstance((result.data or {}).get("usage"), dict):
+            # The helper that answered web_fetch's question: its tokens are this run's (savings.md).
+            u = result.data["usage"]
+            self.count(Usage(*(int(u.get(k, 0) or 0) for k in ("prompt", "cached", "completion", "reasoning"))),
+                       str(result.data.get("model") or ""))
+        # A secret the person gave, typed on the site the request names: the log keeps "•••"
+        # (the model's own copy, in the assistant message, is sent back verbatim and not touched).
+        args = _mask(call.args) if call.id in self.masked else call.args
+        self.session.append("tool", call_id=call.id, name=call.name, args=args, content=text,
                             ok=result.ok, changed=result.changed, signature=result.signature,
                             seconds=seconds, saved=saved and str(saved), data=result.data)
         if call.name == "update_plan" and result.ok:
@@ -820,6 +844,27 @@ class Run:
 
 
 # ---- helpers ---------------------------------------------------------------------------------
+
+MASK = "•••"
+
+
+def _mask(args: dict) -> dict:
+    """A call's arguments for the log with the typed `text` hidden."""
+    return {k: (MASK if k == "text" and v else v) for k, v in (args or {}).items()}
+
+
+class _Seen:
+    """The gate as approve.decide sees it, keeping its last decision for the loop."""
+
+    def __init__(self, gate):
+        self.gate, self.decision = gate, None
+
+    def check(self, tool, args, ctx):
+        self.decision = self.gate.check(tool, args, ctx)
+        return self.decision
+
+    def __getattr__(self, name):
+        return getattr(self.gate, name)
 
 def _from_llm(name: str, *args):
     """Something from cuse.llm, or None when that module or its model is not there."""

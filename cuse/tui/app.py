@@ -25,6 +25,7 @@ from rich.padding import Padding
 from rich.text import Text
 
 from .. import loop
+from ..config import ignored_line
 from ..session import Session
 from . import banner as banner_module
 from . import commands
@@ -118,6 +119,7 @@ class Conversation:
         self._run_prompt = None
         self._run = None                          # the run's moving parts while it goes
         self._ctrl_c = 0.0
+        self.told_ignored = False                 # the project file's ignored keys were said
 
     # ---- drawing ---------------------------------------------------------------------------
 
@@ -334,9 +336,12 @@ class Conversation:
         else:
             if self.session is not None:
                 self.say("This loop cannot carry a session on yet; the message starts a new session.")
-            self.session = Session.new(text, root=self.root)
+            self.session = Session.new(text, root=self.root, workdir=self.workdir)
             goal = text
         sess = self.session
+        if (line := ignored_line(self.cfg)) and not self.told_ignored:
+            self.told_ignored = True             # said once, at the first run start
+            self.say(line, "warn")
         approver = (YesApprover if self.yes else TuiApprover)(
             self.console, self.theme, self.cfg.limit("approval_seconds"), notify=self._invalidate)
         inbox: queue.Queue = queue.Queue()

@@ -159,3 +159,24 @@ only: they are not yet added to the run's cost (that needs `loop.py`). `browser_
 Gate: a tool's facts may carry `parts: [(args, facts)]`; `classify` judges each part as its own
 call and merges them (`_merge`: first hard deny and first question stand, kinds, backups, places
 and creates added). `edit_file` with several edits uses it so every `new` is checked.
+
+**F7, F9, F10 and four small items (W5).** F7: the start event keeps the run's `workdir`;
+`Session.newest(root, workdir)` finds the newest session of a folder, `Session.fork_last()` copies
+the whole log. `cuse -c ["request"]` continues that session (a follow-up with a request; a run
+that stopped midway is carried on without one; an ended one needs a request); `cuse --fork <id>
+["request"]` does the same on a copy; `/fork [n|id]` moves the conversation to a copy. F9: mode
+`edits` and `/allow <rule>`, as `harness.md` "The gate" 5: in `gate.py` a file tool's facts fill
+`Call.writes` / `Call.removes`, `_by_mode` allows `overwrite` and `delete` in `edits` mode only when
+there is a write and every write and removal is inside the working folder (`_edits_inside`), so a
+move goes ahead and a delete alone is asked; `/allow` rules live in `config.extra_rules["allow"]`,
+checked after policy.toml's, skipped for any call with a checker question or a kind in
+`NEVER_RULED`. F10: `config.load(workdir=)` then `config.narrow()`; project deny and ask rules are
+`config.extra_rules`; ignored keys are `config.ignored`, said by `ignored_line()` once at run start
+(CLI, terminal, `project_settings` event). The app's `runs.py` and `store.py` still list three
+modes. Small items: a "no" to an `unasked_change` says to ask the person or finish, and that the
+same thing through another tool is the same refused action (`prompts.UNASKED_REFUSED`, set in
+`loop.py` over approve's text); a `goal_secret` call's `text` is `•••` in the `tool` and
+`approval` events (the `assistant` event is not touched: it is what goes back to the provider,
+and the log is append-only and written before the gate decides); `web_fetch`'s helper usage is
+added through `Run.count`; `doctor` rates the writable home `low` when the only other writers are
+Authenticated Users / Users and `Get-LocalUser` shows one enabled account with id 1000 or above.

@@ -111,6 +111,11 @@ SKIPPED = ("Skipped: an earlier action of this reply ({name}) failed or changed 
            "surface is not what this call was planned against. Read it again first.")
 DENIED = "Not allowed: {reason}. Do not retry it; find another way or finish with \"cannot\"."
 REFUSED = "The person said no to this ({reason}). Do not retry it; find another way or finish with \"cannot\"."
+# A "no" to something the request did not ask for: no other route is offered, since doing the same
+# thing through another tool (a refused click redone through the shell) is the same refused action.
+UNASKED_REFUSED = ("Not run: the person said no to this ({reason}): the request did not ask for it. "
+                   "Doing the same thing through another tool (shell, app, browser or files) is the same "
+                   "refused action. Ask the person with ask_user, or finish without it.")
 HOOK_BLOCKED = ("Not run: one of the person's hooks said no: {reason}\nDo not retry it; find another "
                 "way or finish with \"cannot\".")
 HOOK_FINISH = ("Not finished: one of the person's hooks says the run is not done: {reason}\nFix "

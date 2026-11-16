@@ -104,6 +104,7 @@ function providerCard(p) {
 
 const MODE_INFO = [
   ['ask', 'Ask before risky actions', 'Downloads, sending, deleting and risky apps wait for your yes.'],
+  ['edits', 'Edit files without asking', 'Writes and changes files in the working folder unasked (copies kept); everything else as Ask.'],
   ['goal', 'Follow the goal', 'What the goal asks for counts as your yes. Anything beyond it is still asked.'],
   ['plan', 'Plan only', 'Reads and plans; changes nothing on this PC.'],
 ];

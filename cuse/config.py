@@ -57,6 +57,7 @@ class Config:
     hooks: list[dict] = field(default_factory=list)                # [[hooks]] as read; cuse.hooks checks them
     mcp: dict[str, dict] = field(default_factory=dict)             # [mcp.<name>] as read; cuse.mcp checks them
     profiles: dict[str, dict] = field(default_factory=dict)        # [profiles."pattern"]: llm.profile reads them
+    sandbox: dict = field(default_factory=lambda: {"shell": "off"})  # [sandbox]: shell = "on" | "off"
     policy_path: Path = ROOT / "policy.toml"
     root: Path = ROOT
 
@@ -140,4 +141,6 @@ def _load_home(path: Path | None = None) -> Config:
     cfg.mcp = dict(mcp) if isinstance(mcp, dict) else {}
     profiles = data.get("profiles") or {}
     cfg.profiles = {k: dict(v) for k, v in profiles.items() if isinstance(v, dict)} if isinstance(profiles, dict) else {}
+    sandbox = data.get("sandbox") or {}
+    cfg.sandbox = {"shell": "off", **(dict(sandbox) if isinstance(sandbox, dict) else {})}
     return cfg

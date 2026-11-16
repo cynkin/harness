@@ -2,6 +2,8 @@
 
     python -m cuse "goal"                    run it
     python -m cuse --resume <session id>     carry on a stopped run
+    python -m cuse -c ["next request"]       continue the newest session of this working folder
+    python -m cuse --fork <id> ["request"]   copy a session and continue the copy
     python -m cuse --mode goal "goal"        the goal's own words are the yes
     python -m cuse --yes "goal"              answer every approval with yes (benches, sandboxes)
     python -m cuse --driver ollama:qwen3:14b "goal"
@@ -83,7 +85,10 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="cuse", description="Give this PC a goal.")
     parser.add_argument("goal", nargs="*")
     parser.add_argument("--resume", metavar="SESSION")
-    parser.add_argument("--mode", choices=("ask", "goal", "plan"))
+    parser.add_argument("-c", "--continue", dest="cont", action="store_true",
+                        help="continue the newest session of this working folder")
+    parser.add_argument("--fork", metavar="SESSION", help="continue a copy of this session")
+    parser.add_argument("--mode", choices=config_module.MODES)
     parser.add_argument("--yes", action="store_true", help="answer every approval with yes")
     parser.add_argument("--driver", metavar="PROVIDER:MODEL")
     parser.add_argument("--browser", choices=("own", "everyday", "headless"))
@@ -99,7 +104,8 @@ def main(argv=None) -> int:
     parser.add_argument("--verbose", action="store_true", help="show tool arguments, results and reasoning")
     args = parser.parse_args(argv)
 
-    cfg = config_module.load()
+    workdir = (args.workdir or Path.cwd()).resolve()
+    cfg = config_module.load(workdir=workdir)       # the home file, then the project's (narrows only)
     if args.mode:
         cfg.mode = args.mode
     if args.driver:
@@ -113,28 +119,39 @@ def main(argv=None) -> int:
     if args.toolsets:
         cfg.toolsets = [s.strip() for s in args.toolsets.split(",") if s.strip()]
 
-    if drawn(args):
-        return terminal(args, cfg)
-
     root = cfg.root / "runs" / "sessions"
-    if args.resume:
+    try:
+        carried = carried_on(args, root, workdir)
+    except (OSError, ValueError) as e:
+        parser.error(str(e))
+    if drawn(args):
+        return terminal(args, cfg, carried)
+
+    follow_up = None
+    if carried is not None:
+        session, goal = carried, carried.goal
+        follow_up = " ".join(args.goal).strip() or None
+        if follow_up is None and session.ended():
+            parser.error(f"session {session.id} has ended: give the next request to carry it on")
+    elif args.resume:
         session = Session.load(args.resume, root=root)
         goal = session.goal
     else:
         goal = " ".join(args.goal).strip()
         if not goal:
             parser.error("give a goal, or --resume a session")
-        session = Session.new(goal, root=root)
+        session = Session.new(goal, root=root, workdir=workdir)
     if not args.quiet:
         session.listener = show
         print(f"session {session.id}\ngoal: {goal}")
+        if line := config_module.ignored_line(cfg):
+            print(f"  !! {line}")
 
     from .approve import AutoApprover, TerminalApprover
     approver = AutoApprover("once") if args.yes else TerminalApprover(cfg)
     # loop.run puts memory (unless cfg.memory is off), then the skills index, in the first message.
     outcome = loop.run(goal, config=cfg, approver=approver, session=session,
-                       state={"ask_user": ask_user},
-                       workdir=args.workdir.resolve() if args.workdir else None)
+                       state={"ask_user": ask_user}, workdir=workdir, follow_up=follow_up)
 
     if args.json:
         print(json.dumps(outcome.__dict__, ensure_ascii=False))
@@ -163,11 +180,32 @@ def drawn(args) -> bool:
     return True
 
 
-def terminal(args, cfg) -> int:
+def carried_on(args, root: Path, workdir: Path) -> Session | None:
+    """The session `-c` or `--fork` continues: the newest of this working folder, or a fork of
+    the one named (its log copied up to its last event; the source is not changed)."""
+    if args.fork:
+        fork = Session.load(args.fork, root=root).fork_last()
+        print(f"forked {args.fork} into {fork.id}")
+        return fork
+    if args.cont:
+        sid = Session.newest(root, workdir)
+        if sid is None:
+            raise ValueError(f"no session was started in {workdir} yet")
+        return Session.load(sid, root=root)
+    return None
+
+
+def terminal(args, cfg, carried: Session | None = None) -> int:
     from .tui.app import Conversation
     conv = Conversation(cfg, workdir=args.workdir or Path.cwd(), theme=args.theme,
                         verbose=args.verbose, show_banner=False if args.no_banner else None,
                         yes=args.yes)
+    if carried is not None:
+        goal = " ".join(args.goal).strip()
+        if not carried.ended() and not goal:
+            return conv.once(None, session=carried)  # stopped midway: carry it on
+        conv.session = carried                      # the next message continues it
+        return conv.once(goal) if goal else conv.converse()
     if args.resume:
         return conv.once(None, session=Session.load(args.resume, root=cfg.root / "runs" / "sessions"))
     goal = " ".join(args.goal).strip()
