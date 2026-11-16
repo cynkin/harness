@@ -75,6 +75,26 @@ and the answers go into this file. I am confident of the mechanism and not of ev
 The spike uses only folders it makes under the builder's scratch folder, reads the listed
 sensitive paths only to see the *error*, and prints no file contents.
 
+### The spike's answers (16 Nov, this PC, `python -m cuse.sandbox.spike`)
+
+| # | Answer |
+|---|---|
+| S1 | Yes. `powershell.exe -NoProfile` ran a pipeline in 0.3 s. |
+| S2 | Yes. The `.venv` Python imported `ssl`, `sqlite3`, `ctypes` once its folder and the base Python's were granted read and execute. |
+| S3 | **No.** Git for Windows' `bash.exe` exits at once with no output. Bash commands run outside the sandbox (asked as `outside_sandbox`) until this is solved; try granting the Git folder and giving it a writable `/tmp`. |
+| S4 | Holds. No capability: a public host is refused (`WinError 10013`), a name cannot even be looked up, loopback times out. With `internetClient`: a public host connects; loopback stays blocked, so a sandboxed command can never reach a local server (the cuse app server, a browser's debugging port). |
+| S5 | Holds. Chrome and Edge `Login Data`, Documents, Desktop, `~/.ssh`, the profile, `%APPDATA%`, the repo's `.env` and the repo folder: all denied. |
+| S6 | Holds. Writes to the profile, Documents, the Public folder, the person's TEMP and the repo: all denied. The working folder: written. |
+| S7 | Holds. A grandchild process is denied the same. |
+| S8 | No measurable cost: 33 ms against 30 ms for a plain start. No warm shell is needed. |
+
+Found on the way: `CreateProcess` fails with error 203 for an AppContainer when the
+environment block has no `LOCALAPPDATA`; Windows then rewrites it to the container's own
+folder (`Packages/<name>/AC` under it). A clean environment must carry it.
+
+Not yet tried: the job object and its UI limits, pipes for output (the spike writes output to
+a file), `pwsh`, Node, Git itself, and the attack list in step 6.
+
 ## Ubuntu: bubblewrap
 
 `bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs $HOME

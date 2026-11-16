@@ -239,15 +239,17 @@ def main() -> int:
             except OSError:
                 pass
         threading.Thread(target=accept, daemon=True).start()
-        py_net = (f'"{sys.executable}" -c "import socket,sys; s=socket.socket(); s.settimeout(6); '
-                  f's.connect((sys.argv[1], int(sys.argv[2]))); print(\'CONNECTED\')"')
+        # The word printed on success is built from character codes, so a traceback that
+        # echoes the command line cannot look like a success.
+        py_net = (f'"{sys.executable}" -c "import socket,sys; socket.create_connection('
+                  f'(sys.argv[1], int(sys.argv[2])), 8).close(); print(chr(79)+chr(75))"')
         for label, host, p, net in (("S4 loopback, no network", "127.0.0.1", port, False),
-                                    ("S4 public host, no network", "1.1.1.1", 443, False),
-                                    ("S4 public host, network allowed", "1.1.1.1", 443, True),
+                                    ("S4 public host, no network", "example.com", 443, False),
+                                    ("S4 public host, network allowed", "example.com", 443, True),
                                     ("S4 loopback, network allowed", "127.0.0.1", port, True)):
-            code, out, secs = run(f"{py_net} {host} {p}", sid, work, env=env, network=net, timeout=20)
-            got = "CONNECTED" in out
-            rows.append((label, "connected" if got else "blocked", out.splitlines()[-1][:110] if out else ""))
+            code, out, secs = run(f"{py_net} {host} {p}", sid, work, env=env, network=net, timeout=25)
+            last = out.splitlines()[-1] if out else ""
+            rows.append((label, "connected" if last == "OK" else "blocked", "" if last == "OK" else last[:90]))
         server.close()
 
         # S5: must all be DENIED. Only whether it opened is printed.
