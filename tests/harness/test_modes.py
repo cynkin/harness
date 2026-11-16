@@ -215,8 +215,12 @@ def test_project_file_cannot_widen_and_every_ignored_key_is_named(tmp_path):
     assert "evil" not in cfg.toolsets
     line = config_module.ignored_line(cfg)
     assert "\n" not in line
-    for named in ("mode = 'goal'", "limits.steps", "harness.allow", "hooks", "mcp.x", "'evil'"):
+    for named in ("mode = 'goal'", "limits.steps", "harness.allow", "'evil'"):
         assert named in line, named
+    # Hooks and servers are not "ignored" any more: they wait for the person's yes (platform.md, 0).
+    assert cfg.project_hooks == [] and cfg.project_mcp == {}
+    assert [u["kind"] for u in cfg.untrusted] == ["project-hooks", "project-mcp"]
+    assert "hooks (not trusted yet)" in config_module.untrusted_line(cfg)
 
 
 def test_project_mode_may_only_be_stricter(tmp_path):

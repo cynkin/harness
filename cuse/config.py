@@ -61,6 +61,12 @@ class Config:
     profiles: dict[str, dict] = field(default_factory=dict)        # [profiles."pattern"]: llm.profile reads them
     sandbox: dict = field(default_factory=lambda: {"shell": "off"})  # [sandbox]: shell = "on" | "off"
     effort: dict[str, str] = field(default_factory=dict)          # role -> off|low|medium|high (conversation.md 3)
+    # What the working folder's .cuse/cuse.toml would run (docs/designs/platform.md, section 0).
+    # Trusted content only, and kept apart from `hooks` and `mcp`: whoever runs it must run it
+    # inside the sandbox. `untrusted` is what waits for the person: {kind, status, commands, value}.
+    project_hooks: list[dict] = field(default_factory=list)
+    project_mcp: dict[str, dict] = field(default_factory=dict)
+    untrusted: list[dict] = field(default_factory=list)
     policy_path: Path = ROOT / "policy.toml"
     root: Path = ROOT
 
@@ -94,10 +100,49 @@ def load(path: Path | None = None, workdir: Path | None = None) -> Config:
     project = Path(workdir) / PROJECT_FILE if workdir else None
     if project and project.is_file():
         try:
-            narrow(cfg, tomllib.loads(project.read_text(encoding="utf-8")))
+            data = tomllib.loads(project.read_text(encoding="utf-8"))
+            _project_trust(cfg, data, Path(workdir))
+            narrow(cfg, data)
         except (OSError, ValueError) as e:
             cfg.ignored.append(f"the whole file ({type(e).__name__})")
     return cfg
+
+
+def _project_trust(cfg: Config, data: dict, workdir: Path) -> None:
+    """Take [[hooks]] and [mcp.*] out of a project file's `data`. What the person has trusted, to
+    the character, goes to cfg.project_hooks / cfg.project_mcp; the rest waits in cfg.untrusted."""
+    from . import policy, trust
+    try:
+        _, locks = policy.read_org()
+    except policy.PolicyError:
+        locks = {"project_trust": False}            # a broken organization file trusts nothing
+    for key, kind, shape in (("hooks", "project-hooks", list), ("mcp", "project-mcp", dict)):
+        value = data.pop(key, None)
+        if not value:
+            continue
+        try:
+            state = trust.status(cfg.root, workdir, kind, value, locks) if isinstance(value, shape) else "changed"
+        except ValueError:
+            state = "changed"
+        if state == "trusted":
+            if kind == "project-hooks":
+                cfg.project_hooks = [dict(h) for h in value if isinstance(h, dict)]
+            else:
+                cfg.project_mcp = {k: dict(v) for k, v in value.items() if isinstance(v, dict)}
+        else:
+            cfg.untrusted.append({"kind": kind, "status": state, "value": value,
+                                  "commands": trust.commands(kind, value)})
+
+
+def untrusted_line(cfg: Config) -> str:
+    """One line at run start on what the project file carries that is off, and why."""
+    said = {"new": "not trusted yet", "changed": "changed since you trusted it",
+            "locked": "not allowed by your organization"}
+    parts = [f"{u['kind'].removeprefix('project-')} ({said.get(u['status'], u['status'])})"
+             for u in getattr(cfg, "untrusted", None) or []]
+    if not parts:
+        return ""
+    return f"{PROJECT_FILE.as_posix()} has content that is off: " + "; ".join(parts) + ". `cuse trust` shows it."
 
 
 def narrow(cfg: Config, data: dict) -> None:

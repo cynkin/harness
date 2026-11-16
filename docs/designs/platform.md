@@ -334,3 +334,22 @@ when `layers.problem` is set (today each call is refused); the provenance line a
 `gate.can_always`); locked settings greyed in Settings; the doctor check on the organization
 file's permissions; `plugins_allowed`, `project_trust` and `remote` are read and validated but
 nothing enforces them yet.
+
+## As built (17 Nov 2026): the core of section 0, by the lead
+
+- `cuse/trust.py`: `canonical` and `digest` (the parsed value with sorted keys, the kind mixed
+  in), `place` (realpath, case folded), `status` (`trusted | new | changed | locked`), `grant`,
+  `revoke`, `before` (the content trusted last time, to show a change), `commands` (every
+  command line in full, for the prompt). A file that cannot be read trusts nothing.
+- `config.load`: `[[hooks]]` and `[mcp.*]` of a project file are taken out before narrowing.
+  Trusted content goes to `cfg.project_hooks` / `cfg.project_mcp`, **kept apart from**
+  `cfg.hooks` / `cfg.mcp`: nothing runs them yet, and whoever does (W17, W20) must start them
+  in the sandbox. The rest waits in `cfg.untrusted`; `config.untrusted_line` is the one line
+  for run start. `project_trust = false`, or a broken organization file, trusts nothing.
+- The gate's list of files no run may change now has `trust.toml`, `schedules.toml`,
+  `plugins.lock` and the organization's policy file.
+- `tests/harness/test_trust.py`: 10 tests.
+
+Left for the Opus lead: the prompts that call `trust.grant` (the app, the terminal; never a
+tool, a hook, `--yes`, a scheduled or a remote run), `cuse trust list|remove`, the Trust page,
+saying `untrusted_line` at run start, and showing `before` beside the new content.
