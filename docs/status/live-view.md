@@ -1,7 +1,37 @@
 # Live view: status (16 Nov 2026)
 
-Design: `docs/designs/live-view.md`. Part A (live shell) is a separate job; this file covers
-part B, the browser pointer, until A adds its own section.
+Design: `docs/designs/live-view.md`. Part A (live shell) and part B (the browser pointer).
+
+## A. Live shell: built (17 Nov)
+
+Files: `cuse/tools/shell.py` (`_follow`, Stop, Background emits), `cuse/live_output.py` (new:
+`ShellStream`, `display`, `known_keys`), `cuse/loop.py` (call id for exec tools, goal secrets),
+`cuse/app/runs.py` (`on_output`, `running`, `secrets`, `stop_call`), `cuse/app/server.py`
+(stop route), `cuse/app/ui/term.js` (new), `app.js`, `store.js`, `views/run.js`,
+`views/inspector.js`, `app.css`, `dev/mock_server.py`, `cuse/tui/app.py`, `cuse/tui/render.py`.
+
+Tests: `tests/harness/test_live_shell.py` (17): the same result with and without a watcher, and
+on timeout; lines arrive one by one (PowerShell, and a scripted run in the app through the
+hub); one message per 100 ms per call; a flood loses its middle; a secret split across chunks,
+and across the 200-character edge of a long line, is masked; the command line is masked; only
+SGR survives (OSC 52, OSC 8, cursor moves, title, C1), also when split across chunks; Stop
+ends only that command (the run's background command and an unrelated process live on);
+a background command keeps one block; the loop names the running exec call.
+`test_sandbox_windows.py::test_sandboxed_output_is_followed_and_stop_ends_it`.
+`tests/harness/test_live_shell_ui.py` (14): `term.js` under node (escapes, SGR classes, `\r`,
+2000-line cap), no `innerHTML` in the terminal code, the TUI tail (6 lines, gone at the end,
+`/verbose` prints all). Full `tests/harness`: 1285 passed, 6 skipped, 1 failed
+(`test_app_catchup::test_hooks_are_listed_read_only`, a connection abort on a 404; passes
+alone, 20/20 in that file).
+
+Live check: a scripted run in `Runs` (scripted model, real PowerShell) printing a line a second;
+hub `shell` messages at 0.03 s (start), 0.30, 1.32, 2.33, 3.35 (ticks 1-4), 4.39 (done, code 0).
+The stored `tool` event holds the usual result; no `shell` event is in the log.
+
+Not run or not checked: the app UI was not looked at in a browser (block, timer, badge,
+follow-tail, Show all, Stop button, Terminal tab are tested only as code); the mock server's
+shell step was not watched; the terminal interface was not run live; Linux (`kill_tree` by
+process group) not run.
 
 ## B. The browser pointer: built
 

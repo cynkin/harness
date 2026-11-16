@@ -8,6 +8,7 @@ stops what is still running when the run ends.
 from __future__ import annotations
 
 import base64
+import codecs
 import os
 import re
 import shutil
@@ -57,6 +58,100 @@ def _kill_tree(pid: int) -> None:
         kill_tree(pid)
 
 
+# ------------------------------------------------------------------ followed as it prints (docs/designs/live-view.md, A)
+
+STOPPED = "stopped by the person"
+
+
+def _emitter(ctx: Context):
+    """ctx.state["on_output"] bound to the current call: emit(text) for output, emit("", info) for
+    the start ({"command"}) and the end ({"done", "code", "seconds", "stopped"}). None when nobody
+    watches. Display only: a failing watcher never fails the command."""
+    out, call = ctx.state.get("on_output"), ctx.state.get("call_id")
+    if not out or not call:
+        return None
+
+    def emit(text: str, info: dict | None = None) -> None:
+        try:
+            out(call, text, info)
+        except Exception:
+            pass
+    return emit
+
+
+def _stoppable(ctx: Context, stop) -> str:
+    """`stop` kept under the current call's id, so the person can end that command alone (the
+    app's Stop command). The call id, or "" when the loop gave none."""
+    call = ctx.state.get("call_id") or ""
+    if call:
+        ctx.state.setdefault("running", {})[call] = stop
+    return call
+
+
+def _unstoppable(ctx: Context, call: str) -> None:
+    if call:
+        (ctx.state.get("running") or {}).pop(call, None)
+
+
+def _follow(proc, ctx: Context, command: str, timeout: int, kill, stdin: bytes | None = None,
+            sandboxed: bool = False) -> tuple[int | None, bytes, bool]:
+    """Wait for `proc` as communicate() would, reading its output as it comes: whole for the result
+    and, when ctx.state["on_output"] is set, piece by piece for the person's view.
+    (exit code or None on timeout, every byte printed, stopped by the person)."""
+    emit = _emitter(ctx)
+    chunks: list[bytes] = []
+    stopped = threading.Event()
+    decode = codecs.getincrementaldecoder("utf-8")(errors="replace")
+
+    def pump() -> None:
+        for raw in iter(lambda: proc.stdout.read1(65536), b""):
+            chunks.append(raw)
+            if emit:
+                emit(decode.decode(raw))
+
+    def stop() -> None:
+        stopped.set()
+        kill()
+
+    if emit:
+        emit("", {"command": command})
+    reader = threading.Thread(target=pump, daemon=True)
+    reader.start()
+    call = _stoppable(ctx, stop)
+    started = time.monotonic()
+    try:
+        if stdin:
+            try:
+                proc.stdin.write(stdin)
+                proc.stdin.close()
+            except OSError:
+                pass
+        if sandboxed:                   # the job ends what the command left running, so wait first
+            proc.wait(timeout)
+            reader.join(10)
+        else:                           # communicate(): the output's end, then the process
+            reader.join(timeout)
+            if reader.is_alive():
+                raise subprocess.TimeoutExpired(command, timeout)
+            proc.wait(max(0.0, timeout - (time.monotonic() - started)))
+        code = proc.returncode
+    except subprocess.TimeoutExpired:
+        kill()
+        reader.join(10)
+        code = None
+    finally:
+        _unstoppable(ctx, call)
+    if emit:
+        emit("", {"done": True, "code": None if stopped.is_set() else code,
+                  "seconds": round(time.monotonic() - started, 1), "stopped": stopped.is_set()})
+    return code, b"".join(chunks), stopped.is_set()
+
+
+def _stopped(output: str, data: dict) -> ToolResult:
+    return ToolResult(f"{STOPPED}: the command was ended before it finished. Output so far:\n{output}",
+                      ok=False, data={**data, "exit": None, "stopped": True})
+
+
 # ------------------------------------------------------------------ in the foreground
 
 @safe("Check the command and the shell.")
@@ -79,12 +174,22 @@ def shell_run(args: dict, ctx: Context) -> ToolResult:
         return _run_sandboxed(command, shell, ctx, timeout)
     if args.get("background"):
         return _start(command, shell, ctx, outside=outside)
-    from agent.shell import execute
+    from agent.shell import _clean
     started = time.perf_counter()
-    code, output = execute(shell, command, str(ctx.workdir), timeout=timeout)
+    try:
+        argv, stdin = _argv(shell, command)
+    except RuntimeError:                # as agent.shell.execute says it
+        said = "bash is not installed (Git for Windows)" if WINDOWS else "bash is not installed"
+        return ToolResult(f"exit 127\n{said}", ok=False, changed=None,
+                          data={"exit": 127, "seconds": 0.0, **({"sandboxed": False} if outside else {})})
+    proc = subprocess.Popen(argv, cwd=str(ctx.workdir), stdin=subprocess.PIPE if stdin else subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **_detached())
+    code, out, stopped = _follow(proc, ctx, command, timeout, lambda: _kill_tree(proc.pid), stdin=stdin)
     seconds = time.perf_counter() - started
-    output = cut(clean(output)) or "(printed nothing)"
+    output = cut(clean(_clean(out.decode("utf-8", errors="replace")))) or "(printed nothing)"
     data = {"exit": code, "seconds": round(seconds, 1), **({"sandboxed": False} if outside else {})}
+    if stopped:
+        return _stopped(output, data)
     if code is None:
         return ToolResult(f"stopped after {timeout} s: the command was still running and was killed. "
                           f"Output so far:\n{output}\nFor a long or endless command use background=true "
@@ -165,16 +270,13 @@ def _run_sandboxed(command: str, shell: str, ctx: Context, timeout: int) -> Tool
         proc = _sandbox_start(command, shell, ctx)
     except OSError as e:
         return ToolResult(f"the sandbox could not start the command: {e}", ok=False, data={"sandboxed": True})
-    try:
-        out, _ = proc.communicate(timeout=timeout)
-        code = proc.returncode
-    except subprocess.TimeoutExpired:
-        proc.kill()                     # the whole job: the command and all it started
-        out, _ = proc.communicate()
-        code = None
+    # proc.kill() ends the whole job: the command and all it started.
+    code, out, stopped = _follow(proc, ctx, command, timeout, proc.kill, sandboxed=True)
     seconds = time.perf_counter() - started
     output = cut(clean(_clean(out.decode("utf-8", errors="replace")))) or "(printed nothing)"
     data = {"exit": code, "seconds": round(seconds, 1), "sandboxed": True}
+    if stopped:
+        return _stopped(output, data)
     if code is None:
         return ToolResult(f"stopped after {timeout} s: the command was still running and was killed. "
                           f"Output so far:\n{output}\nFor a long or endless command use background=true "
@@ -208,8 +310,10 @@ def _detached() -> dict:
 class Background:
     """A detached command and the output it has printed, read by a thread as it comes."""
 
-    def __init__(self, id: str, command: str, shell: str, cwd: str, proc=None):
+    def __init__(self, id: str, command: str, shell: str, cwd: str, proc=None, emit=None, on_end=None):
         self.id, self.command, self.shell = id, command, shell
+        self.emit, self.on_end, self.stopped = emit, on_end, False
+        self.started = time.monotonic()
         if proc is not None:            # started in the sandbox
             self.proc = proc
         else:
@@ -222,12 +326,30 @@ class Background:
         self.chunks: list[str] = []
         self.read_upto = 0
         self.lock = threading.Lock()
+        if emit:                        # the person's view: one block for this command, kept open
+            emit("", {"command": command, "background": True})
         threading.Thread(target=self._pump, daemon=True).start()
 
     def _pump(self) -> None:
+        decode = codecs.getincrementaldecoder("utf-8")(errors="replace")
         for raw in iter(lambda: self.proc.stdout.read1(4096), b""):
             with self.lock:
                 self.chunks.append(raw.decode("utf-8", errors="replace"))
+            if self.emit:
+                self.emit(decode.decode(raw))
+        if self.on_end:
+            self.on_end()
+        if self.emit:
+            try:
+                code = self.proc.wait(5)
+            except Exception:
+                code = self.proc.poll()
+            self.emit("", {"done": True, "code": None if self.stopped else code,
+                           "seconds": round(time.monotonic() - self.started, 1), "stopped": self.stopped})
+
+    def stop_by_person(self) -> None:
+        self.stopped = True
+        self.stop()
 
     def new_output(self) -> str:
         with self.lock:
@@ -247,14 +369,18 @@ def _start(command: str, shell: str, ctx: Context, outside: bool = False) -> Too
     shells = ctx.state.setdefault("shells", {})
     id = f"bg{len(shells) + 1}"
     sandboxed = _sandboxed(ctx) and not outside
+    call = ctx.state.get("call_id") or ""
+    watch = {"emit": _emitter(ctx), "on_end": lambda: _unstoppable(ctx, call)}
     if sandboxed:
         try:
-            job = Background(id, command, shell, str(ctx.workdir), proc=_sandbox_start(command, shell, ctx))
+            job = Background(id, command, shell, str(ctx.workdir), proc=_sandbox_start(command, shell, ctx), **watch)
         except OSError as e:
             return ToolResult(f"the sandbox could not start the command: {e}", ok=False, data={"sandboxed": True})
     else:
-        job = Background(id, command, shell, str(ctx.workdir))
+        job = Background(id, command, shell, str(ctx.workdir), **watch)
     shells[id] = job
+    if job.proc.poll() is None:
+        _stoppable(ctx, job.stop_by_person)
     time.sleep(0.5)             # a command that fails at once says so now
     first = clean(job.new_output())
     state = "still running" if job.proc.poll() is None else f"already ended, exit {job.proc.returncode}"
@@ -276,7 +402,8 @@ def shell_output(args: dict, ctx: Context) -> ToolResult:
         job.proc.wait()
         time.sleep(0.1)         # let the reader thread take the last bytes
     new = cut(clean(job.new_output())) or "(nothing new)"
-    state = "still running" if code is None else f"ended, exit {code}"
+    state = ("still running" if code is None else f"{STOPPED}, exit {code}" if getattr(job, "stopped", False)
+             else f"ended, exit {code}")
     return ToolResult(f"{id} {state}. New output:\n{new}", ok=code in (None, 0), data={"exit": code})
 
 

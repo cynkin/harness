@@ -138,6 +138,31 @@ def test_a_timeout_kills_the_whole_tree(ctx, work):
     assert not psutil.pid_exists(pid) or psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
 
 
+def test_sandboxed_output_is_followed_and_stop_ends_it(ctx, work):
+    """live-view.md A: the same lines one by one, the same result; Stop ends the job."""
+    import threading
+    seen = []
+    ctx.state.update(call_id="c1", on_output=lambda call, text, info=None: seen.append((time.monotonic(), text, info)))
+    script = "import time\nfor n in range(3):\n    print('line', n, flush=True); time.sleep(0.7)\n"
+    (work / "lines.py").write_text(script)
+    r = run(ctx, f"& '{PY}' lines.py", timeout=30)
+    assert r.ok and r.data["sandboxed"] and "line 2" in r.text
+    t1 = next(t for t, text, _ in seen if "line 1" in text)
+    t2 = next(t for t, text, _ in seen if "line 2" in text)
+    assert t2 - t1 > 0.4 and seen[-1][2]["done"] and seen[-1][2]["code"] == 0
+    result = {}
+    th = threading.Thread(target=lambda: result.update(r=run(ctx, f"& '{PY}' -c \"import time; time.sleep(60)\"",
+                                                             timeout=60)))
+    th.start()
+    deadline = time.monotonic() + 10
+    while "c1" not in ctx.state.get("running", {}) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    time.sleep(1)
+    ctx.state["running"]["c1"]()
+    th.join(20)
+    assert result["r"].data["stopped"] and result["r"].text.startswith(shell_tools.STOPPED)
+
+
 def test_background_runs_sandboxed_and_stops(ctx, work):
     r = run(ctx, f"& '{PY}' -c \"import time; print('up', flush=True); time.sleep(60)\"", background=True)
     assert r.ok and r.data["sandboxed"] is True

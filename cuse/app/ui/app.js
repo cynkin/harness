@@ -3,6 +3,7 @@ import { h, clear, iconButton, isLive, count, duration, toMs, liveSeconds } from
 import { icon } from './icons.js';
 import { state, set, on, touch, save, run as runOf, currentSession } from './store.js';
 import { get, post, enc, hasToken, openStream } from './api.js';
+import { applyChunk, stripUnsafe } from './term.js';
 import { mountRun, stopCurrent, focusComposer, errorBox, answer } from './views/run.js';
 import { mountSessions, focusSearch } from './views/sessions.js';
 import { mountInspector } from './views/inspector.js';
@@ -138,6 +139,20 @@ function onMessage(m) {
       else s.text = (s.text + m.text).slice(-4000);
       if (m.session === state.current) touch('delta');
     }
+  } else if (m.type === 'shell') {
+    // A command's output as it runs. Display only: the logged tool event holds the result.
+    if (r) {
+      let s = r.shells.get(m.call);
+      if (!s) {
+        s = { command: '', background: false, lines: [''], started: Date.now(), done: false, code: null, seconds: null, stopped: false };
+        r.shells.set(m.call, s);
+      }
+      if (m.command) s.command = m.command;
+      if (m.background != null) s.background = !!m.background;
+      if (m.text) applyChunk(s.lines, stripUnsafe(m.text));
+      if (m.done) { s.done = true; s.code = m.code ?? null; s.seconds = m.seconds ?? null; s.stopped = !!m.stopped; }
+      if (m.session === state.current) touch('shell');
+    }
   } else if (m.type === 'status') {
     if (r) r.status = m.status;
     const s = state.sessions.find((x) => x.id === m.session);
@@ -149,6 +164,10 @@ function onMessage(m) {
     if (!isLive(m.status)) {
       refreshSessions();
       if (r && r.stream) { r.stream = null; touch('delta'); }    // a run stopped mid-reply leaves no half row
+      if (r) {                                                   // a foreground command cannot outlive its run
+        for (const sh of r.shells.values()) if (!sh.done && !sh.background) { sh.done = true; sh.stopped = true; }
+        if (m.session === state.current) touch('shell');
+      }
     }
   } else if (m.type === 'request') {
     if (r && !r.pending.some((p) => p.id === m.request.id)) { r.pending.push(m.request); touch('pending'); }

@@ -315,6 +315,33 @@ def real_log():
     return events if events and events[0].get("type") == "start" else None
 
 
+# The scripted command of synthetic runs, streamed a line a second. One line has colour; one carries an
+# OSC 52 (set clipboard) sequence: the mock skips the server's stripping, so the page's own must hold.
+SHELL_LINES = ["step 1: reading inputs", "\x1b[32mok\x1b[0m  step 2: parsing", "step 3: \x1b]52;c;aGk=\x07copied nothing",
+               "step 4: building", "step 5: finished"]
+RUNNING_CALLS = {}          # call id -> threading.Event, set when the person presses Stop command
+
+
+def stream_shell(s, e):
+    """Send the shell messages of one command, then return the tool event to log (changed if it was stopped)."""
+    call = e["call_id"]
+    stop = RUNNING_CALLS[call] = threading.Event()
+    sid, t0 = s["id"], time.time()
+    broadcast({"type": "shell", "session": sid, "call": call, "command": e["args"]["command"], "background": False, "text": "", "done": False})
+    for line in SHELL_LINES:
+        if stop.wait(1.0) or s.get("stopped"):
+            break
+        broadcast({"type": "shell", "session": sid, "call": call, "text": line + "\n", "done": False})
+    stopped = stop.is_set()
+    RUNNING_CALLS.pop(call, None)
+    secs = round(time.time() - t0, 1)
+    broadcast({"type": "shell", "session": sid, "call": call, "text": "", "done": True, "code": None if stopped else 0,
+               "seconds": secs, "stopped": stopped})
+    if stopped:
+        return {**e, "content": f"stopped by the person after {secs} s", "ok": False, "data": {"seconds": secs}}
+    return {**e, "data": {"exit": 0, "seconds": secs}}
+
+
 def synthetic_script(goal):
     tmp = {"events": [], "clock": time.time()}
     tmp["events"].append({"seq": 0, "t": 0, "type": "start", "goal": goal})
@@ -329,7 +356,7 @@ def synthetic_script(goal):
     _tool(tmp, "browser_open", {"url": "https://example.com/"}, "<data>\nURL https://example.com/ | TITLE Example Domain\n</data>", secs=1.5)
     _tool(tmp, "write_file", {"path": WORKDIR + r"\result.txt", "content": "Done."}, "Wrote 5 characters.", changed=True)
     _plan(tmp, [("Look at the working folder", "done"), ("Do the work", "done"), ("Check it", "in_progress")])
-    _tool(tmp, "shell_run", {"command": "Get-Content result.txt"}, "<data>\nexit 0\nDone.\n</data>", secs=0.9)
+    _tool(tmp, "shell_run", {"command": "python build.py"}, "<data>\nexit 0\n" + "".join(l + "\n" for l in SHELL_LINES) + "</data>", secs=5.0)
     _ev(tmp, "verify", ok=True, reason="the checker agrees the goal is met")
     _tool(tmp, "finish", {"status": "done", "answer": "Done: result.txt is in your working folder."}, "Finished.")
     _ev(tmp, "end", status="done", answer="Done: result.txt is in your working folder.", steps=4, seconds=12.0,
@@ -389,6 +416,8 @@ def replay(s, script, pace=1.0):
                 s["verified"] = e.get("verified")
                 set_status(s, e.get("status", "done"))
                 return
+            if e["type"] == "tool" and e.get("name") == "shell_run" and e.get("call_id"):
+                e = stream_shell(s, e)
             append(s, e)
         set_status(s, "done")
     threading.Thread(target=go, daemon=True).start()
@@ -729,6 +758,12 @@ class Handler(BaseHTTPRequestHandler):
         if method == "POST" and sub == "stop":
             s["stopped"] = True
             set_status(s, "stopped")
+            return self._send(200, {"ok": True})
+        if method == "POST" and sub == "calls" and len(p) == 4 and p[3] == "stop":
+            ev = RUNNING_CALLS.get(p[2])
+            if ev is None:
+                return self._err(409, "that command is not running")
+            ev.set()
             return self._send(200, {"ok": True})
         if method == "POST" and sub == "resume":
             s["stopped"] = False

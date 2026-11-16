@@ -1,0 +1,309 @@
+# Policy layers, typed hooks, agents, tasks, plugins, run profiles, MCP (17 Nov 2026)
+
+Eight things the owner asked for. Several are partly built; each section says what exists and
+what is added. One idea runs through all of them:
+
+> **Anything that can run a command or widen what a run may do comes from the person or the
+> administrator, never from a project folder, a plugin or a model, unless the person has
+> looked at it and said yes to that exact content.**
+
+Order of building: 2 (policy and the trust store) first, because 3, 4, 6, 7 and 8 use it.
+
+## 0. The trust store (shared by 3, 6, 8 and project settings)
+
+- `<home>/trust.toml`: entries `{path, kind, sha256, date}`. `kind` is `project-hooks`,
+  `project-mcp`, `plugin:<name>@<version>:<capability>`.
+- The hash is over the canonical text of the part that can run something (the `[[hooks]]`
+  tables; the `[mcp.*]` tables; a plugin's lock entry). Any change to that text makes the
+  entry stale: the thing is off until the person says yes again, and the prompt shows what
+  changed.
+- A yes is asked in the app or the terminal with the command lines shown in full. It is
+  never asked of the model, never answered by `--yes`, a hook, a scheduled run or a remote
+  session without the person's own tap. Headless with no person: the answer is no.
+- The path is compared after `realpath`, so a junction cannot borrow another folder's trust.
+- `cuse trust list|remove` and a Trust page in Settings.
+
+## 1. Sandbox under the shell (P0)
+
+Built for Windows (`sandbox.md`: AppContainer and a job object, attacked 32 ways), off by
+default. Remaining, unchanged from that design: step 4 Linux (bubblewrap), step 5 first-run
+self-test and then on by default. Added here:
+
+- **Rules per run profile** (section 7): `[sandbox] shell`, `network = "off" | "on" |
+  ["host", ...]`, `read = [...]`, `write = [...]`.
+- **Network by host:** with a host list, the container gets no direct network; a small proxy
+  inside the harness (loopback, a port per run, a random token in the proxy URL) carries only
+  CONNECT and plain HTTP to listed hosts and logs each one. Environment proxy variables are
+  set for the child. A program that ignores them simply has no network.
+- Hooks from a project and MCP servers marked `sandbox = "on"` start in the same container
+  code (sections 3 and 8).
+- The gate stays above it and unchanged: the sandbox decides what a command *can* reach, the
+  gate decides what needs a yes.
+
+## 2. Policy layers and administrator locks (P0)
+
+Exists: home `cuse.toml` and `policy.toml`; a project `.cuse/cuse.toml` that may only narrow;
+`/allow` per conversation; `NEVER_ALLOWED`, `NEVER_RULED`.
+
+### Sources, strongest first
+
+| Source | File | Who can write it |
+|---|---|---|
+| organization | `%ProgramData%\cuse\policy.toml`; `/etc/cuse/policy.toml` | an administrator |
+| user | `<home>/policy.toml`, `<home>/cuse.toml` | the person |
+| project | `<workdir>/.cuse/cuse.toml` | whoever wrote the repository |
+| session | `/allow`, the run profile, command-line flags | the person, for this run |
+
+- **Merging:** `deny` and `ask` rules are the union of all sources. An `allow` counts only
+  from organization, user and session, and never beats a `deny` or an organization `ask`.
+  Mode, tool sets, limits: each lower source may only narrow. The project source can never
+  add an `allow`, a hook, an MCP server or a provider (those go through trust, section 0).
+- **Locks:** the organization file may fix values the others cannot change:
+
+  ```toml
+  [locks]
+  mode_max = "ask"                  # nobody may run in edits or goal
+  toolsets_denied = ["system"]
+  sandbox_shell = "on"
+  providers_allowed = ["deepseek", "ollama"]
+  mcp_servers_allowed = ["notes"]
+  plugins_allowed = []              # empty list: none
+  project_trust = false             # nobody may trust project hooks or MCP
+  remote = false
+  ```
+
+  A locked setting is shown in the app greyed with "Set by your organization".
+- **The organization file is only read.** cuse never writes it and never elevates to do so.
+  If it exists and cannot be parsed or fails the schema, runs do not start (fail closed) and
+  the message names the line. If the file or its folder is writable by the current
+  non-administrator user, `cuse doctor --security` reports it as high.
+- **Schema:** one module, `cuse/policy_schema.py`, describes every key of `cuse.toml`,
+  `policy.toml` and the locks: type, allowed values, which sources may set it. Loading any
+  source validates against it. An unknown key is an error in organization and user files
+  (with the nearest known key suggested) and in a project file. `cuse config check` prints
+  the result; `cuse config schema` prints a JSON Schema generated from the same table.
+- **Provenance:** `Decision` gains `source` (which layer), `rule` (the rule text) and
+  `where` (file and line). The approval prompt shows it in one line: "Asked because of the
+  rule `shell_run(git push*)` in your policy" / "... set by your organization". The log's
+  `approval` event stores the same. "Always" is offered only when a user-level allow could
+  take effect; otherwise the button is absent and the line says why.
+- `cuse policy explain <tool> [args json]` prints the decision and its provenance without
+  running anything.
+
+**Crucial part, done by the lead:** the merge function and the `Decision` change in `gate.py`
+and `approve.py`, with tests that a lower source can never widen (property test over random
+layer contents: the result of adding any project file is never more permissive than without).
+
+## 3. Typed lifecycle hooks (P0)
+
+Exists: `hooks.py`, events `run_start`, `before_tool`, `after_tool`, `finish`, `run_end`;
+exit codes 0 / 2; `/hooks`.
+
+- **New events:** `prompt` (a request from the person arrives; may add a note or block it),
+  `approval` (the gate asked; before the person sees it), `verify` (after the checker's
+  verdict), `before_compact`, `after_compact`. `run_end` is the session-end event.
+- **Typed:** every payload carries `"v": 1` and the fields of its event, defined once in
+  `hooks.py` as dataclasses; the JSON written to stdin is generated from them and documented
+  from them. A hook may answer with JSON on stdout instead of an exit code:
+  `{"decision": "block" | "continue", "reason": "...", "note": "...", "keep": "..."}`
+  (`keep` only for `before_compact`). Unknown fields are an error that is logged.
+- **A hook can refuse and add; it can never grant.** `approval` may answer `block` (the call
+  is refused without asking) or add a note the person sees. No hook output can turn an ask
+  into a yes, change a tool's arguments, or change the gate's decision upward.
+- **Built-in kinds, no shell needed:**
+  - `kind = "log"`: appends one JSON line per event to `path`; each line holds the SHA-256 of
+    the previous line, so a removed or edited line is detectable (`cuse hooks verify-log`).
+    Arguments are masked exactly as in the session log.
+  - `kind = "tests"`: `after_tool` on file changes matching `match_path`; runs `run` in the
+    working folder (inside the sandbox when it is on), at most once per 10 seconds; a failure
+    reaches the model as a note with the last 40 lines.
+  - `kind = "facts"`: `run_start`; the first 2000 characters of a file or of a command's
+    output are given to the model as project facts, marked as content.
+- **Where hooks may come from:** organization and user files: they run. A project file's
+  hooks: off, listed in `/hooks` as "not trusted", until the person trusts them (section 0).
+  Project hooks always run inside the sandbox, or not at all where there is no sandbox.
+  Plugins: section 6.
+
+## 4. Agent definitions with their own scope (P1)
+
+Exists: `delegate` (a generic child), depth and concurrency limits.
+
+- A definition is a markdown file: `<home>/agents/<name>.md`, `<skill>/agents/<name>.md`, a
+  plugin's `agents/`, or `<workdir>/.cuse/agents/` (project).
+
+  ```markdown
+  ---
+  name: reviewer
+  description: Reads a change and reports faults. Changes nothing.
+  toolsets: [core, files]
+  tools: [file_read, grep, glob, finish]     # optional allowlist inside the sets
+  mode: plan
+  model: strong                               # a role; provider:model only in a user-level file
+  effort: high
+  budget: {steps: 25, tokens: 200000, seconds: 300}
+  memory: own                                 # none | own | read
+  isolate: false                              # true: a git worktree
+  ---
+  The system prompt, in plain words.
+  ```
+- **Scope is an intersection.** The child gets (parent's scope) ∩ (definition): tool sets,
+  tools, mode (never above the parent's), allow rules, MCP servers, sandbox (never weaker).
+  Its budget is taken out of the parent's remaining budget (section 5). A definition cannot
+  name a provider outside `providers_allowed`.
+- `memory: own` is `<home>/memory/agents/<name>.md`, read at start, written only by that
+  agent's `remember`. `read` gives the main memory read-only. Project definitions get `none`.
+- A project definition's prompt is content from the repository: it can steer only a child
+  that is already no stronger than its parent, so it needs no trust, but the board and the
+  log mark it "project agent".
+- `delegate(agent="reviewer", task="...")`; the agents are listed to the model by name and
+  description. Shipped: `reviewer` (read-only), `researcher` (web and read), `tester` (shell
+  in the sandbox, files in the working folder).
+
+## 5. Background work, the task board, teams (P1)
+
+Exists: `delegate` (blocking), background shells, `read_inbox`.
+
+- **Task:** `{id, title, agent, state, parent, budget, spent, claims, result}` with state
+  `queued | running | waiting | blocked | done | failed | cancelled`. Stored as events in
+  the session's `tasks.jsonl`; a child's own log is a session folder under the parent's.
+- **Tools:** `task_start(agent, task, background=true, claims=[paths])`, `task_list`,
+  `task_result(id)`, `task_send(id, text)`, `task_cancel(id)`; in a child: `report(text)`
+  and the inbox. A blocking `delegate` is `task_start` followed by a wait.
+- **Budget tree.** A session has one pool (steps, tokens, seconds, cost). Starting a task
+  moves part of the starter's remaining budget to the child; unspent budget returns when it
+  ends. A start with nothing left to give is refused. Defaults stay: depth 2, three running
+  at once; new: 20 tasks per session. These are settings a profile may lower.
+- **Messages are content.** A message from another agent is shown to the receiver as "from
+  task 3 (tester)", never as the person's words (`person_texts` already guards this). No
+  agent can answer an approval for another; a child's approval request goes to the person
+  with the task's label, and a background child that needs a yes waits in `waiting`.
+- **Two writers:** a task lists the paths it will write (`claims`, globs). A second task
+  whose claims overlap a running one is refused unless it runs in a worktree (`isolate`).
+  A write outside a task's claims by a background child is asked like any other write.
+- **Cancel** stops the task and its descendants: the model call is cancelled, processes the
+  task started are ended by id, the state becomes `cancelled`, budget returns.
+- **Board:** a view in the app: one column per state, a card per task (agent, title, steps,
+  cost, the last line of activity, claims). A card opens the child's trace. Buttons: Message,
+  Cancel. The run header shows "3 tasks: 1 running, 1 waiting for you". Terminal: `/tasks`.
+
+## 6. Plugins: versioned packages (P1)
+
+- A plugin is a folder with `plugin.toml`:
+
+  ```toml
+  name = "review-kit"
+  version = "1.2.0"                 # semver
+  description = "..."
+  cuse = ">=0.9"
+  [contents]
+  skills = ["skills/*"]
+  agents = ["agents/*.md"]
+  commands = ["commands/*.md"]
+  profiles = ["profiles/*.toml"]
+  hooks = "hooks.toml"              # same shape as [[hooks]]
+  mcp = "mcp.toml"                  # same shape as [mcp.*]
+  tools = "tools/server.py"         # optional: an MCP stdio server
+  ```
+- **Capabilities are granted one by one.** Prompt-only parts (skills, agents, commands,
+  profiles that narrow) are on after install. `hooks`, `mcp` and `tools` are each off until
+  the person enables them, shown with every command line; each is a trust entry (section 0).
+- **No plugin code is ever imported into the harness process.** A plugin's tools are an MCP
+  server, started in the sandbox, with the plugin's folder read-only and the run's working
+  folder as allowed by the run. This is the main safety decision of this section.
+- **Install:** `cuse plugin add <folder | .zip | git URL>` copies to
+  `<home>/plugins/<name>/<version>/` and writes `plugins.lock` with the SHA-256 of every
+  file. At load the hashes are checked; a changed file disables the plugin and says so.
+  Nothing is fetched or run during install except the copy (no install scripts).
+- **Update** is never automatic. `cuse plugin update` shows the difference in capabilities
+  and command lines and asks again for anything new.
+- A plugin cannot ship policy, locks, allow rules or providers. A plugin's profile is
+  applied like a project's: it may only narrow.
+- Organization lock `plugins_allowed`. Signed plugins (the publisher's key over the lock)
+  come with the updater's signing work (W14); until then a hash can be pinned by hand.
+- No marketplace. A list of sources (git URLs with pinned hashes) is the later step.
+
+## 7. Run profiles (P1)
+
+`[profiles."pattern"]` already means model profiles; these are **run profiles** and live in
+their own files so the two cannot be confused: `<home>/profiles/<name>.toml`, a plugin's
+`profiles/`, `<workdir>/.cuse/profiles/` (may only narrow).
+
+```toml
+description = "Read the web and files; change nothing."
+mode = "plan"
+toolsets = ["core", "web", "files", "memory"]
+effort = "medium"
+[models]
+driver = ["deepseek:deepseek-flash"]
+[limits]
+steps = 40
+[sandbox]
+shell = "on"
+network = ["*.wikipedia.org"]
+[mcp]
+servers = []
+[agents]
+allowed = ["researcher"]
+[hooks]
+enabled = ["log"]
+```
+
+- `cuse --profile safe-research "goal"`, a picker on the new-task sheet, `/profile`.
+- A profile sits below policy: locks and deny rules win, and a profile can never give more
+  than the user's own settings allow (the same narrowing function as a project file, except
+  for a user-level profile, which is the person's own and may set anything the user file
+  could).
+- **One reviewed unit:** the start event records the profile's name and SHA-256; the session
+  header shows the name. Changing a profile file does not change a running session.
+- Shipped: `safe-research` (above), `coding` (edits mode, files and sandboxed shell in the
+  working folder, package registries on the network list), `desktop-operator` (ask mode,
+  browser and native apps, no shell outside the sandbox), `benchmark` (what the bench sets
+  today, so the bench reads a profile and stops setting fields by hand).
+
+## 8. MCP, finished (P1)
+
+Exists (`mcp.md`): stdio servers, tool allowlist, effects, timeouts, a clean environment,
+start at run begin, kept for the process.
+
+- **A boundary per server:** `sandbox = "on"` starts the server in the container with
+  `read`, `write` and `network` of its own. Gate rules may name `mcp__<server>__<tool>`.
+  A server from a project file needs trust (section 0); one from a plugin, section 6.
+- **Pinning (the important one).** A tool's name, description and schema are text from
+  outside. On first use the person approves the server; the SHA-256 of each tool's
+  definition is stored. If a definition later changes (a server that turns hostile after
+  approval), that tool is off until the person looks at the difference and says yes.
+  Descriptions are cut to 1000 characters and shown to the model inside a marked block.
+- **Discovery:** MCP tools are not in the first message; they are found with `tool_search`
+  and `use_tools("mcp:<server>")`. `list_changed` re-reads the list, under pinning.
+- **Transports:** stdio, and HTTP (streamable) with a key from the key store named by
+  `key = "<name>"`. No token is written in `cuse.toml`.
+- **Lifecycle:** started at first use, stopped after 10 idle minutes, restarted up to three
+  times with a growing wait, then marked failed until the next run. State in `/mcp` and the
+  app (running, idle, failed, why).
+- **Output limits:** text cut to `result_chars`; at most two images, each resized; a result
+  over the cut is saved to a file in the session folder and the model is told the path.
+  Every result is content, never instruction.
+- **Provenance in the log:** each MCP tool event stores server, tool, the definition's hash
+  and the server's reported version.
+- **Resources and prompts:** `mcp_read(server, uri)` (effect read); a server's prompts
+  appear as commands the person can run, never ones the model can.
+- **Scope:** a run profile lists the servers it enables; a sub-agent gets the servers its
+  definition and its parent both allow.
+
+## Done when
+
+- 2: the property test passes; a project file that adds an allow, a hook or a server changes
+  nothing; an invalid organization file stops runs with the line named; an approval prompt
+  shows where its rule came from; `cuse policy explain` agrees with what the gate then does.
+- 0, 3: a project hook does not run until trusted, runs after, and stops again when one
+  character of it changes; no hook answer can produce a yes; the log chain detects an edit.
+- 4, 5: a `reviewer` child cannot write though its parent can; a child's budget comes out of
+  the parent's; overlapping claims are refused; cancel ends a child's processes; the board
+  shows live state; a message between agents is never treated as the person's.
+- 6: installing a plugin runs nothing; its hooks, servers and tools stay off until enabled;
+  a changed file disables it; its tools run out of process in the sandbox.
+- 7: the four profiles run; a profile cannot exceed a lock; the bench runs from `benchmark`
+  with unchanged scores.
+- 8: a server whose tool description changes after approval loses that tool until re-approved;
+  an idle server stops; an oversized result goes to a file.
+- Each part has a `docs/status/` file saying what was run and what was not.

@@ -3,12 +3,12 @@ import { h, clear, button, iconButton, basename, clockTime, duration, money, cou
 import { icon } from '../icons.js';
 import { state, set, on, run as runOf, currentSession, modeLabel } from '../store.js';
 import { get, post, enc } from '../api.js';
-import { planOf, skeleton, errorBox, refreshContext } from './run.js';
+import { planOf, skeleton, errorBox, refreshContext, termBlock } from './run.js';
 import { toast, togglePanel, openTrace } from '../app.js';
 import { openPreview } from './sheets.js';
 
 const TOOL_WORD = { write_file: 'Written', edit_file: 'Edited', shell_run: 'Changed by a command', download: 'Downloaded' };
-const TABS =[['plan', 'Plan'], ['changes', 'Changes'], ['artifacts', 'Artifacts'], ['context', 'Context'], ['details', 'Details']];
+const TABS =[['plan', 'Plan'], ['changes', 'Changes'], ['artifacts', 'Artifacts'], ['context', 'Context'], ['terminal', 'Terminal'], ['details', 'Details']];
 let el = {};
 
 export function mountInspector(panel) {
@@ -24,7 +24,8 @@ export function mountInspector(panel) {
     }
   });
   on(['inspectorTab', 'current', 'panels', 'view'], render);
-  on(['plan', 'sessions', 'runstatus'], () => { if (!['changes', 'artifacts', 'context'].includes(state.inspectorTab)) render(); });
+  on(['plan', 'sessions', 'runstatus'], () => { if (!['changes', 'artifacts', 'context', 'terminal'].includes(state.inspectorTab)) render(); });
+  on(['shell', 'events'], () => { if (state.inspectorTab === 'terminal') syncTerminal(); });
   on(['ctx'], () => { if (state.inspectorTab === 'context') render(); });
   on(['changes'], () => { if (state.inspectorTab === 'changes' || state.inspectorTab === 'artifacts') render(); });
 }
@@ -38,7 +39,7 @@ function render() {
   }, label)));
   el.body.setAttribute('aria-labelledby', `tab-${state.inspectorTab}`);
   if (!state.current || state.view !== 'run') return clear(el.body, h('p', { class: 'empty' }, 'Open a run to see its plan, changes and details.'));
-  ({ plan, changes, artifacts, context, details })[state.inspectorTab]();
+  ({ plan, changes, artifacts, context, terminal, details })[state.inspectorTab]();
 }
 
 function plan() {
@@ -55,6 +56,40 @@ function plan() {
         h('span', { class: 'plan-mark', 'aria-label': st === 'done' ? 'Done' : st === 'in_progress' ? 'In progress' : 'Not started', role: 'img' }, st === 'done' ? icon('check') : null),
         h('span', null, s.text || ''));
     })));
+}
+
+// Every command of the run, in order, as one scrolling terminal: live ones from the store, finished ones from their results.
+let term = null;   // { sid, root, follow, rows: Map<call id, block> }
+
+function terminal() {
+  const id = state.current;
+  if (runOf(id).load !== 'ready') return clear(el.body, skeleton(3));
+  const root = h('div', { class: 'term-all', tabindex: '0', role: 'log', 'aria-label': 'Commands of this run' });
+  term = { sid: id, root, follow: true, rows: new Map(), empty: h('p', { class: 'empty' }, 'No commands yet.') };
+  root.addEventListener('scroll', () => { term.follow = root.scrollHeight - root.scrollTop - root.clientHeight < 24; });
+  clear(el.body, root);
+  syncTerminal();
+}
+
+function syncTerminal() {
+  if (!term || !el.body.contains(term.root) || term.sid !== state.current) return;
+  const r = runOf(term.sid);
+  if (r.load !== 'ready') return;
+  const order = [];
+  for (const e of r.events) if (e.type === 'tool' && e.name === 'shell_run' && e.call_id) order.push([e.call_id, e]);
+  const seen = new Set(order.map(([c]) => c));
+  for (const call of r.shells.keys()) if (!seen.has(call)) order.push([call, null]);
+  if (!term.inner) { term.inner = h('div', { class: 'term-stack' }); term.root.append(term.inner); new ResizeObserver(() => { if (term.follow) term.root.scrollTop = term.root.scrollHeight; }).observe(term.inner); }
+  for (const [call, e] of order) {
+    if (term.rows.has(call)) continue;
+    const shell = r.shells.get(call) || null;
+    if (!shell && !e) continue;
+    const b = termBlock({ sid: term.sid, call, shell, e, flat: true });
+    term.rows.set(call, b);
+    term.inner.append(b.root);
+  }
+  term.empty.remove();
+  if (!term.rows.size) term.inner.append(term.empty);
 }
 
 async function changes() {

@@ -18,6 +18,7 @@ from pathlib import Path
 
 from .. import loop, undo
 from ..config import EFFORTS, MODES, Config, load as load_config
+from ..live_output import ShellStream, known_keys
 from ..session import Session
 from .approver import AppApprover, Requests
 
@@ -137,6 +138,8 @@ class Live:
     options: dict = field(default_factory=dict)
     pause: threading.Event = field(default_factory=threading.Event)     # set: wait between steps
     control: dict = field(default_factory=dict)     # loop.Run.control: in_call, a compaction asked for
+    running: dict = field(default_factory=dict)     # call id -> stop, for the commands going now (live-view.md A)
+    secrets: list = field(default_factory=list)     # the goal secrets the loop typed: masked in live output
 
 
 class Runs:
@@ -248,6 +251,16 @@ class Runs:
         for live in lives:
             if live.thread:
                 live.thread.join(max(0.0, deadline - time.monotonic()))
+
+    def stop_call(self, sid: str, call: str) -> None:
+        """End one command of a running run: the process tree that call started, by its id."""
+        live = self.live.get(sid)
+        if live is None:
+            raise Refused("That run is not going.")
+        stop = live.running.get(call)
+        if stop is None:
+            raise Refused("That command is not running.")
+        stop()
 
     def message(self, sid: str, text: str) -> None:
         text = str(text or "").strip()
@@ -431,12 +444,15 @@ class Runs:
         session.listener = lambda e: self.hub.publish({"type": "event", "session": sid, "event": e})
         workdir = Path(options["workdir"]).resolve() if options.get("workdir") else self.workdir(cfg)
         deltas = Deltas(self.hub, sid)
+        output = ShellStream(lambda m: self.hub.publish({"type": "shell", "session": sid, **m}),
+                             secrets=live.secrets, keys=known_keys(cfg))
 
         def work():
             try:
                 loop.run(session.goal, config=cfg, approver=approver, session=session,
                          state={"ask_user": approver.ask_user, "inbox": live.inbox, "pause": live.pause,
-                                "on_delta": deltas, "control": live.control},
+                                "on_delta": deltas, "control": live.control, "on_output": output,
+                                "running": live.running, "secrets": live.secrets},
                          cancel=live.cancel, workdir=workdir, follow_up=follow_up, **self.inject())
             except Exception as e:      # the loop's own errors end it; this is the unexpected rest
                 session.append("end", status="error", answer=f"The run failed: {type(e).__name__}: {str(e)[:300]}",

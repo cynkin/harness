@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 
 from rich.console import Console
@@ -25,6 +26,16 @@ from .theme import Theme
 STATUS = {"done": "Done", "gave_up": "Gave up", "out_of_budget": "Out of budget",
           "stopped": "Stopped", "error": "Error"}
 SHOWN_REMINDERS = {"budget", "stall", "resumed"}     # other reminders only with /verbose
+TAIL_LINES = 6                                       # lines of a running command shown under the spinner
+KEPT_LINES = 200                                     # lines of a running command kept for that
+# Every escape sequence (colour too: the tail is plain text) and control character but \n \r \t.
+_ESC = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\|$)|\x1b[PX^_][^\x1b]*(?:\x1b\\|$)"
+                  r"|\x1b[ -/]*[0-~]?|\x9b[0-?]*[ -/]*[@-~]|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+
+
+def plain(text: str) -> str:
+    """Output text for a terminal line: no colour, no escape sequence, no control character."""
+    return _ESC.sub("", text or "")
 
 
 def tokens(n: int) -> str:
@@ -110,6 +121,9 @@ class Renderer:
         self.calls: dict[str, tuple[str, dict]] = {}  # call id -> (name, args) not yet answered
         self.change: int | None = None                # a backup made for the next tool line
         self.ended = False
+        self.shells: dict[str, dict] = {}             # call id -> a command's lines, while it runs
+        self.shell_lock = threading.Lock()            # the messages come from tool threads
+        self.shell_printed: set[str] = set()               # calls whose output was already printed (/verbose)
         self.begin_run()
 
     # ---- the live line ----------------------------------------------------------------------
@@ -120,6 +134,8 @@ class Renderer:
         self.cost = 0.0
         self.activity = "Thinking"
         self.waiting = False
+        self.shells.clear()
+        self.shell_printed.clear()
         self._stream_reset()
 
     def _stream_reset(self) -> None:
@@ -150,6 +166,54 @@ class Renderer:
             for line in lines:
                 if line.strip():
                     self._indented(Text(line, style="muted italic"))
+
+    def shell(self, m: dict) -> None:
+        """One live-shell message (live_output.ShellStream): the command's output as it runs.
+        Normal mode: the last lines show under the spinner (shell_tail) and are gone at the end,
+        where the usual result line comes. /verbose: every finished line is printed as it arrives."""
+        call = str(m.get("call") or "")
+        out: list[str] = []
+        with self.shell_lock:
+            sh = self.shells.get(call)
+            if sh is None:
+                sh = self.shells[call] = {"command": "", "lines": [""], "cr": False, "done": False}
+            if m.get("command"):
+                sh["command"] = plain(str(m["command"])).replace("\n", " ")
+            for tok in re.split(r"(\r\n|\n|\r)", plain(str(m.get("text") or ""))):
+                if tok == "":
+                    continue
+                if tok == "\r":
+                    sh["cr"] = True
+                elif tok in ("\n", "\r\n"):
+                    out.append(sh["lines"][-1])
+                    sh["lines"].append("")
+                    sh["cr"] = False
+                else:
+                    if sh["cr"]:
+                        sh["lines"][-1], sh["cr"] = "", False
+                    sh["lines"][-1] += tok
+            del sh["lines"][:-KEPT_LINES]
+            if m.get("done"):
+                sh["done"] = True
+                if sh["lines"][-1]:
+                    out.append(sh["lines"][-1])
+                self.shells.pop(call, None)               # replaced by the result line
+            if self.verbose and (out or m.get("done")):
+                self.shell_printed.add(call)
+        if self.verbose:
+            for line in out:
+                self._indented(Text(line, style="muted"), indent=6)
+
+    def shell_tail(self, width: int = 80) -> list[str]:
+        """The last TAIL_LINES lines of the command that runs now, each cut to the console width."""
+        with self.shell_lock:
+            running = [sh for sh in self.shells.values() if not sh["done"]]
+            if not running or self.verbose:               # /verbose prints them instead
+                return []
+            lines = [ln.replace("\t", "    ") for ln in running[-1]["lines"] if ln.strip()][-TAIL_LINES:]
+        room = max(10, width - 6)
+        ell = self.theme.marks.get("ellipsis", "...")
+        return [ln if len(ln) <= room else ln[: room - 1] + ell for ln in lines]
 
     # ---- events -----------------------------------------------------------------------------
 
@@ -293,7 +357,7 @@ class Renderer:
             shown = json.dumps(args, ensure_ascii=False, default=str)
             self._indented(Text(summary.clip(shown, 400), style="muted"))
             result = re.sub(r"</?data>", "", str(e.get("content", ""))).strip()
-            if result:
+            if result and e.get("call_id") not in self.shell_printed:          # streamed output was printed already
                 self._indented(Text(summary.clip(result, 800), style="muted"), indent=6)
 
     def _plan(self, steps: list[dict]) -> None:

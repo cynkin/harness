@@ -47,6 +47,40 @@ is stored. Both must be safe against text that a page or a program controls.
 - Terminal interface: the last 6 lines of output under the spinner, replaced by the usual
   result line at the end. `/verbose` shows all of it.
 
+### As built (A, 17 Nov)
+
+- `cuse/tools/shell.py`: foreground commands (plain and sandboxed) go through `_follow`, which
+  reads the pipe on a thread (`read1`, an incremental UTF-8 decoder for the live copy) and waits
+  as `communicate()` did: plain, the output's end then the process; sandboxed, the process then
+  the reader (the job closes the pipe). The sandboxed command is still started by
+  `_sandbox_start` exactly as before; only the reading changed (it was `communicate`). The plain
+  path builds its own `Popen` with `_argv`/`_detached`, the same arguments as
+  `agent.shell.execute`, and the result text, `ok` and `data` are the same (tested with and
+  without a watcher). `on_output(call, text, info)`: `info` is `{"command"}` at the start and
+  `{"done", "code", "seconds", "stopped"}` at the end. `Background` emits under the call that
+  started it; `shell_output` never opens a block.
+- Stop command: the call's stop function sits in `ctx.state["running"][call_id]` while it runs:
+  `_kill_tree(pid)` (or the job's `kill` when sandboxed) of the process that call started; a
+  stopped foreground command returns "stopped by the person: ... Output so far:" with
+  `data.stopped`; a stopped background one says so in `shell_output`.
+  `POST /api/sessions/<sid>/calls/<call>/stop` -> `Runs.stop_call` (409 when not running).
+- `cuse/loop.py`: `call_tool(tool, args, call_id)` puts `call_id` in `ctx.state` for exec tools
+  (one slot, like `gate_last`); a `goal_secret` call's typed value goes to `ctx.state["secrets"]`.
+- `cuse/live_output.py` (new): `ShellStream`, used by the app (`runs.py`, hub message
+  `{"type": "shell", "session", "call", ...}`) and the terminal interface. Escape codes are
+  removed **on the server** before publishing (SGR kept), and again in the UI (`ui/term.js`).
+- Departures: (1) tool results had no secret masking to reuse, so the stream masks what it
+  knows: the providers' keys (store and environment), the goal secrets the loop typed, and
+  `sk-…`/`Bearer …` tokens; the command line too. (2) The hold-back is the unfinished line,
+  at most 200 characters (a secret never spans a newline), so complete lines show at once; an
+  open escape sequence or CLIXML block is held too (up to 64 KB). (3) The flood rule counts
+  characters, not bytes. (4) The start message carries the command, since the step's `tool`
+  event comes only at the end.
+- UI: `ui/term.js` (`stripUnsafe`, `parseSgr`, `applyChunk`), terminal block under a
+  `shell_run` step in `views/run.js`, the Terminal tab in `views/inspector.js`, `dev/mock_server.py`
+  streams a shell step. Terminal interface: the last 6 lines under the spinner (`render.py`),
+  every line with `/verbose`.
+
 ## B. The browser pointer
 
 Only for a visible browser (`[browser] use = "own"` or `"everyday"`). Never in headless.

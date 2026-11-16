@@ -26,6 +26,7 @@ from rich.text import Text
 
 from .. import loop
 from ..config import ignored_line
+from ..live_output import ShellStream, known_keys
 from ..session import Session
 from . import banner as banner_module
 from . import commands
@@ -235,7 +236,8 @@ class Conversation:
             room = max(1, width - len(left) - len(right) - 3)
         accent, muted = self.theme.ptk("accent.b"), self.theme.ptk("muted")
         marker = {"approval": "1-4 ", "question": "answer "}.get(waiting or "", "")
-        return [(accent, left[:4]), ("", left[4:]), ("", " " * room), (muted, right), ("", "\n"),
+        tail = [(muted, f"      {line}\n") for line in r.shell_tail(width)]
+        return [(accent, left[:4]), ("", left[4:]), ("", " " * room), (muted, right), ("", "\n"), *tail,
                 (accent, f"{marker}{m['prompt']} ")]
 
     def _run_keys(self):
@@ -284,6 +286,11 @@ class Conversation:
     def _delta(self, d: dict) -> None:
         """A streamed piece of the reply: onto the spinner line (O1)."""
         self.renderer.delta(d)
+        self._invalidate()
+
+    def _shell(self, m: dict) -> None:
+        """A live-shell message from a tool thread: the last lines of output under the spinner."""
+        self.renderer.shell(m)
         self._invalidate()
 
     def _stop(self) -> None:
@@ -351,8 +358,11 @@ class Conversation:
         self.renderer.live = True
         self.renderer.begin_run()
         sess.listener = self.renderer.event
+        secrets: list = []                       # shared with the loop, which adds what the agent types
+        output = ShellStream(self._shell, secrets=secrets, keys=known_keys(self.cfg))
         kwargs = dict(config=self.cfg, approver=approver, session=sess,
-                      state={"ask_user": approver.ask_user, "inbox": inbox, "on_delta": self._delta},
+                      state={"ask_user": approver.ask_user, "inbox": inbox, "on_delta": self._delta,
+                             "on_output": output, "secrets": secrets},
                       cancel=cancel, workdir=self.workdir)
         if follow is not None:
             kwargs["follow_up"] = follow

@@ -644,6 +644,9 @@ class Run:
         verdict = self.permit(tool, call.args)
         if self.last_decision is not None and self.last_decision.kind == "goal_secret":
             self.masked.add(call.id)
+            if isinstance(call.args.get("text"), str) and call.args["text"]:
+                # A list the app may share by reference: the live shell view masks these too.
+                self.ctx.state.setdefault("secrets", []).append(call.args["text"])
         if isinstance(verdict, ToolResult):
             return verdict
         if verdict:                     # allowed, with a note for the model (a backup was made)
@@ -715,17 +718,22 @@ class Run:
         jobs = [(k, p) for k, p in enumerate(prepared) if isinstance(p, Tool)]
         if len(jobs) == 1:
             k, tool = jobs[0]
-            out[k] = (*self.call_tool(tool, batch[k].args), tool.toolset != "core")
+            out[k] = (*self.call_tool(tool, batch[k].args, batch[k].id), tool.toolset != "core")
         elif jobs:
             with ThreadPoolExecutor(len(jobs)) as pool:
-                futures = [(k, tool, pool.submit(self.call_tool, tool, batch[k].args)) for k, tool in jobs]
+                futures = [(k, tool, pool.submit(self.call_tool, tool, batch[k].args, batch[k].id))
+                           for k, tool in jobs]
             for k, tool, future in futures:
                 out[k] = (*future.result(), tool.toolset != "core")
         return out
 
-    def call_tool(self, tool: Tool, args: dict) -> tuple[ToolResult, float]:
+    def call_tool(self, tool: Tool, args: dict, call_id: str = "") -> tuple[ToolResult, float]:
         start = time.monotonic()
         try:
+            if tool.effect == "exec" and call_id:
+                # Which call is running, for the live view of its output (live-view.md A); one
+                # slot, as gate_last below: exec tools run one at a time.
+                self.ctx.state["call_id"] = call_id
             if tool.effect == "exec" and hasattr(self.ctx.gate, "backup_paths"):
                 # The gate's verdict reaches the shell tool with no model between (sandbox.md, step 3).
                 # One slot: exec tools are not parallel-safe, so they run one at a time.
@@ -738,6 +746,8 @@ class Run:
             result = ToolResult(f"{tool.name} failed: {type(e).__name__}: {e}", ok=False)
         finally:
             self.ctx.state.pop("gate_last", None)
+            if tool.effect == "exec" and call_id:
+                self.ctx.state.pop("call_id", None)
         if not isinstance(result, ToolResult):
             result = ToolResult(str(result))
         return result, round(time.monotonic() - start, 2)

@@ -6,6 +6,7 @@ import { get, post, del, enc } from '../api.js';
 import { summarize, noteText, ANSWER } from '../summary.js';
 import { toast, openNewTask, startTask, loadRun, refreshSessions, openTrace } from '../app.js';
 import { confirmSheet } from './sheets.js';
+import { parseSgr, promptFor, storedOutput, stripUnsafe } from '../term.js';
 
 const PAGE = 300;                  // rows rendered at once; earlier ones on request
 const NOTES = new Set(['reminder', 'compaction', 'compaction_short', 'retry']);
@@ -39,6 +40,9 @@ export function mountRun(main) {
   on(['ctx'], () => { el.composer.update(); });
   on(['pending'], () => renderPending());
   on(['delta'], () => renderStream());
+  on(['shell'], () => { updateBlocks(); renderShells(); });
+  on(['events'], () => renderShells());
+  setInterval(tickBlocks, 1000);
   on(['sessions', 'runstatus'], () => { renderHeader(); el.composer.update(); renderPlanLine(); syncRewind(); });
   on(['panels'], renderPlanLine);
   setInterval(() => { const s = currentSession(); if (s && isLive(s.status)) renderHeader(); }, 1000);
@@ -56,7 +60,9 @@ function render() {
   el.more = h('div', { class: 'more-slot' });
   el.pending = h('div', { class: 'pending' });
   el.stream = h('div', { class: 'say streaming', hidden: true, 'aria-hidden': 'true' });   // the logged reply is announced, not each piece
-  clear(el.column, el.header, el.more, el.log, el.stream, el.pending);
+  el.shells = h('div', { class: 'live-shells' });
+  liveRows.clear();
+  clear(el.column, el.header, el.more, el.log, el.shells, el.stream, el.pending);
   renderHeader();
   if (r.load === 'idle' || r.load === 'loading') {
     el.log.append(skeleton());
@@ -73,6 +79,7 @@ function render() {
   refreshContext(shown);          // once when the view opens; again after an end or a compaction
   renderMore();
   appendNew(true);
+  renderShells();
   renderPending();
   renderPlanLine();
   requestAnimationFrame(() => scrollToEnd(false));
@@ -356,15 +363,19 @@ function toolRow(e) {
     if (open && !body.firstChild) fillBody(body, e);
     body.hidden = !open;
   });
-  return h('div', { class: `step${failed ? ' failed' : ''}`, dataset: { say: `${s.text}${failed ? ', failed' : ''}` } }, line, body);
+  // A command that streamed in this window keeps its terminal under the step; shell_output reads one, so it gets none.
+  const streamed = e.name === 'shell_run' && e.call_id ? runOf(shown).shells.get(e.call_id) : null;
+  const term = streamed ? termBlock({ sid: shown, call: e.call_id, shell: streamed, e }).root : null;
+  return h('div', { class: `step${failed ? ' failed' : ''}`, dataset: { say: `${s.text}${failed ? ', failed' : ''}` } }, line, term, body);
 }
 
 function fillBody(body, e) {
   const args = e.args && Object.keys(e.args).length ? JSON.stringify(e.args, null, 2) : '';
   const content = typeof e.content === 'string' ? e.content : JSON.stringify(e.content, null, 2);
+  const stored = e.name === 'shell_run' && !(e.call_id && runOf(shown).shells.has(e.call_id));   // after a reload: the same terminal, from the result
   body.append(
     args ? block('Arguments', args) : null,
-    block(e.ok === false ? 'Result (failed)' : 'Result', content || '(nothing returned)'),
+    stored ? termBlock({ sid: shown, call: e.call_id, e }).root : block(e.ok === false ? 'Result (failed)' : 'Result', content || '(nothing returned)'),
     h('div', { class: 'step-actions' }, button('Open trace', () => openTrace(shown, e.seq), { kind: 'quiet small', icon: 'branch' })),
   );
 }
@@ -377,6 +388,135 @@ function block(title, text) {
     pre);
   if (text.length > CAP) wrap.append(button(`Show all ${count(text.length)} characters`, (ev) => { pre.textContent = text; ev.currentTarget.remove(); }, { kind: 'quiet small' }));
   return wrap;
+}
+
+// --- the terminal block: one command, as it runs and after ---
+
+const TAIL = 12;                   // lines shown until "Show all"
+const blocks = new Set();          // the blocks that follow a live command
+const liveRows = new Map();        // call id -> block shown at the end of the stream until its step row arrives
+
+// What a stored shell_run result says, in the shape a live command has.
+function storedShell(e) {
+  const { text, code } = storedOutput(e?.content);
+  const exit = typeof e?.data?.exit === 'number' ? e.data.exit : code;
+  const stopped = /^\s*(<data[^>]*>\s*)?stopped by the person/i.test(typeof e?.content === 'string' ? e.content : '');
+  return {
+    command: e?.args?.command || '', lines: stripUnsafe(text).replace(/\n+$/, '').split('\n'), started: 0, done: true,
+    code: exit ?? null, seconds: e?.data?.seconds ?? e?.seconds ?? null, stopped,
+    timedOut: exit == null && !stopped && /timed out/i.test(String(e?.content || '').slice(0, 300)), failed: e?.ok === false,
+  };
+}
+
+/**
+ * A terminal block for one command. `shell` is the live record in the store (it keeps
+ * filling and the block follows it); without it the block is drawn from the stored result `e`.
+ * Text goes in through text nodes only; colour classes come from term.js's fixed set.
+ */
+export function termBlock({ sid, call, shell = null, e = null, flat = false }) {
+  const fixed = shell ? null : storedShell(e);
+  const cur = () => shell || fixed;
+  let expanded = flat, follow = true, finalDrawn = false, queued = false;
+  const prompt = h('div', { class: 'term-prompt mono' });
+  const pre = h('pre', { class: 'term-out mono', tabindex: '0', 'aria-label': 'Command output' });
+  pre.addEventListener('scroll', () => { follow = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 8; });
+  const time = h('span', { class: 'secs term-time' });
+  const badge = h('span', { class: 'term-badge', hidden: true });
+  const err = h('span', { class: 'error-text small', hidden: true });
+  const toggle = button('', () => { expanded = !expanded; draw(); }, { kind: 'quiet small' });
+  const stop = button('Stop command', async () => {
+    stop.disabled = true; err.hidden = true;
+    try { await post(`/api/sessions/${enc(sid)}/calls/${enc(call)}/stop`); }
+    catch (x) {
+      err.textContent = x.status === 409 ? 'That command is no longer running.' : x.message;
+      err.hidden = false;
+      if (x.status !== 409) stop.disabled = false;
+    }
+  }, { kind: 'quiet small', icon: 'stop' });
+  const root = h('div', { class: `term${flat ? ' flat' : ''}`, role: 'group', 'aria-label': 'Command output' },
+    h('div', { class: 'term-head' }, prompt, time, badge),
+    pre,
+    h('div', { class: 'term-foot' }, toggle, stop, err));
+
+  function stateOf(s) {
+    if (!s.done) return 'running';
+    if (s.stopped) return 'stopped';
+    if (typeof s.code === 'number') return s.code === 0 ? 'ok' : 'bad';
+    return s.timedOut || shell ? 'timeout' : s.failed ? 'failed' : 'none';
+  }
+  function tickTime() {
+    const s = cur();
+    const secs = s.done || !s.started ? s.seconds : (Date.now() - s.started) / 1000;
+    time.textContent = secs == null ? '' : duration(secs);
+  }
+  function draw() {
+    const s = cur();
+    prompt.textContent = promptFor(navigator.platform) + (s.command || '');
+    let lines = s.lines.slice();
+    if (lines.length && lines[lines.length - 1] === '') lines.pop();
+    const hidden = !expanded && lines.length > TAIL;
+    if (hidden) lines = lines.slice(-TAIL);
+    pre.replaceChildren();
+    for (const seg of parseSgr(lines.join('\n'))) {
+      if (seg.cls) { const sp = document.createElement('span'); sp.className = seg.cls; sp.textContent = seg.text; pre.append(sp); }
+      else pre.append(document.createTextNode(seg.text));
+    }
+    pre.hidden = !lines.length;
+    pre.classList.toggle('open', expanded && !flat);
+    toggle.hidden = flat || s.lines.length <= TAIL + 1;
+    toggle.lastChild.textContent = expanded ? 'Show less' : `Show all (${s.lines.length - (s.lines[s.lines.length - 1] === '' ? 1 : 0)} lines)`;
+    const st = stateOf(s);
+    root.dataset.state = st;
+    badge.hidden = st === 'running' || st === 'none';
+    badge.className = `term-badge ${st}`;
+    badge.textContent = { ok: 'exit 0', bad: `exit ${s.code}`, stopped: 'stopped', timeout: 'timed out', failed: 'failed' }[st] || '';
+    stop.hidden = st !== 'running' || !shell;
+    tickTime();
+    if (follow) pre.scrollTop = pre.scrollHeight;
+    finalDrawn = st !== 'running';
+  }
+  const handle = {
+    root, draw, tickTime, done: () => cur().done,
+    update() {                       // coalesced: at most one redraw a frame
+      if (queued || finalDrawn && cur().done) return;
+      queued = true;
+      requestAnimationFrame(() => { queued = false; draw(); });
+    },
+  };
+  draw();
+  if (shell) blocks.add(handle);
+  return handle;
+}
+
+function updateBlocks() {
+  for (const b of blocks) {
+    if (b.root.isConnected) b.seen = true;
+    else if (b.seen) { blocks.delete(b); continue; }
+    b.update();
+  }
+}
+
+function tickBlocks() {
+  for (const b of blocks) {
+    if (!b.root.isConnected) { if (b.seen) blocks.delete(b); continue; }
+    if (!b.done()) b.tickTime();
+  }
+}
+
+// A command running with no step row yet shows as a live row at the end of the stream.
+function renderShells() {
+  if (!el.shells || !shown || state.view !== 'run') return;
+  const r = runOf(shown);
+  if (r.load !== 'ready') return;
+  const claimed = new Set();
+  for (const e of r.events) if (e.type === 'tool' && e.call_id) claimed.add(e.call_id);
+  let added = false;
+  for (const [call, sh] of r.shells) {
+    const have = liveRows.get(call);
+    if (claimed.has(call)) { if (have) { have.root.remove(); liveRows.delete(call); } continue; }
+    if (!have) { const b = termBlock({ sid: shown, call, shell: sh }); liveRows.set(call, b); el.shells.append(b.root); added = true; }
+  }
+  if (added && atBottom) requestAnimationFrame(() => scrollToEnd(false));
 }
 
 async function copy(text) {

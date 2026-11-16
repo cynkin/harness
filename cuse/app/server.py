@@ -413,6 +413,14 @@ def stop(app, sid, **_):
     return {"ok": True}
 
 
+@route("POST", "/api/sessions/{sid}/calls/{call}/stop")
+def stop_call(app, sid, call, **_):
+    """Stop command: ends that one command (its process tree, by id), not the run."""
+    app.runs.dir(sid)
+    app.runs.stop_call(sid, call)
+    return {"ok": True}
+
+
 @route("POST", "/api/sessions/{sid}/resume")
 def resume(app, sid, **_):
     app.runs.resume(sid)
