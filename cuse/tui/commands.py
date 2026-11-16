@@ -538,8 +538,25 @@ def c_theme(conv, arg):
     conv.say(Text.assemble(("theme ", "muted"), (name, "accent")))
 
 
+def security_table(findings) -> Table:
+    """`cuse doctor --security` and `/doctor security`: severity, what, fix."""
+    g = Table.grid(padding=(0, 2))
+    g.add_column(no_wrap=True)
+    g.add_column(ratio=1, overflow="fold")
+    g.add_column(ratio=1, overflow="fold", style="muted")
+    if not findings:
+        g.add_row(Text("ok", style="ok"), Text("no security findings"), Text(""))
+    for f in findings:
+        g.add_row(Text(f.severity, style="fail" if f.severity == "high" else "label"), Text(f.what), Text(f.fix))
+    return g
+
+
 def c_doctor(conv, arg):
     conv.say("Checking…")
+    if arg.strip() == "security":
+        from ..doctor import security
+        _out(conv, security_table(security(conv.cfg)))
+        return
     _out(conv, doctor_table(doctor_rows(conv.cfg), conv.theme.marks))
 
 
@@ -569,7 +586,7 @@ COMMANDS = {
     "compact": ("[what to keep]", "shorten the history now", c_compact),
     "verbose": ("", "show tool arguments, results and reasoning", c_verbose),
     "theme": ("amber|ink|mono", "the colours", c_theme),
-    "doctor": ("", "check keys, models, browser, Ollama", c_doctor),
+    "doctor": ("[security]", "check keys, models, browser, Ollama; security: the setup's risks", c_doctor),
     "exit": ("", "leave", c_exit),
     "quit": ("", "leave", c_exit),
 }

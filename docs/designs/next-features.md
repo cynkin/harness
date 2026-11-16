@@ -71,7 +71,14 @@ have their own files (`hooks.md`, `mcp.md`, `session-search.md`). Build in this 
   system); mode left on `goal`; a model key in a plain file (`.env`, `cuse.toml`) on an
   installed copy; a browser debugging port open to more than loopback; an unseeded profile
   folder under the home; a hook or MCP server whose command is in a folder others can write;
-  `--yes` in a schedule; the home folder readable by other users.
+  `--yes` in a schedule; the home folder writable by other users.
+- Built (16 Nov) as `cuse/doctor.py`, `security(config) -> list[Finding]` (severity, what, fix);
+  `cuse doctor --security` and `/doctor security`, exit 1 on any high. Dangerous allow kinds:
+  purchase, credentials, secret, delete, system, account. A cuse browser is one whose
+  `--user-data-dir` is under the home or starts `cuse-`; a profile folder is a `cuse-` folder
+  under the home (3 levels) or temp that is empty or holds `Default`/`Local State`. "Others can
+  write" is `icacls` on Windows (anyone but the owner, SYSTEM, Administrators), mode bits
+  elsewhere. Plain keys are only reported when the home is not a git checkout.
 - **Done when:** it finds each of five planted faults and reports none on a clean install.
 
 ## 9. A sandbox for `shell_run`

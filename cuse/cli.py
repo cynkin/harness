@@ -8,7 +8,7 @@
     python -m cuse --no-memory --toolsets files,web "goal"   no memory read; only these tools
 
     python -m cuse                           the conversation (in a terminal)
-    python -m cuse sessions | search "words" | doctor
+    python -m cuse sessions | search "words" | doctor [--security]
 
 In a terminal the run is drawn by cuse/tui (docs/designs/terminal.md). With --plain, --json,
 --quiet, NO_COLOR, or output that is not a terminal, progress is one line per event, read off the
@@ -200,6 +200,11 @@ def subcommand(name: str, rest: list[str]) -> int:
             console.print("usage: cuse search \"words\"")
             return 2
         return 0 if commands.search_results(console, root, query, th.marks) else 1
+    if "--security" in rest:
+        from .doctor import security
+        findings = security(cfg)
+        console.print(Padding(commands.security_table(findings), (1, 0, 1, 2)))
+        return 1 if any(f.severity == "high" for f in findings) else 0
     rows = commands.doctor_rows(cfg)
     console.print(Padding(commands.doctor_table(rows, th.marks), (1, 0, 1, 2)))
     return 0 if all(ok is not False for _, ok, _ in rows) else 1
