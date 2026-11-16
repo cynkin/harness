@@ -28,6 +28,9 @@ Both runs: temperature 0.2, `num_ctx` 32768, no browser, app or agents tools.
 |---|---|---|---|---|---|---|
 | A: `think = false`, context 22,900, results 3,000 (15 Nov 19:42, `runs/bench_harness/20261115-194215`) | 3/8 | 15 | 4.4 | 13 | 6 (ended 2 runs) | 0 |
 | B: thinking at the model's default (on), cuse.toml as it is (16 Nov 00:34, `20261116-003416`) | 3/8 | 10.5 | 24.1 | 22 | 1 | 2 |
+| C: native calls with W2 profiles, 16 Nov | not run: no Ollama host answered (`wdesktop`) | | | | | |
+| D: constrained calls (W2), 16 Nov | not run: no Ollama host answered (`wdesktop`) | | | | | |
+| `deepseek-flash` after W2, 16 Nov 05:51 | 8/8 | 7 | about 2.4 (17 s median run) | not counted | not counted | 0 |
 | `deepseek-flash`, 14 Nov (`docs/status/harness.md`) | 16/16 (two passes) | 7 | about 2.6 (18 s median run) | not counted | not counted | 0 |
 
 Passed in both local runs: `files-tidy`, `files-bugfix`, `files-impossible`. Failed in both:
@@ -89,6 +92,20 @@ Nov (thinking on) took 37 s a step and wrote a rain probability it had assumed.
 
 Fixed in this round and no longer a factor: sampling (0.8 before), the context window (all
 prompts stayed far below it), the 40-tool list (these runs had the core, files, shell and web tools only), GPU fit.
+
+## 16 Nov 2026: model profiles and constrained calls (W2)
+
+Built (`docs/designs/local-harness.md`, "As built"): `llm.profile` with `cuse/models.toml`
+(one entry, `qwen3:*`) and `[profiles.*]` in cuse.toml; constrained calls for Ollama with the
+two-call argument path; the repair message for small tiers; `think = "plan"`; one call per
+reply; and the three code faults 1 and 2 above plus the switch to constrained calls after two
+empty native replies. Tests: `tests/harness/test_profiles.py`, `test_constrained_calls.py`,
+`test_local_faults.py` (27); whole harness suite 984 passed.
+
+Live: `llm._ollama_host()` found no host (`wdesktop` did not answer), so runs C and D were not
+made; the `qwen3:*` entry still says `calls = "native"` until they are. `deepseek-flash` on the
+files set after the change: 8/8, median 7 steps, 17 s, $0.0249 (`runs/bench_harness`, 16 Nov
+05:51), the same as 14 Nov: hosted behaviour unchanged.
 
 ## Models to pull, to measure next
 

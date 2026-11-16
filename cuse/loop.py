@@ -87,8 +87,10 @@ def run(goal: str, *, config: Config | None = None, approver=None, session: Sess
     if follow_up is not None and session is None:
         raise ValueError("a follow-up continues a session: pass session=")
     session = session or Session.new(goal, root=config.root / "runs" / "sessions")
-    if toolsets is None and config.driver_provider().get("toolsets"):
-        toolsets = config.driver_provider()["toolsets"]
+    if toolsets is None:                # the driver's profile (which includes its provider's)
+        chain = config.chain("driver")
+        toolsets = ((_from_llm("profile", chain[0], config) if chain else None) or {}).get("toolsets") \
+            or config.driver_provider().get("toolsets") or None
     if driver is None:
         from . import llm
         if depth == 0:
@@ -175,9 +177,16 @@ class Run:
         self.ctx, self.session, self.tools = ctx, ctx.session, tools
         self.follow_up = follow_up
         self.hooks: list[hooks.Hook] = []   # read at the start of go()
-        # A provider may cap tool results lower than [limits] (a small local model's window).
-        self.result_chars = int(ctx.config.driver_provider().get("result_chars")
+        # The driver's model profile (llm.profile): tier, calls, thinking, one call per reply.
+        chain = ctx.config.chain("driver")
+        self.profile = (_from_llm("profile", chain[0], ctx.config) if chain else None) or {}
+        # A profile or provider may cap tool results lower than [limits] (a small local model's window).
+        self.result_chars = int(self.profile.get("result_chars") or ctx.config.driver_provider().get("result_chars")
                                 or ctx.config.limit("result_chars"))
+        self.calls_mode = None          # "constrained" once native calls came back empty twice
+        self.empty_native = 0           # empty replies in a row from native Ollama calls
+        self.think_next = False         # think = "plan": think on the next step (after a stall or refusal)
+        self.failed = (None, 0)         # (call and arguments, times in a row it failed)
         self.prior_tokens = 0           # tokens the session spent before this follow-up
         self.driver, self.checker, self.strong, self.helper = driver, checker, strong, helper
         self.schemas = registry.schemas(list(tools.values()))     # fixed for the run: cached prefix
@@ -242,7 +251,7 @@ class Run:
                     self.silent += 1
                     if self.silent >= MAX_SILENT:
                         return self.end("gave_up", reply.content)
-                    self.remind("no_tool", prompts.NO_TOOL_CALL)
+                    self.remind("no_tool", self.no_call_reminder(reply))
                     continue
                 self.silent = 0
                 ended = self.act(reply.tool_calls)
@@ -372,6 +381,13 @@ class Run:
         on_delta = self.ctx.state.get("on_delta") or (lambda d: None)
         streams = isinstance(self.driver, (llm.Chain, llm.Model))
         extra = {"on_delta": on_delta, "cancel": self.ctx.cancel} if streams else {}
+        if streams and tools:
+            if self.profile.get("think") == "plan":
+                # Thinking where it pays: the first step, and the step after a stall or a refused finish.
+                extra["thinking"] = self.steps == 0 or self.think_next
+            if self.calls_mode:
+                extra["calls"] = self.calls_mode
+        self.think_next = False
         for attempt in range(RETRIES + 1):
             try:
                 reply = _wait(lambda: self.driver.chat(messages, self.schemas if tools else None,
@@ -391,9 +407,31 @@ class Run:
             if cap and reply.usage.completion >= cap and any(c.error for c in reply.tool_calls):
                 self.remind("cut", prompts.REPLY_CUT.format(cap=cap))
         self.last_prompt = (reply.usage.prompt, len(messages))
+        if tools and self.profile.get("parallel_calls") is False and len(reply.tool_calls) > 1:
+            # One call per reply: the first runs; the rest are dropped from the log too, so
+            # every logged call has its result (a hosted fallback refuses one without).
+            reply.tool_calls = reply.tool_calls[:1]
+            if isinstance(reply.message.get("tool_calls"), list):
+                reply.message = dict(reply.message, tool_calls=reply.message["tool_calls"][:1])
+            self.remind("one_at_a_time", prompts.ONE_AT_A_TIME.format(name=reply.tool_calls[0].name))
         self.session.append("assistant", message=reply.message, model=reply.model,
                             seconds=round(reply.seconds, 2), usage=asdict(reply.usage))
+        if tools and streams and self.profile.get("tier", "large") != "large" and self.calls_mode is None:
+            # Native Ollama calling that comes back empty twice running drops calls it cannot
+            # parse: the rest of the run uses constrained calls.
+            empty = not reply.tool_calls and not (reply.content or "").strip()
+            self.empty_native = self.empty_native + 1 if empty else 0
+            if self.empty_native >= 2 and self.profile.get("calls") != "constrained":
+                self.calls_mode = "constrained"
+                self.session.append("calls_switched", to="constrained", after_empty=self.empty_native)
         return reply
+
+    def no_call_reminder(self, reply) -> str:
+        """An empty reply that still used completion tokens is a call the server could not
+        read (a small model calling a tool that does not exist), not a reply without a call."""
+        if reply.usage.completion > 0 and not (reply.content or "").strip():
+            return prompts.UNREADABLE_CALL.format(names=", ".join(self.tools))
+        return prompts.NO_TOOL_CALL
 
     # ---- one reply's tool calls -----------------------------------------------------------------
 
@@ -440,6 +478,9 @@ class Run:
             return ToolResult(prompts.BAD_JSON.format(name=call.name, error=call.error), ok=False)
         fault = schema_fault(tool.parameters, call.args)
         if fault:
+            if self.profile.get("tier", "large") != "large":    # repair: the field and the schema
+                return ToolResult(prompts.BAD_ARGS_REPAIR.format(
+                    name=call.name, fault=fault, given=json.dumps(call.args, ensure_ascii=False)[:300], schema=json.dumps(tool.parameters, ensure_ascii=False)), ok=False)
             return ToolResult(prompts.BAD_ARGS.format(name=call.name, fault=fault), ok=False)
         if skip and tool.effect != "read":
             return ToolResult(skip, ok=False)
@@ -577,6 +618,7 @@ class Run:
             self.record(call, ToolResult(prompts.FINISH_ACCEPTED))
             return self.end("done", answer)
         self.refusals += 1
+        self.think_next = True
         self.refused = (" ".join(answer.split()), reason)
         return ToolResult(prompts.FINISH_REFUSED.format(reason=reason), ok=False)
 
@@ -597,6 +639,15 @@ class Run:
         if self.signature is not None and key in self.tried and not waited:
             self.stall = f"you called {call.name} with the same arguments twice on an unchanged surface."
         self.tried.add(key)
+        if result.signature is None:
+            # Tools that report no surface (shell, files): the same failed call and arguments
+            # three times running is a stall too.
+            same = (call.name, json.dumps(call.args, sort_keys=True))
+            n = self.failed[1] + 1 if same == self.failed[0] else 1
+            self.failed = (same, n) if not result.ok else (None, 0)
+            if not result.ok and n >= UNCHANGED:
+                self.stall = f"you sent the same failing {call.name} call {n} times in a row."
+                self.failed = (None, 0)
         if result.signature is not None:
             self.signature = result.signature
             if waited and tool.effect == "read":
@@ -615,6 +666,7 @@ class Run:
         plan = render_plan(self.ctx.state.get("plan") or [])
         if self.stall:
             self.stalls += 1
+            self.think_next = True
             self.remind("stall", prompts.STALL.format(fact=self.stall) + "\n" + prompts.PLAN_NOW.format(plan=plan))
             self.stall, self.unchanged = "", 0
             self.tried.clear()

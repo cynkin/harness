@@ -1,0 +1,10 @@
+# Shipped model profiles (docs/designs/local-harness.md, section 1). Only models measured in
+# docs/status/local-models.md get an entry; everything else takes its kind's defaults
+# (hosted: tier large, native calls; Ollama: tier small, native calls, one call per reply,
+# temperature 0.2, think "plan", result_chars 2500). The person's [profiles."pattern"] in
+# cuse.toml wins over these, and these win over the provider's settings.
+
+[profiles."qwen3:*"]
+tier = "small"
+calls = "native"
+parallel_calls = false

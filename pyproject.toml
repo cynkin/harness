@@ -42,7 +42,7 @@ include = ["agent", "agent.*", "cuse", "cuse.*"]
 
 [tool.setuptools.package-data]
 agent = ["web/*.js", "panel/ui/*"]
-cuse = ["app/ui/*", "app/ui/**/*"]
+cuse = ["app/ui/*", "app/ui/**/*", "models.toml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

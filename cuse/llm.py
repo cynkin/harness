@@ -17,11 +17,14 @@ and out, so a chain can fall from one provider to another in the middle of a run
 """
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
 import re
 import threading
 import time
+import tomllib
+from pathlib import Path
 
 import requests
 
@@ -128,6 +131,51 @@ def _repair(text: str) -> str:
     return re.sub(r",\s*([}\]])", r"\1", text)
 
 
+# ---------------------------------------------------------------- model profiles
+
+# What the harness does differently per model (docs/designs/local-harness.md, section 1).
+# Precedence, lowest first: the kind's defaults, the provider's own settings, the shipped
+# cuse/models.toml, the person's [profiles."pattern"] in cuse.toml. No code names a model.
+HOSTED_DEFAULTS = {"tier": "large", "calls": "native"}
+OLLAMA_DEFAULTS = {"tier": "small", "calls": "native", "parallel_calls": False,
+                   "temperature": OLLAMA_TEMPERATURE, "think": "plan", "result_chars": 2500}
+PROVIDER_KEYS = ("temperature", "think", "toolsets", "result_chars")
+_shipped: dict = {}
+
+
+def _shipped_profiles() -> dict:
+    if "profiles" not in _shipped:
+        path = Path(__file__).with_name("models.toml")
+        data = tomllib.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        _shipped["profiles"] = dict(data.get("profiles") or {})
+    return _shipped["profiles"]
+
+
+def _kind(settings: dict) -> str:
+    kind = settings.get("kind", "openai")
+    if kind == "openai" and ":11434" in str(settings.get("url", "")):
+        return "ollama"
+    return kind
+
+
+def profile(spec: str, config: Config) -> dict:
+    """The profile of "provider:model": tier, calls, parallel_calls, think ("never" | "plan" |
+    "always"), and for local models temperature, result_chars, toolsets. Patterns are fnmatch
+    globs on the model name (or the whole spec); the person's entries come first."""
+    provider_name, _, model = spec.partition(":")
+    settings = config.providers.get(provider_name) or {}
+    out = dict(OLLAMA_DEFAULTS if _kind(settings) == "ollama" else HOSTED_DEFAULTS)
+    out.update({k: settings[k] for k in PROVIDER_KEYS if k in settings})
+    for entries in (_shipped_profiles(), getattr(config, "profiles", None) or {}):
+        for pattern, entry in entries.items():
+            if isinstance(entry, dict) and (fnmatch.fnmatchcase(model, pattern) or fnmatch.fnmatchcase(spec, pattern)):
+                out.update(entry)
+    think = out.get("think")
+    if isinstance(think, bool):
+        out["think"] = "always" if think else "never"
+    return out
+
+
 # ---------------------------------------------------------------- Ollama host
 
 _host = {"url": None, "at": -1e9}
@@ -189,6 +237,7 @@ class Model(Provider):
             self.kind = "ollama"            # Ollama's /v1 drops num_ctx: see the module docstring
         self.url = url
         self.timeout = float(p.get("timeout", 120))
+        self.profile = profile(spec, config)
 
     def context_limit(self) -> int | None:
         """The context window this model is loaded with (`num_ctx` in cuse.toml), or None when
@@ -260,13 +309,17 @@ class Model(Provider):
         raise AssertionError("unreachable")
 
     def chat(self, messages, tools=None, *, max_tokens=None, thinking=None, json_mode=False,
-             on_delta=None, cancel=None) -> Reply:
+             on_delta=None, cancel=None, calls=None) -> Reply:
         """`json_mode` (private to this module): ask the server for a JSON object reply.
         `on_delta`: stream the reply (unless the provider sets `stream = false`), calling it with
         {"kind": "text"|"reasoning"|"tool", "text", "name"} per piece; the Reply is the same as
-        without. `cancel` (a threading.Event) set while reading closes the response: _Stopped."""
+        without. `cancel` (a threading.Event) set while reading closes the response: _Stopped.
+        `calls`: "constrained" or "native" in place of the profile's (the loop switches a run).
+        A constrained Ollama call does not stream."""
         if self.kind == "jev":
             raise _Failed(f"{self.spec}: Jev answers questions, it does not chat")
+        if tools and self.kind == "ollama" and (calls or self.profile.get("calls")) == "constrained":
+            return self._chat_constrained(messages, tools, max_tokens, thinking, cancel)
         started = time.perf_counter()
         stream = on_delta is not None and bool(self.settings.get("stream", True))
         if self.kind == "ollama":
@@ -440,7 +493,7 @@ class Model(Provider):
     def _body_ollama(self, messages, tools, max_tokens, thinking, json_mode) -> dict:
         # Sampling: Ollama's own default temperature (0.8) makes a small model invent tool names
         # and arguments; 0.2 unless cuse.toml says otherwise (docs/designs/local-models.md).
-        options = {"temperature": float(self.settings.get("temperature", OLLAMA_TEMPERATURE))}
+        options = {"temperature": float(self.profile.get("temperature", OLLAMA_TEMPERATURE))}
         if self.settings.get("top_p") is not None:
             options["top_p"] = float(self.settings["top_p"])
         if self.settings.get("num_ctx"):
@@ -450,8 +503,8 @@ class Model(Provider):
         body = {"model": self.model, "messages": _to_ollama(messages), "stream": False, "options": options}
         if tools:
             body["tools"] = tools
-        if thinking is None and self.settings.get("think") is not None:
-            thinking = bool(self.settings["think"])     # the caller left it open: cuse.toml decides
+        if thinking is None:            # the caller left it open: the profile decides ("plan": the loop)
+            thinking = {"always": True, "never": False}.get(self.profile.get("think"))
         if thinking is not None:
             body["think"] = thinking
         if json_mode:
@@ -478,6 +531,77 @@ class Model(Provider):
         usage = Usage(prompt=data.get("prompt_eval_count") or 0, cached=data.get("prompt_eval_cached_count") or 0,
                       completion=data.get("eval_count") or 0)
         return Reply(content=message["content"], tool_calls=calls, usage=usage, message=message, model=self.spec)
+
+
+    # ---- constrained calls (docs/designs/local-harness.md, section 2): no `tools` field; the
+    # tool list is text in the system message and the reply is forced into a JSON schema, so a
+    # call to a tool that does not exist, or broken JSON, cannot happen.
+
+    def _chat_constrained(self, messages, tools, max_tokens, thinking, cancel) -> Reply:
+        from . import prompts
+        from .loop import schema_fault
+        started = time.perf_counter()
+        by_name = {t["function"]["name"]: t["function"] for t in tools if t.get("function")}
+        listing = prompts.CONSTRAINED_TOOLS.format(tools="\n".join(_tool_line(f) for f in by_name.values()))
+        sent = [dict(m) for m in messages]
+        if sent and sent[0].get("role") == "system":
+            sent[0]["content"] = f"{sent[0].get('content') or ''}\n\n{listing}"
+        else:
+            sent.insert(0, {"role": "system", "content": listing})
+        body = self._body_ollama(sent, None, max_tokens, thinking, False)
+        body["format"] = {"type": "object", "required": ["thought", "tool", "args"], "properties": {
+            "thought": {"type": "string"}, "tool": {"type": "string", "enum": list(by_name)},
+            "args": {"type": "object"}}}
+        data = self._post("/api/chat", body)
+        usage = self._reply_ollama(data).usage
+        text = (data.get("message") or {}).get("content") or ""
+        thought = (data.get("message") or {}).get("thinking") or ""
+        picked, _ = parse_args(text)
+        name, args = picked.get("tool"), picked.get("args")
+        if cancel is not None and cancel.is_set():
+            raise _Stopped(f"{self.spec}: stopped")
+        if name not in by_name:         # the schema forbids it; a server that ignored `format`
+            reply = Reply(content=text, tool_calls=[], usage=usage,
+                          message={"role": "assistant", "content": text}, model=self.spec)
+            reply.seconds = time.perf_counter() - started
+            _count(self.spec, usage, reply.seconds)
+            return reply
+        schema = by_name[name].get("parameters") or {"type": "object"}
+        if not isinstance(args, dict) or schema_fault(schema, args):
+            # The arguments alone, forced into that tool's own schema.
+            again = dict(body, format=schema, messages=body["messages"] + [
+                {"role": "assistant", "content": text},
+                {"role": "user", "content": prompts.CONSTRAINED_ARGS.format(tool=name)}])
+            data2 = self._post("/api/chat", again)
+            u2 = self._reply_ollama(data2).usage
+            usage = Usage(usage.prompt + u2.prompt, usage.cached + u2.cached, usage.completion + u2.completion)
+            fixed, _ = parse_args((data2.get("message") or {}).get("content") or "")
+            args = fixed if fixed or not isinstance(args, dict) else args
+        call_id = "call_0"
+        message = {"role": "assistant", "content": str(picked.get("thought") or ""),
+                   "tool_calls": [{"id": call_id, "type": "function", "function": {
+                       "name": name, "arguments": json.dumps(args, ensure_ascii=False)}}]}
+        if thought:
+            message["reasoning_content"] = thought
+        reply = Reply(content=message["content"], tool_calls=[ToolCall(id=call_id, name=name, args=args)],
+                      usage=usage, message=message, model=self.spec)
+        reply.seconds = time.perf_counter() - started
+        _count(self.spec, usage, reply.seconds)
+        return reply
+
+
+def _tool_line(fn: dict) -> str:
+    """name(a: string, b?: integer): the first line of the description."""
+    params = fn.get("parameters") or {}
+    required = set(params.get("required") or [])
+    parts = []
+    for key, sub in (params.get("properties") or {}).items():
+        kind = sub.get("type", "any") if isinstance(sub, dict) else "any"
+        if isinstance(sub, dict) and sub.get("enum"):
+            kind = "|".join(map(str, sub["enum"]))
+        parts.append(f"{key}{'' if key in required else '?'}: {kind if isinstance(kind, str) else '|'.join(kind)}")
+    first = (fn.get("description") or "").strip().splitlines()
+    return f"- {fn.get('name')}({', '.join(parts)}): {first[0] if first else ''}"
 
 
 class _Broken(Exception):
@@ -560,14 +684,16 @@ class Chain(Provider):
         limits = [n for n in (m.context_limit() for m in self.models) if n]
         return min(limits) if limits else None
 
-    def chat(self, messages, tools=None, *, max_tokens=None, thinking=None, on_delta=None, cancel=None) -> Reply:
+    def chat(self, messages, tools=None, *, max_tokens=None, thinking=None, on_delta=None, cancel=None,
+             calls=None) -> Reply:
         waited, round_ = 0.0, 0
         while True:
             failures, network = [], False
             for m in self.models:
                 try:
+                    extra = {"calls": calls} if calls else {}
                     return m.chat(messages, tools, max_tokens=max_tokens, thinking=thinking,
-                                  on_delta=on_delta, cancel=cancel)
+                                  on_delta=on_delta, cancel=cancel, **extra)
                 except _Stopped as e:
                     raise ProviderError(str(e), lasting=True) from None
                 except _Failed as e:

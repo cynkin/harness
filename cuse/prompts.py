@@ -96,6 +96,17 @@ PLAN_FIRST = "Make a plan first: your first call must be update_plan. Nothing el
 UNKNOWN_TOOL = "There is no tool called {name!r}. The tools are: {names}."
 BAD_JSON = "The arguments of {name} are not valid JSON ({error}). Send them again as a JSON object."
 BAD_ARGS = "Bad arguments for {name}: {fault}. Nothing was run."
+# Model profiles, constrained calls and local-model faults (docs/designs/local-harness.md).
+BAD_ARGS_REPAIR = ("Bad arguments for {name}: {fault}. Nothing was run. You sent: {given}\nSend "
+                   "{name} again with arguments that fit its schema:\n{schema}")
+UNREADABLE_CALL = ("[harness] Your tool call could not be read: it named a tool that does not exist, "
+                   "or was not in the tool-call format. Only these tools exist: {names}.")
+ONE_AT_A_TIME = ("[harness] Only the first call of your last reply ran ({name}). Send the other "
+                 "calls one at a time, one per reply.")
+CONSTRAINED_TOOLS = ("Tools. Reply with one JSON object: \"thought\" (one short sentence), \"tool\" (one "
+                     "of the names below) and \"args\" (its arguments as an object; a ? marks an "
+                     "optional one). One tool per reply.\n{tools}")
+CONSTRAINED_ARGS = "Give the arguments for {tool}, as a JSON object that fits its parameters."
 SKIPPED = ("Skipped: an earlier action of this reply ({name}) failed or changed nothing, so the "
            "surface is not what this call was planned against. Read it again first.")
 DENIED = "Not allowed: {reason}. Do not retry it; find another way or finish with \"cannot\"."

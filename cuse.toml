@@ -41,6 +41,16 @@ think = false                       # qwen3 thinking: 5x slower per step, no gai
 toolsets = ["core", "files", "shell", "web"]
 result_chars = 3000
 
+# Model profiles (docs/designs/local-harness.md): per model-name glob, what the harness does
+# differently. These win over cuse/models.toml (shipped) and over the provider's settings.
+# [profiles."qwen3:*"]
+# tier = "small"            # small | medium | large
+# calls = "constrained"     # native | constrained: the reply forced into {thought, tool, args}
+# parallel_calls = false    # one tool call per reply
+# think = "plan"            # never | plan (first step, after a stall or a refused finish) | always
+# temperature = 0.2
+# result_chars = 2500
+
 [providers.jev]
 kind = "jev"
 url = "https://api.typesafe.ai/v1/systemone"

@@ -115,6 +115,34 @@ Nothing ships that does not move the numbers. Hosted runs must not get slower or
 profiles for `large` leave today's behaviour unchanged, and the bench on `deepseek-flash` is
 run each time to prove it.
 
+## As built (16 Nov 2026, W2: sections 1 and 2)
+
+- `llm.profile(spec, config)`: precedence, lowest first, is the kind's defaults (hosted
+  `tier="large", calls="native"`; Ollama `tier="small", calls="native", parallel_calls=false,
+  temperature=0.2, think="plan", result_chars=2500`), the provider's own `temperature`,
+  `think`, `toolsets`, `result_chars`, the shipped `cuse/models.toml`, the person's
+  `[profiles."glob"]` (globs match the model name or the whole spec). A boolean `think`
+  becomes `"always"`/`"never"`. Shipped: one entry, `qwen3:*` (`tier small, calls native,
+  parallel_calls false`), the only model measured.
+- The Ollama body reads temperature and think from the profile; `"plan"` sends nothing unless
+  the loop passes `thinking`. Hosted bodies are byte-for-byte as before, whatever the profile.
+- `calls = "constrained"` (Ollama, with tools): no `tools` field; the system message gets a
+  one-line-per-tool list; `format` is `{thought, tool: enum, args: object}`. If `args` fails the
+  tool's schema (`loop.schema_fault`), a second call with `format` = that tool's parameters and
+  "Give the arguments for <tool>". The Reply has one `ToolCall` (`call_0`) and an OpenAI-shaped
+  message. It does not stream; a set `cancel` after the answer stops the chain. `Model.chat` and
+  `Chain.chat` take `calls=` so the loop can switch a run.
+- Loop: the profile is read once per run. Small tiers get the repair message (fault, what was
+  sent, the tool's schema); hosted keeps the short one. `think="plan"`: `thinking=True` on the
+  first step, after a stall reminder and after a refused finish, else False.
+  `parallel_calls=false`: only the first call of a reply is kept (also in the log) and a
+  reminder asks for the rest one at a time.
+- Faults from the local runs: the same failing call and arguments three times running is a
+  stall for tools without a signature; an empty reply that used completion tokens is answered
+  "your tool call could not be read; only these tools exist: ..."; two empty native replies
+  running on a small tier switch the run to constrained calls (`calls_switched` event).
+- Not yet: simpler enum schemas for small tiers (section 2, third point), llama.cpp `json_schema`.
+
 ## Done when
 
 - Bad tool names and unparsable arguments on a constrained profile: zero over the bench.
