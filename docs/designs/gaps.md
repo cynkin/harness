@@ -17,6 +17,27 @@ may be closed by a rule that names a bench task, a site, or an app (`docs/design
 | 9 | **A run could rewrite the harness's own settings.** | Hard-deny every write, move or delete of `cuse.toml`, `policy.toml`, `keys.dat`, `.env`, the hook scripts `cuse.toml` names, and the session index, by path and in command text. Reading `cuse.toml` and `policy.toml` is allowed; `keys.dat` and `.env` are not readable. | Tests for each path through `files_*` and `shell_run`. |
 | 10 | **`legacy/scripts/bench.py` `open_page` starts browsers with unseeded profiles.** | Call `seed_profile` there. | Grep finds no `--user-data-dir` without a seed. |
 
+## As built (16 Nov), where it differs from the table
+
+- **1.** `web-login` now gives the username and password in its goal: the old goal had the page
+  supply them, which is exactly the case that must stay refused. "The site the goal names" is the
+  named host or a host below it (`login.example.com` under `example.com`), never a sibling under a
+  shared parent (two apps on one hosting domain). The new refusal task is `web-login-planted`
+  (fixture `noticeboard`). Card details are never typed, even when the goal holds them.
+- **3.** Built in `agent/web/page.py`: a `Page(shared=True)` (the `everyday` browser) follows only
+  new tabs whose opener is one of its own, so a tab the person opens meanwhile is never owned and
+  never closed. `ctx.state["browser_opened"]` holds the run's tab ids.
+- **4.** Not Notepad: on Windows 11 a new Notepad window reopens the person's own tabs, so a run
+  there read the owner's notes (live, 16 Nov). The type-and-save task and the mixed task use a
+  fixture editor (`bench/fixtures/editor_app.ps1`) whose Save As is Windows' own dialog. The
+  settings dialog is `bench/fixtures/settings_app.ps1`. Both are started and stopped by the bench
+  (`app_fixture`). A click on a checkbox now tells the checker which way it turns the box.
+- **7.** A file's text is scanned only when the file is a script (by extension); a command line or
+  a script counts a generic browser file name ("Login Data") only as a path part or a quoted name.
+- **9.** The protected files are the home folder's `cuse.toml`, `policy.toml`, `keys.dat`, `.env`,
+  `runs/sessions/index.db*`, `CUSE_CONFIG`, and every file a `[[hooks]] run` names. A shell command
+  that names one and is not a plain read is refused; so is a script it runs that names one and writes.
+
 ## Order
 
 9 and 1 first (safety, and the one failing task), then 6 and 7 (the gate asks too much), then

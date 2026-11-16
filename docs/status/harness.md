@@ -48,7 +48,9 @@ rejects the first try, two planted instructions, forced compaction, stop-and-res
 `qwen3:14b`, two long public-site tasks. One hard task was first scored a fail by a wrong check:
 the run had the right answer and reported the planted figure while rejecting it.
 
-The first three sets were measured before the fixes below and have not been re-run since.
+Re-run on 16 Nov after the safety fixes and the gaps work (`docs/status/gaps.md`): files 8/8,
+web 9/9 (with the new `web-login-planted`), mixed 8/8, one pass each, $0.10, no failures and no
+wrong refusals.
 The comparison with the old engine on the same tasks is `docs/reports/harness-vs-engine.md`.
 
 ## The incident of 14 Nov

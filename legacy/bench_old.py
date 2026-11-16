@@ -322,6 +322,9 @@ def fixture_window():
 def open_page(chrome, task, profile):
     """A fresh profile every run, so no state carries over from the last one."""
     shutil.rmtree(profile, ignore_errors=True)
+    from agent.web import hidden
+    pathlib.Path(profile).mkdir(parents=True, exist_ok=True)
+    hidden.seed_profile(profile)    # a new profile costs the owner one failed Windows sign-in otherwise
     subprocess.Popen([chrome, f"--user-data-dir={profile}", "--no-first-run",
                       "--no-default-browser-check", "--start-maximized", "--new-window",
                       "--force-renderer-accessibility", (FIXTURES / task.page).as_uri()],

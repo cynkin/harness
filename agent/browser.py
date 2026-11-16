@@ -10,6 +10,7 @@ kept between runs. Any other browser window is read like any other app, through
 UI Automation.
 """
 import os
+from pathlib import Path
 import subprocess
 import sys
 import time
@@ -49,7 +50,12 @@ def start(url="about:blank", browser="chrome", timeout=20):
     exe = find(browser)
     if exe is None:
         raise SystemExit(f"{browser.title()} is not installed where cuse looks for it.")
-    subprocess.Popen([exe, f"--user-data-dir={BROWSERS[browser]['profile']()}",
+    profile = Path(BROWSERS[browser]["profile"]())
+    if not (profile / "Local State").exists():      # a new profile: seeded, or it costs a failed sign-in
+        from .web import hidden
+        profile.mkdir(parents=True, exist_ok=True)
+        hidden.seed_profile(profile)
+    subprocess.Popen([exe, f"--user-data-dir={profile}",
                       f"--remote-debugging-port={port}",
                       "--no-first-run", "--no-default-browser-check", "--start-maximized", url],
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

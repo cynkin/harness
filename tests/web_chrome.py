@@ -48,10 +48,10 @@ def with_extension(*flags, show=False):
     # The size a background Page emulates, so the two read the same viewport.
     with headless("--enable-unsafe-extension-debugging", "--window-size=1120,780", *flags,
                   show=show) as connection:
-        connection.call("Extensions.loadUnpacked", path=str(EXTENSION))
+        loaded = connection.call("Extensions.loadUnpacked", path=str(EXTENSION)).get("id", "")
         # Only the Chrome started here: the person's own may be connected too,
         # so the link is the one with this extension's instance.
-        mine = _instance(connection)
+        mine = _instance(connection, extension=loaded)
         deadline = time.time() + 15
         while (link := next((k for k in b.all("chrome") if k.instance == mine), None)) is None:
             if time.time() > deadline:
@@ -60,12 +60,15 @@ def with_extension(*flags, show=False):
         yield connection, link
 
 
-def _instance(connection, timeout=15):
-    """The instance id the extension in this Chrome gave itself, read in its service worker."""
+def _instance(connection, timeout=15, extension=""):
+    """The instance id the extension in this Chrome gave itself, read in its service worker.
+    `extension`: its id, so another extension's background.js (Chrome 157 ships component
+    extensions with one) is never the one read (gaps item 8)."""
     deadline = time.time() + timeout
     while time.time() < deadline:
         workers = [t for t in connection.call("Target.getTargets")["targetInfos"]
-                   if t["type"] == "service_worker" and "background.js" in t["url"]]
+                   if t["type"] == "service_worker" and "background.js" in t["url"]
+                   and (not extension or f"//{extension}/" in t["url"])]
         if workers:
             session = connection.call("Target.attachToTarget", targetId=workers[0]["targetId"],
                                       flatten=True)["sessionId"]

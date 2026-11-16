@@ -46,7 +46,7 @@ else:                                       # imported on another OS: the tools 
 
 WM_CLOSE, WM_KEYDOWN, WM_KEYUP = 0x10, 0x100, 0x101
 GW_OWNER, GA_ROOTOWNER = 4, 3
-OPEN_WAIT = 20.0            # seconds an opened app has to show its window
+OPEN_WAIT = 45.0            # seconds an opened app has to show its window (a Store app cold-starts in 20+)
 CLOSE_WAIT = 2.0
 SETTLE_CAP = 2.5            # a read after an action: until two agree, at most this long
 UNCHANGED_WAIT = 1.0        # ...and while it still looks as before, at least this long
@@ -1144,8 +1144,11 @@ def control_facts(args: dict, ctx: Context) -> dict:
         c = (seen.get("controls") or {}).get(int(args.get("id")))
     if c is None:
         return {"app": app, "role": "", "label": "", "secret": False, "title": title}
-    return {"app": app, "role": c.get("role", ""), "label": clean(c.get("label") or ""),
-            "secret": _secret(c), "title": title}
+    out = {"app": app, "role": c.get("role", ""), "label": clean(c.get("label") or ""),
+           "secret": _secret(c), "title": title}
+    if "checked" in c and c["kind"] != "fill":
+        out["checked"] = bool(c["checked"])     # so a click is judged as turning it on or off
+    return out
 
 
 def _plain_facts(label_of):

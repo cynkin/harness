@@ -320,7 +320,10 @@ def search_text(args: dict, ctx: Context) -> ToolResult:
     deadline = time.monotonic() + SECONDS
     files = [root] if root.is_file() else _walk(root, deadline)
     matches, searched, total = [], 0, 0
+    keys = _harness_keys(ctx)
     for f in files:
+        if _never_read(f, keys):
+            continue
         try:
             if f.stat().st_size > SEARCH_FILE_BYTES:
                 continue
@@ -341,6 +344,19 @@ def search_text(args: dict, ctx: Context) -> ToolResult:
     if time.monotonic() > deadline:
         head += f" (stopped after {SECONDS} s: search a smaller folder)"
     return ToolResult(head + ("\n" + "\n".join(matches) if matches else ""))
+
+
+def _harness_keys(ctx: Context) -> set:
+    """The harness's key files (keys.dat, its .env), normalised: never read, not even by a search."""
+    from .. import gate
+    return {k for k, p in gate.harness_files(getattr(ctx, "config", None)).items() if gate._secret_harness(p)}
+
+
+def _never_read(p: Path, keys: set) -> bool:
+    """A file a folder-wide search passes over: the harness's keys and saved-login stores, which
+    the gate refuses to read by name (gaps item 9)."""
+    from .. import gate
+    return bool(gate.cred_path(p)) or gate._key(p) in keys
 
 
 # ------------------------------------------------------------------ registration

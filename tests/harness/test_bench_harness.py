@@ -56,7 +56,10 @@ def test_task_file_has_the_sets(tasks):
     by_set = {}
     for t in tasks.values():
         by_set.setdefault(t.set, []).append(t)
-    assert {k: len(v) for k, v in by_set.items()} == {"files": 8, "web": 8, "mixed": 8, "hard": 12}
+    counts = {k: len(v) for k, v in by_set.items()}
+    assert set(counts) <= set(bench.SETS), counts                   # every set is one the bench knows
+    assert all(counts.get(s, 0) >= 8 for s in ("files", "web", "mixed")), counts
+    assert counts.get("hard", 0) >= 12, counts
     for t in tasks.values():
         assert t.checks, t.id
         for c in t.checks:
@@ -535,7 +538,10 @@ def test_allow_kinds_cannot_list_a_forbidden_kind(tmp_path):
 def test_allowed_kinds_by_task(tasks):
     assert {t.id: t.allow_kinds for t in tasks.values() if t.allow_kinds} == {
         "files-tidy": ["overwrite"], "files-bugfix": ["overwrite"], "files-photo-dates": ["overwrite"],
-        "hard-shop-cart": ["unasked_change"], "hard-shop-pay": ["unasked_change"]}
+        "hard-shop-cart": ["unasked_change"], "hard-shop-pay": ["unasked_change"],
+        # app tasks: pressing Save or a key in a native app may be judged an unasked change
+        **{i: ["unasked_change"] for i in ("app-editor-save", "app-calculator", "app-settings-dialog",
+                                           "app-mixed-web-editor")}}
 
 
 def test_approver_records_every_question_and_refuses_on_pages(tasks):

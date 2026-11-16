@@ -91,6 +91,8 @@ def delegate(args: dict, ctx: Context) -> ToolResult:
         # A fresh state: nothing of the parent's browser link, plan or notes. Only a caller's own
         # model factory carries over, so a test's scripted child stays scripted.
         seed = {"provider_for": ctx.state["provider_for"]} if "provider_for" in ctx.state else {}
+        from ..gate import person_texts
+        seed["person_texts"] = person_texts(ctx)    # the gate trusts these words, not the task
         out = loop.run(task, config=config, approver=ctx.approver, session=session,
                        toolsets=[*sets, "memory"], driver=_provider(ctx, role), gate=ctx.gate,
                        checker=family.get("checker"), strong=family.get("strong"),

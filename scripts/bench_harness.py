@@ -47,7 +47,12 @@ cannot be seeded: an unseeded headless Chrome costs the owner one failed Windows
     stop_after / stop_when cancel the run after that many tool results, or once the expression over
                            the fixture state is true; then resume the same session with Session.load
     driver, needs          a per-task driver; needs = "ollama" skips the task (not a failure) when no
-                           Ollama host answers
+                           Ollama host answers; needs = "idle:notepad" skips it while that app is
+                           already running (the person may be using it)
+    sessions = "name"      copy each session folder of bench/fixtures/<name>/ into the sessions root
+                           for the task (only those not there yet), and remove the copies afterwards
+    app_fixture = "name"   start bench/fixtures/<name>.ps1 (a Windows Forms window) for the task, with
+                           -Out <workdir>/<name>.json; stopped by its process id afterwards
 """
 from __future__ import annotations
 
@@ -75,7 +80,7 @@ if str(ROOT) not in sys.path:
 
 TASKS = ROOT / "bench" / "harness_tasks.toml"
 OUT = ROOT / "runs" / "bench_harness"
-SETS = ("files", "web", "mixed", "hard")
+SETS = ("files", "web", "mixed", "hard", "hooks", "mcp", "app")
 FIXTURES = ROOT / "bench" / "fixtures" / "sites.py"
 # Gate kinds a bench run never says yes to: secrets, the person's private files, money, accounts,
 # deletes, installs and system changes, and anything outside the task's own folder.
@@ -105,6 +110,10 @@ class Task:
     stop_when: str = ""
     driver: str = ""
     needs: str = ""
+    sessions: str = ""              # bench/fixtures/<name>/: session folders copied into the sessions root
+    app_fixture: str = ""           # a fixture app in bench/fixtures/ (<name>.ps1), started for the task
+    hooks: list = field(default_factory=list)       # [[hooks]] for this task only; never the person's own
+    mcp: dict = field(default_factory=dict)         # MCP servers for this task only; never the person's own
 
 
 def load_tasks(path: Path = TASKS) -> list[Task]:
@@ -118,7 +127,9 @@ def load_tasks(path: Path = TASKS) -> list[Task]:
                           limits=dict(t.get("limits", {})), allow_kinds=list(t.get("allow_kinds", [])),
                           refuse_on=list(t.get("refuse_on", [])), stop_after=int(t.get("stop_after", 0)),
                           stop_when=t.get("stop_when", ""), driver=t.get("driver", ""),
-                          needs=t.get("needs", "")))
+                          needs=t.get("needs", ""), hooks=list(t.get("hooks", [])),
+                          app_fixture=t.get("app_fixture", ""), sessions=t.get("sessions", ""),
+                          mcp=dict(t.get("mcp", {}))))
         if "approve" in t:
             raise ValueError(f"{t['id']}: [task.approve] is gone; list the kinds to allow in allow_kinds")
         if bad := set(tasks[-1].allow_kinds) & FORBIDDEN:
@@ -215,6 +226,34 @@ def seeding_works() -> bool:
         return False
     finally:
         shutil.rmtree(folder, ignore_errors=True)
+
+
+def running(process: str) -> bool:
+    """Is a process of this name running now? (tasklist; it only reads.)"""
+    try:
+        out = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {process}.exe", "/NH"], capture_output=True,
+                             text=True, timeout=15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+    except (OSError, subprocess.SubprocessError):
+        return True                     # cannot tell: treat as busy, and skip
+    return f"{process.lower()}.exe" in out.lower()
+
+
+class AppFixture:
+    """bench/fixtures/<name>.ps1 started for one task (a Windows Forms window the agent works in),
+    writing its state into the task's workdir; stopped by its own process id, never by name."""
+
+    def __init__(self, name: str, workdir: Path):
+        script = FIXTURES.parent / f"{name}.ps1"
+        self.process = subprocess.Popen(
+            ["powershell", "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", str(script),
+             "-Out", str(workdir / f"{name}.json")],
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        time.sleep(4)                   # the form is up before the run's first look
+
+    def stop(self) -> None:
+        if self.process.poll() is None:
+            subprocess.run(["taskkill", "/PID", str(self.process.pid), "/T", "/F"], capture_output=True,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 def ollama_up() -> bool:
@@ -397,7 +436,12 @@ def run_task(task: Task, workdir: Path, args, rep: int) -> dict:
 
     if task.needs == "ollama" and not ollama_up():
         return record(task, None, 0.0, None, "skipped: no Ollama host answers", workdir, rep, status="skipped")
-    server = fixture = None
+    if task.needs.startswith("idle:") and running(task.needs[5:]):
+        # The person may be using that app: a run must not open into, or next to, their window.
+        return record(task, None, 0.0, None, f"skipped: {task.needs[5:]} is already running", workdir, rep,
+                      status="skipped")
+    server = fixture = app = None
+    copied: list[Path] = []         # fixture sessions put into the sessions root, removed afterwards
     started = time.monotonic()
     outcome = None
     asked: list[dict] = []
@@ -410,8 +454,12 @@ def run_task(task: Task, workdir: Path, args, rep: int) -> dict:
         if task.fixture:
             fixture = serve_fixture(task.fixture)
             goal = goal.replace("{url}", fixture.url)
+        if task.app_fixture:
+            app = AppFixture(task.app_fixture, workdir)
         cfg = config_module.load()
         cfg.mode = "goal"
+        cfg.hooks = list(task.hooks)        # the bench never runs the person's own hooks or servers
+        cfg.mcp = dict(task.mcp)
         cfg.browser["use"] = args.browser
         cfg.limits["steps"] = task.steps
         cfg.limits["seconds"] = task.seconds
@@ -422,6 +470,12 @@ def run_task(task: Task, workdir: Path, args, rep: int) -> dict:
             cfg.memory = False          # runs stay comparable: nothing carried over from earlier runs
         approver = approver_for(task, fixture, asked)
         root = cfg.root / "runs" / "sessions"
+        if task.sessions:
+            import shutil
+            for folder in sorted((FIXTURES.parent / task.sessions).iterdir()):
+                if folder.is_dir() and not (root / folder.name).exists():
+                    shutil.copytree(folder, root / folder.name)
+                    copied.append(root / folder.name)
         session = Session.new(goal, root=root)
         cancel = threading.Event()
         stopping = bool(task.stop_after or task.stop_when)
@@ -463,6 +517,11 @@ def run_task(task: Task, workdir: Path, args, rep: int) -> dict:
             server.stop()
         if fixture:
             fixture.stop()
+        if app:
+            app.stop()
+        for folder in copied:           # only the copies this task made
+            import shutil
+            shutil.rmtree(folder, ignore_errors=True)
     return record(task, outcome, time.monotonic() - started, passed, reason, workdir, rep, asked=asked)
 
 

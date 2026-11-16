@@ -140,7 +140,7 @@ def _open_link(ctx: Context, url: str) -> Page:
         if cdp is None:
             raise RuntimeError("your Chrome does not allow cuse in: tick 'Allow remote debugging' at "
                                "chrome://inspect/#remote-debugging, or set [browser] use = \"own\"")
-        page = Page(cdp, url, visible=front)
+        page = Page(cdp, url, visible=front, shared=True)     # the person's tabs are never ours to close
     else:
         from agent import browser as chrome
         from agent.web.cdp import CDP
@@ -150,6 +150,7 @@ def _open_link(ctx: Context, url: str) -> Page:
             raise RuntimeError(str(e)) from None
         page = Page(CDP(ws), url, visible=front)
     ctx.state["browser"] = page
+    ctx.state["browser_opened"] = getattr(page, "opened", [])   # the tab ids this run opened: all it closes
     return page
 
 
@@ -439,9 +440,10 @@ def browser_fill(args: dict, ctx: Context) -> ToolResult:
         if c["kind"] != "fill":
             return (f"control {c['id']} is a {c.get('role')}, not a field: "
                     + ("use browser_select" if c["kind"] == "select" else "use browser_click"))
-        if _secret(c):
+        if _secret(c) and not _given(text, ctx, c):
             return (f"control {c['id']} asks for {c.get('secret') or 'a password or code'}, which is never "
-                    "typed for the person: call ask_user so the person types it themself")
+                    "typed for the person unless their request gave it for this site: call ask_user so "
+                    "the person types it themself")
         return ""
 
     def act(page, c):
@@ -455,6 +457,9 @@ def browser_fill(args: dict, ctx: Context) -> ToolResult:
 
     def describe(c, detail):
         held = detail.get("value")
+        if _secret(c):                      # the value never goes into the result, nor the log
+            return (f"filled {_name(c)}" + (" and pressed Enter" if submit else ""),
+                    ["The field holds a value now (a secret: not shown)."] if held else [])
         if held is None:
             extra = []
         elif effects.kept(text, held):
@@ -652,6 +657,14 @@ def _leaves(href: str, page_url: str) -> bool:
     return not here or _site(target.hostname) != _site(here)
 
 
+def _given(text: str, ctx: Context, c: dict) -> bool:
+    """The person's own request gave this exact secret for the site of the page (gaps item 1); the
+    gate made the same check before the call."""
+    from ..gate import goal_secret
+    url = (ctx.state.get("browser_seen") or {}).get("url", "")
+    return goal_secret(text, url, ctx, str(c.get("secret") or ""))
+
+
 def _secret(c: dict) -> bool:
     return bool(c.get("secret") or c.get("role") == "password"
                 or (c.get("kind") == "fill" and SECRET_LABEL.search(c.get("label") or "")))
@@ -719,6 +732,10 @@ def control_facts(args: dict, ctx: Context) -> dict:
     out = {"role": c.get("role", ""), "label": render.clean(c.get("label") or ""),
            "url": href or page_url, "leaves_site": _leaves(href, page_url), "secret": _secret(c),
            "title": _title(ctx)}
+    if c.get("secret"):
+        out["secret_what"] = str(c["secret"])      # a password, a one-time code, card details
+    if "checked" in c and c.get("kind") != "fill":
+        out["checked"] = bool(c["checked"])        # so a click is judged as turning it on or off
     filling = "text" in args
     if (filling and args.get("submit")) or (not filling and c.get("kind") == "click"):
         info = None if c.get("frame") else _form_info(ctx, c["id"])

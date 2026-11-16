@@ -1580,6 +1580,15 @@ class Window:
             if selection is not None:
                 selection.Select()
                 return True, {}
+        if self.background and element.ControlTypeName == "ButtonControl" and element.NativeWindowHandle \
+                and getattr(self, "patterns_first", False):
+            # A button with a window of its own (Win32, WinForms) first gets BM_CLICK, posted: it
+            # returns at once. Its Invoke, when the button opens a modal dialog (Save As...), holds
+            # every later UI Automation call to the app until the dialog closes (bench, 16 Nov: a
+            # run hung for ten minutes on a fixture's Save As).
+            self._rung = "posted"
+            user32.PostMessageW(element.NativeWindowHandle, BM_CLICK, 0, 0)
+            return True, {}
         if getattr(self, "patterns_first", False) and self.background:
             # The control's own pattern first, wherever the app is; a posted
             # click only when it has none or it was refused.

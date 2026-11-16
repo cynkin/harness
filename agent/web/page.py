@@ -357,8 +357,11 @@ class Page(Dom):
     # Clicks and keys go to the page over CDP, never through the OS: the person
     # using the machine meanwhile does not collide with them (Run.person_active).
     os_input = False
+    # The browser is the person's own (everyday): only tabs this Page opened, or that one of them
+    # opened, are followed and closed; the person's tabs are left exactly as they are.
+    shared = False
 
-    def __init__(self, cdp, url, visible=True, size=(1120, 780), load_timeout=15):
+    def __init__(self, cdp, url, visible=True, size=(1120, 780), load_timeout=15, shared=False):
         """Open `url` in a new tab.
 
         `visible`: the tab is brought to the front and the page fills the
@@ -367,7 +370,7 @@ class Page(Dom):
         Otherwise it stays in the background at a fixed `size`, for headless tests.
         """
         self.cdp = cdp
-        self.visible, self.size = visible, size
+        self.visible, self.size, self.shared = visible, size, shared
         self.tabs = self._page_targets()
         self.opened = []            # every tab this Page owns, closed with it
         self.worked = []            # every tab the run has worked in, in order
@@ -430,6 +433,14 @@ class Page(Dom):
         if not new:
             return False
         rows = {t["targetId"]: t for t in self.cdp.call("Target.getTargets")["targetInfos"]}
+        mine = set(self.opened) | {self.target}
+        if getattr(self, "shared", False):
+            # The person's own browser (everyday): a tab they opened meanwhile has no opener of
+            # ours. It is never followed, so never owned, so never closed (gaps item 3).
+            self.tabs |= {t for t in new if rows.get(t, {}).get("openerId") not in mine}
+            new = {t for t in new if rows.get(t, {}).get("openerId") in mine}
+            if not new:
+                return False
         new = sorted(new, key=lambda t: rows.get(t, {}).get("openerId") != self.target)
         self._attach(new[0])
         self._wait_loaded(15)

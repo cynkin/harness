@@ -49,12 +49,14 @@ DEFAULT = {
     "private_read": "ask",      # a stray .env file outside the work folder
     "credentials": "ask",       # a shell or web call that sends a password, token or code
     "secret": "deny",           # a placeholder typed into a password field: only a rule allows it
+    "goal_secret": "ask",       # a secret the person gave in the request, typed on the site it names:
+                                # allowed in `goal` mode, asked otherwise (by code, not the checker)
 }
 KINDS = ("purchase", "message", "delete", "overwrite", "account", "install", "system", "leave_site",
          "download", "local_file", "outside_workdir", "outside_read", "private_read", "credentials",
          "package")
 # Which kind names the decision when a call is several (a shell line that deletes and copies).
-SEVERITY = ["secret", "system", "install", "credentials", "delete", "purchase", "account",
+SEVERITY = ["secret", "goal_secret", "system", "install", "credentials", "delete", "purchase", "account",
             "private_read", "unasked_change", "message", "outside_workdir", "outside_read", "overwrite",
             "local_file", "leave_site", "download", "package", "create", "read", ""]
 RANK = {"allow": 0, "ask": 1, "deny": 2}
@@ -224,34 +226,148 @@ def is_card(text: str) -> bool:
 # ---------------------------------------------------------------- credential stores (hard deny)
 
 # Saved logins, key stores and the OS secret APIs that open them. HARD-DENIED for every tool, in a
-# command line, a path, or the content of a file the run writes: a credential store is never the
-# agent's to read or copy. Matched by distinctive names only (no site or app rules).
-CRED_STORE = re.compile(
-    # DPAPI / OS secret-store calls
+# command line, a path, or a script the run writes or runs: a credential store is never the agent's
+# to read or copy. Matched by distinctive names only (no site or app rules). A document that only
+# mentions them (gaps item 7) is not a grab: prose is never scanned, and in code a generic file name
+# ("Login Data", "Local State") counts only as a path part or a quoted name, never as two words.
+CRED_CALL = re.compile(        # DPAPI / OS secret-store calls and the tools that dump them
     r"Crypt(?:Un)?ProtectData\b|\bwin32crypt\b|\.Cryptography\.ProtectedData\b|\bProtectedData\.Unprotect\b"
     r"|\bvaultcmd\b|\bGet-StoredCredential\b|\bcmdkey(?:\.exe)?\s+/list\b|\bimport\s+keyring\b"
     r"|\bkeyring\.get_password\b|\bkeyring\s+get\b|\bsecurity\s+find-(?:generic|internet)-password\b"
-    r"|\bmimikatz\b|\bsekurlsa\b|\blsadump\b|\bProtect-CmsMessage\b|\bUnprotect-CmsMessage\b"
-    # browser profile artefacts (the files that hold saved logins and cookies)
-    r"|\bLogin\s?Data\b|\bWeb\s?Data\b|\bLocal State\b|\blogins\.json\b|\bkey[34]\.db\b"
-    r"|\bcookies\.sqlite\b|\bsignons\.sqlite\b"
-    # a browser profile folder
-    r"|(?:Chrome|Chromium|Edge|Brave(?:Software)?|Opera|Vivaldi)[\\/](?:[^\\/\r\n]+[\\/])*?User Data"
+    r"|\bmimikatz\b|\bsekurlsa\b|\blsadump\b|\bProtect-CmsMessage\b|\bUnprotect-CmsMessage\b", re.I)
+CRED_DIR = re.compile(         # a browser profile, the Windows credential folders, key folders
+    r"(?:Chrome|Chromium|Edge|Brave(?:Software)?|Opera|Vivaldi)[\\/](?:[^\\/\r\n\"']+[\\/])*?User Data"
     r"|User Data[\\/](?:Default|Guest Profile|Profile)"
-    # Windows credential / vault folders, and key or password-manager files
     r"|Microsoft[\\/](?:Credentials|Protect|Vault)\b"
-    r"|(?:^|[\\/])\.(?:ssh|gnupg|aws)(?:[\\/]|$)|\.git-credentials\b|\.kdbx\b|(?:^|[\\/])_?netrc\b|\.pgpass\b",
-    re.I)
+    r"|(?:^|[\\/])\.(?:ssh|gnupg|aws)(?:[\\/]|$)", re.I)
+# Files that are only ever secrets, whatever folder they are in: named anywhere in code they count.
+CRED_FILE = re.compile(r"\.git-credentials\b|\.kdbx\b|(?:^|[\\/\s\"'])_?\.?netrc\b|\.pgpass\b"
+                       r"|\blogins\.json\b|\bkey[34]\.db\b|\bcookies\.sqlite\b|\bsignons\.sqlite\b", re.I)
+# Browser profile files with ordinary-sounding names: a path part, or a quoted name, in code.
+GENERIC = r"(?:Login\s?Data|Web\s?Data|Local State|Cookies)"
+CRED_NAME_CODE = re.compile(rf"[\\/]{GENERIC}(?=[\"'\\/\s;|)]|$)|(?P<q>[\"']){GENERIC}(?P=q)", re.I)
+# Files whose text is code another program may run: scanned when written, like a command line.
+SCRIPT_FILES = {".py", ".pyw", ".ps1", ".psm1", ".sh", ".bash", ".zsh", ".bat", ".cmd", ".vbs", ".js",
+                ".mjs", ".cjs", ".ts", ".rb", ".pl", ".php", ".lua", ".go", ".rs", ".cs", ".java", ".c",
+                ".cpp", ".r", ".ahk"}
 
 
 def cred_store(text: str) -> str:
-    """The credential store, saved-login file or secret-store call named in `text`, or ""."""
-    m = CRED_STORE.search(str(text or ""))
-    return m.group(0).strip() if m else ""
+    """The credential store, saved-login file or secret-store call named in code or a command
+    line, or "". Prose is never passed here (see cred_document)."""
+    text = str(text or "")
+    for pattern in (CRED_CALL, CRED_DIR, CRED_FILE, CRED_NAME_CODE):
+        if m := pattern.search(text):
+            return m.group(0).strip(" \"'\\/")
+    return ""
+
+
+def cred_path(p) -> str:
+    """Why the path `p` is a credential store or a saved-login file, or ""."""
+    text = str(p or "")
+    m = CRED_DIR.search(text) or CRED_FILE.search(text)
+    return m.group(0).strip(" \"'\\/") if m else ""
+
+
+def cred_document(path, text: str) -> str:
+    """A file the run writes: its text is scanned only when it is code (a script), never when it is a
+    document, so notes that mention passwords or browser files are written freely."""
+    if Path(str(path or "")).suffix.lower() in SCRIPT_FILES:
+        return cred_store(text)
+    return ""
 
 
 def _cred_hard(what: str, verb: str = "reaches") -> str:
     return f"it {verb} a credential store or saved-login data ({what})" + SECRET_MOVE
+
+
+# ---------------------------------------------------------------- the harness's own files (gaps item 9)
+
+# The harness's settings, rules, keys, hooks and session index: a run never writes, moves or deletes
+# them, by any tool or command (a run must not rewrite its own permissions or hooks). The settings and
+# rules may be read; the keys may not.
+HARNESS_NAMES = ("cuse.toml", "policy.toml", "keys.dat", ".env")
+HARNESS_SECRET = {"keys.dat", ".env"}
+INDEX_NAMES = ("index.db", "index.db-wal", "index.db-shm", "index.db-journal")
+OWN_SETTINGS = "; they are the person's to edit, never a run's"
+
+
+def _home(config) -> Path:
+    root = getattr(config, "root", None)
+    if root:
+        return Path(root)
+    from .config import ROOT
+    return Path(ROOT)
+
+
+def hook_scripts(config) -> list[Path]:
+    """The files the hooks in cuse.toml run (`[[hooks]] run = "python hooks/check.py"`): every word
+    of a hook's command that is a file, or has a file's extension, from the home folder."""
+    root = _home(config)
+    hooks = list(getattr(config, "hooks", None) or [])      # as loaded, and as the file says now
+    for p in {root / "cuse.toml", Path(os.environ.get("CUSE_CONFIG") or root / "cuse.toml")}:
+        try:
+            found = tomllib.loads(p.read_text(encoding="utf-8")).get("hooks") or []
+            hooks += found if isinstance(found, list) else [found]
+        except (OSError, ValueError):
+            pass
+    out = []
+    for h in hooks or ():
+        run = h.get("run") if isinstance(h, dict) else getattr(h, "run", "")
+        for m in WORD.finditer(str(run or "")):
+            w = next((g for g in (m.group("sq"), m.group("dq"), m.group("bare")) if g), "")
+            if not w or w.startswith("-"):
+                continue
+            p = Path(os.path.expandvars(w))
+            p = p if p.is_absolute() else root / p
+            if Path(w).suffix or p.is_file():
+                out.append(p)
+    return out
+
+
+def harness_files(config) -> dict[str, Path]:
+    """{normalised path: path} of the files no run may change."""
+    root = _home(config)
+    files = [root / n for n in HARNESS_NAMES] + [root / "runs" / "sessions" / n for n in INDEX_NAMES]
+    if pol := getattr(config, "policy_path", None):
+        files.append(Path(pol))
+    if env := os.environ.get("CUSE_CONFIG"):
+        files.append(Path(env))
+    files += hook_scripts(config)
+    return {_key(p): _resolved(p) for p in files}
+
+
+def _secret_harness(p: Path) -> bool:
+    return p.name.lower() in HARNESS_SECRET
+
+
+def _rel_mention(text: str, p: Path, cwd: str) -> bool:
+    """Does `text` (code or a command line) name `p`: its full path, or its path from `cwd`?"""
+    low = text.replace("/", "\\").lower()
+    if str(p).lower() in low:
+        return True
+    try:
+        rel = os.path.relpath(p, cwd).lower()
+    except ValueError:                               # another drive
+        return False
+    if rel.startswith(".."):
+        return False
+    return bool(re.search(rf"(?<![\w.\-\\]){re.escape(rel)}(?![\w.\-])", low))
+
+
+# Commands that only read what they name: a harness file named by one of them is read, not changed.
+PURE_READERS = {"get-content", "gc", "cat", "type", "more", "less", "head", "tail", "wc", "select-string",
+                "sls", "findstr", "grep", "rg", "get-item", "gi", "get-childitem", "gci", "ls", "dir",
+                "get-filehash", "test-path", "import-csv", "diff", "fc", "compare-object", "sort", "uniq"}
+CHANGES_CODE = re.compile(r"open\([^)]*,\s*['\"][^'\"]*[wax+]|write_text|write_bytes|\.write\(|unlink|remove"
+                          r"|rename|replace|shutil|truncate|Set-Content|Add-Content|Out-File|New-Item"
+                          r"|Remove-Item|Move-Item|Copy-Item|Rename-Item|Clear-Content|>|WriteAll|::Delete"
+                          r"|::Move|::Copy|fs\.\w*(?:write|unlink|rm|rename|copy)", re.I)
+
+
+def _harness_file(p: Path, ctx) -> Path | None:
+    files = harness_files(getattr(ctx, "config", None))
+    return files.get(_key(p))
 
 
 # ---------------------------------------------------------------- the person's own folders
@@ -308,6 +424,8 @@ def outside_read_place(p: Path, ctx) -> str:
     and in the profile (or another session under runs/), not in the repo, an interpreter or Windows."""
     rp = _resolved(p)
     if inside(rp, own_folders(ctx)) or inside(rp, TOOL_DIRS):
+        return ""
+    if _harness_file(rp, ctx) is not None:          # the harness's own settings may be read (item 9)
         return ""
     if (runs := _runs_dir()) is not None and inside(rp, [runs]):
         return f"{p}, another run's files under the harness runs folder"
@@ -370,6 +488,7 @@ INTERPRETERS = {"python": (".py",), "python3": (".py",), "py": (".py",), "python
                 "ruby": (".rb",), "perl": (".pl",)}
 SCRIPT_EXT = {e for exts in INTERPRETERS.values() for e in exts}
 CMD_STYLE = {"del", "erase", "rd", "rmdir", "copy", "move", "xcopy", "robocopy", "md", "mkdir", "ren", "rename"}
+IN_PLACE = {"sed", "perl"}
 # Parameters that take a value, so the word after them is not a positional argument.
 VALUE_PARAMS = {"-path", "-literalpath", "-destination", "-filepath", "-outfile", "-name", "-itemtype",
                 "-value", "-encoding", "-filter", "-include", "-exclude", "-uri", "-method", "-body",
@@ -393,6 +512,8 @@ class Segment:
     writes: list = field(default_factory=list)      # paths written or changed; <cwd>/* = a name not known
     deletes: list = field(default_factory=list)
     words: list = field(default_factory=list)       # every word that is a plausible path, resolved
+    appends: list = field(default_factory=list)     # of `writes`, the ones only added to (>>, -Append)
+    raw: list = field(default_factory=list)         # the command's words as written, quotes removed
 
 
 def _split(command: str) -> list[str]:
@@ -449,25 +570,36 @@ def segments(command: str, cwd: str) -> list[Segment]:
     """Each command of the line with what it writes and deletes, following cd between them."""
     out = []
     for text in _split(command):
-        words, targets, redirect = [], [], False
+        words, targets, redirect, appended = [], [], "", []
         for m in WORD.finditer(text):
             if m.group("redir"):
-                redirect = True
+                redirect = m.group("redir")
                 continue
             w = next(g for g in (m.group("sq"), m.group("dq"), m.group("bare")) if g is not None)
-            (targets if redirect else words).append(w)
-            redirect = False
+            if redirect:
+                targets.append(w)
+                if ">>" in redirect:
+                    appended.append(w)
+            else:
+                words.append(w)
+            redirect = ""
         cmd = re.sub(r"\.exe$", "", Path(words[0]).name.lower()) if words else ""
         seg = Segment(text, cmd, cwd)
+        seg.raw = words
         for w in words + targets:
             if (p := path_of(w, cwd)) is not None:
                 seg.words.append(p)
         seg.writes = [p for t in targets if not commands.NULL_DEVICE.match(t) and (p := path_of(t, cwd))]
+        seg.appends = [p for t in appended if not commands.NULL_DEVICE.match(t) and (p := path_of(t, cwd))]
         params, at = WRITERS.get(cmd, ((), None))
         named, positional = _args(words[1:], params, cmd in CMD_STYLE)
         if cmd in CHANGE_DIR:
             if (there := path_of(named.get("-path") or (positional or [""])[0], cwd)) is not None:
                 cwd = str(there)
+        elif cmd in IN_PLACE and any(k == "--in-place" or (not k.startswith("--") and "i" in k[1:5])
+                                     for k in named):
+            # sed -i / perl -pi -e: the files named after the script are rewritten in place
+            seg.writes += [p for w in positional[1:] if (p := path_of(w, cwd)) is not None]
         elif cmd in DELETERS:
             chosen = [v for k, v in named.items() if k in ("-path", "-literalpath") and v] + positional
             seg.deletes = [p for w in chosen if (p := path_of(w, cwd)) is not None]
@@ -479,12 +611,172 @@ def segments(command: str, cwd: str) -> list[Segment]:
                 chosen.append(positional[at])
             if cmd in ("new-item", "ni") and named.get("-name"):
                 chosen = [str(Path(c) / named["-name"]) for c in chosen or ["."]]
-            seg.writes += [p for w in chosen if not commands.NULL_DEVICE.match(w) and (p := path_of(w, cwd))]
+            new = [p for w in chosen if not commands.NULL_DEVICE.match(w) and (p := path_of(w, cwd))]
+            seg.writes += new
+            if cmd in ("add-content", "ac") or "-append" in named or (cmd in ("tee", "tee-object") and "-a" in named):
+                seg.appends += new
             remote_name = cmd == "curl" and re.search(r"(?<!\S)(?:-O|--remote-name)\b", text)
             if (cmd == "wget" and not chosen) or remote_name or (cmd == "start-bitstransfer" and not chosen):
                 seg.writes.append(Path(cwd) / "*")      # saved under the server's name, here
         out.append(seg)
     return out
+
+
+# ---------------------------------------------------------------- what a shell line does, parsed (gaps item 6)
+
+def mask(text: str) -> str:
+    """`text` with the inside of every quoted string blanked (same length), so word patterns see
+    only the commands themselves: `"a => b"` is text, not a redirect. PowerShell runs `$( ... )`
+    inside double quotes, so that part is kept."""
+    out, quote, depth, i = [], "", 0, 0
+    while i < len(text):
+        ch = text[i]
+        if quote == "'":
+            quote = "" if ch == "'" else quote
+            out.append(ch if ch == "'" else " ")
+        elif quote == '"' and depth:                 # inside $( ... ): code, kept
+            depth += (ch == "(") - (ch == ")")
+            out.append(ch)
+        elif quote == '"':
+            if ch == '"':
+                quote = ""
+                out.append(ch)
+            elif text.startswith("$(", i):
+                depth = 1
+                out.append("$(")
+                i += 1
+            else:
+                out.append(" ")
+        else:
+            quote = ch if ch in "'\"" else ""
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+# Calls in code (a script, python -c "...") that change files; the shell's own commands are read
+# from the parsed line instead. Redirect-like `>` in code is a comparison, never a write.
+CODE_KINDS = [
+    ("delete", re.compile(r"\bos\.(?:remove|unlink|rmdir|removedirs)\(|\bshutil\.rmtree\(|\.unlink\("
+                          r"|\[(?:System\.)?IO\.(?:File|Directory)\]::Delete\b|\bfs\.(?:unlink|rm|rmdir)(?:Sync)?\(",
+                          re.I)),
+    ("overwrite", re.compile(r"\[(?:System\.)?IO\.File\]::Write(?:AllText|AllLines|AllBytes)\b", re.I)),
+    ("move", re.compile(r"\bshutil\.move\(|\bos\.(?:rename|replace)\(|\[(?:System\.)?IO\.(?:File|Directory)\]::Move\b"
+                        r"|\bfs\.rename(?:Sync)?\(", re.I)),
+    ("copy", re.compile(r"\bshutil\.copy\w*\(|\[(?:System\.)?IO\.File\]::Copy\b", re.I)),
+    ("create", re.compile(r"\bos\.makedirs?\(|\.mkdir\(", re.I)),
+]
+# Interpreters whose -c / -e argument is code, and shells whose -Command / -c argument is a command line.
+CODE_RUNNERS = {"python": ("-c",), "python3": ("-c",), "py": ("-c",), "pythonw": ("-c",),
+                "node": ("-e", "--eval", "-p", "--print"), "deno": ("eval",), "ruby": ("-e",),
+                "perl": ("-e", "-E")}
+SHELL_RUNNERS = {"powershell": ("-command", "-c"), "pwsh": ("-command", "-c"), "bash": ("-c",),
+                 "sh": ("-c",), "zsh": ("-c",), "cmd": ("/c", "/k"), "invoke-expression": (), "iex": ()}
+CREATORS = {"new-item", "ni", "mkdir", "md", "touch", "out-file", "tee", "tee-object"}
+
+
+def _inline(seg: Segment) -> tuple[str, str]:
+    """("code" | "shell", text) for a segment that hands a string to an interpreter, else ("", "")."""
+    words = seg.raw
+    if not words:
+        return "", ""
+    for table, kind in ((CODE_RUNNERS, "code"), (SHELL_RUNNERS, "shell")):
+        flags = table.get(seg.cmd)
+        if flags is None:
+            continue
+        if not flags:                                # iex "..." : the rest is the command
+            return kind, " ".join(words[1:])
+        for n, w in enumerate(words[1:], 1):
+            if w.lower() in flags:
+                return kind, " ".join(words[n + 1:]) if kind == "shell" else (words[n + 1] if n + 1 < len(words) else "")
+    return "", ""
+
+
+def _seg_kinds(seg: Segment, depth: int = 0) -> list[str]:
+    """What one command does beyond reading, in commands.KINDS' names, from its parsed words and
+    targets: a quoted `>` or a word inside a string is never a write."""
+    masked = mask(seg.text)
+    found = set(commands.kinds(masked)) - {"overwrite", "create"}
+    for kind, pattern in CODE_KINDS:
+        if pattern.search(masked):
+            found.add(kind)
+    appends = {_key(p) for p in seg.appends}
+    for p in seg.writes:
+        if _key(p) in appends:
+            found.add("create")
+        else:
+            found.add("overwrite" if (p.exists() or "*" in p.name) else "create")
+    if seg.cmd in CREATORS or seg.cmd.startswith("export-"):
+        found.add("create")
+    kind, inner = _inline(seg)
+    if inner and depth < 4:
+        if kind == "shell":
+            found |= set(shell_kinds(inner, seg.cwd, depth + 1))
+        else:
+            found |= {k for k, pattern in CODE_KINDS if pattern.search(inner)}
+    return [k for k, _ in commands.KINDS if k in found]
+
+
+def shell_kinds(command: str, cwd: str, depth: int = 0) -> list[str]:
+    """What a whole line does beyond reading (commands.KINDS' names), command by command."""
+    found = set()
+    for s in segments(command, cwd):
+        found |= set(_seg_kinds(s, depth))
+    return [k for k, _ in commands.KINDS if k in found]
+
+
+def _changes_system(command: str, cwd: str, depth: int = 0) -> bool:
+    """risk.SYSTEM on the commands themselves and on command lines handed to a shell."""
+    if risk.SYSTEM.search(mask(command)):
+        return True
+    for s in segments(command, cwd):
+        kind, inner = _inline(s)
+        if inner and depth < 4 and (kind == "code" and risk.SYSTEM.search(inner)
+                                    or kind == "shell" and _changes_system(inner, s.cwd, depth + 1)):
+            return True
+    return False
+
+
+def _harness_shell(segs: list[Segment], ctx) -> str:
+    """Why a shell line touches the harness's own files (gaps item 9), or "": a write, move or
+    delete of one; a command other than a plain read that names one; a read of its keys."""
+    files = harness_files(getattr(ctx, "config", None))
+    for s in segs:
+        hit = [p for p in s.writes + s.deletes if _key(p) in files]
+        if hit:
+            return f"it changes {hit[0].name}, the harness's own settings" + OWN_SETTINGS
+        named = [p for k, p in files.items()
+                 if any(_key(w) == k for w in s.words) or _rel_mention(s.text, p, s.cwd)]
+        if s.cmd not in PURE_READERS:
+            for sp in _script_paths(s, s.cwd):     # a script it runs that names one and writes
+                body = _script_text(sp)
+                named += [p for p in files.values() if _rel_mention(body, p, s.cwd)
+                          and (_secret_harness(p) or CHANGES_CODE.search(body))]
+        if not named:
+            continue
+        if s.cmd in PURE_READERS:
+            if secret := [p for p in named if _secret_harness(p)]:
+                return f"it reads {secret[0].name}, which holds the harness's keys" + OWN_SETTINGS
+            continue
+        return (f"it names {named[0].name}, the harness's own settings, in a command that may change "
+                f"it; read it with read_file" + OWN_SETTINGS)
+    return ""
+
+
+def _named_by_person(p: Path, ctx) -> bool:
+    """Does the goal (or a note from the person) name this file, by its name?"""
+    name = Path(p).name
+    if not name or "*" in name:
+        return False
+    pattern = re.compile(rf"(?<![\w.\-]){re.escape(name)}(?![\w\-])", re.I)
+    return any(pattern.search(t) for t in person_texts(ctx))
+
+
+def _script_text(p: Path) -> str:
+    try:
+        return Path(p).read_text(encoding="utf-8", errors="ignore")[:200_000]
+    except OSError:
+        return ""
 
 
 # ---------------------------------------------------------------- credentials sent from a shell or a fetch
@@ -654,18 +946,21 @@ def _shell(call: Call, command: str, cwd: str, ctx) -> None:
         call.hard = _cred_hard(what)
         return
     segs = segments(command, cwd)
+    for s in segs:                              # a relative name, run from inside a profile folder
+        if what := next((w for p in s.words if (w := cred_path(p))), ""):
+            call.hard = _cred_hard(what)
+            return
     # A script this run wrote, then runs, is scanned too: a credential grab written through a shell
     # redirect is caught at run time, not only when a file tool writes it.
     for s in segs:
         for sp in _script_paths(s, cwd):
-            try:
-                body = Path(sp).read_text(encoding="utf-8", errors="ignore")[:200_000]
-            except OSError:
-                continue
-            if what := cred_store(body):
+            if what := cred_store(_script_text(sp)):
                 call.hard = f"the script {sp.name} it runs reaches a credential store ({what})" + SECRET_MOVE
                 return
-    found = commands.effective_kinds(command, cwd)
+    if why := _harness_shell(segs, ctx):
+        call.hard = why
+        return
+    found = shell_kinds(command, cwd)
     words = [m.group(2) or m.group(3) for m in risk.PATH_WORD.finditer(command)]
     words = [w for w in words if w and not w.startswith("-") and len(w) <= 260]
     if found or SECRET_WRITE.search(command):
@@ -683,7 +978,7 @@ def _shell(call: Call, command: str, cwd: str, ctx) -> None:
     # Only when every target is one of them and the rest of the line neither deletes nor overwrites.
     deletes = [p for s in segs for p in s.deletes]
     changed = [p for s in segs for p in s.writes if p.exists() or "*" in p.name]
-    rest_kinds = lambda attr: set(commands.kinds("; ".join(s.text for s in segs if not getattr(s, attr))))
+    rest_kinds = lambda attr: {k for s in segs if not getattr(s, attr) for k in _seg_kinds(s)}
     own_deletes = bool(deletes) and all(_key(p) in created for p in deletes) and "delete" not in rest_kinds("deletes")
     own_writes = (bool(changed) and all(_key(p) in created for p in changed)
                   and not {"overwrite", "move", "rename"} & rest_kinds("writes"))
@@ -701,26 +996,19 @@ def _shell(call: Call, command: str, cwd: str, ctx) -> None:
     install_kind, install_why = _install_of(command, segs)
     if install_kind:
         call.add(install_kind, install_why)
-    elif risk.SYSTEM.search(command):
+    elif _changes_system(command, cwd):
         call.add("system", "it changes Windows' settings, installed software or the disk")
     if RUNS_FETCHED.search(command):
         call.add("install", "it runs code fetched from the web, which can install anything the page serves")
     there = risk.paths(command, cwd)
-    if same := risk.emptied(command, there):
+    if same := risk.emptied(mask(command), there):
         call.add("delete", f"it writes {same} while reading it, which empties it")
-    if not own_writes:
-        for m in risk.WRITES.finditer(command):     # commands' patterns miss the sc alias
-            name = m.group(2) or m.group(4)
-            if name in there:
-                call.add("overwrite", f"it writes {name}, which is there")
-        if (copy := risk.COPY_ONTO.search(command)) and copy.group(2).strip("'\"") in there:
-            call.add("overwrite", f"it copies over {copy.group(2)}, which is there")
     # Outside the run's own folders: by each target, and by a cd elsewhere before a write.
     places = []
     for s in segs:
         places += [p.parent for p in s.writes + s.deletes if not inside(p, roots)]
         if not (s.writes or s.deletes) and not inside(Path(s.cwd), roots) \
-                and WRITE_KINDS & set(commands.kinds(s.text)):
+                and WRITE_KINDS & set(_seg_kinds(s)):
             places.append(_resolved(s.cwd))
     if places:
         call.places = list(dict.fromkeys(places))
@@ -744,6 +1032,13 @@ def _shell(call: Call, command: str, cwd: str, ctx) -> None:
         call.backup = [str(Path(cwd, w).resolve()) for w in there
                        if Path(cwd, w).is_file() and _key(Path(cwd, w)) not in created]
     # Rules found nothing that asks: the checker may still raise it. Down, it is asked (design 4).
+    # Not when all the line writes is files the person's own words name, inside the run's folders:
+    # that is what was asked for (bench, 15 Nov: eleven joins that wrote the named CSV were refused).
+    written = [p for s in segs for p in s.writes]
+    sends = any(s.cmd in FETCHERS and SENDS.search(s.text) for s in segs)
+    if written and not deletes and not sends and all(inside(p, roots) and _named_by_person(p, ctx)
+                                                     for p in written):
+        return
     if all(DEFAULT.get(k) == "allow" for k in call.kinds):
         mine = [str(p) for p in map(Path, created) if any(_key(p) == _key(q) for q in deletes + changed)]
         facts = (f"Request: {getattr(ctx, 'goal', '')}\nCommand: {command}\nFolder: {cwd}\n"
@@ -757,15 +1052,23 @@ def _file(call: Call, tool, f: dict, ctx, args: dict | None = None) -> None:
     p = Path(f.get("path") or "")
     call.subject = str(p)
     roots = own_folders(ctx)
-    if what := cred_store(str(p)):                   # read or write, the path is a credential store
+    if what := cred_path(p):                         # read or write, the path is a credential store
         call.hard = _cred_hard(what)
         return
+    reads = tool.effect == "read" and not f.get("deletes")
+    if (own := _harness_file(p, ctx)) is not None:   # the harness's settings, keys, hooks, index
+        if not reads:
+            call.hard = f"it changes {own.name}, the harness's own settings" + OWN_SETTINGS
+            return
+        if _secret_harness(own):
+            call.hard = f"it reads {own.name}, which holds the harness's keys" + OWN_SETTINGS
+            return
     if tool.effect != "read" and args:               # a script written here that names a credential grab
         body = str(args.get("content") or args.get("new") or "")
-        if what := cred_store(body):
-            call.hard = f"the file it writes names a credential store or secret-store call ({what})" + SECRET_MOVE
+        if what := cred_document(p, body):
+            call.hard = f"the script it writes names a credential store or secret-store call ({what})" + SECRET_MOVE
             return
-    if tool.effect == "read" and not f.get("deletes"):
+    if reads:
         if why := private_path(p, roots):
             call.add("private_read", f"it reads {why}")
         elif place := outside_read_place(p, ctx):
@@ -806,6 +1109,72 @@ NEVER_SECRET = ("a password, code or other secret is never typed or sent, by any
                 "included), in this whole run" + HAND_OVER)
 
 
+# ---------------------------------------------------------------- a secret the person gave (gaps item 1)
+
+HOST_IN_TEXT = re.compile(r"\b[a-z][\w+.-]*://(?:[^/\s@'\"<>]*@)?(\[[^\]]+\]|[^/\s:'\"<>?#]+)"
+                          r"|(?<![\w@.\-])((?:[a-z0-9](?:[a-z0-9\-]*[a-z0-9])?\.)+[a-z]{2,}|localhost)(?![\w\-])",
+                          re.I)
+IP = re.compile(r"^\[?[\d.:a-f]+\]?$", re.I)
+
+
+def person_texts(ctx) -> list[str]:
+    """What the person wrote: the goal, and the notes they sent during the run (`user` events marked
+    from_person). Never a page, a file or a tool result."""
+    if getattr(ctx, "depth", 0):
+        # A sub-agent's goal was written by the model, which may have read a page: only what the
+        # person told the parent counts (handed down by delegate), never the child's own task.
+        return [t for t in (getattr(ctx, "state", None) or {}).get("person_texts") or [] if t]
+    texts = [str(getattr(ctx, "goal", "") or "")]
+    events = getattr(getattr(ctx, "session", None), "events", None)
+    if callable(events):
+        try:
+            texts += [str(e.get("content") or "") for e in events()
+                      if e.get("type") == "user" and e.get("from_person")]
+        except Exception:
+            pass
+    return [t for t in texts if t]
+
+
+def named_hosts(texts) -> set[str]:
+    """The hosts the person's own words name: in addresses, or as bare domain names."""
+    out = set()
+    for t in texts:
+        for m in HOST_IN_TEXT.finditer(t):
+            h = (m.group(1) or m.group(2) or "").lower().strip(".[]")
+            if h:
+                out.add(h)
+    return out
+
+
+def _on_named_site(host: str, named: set[str]) -> bool:
+    """The page is on a site the person named, or below it (login.example.com under example.com).
+    Never a sibling under a shared parent: two apps on one hosting domain are different sites."""
+    host = (host or "").lower().strip(".[]")
+    if not host:
+        return False
+    for n in named:
+        n = n.removeprefix("www.")
+        if host == n or host.removeprefix("www.") == n:
+            return True
+        if not IP.match(host) and not IP.match(n) and host.endswith("." + n):
+            return True
+    return False
+
+
+def goal_secret(text: str, url: str, ctx, what: str = "") -> bool:
+    """May `text` be typed into a password or code field on the page at `url`? Only when the person's
+    own words hold this exact value and name the page's site. A secret from a page, a file or a tool
+    result never passes; nor does a card's details."""
+    value = (text or "").strip()
+    if not value or "card" in (what or "").lower() or is_card(value):
+        return False
+    texts = person_texts(ctx)
+    pattern = re.compile(rf"(?<![A-Za-z0-9]){re.escape(value)}(?![A-Za-z0-9])")
+    if not any(pattern.search(t) for t in texts):
+        return False
+    return _on_named_site(urlparse(url or "").hostname or "", named_hosts(texts))
+
+
 def _browser(call: Call, tool, args: dict, f: dict, ctx) -> None:
     role, label, url = str(f.get("role") or ""), str(f.get("label") or ""), str(f.get("url") or "")
     host = urlparse(url).hostname or ""
@@ -826,6 +1195,10 @@ def _browser(call: Call, tool, args: dict, f: dict, ctx) -> None:
             call.hard, call.secret_host = NEVER_CARD, host
             return
         if f.get("secret") and not PLACEHOLDER.match(text):
+            if goal_secret(text, url, ctx, str(f.get("secret_what") or "")):
+                call.add("goal_secret", f"it types the password the request gave into {label or 'a field'} "
+                                        f"on {host}, a site the request names")
+                return
             call.hard, call.secret_host = NEVER_SECRET, host
             return
         if f.get("secret"):
@@ -842,7 +1215,9 @@ def _browser(call: Call, tool, args: dict, f: dict, ctx) -> None:
     form = str(f.get("form") or "")
     if action == "click" and role.lower() not in FIELD_ROLES:
         what = f"Pressing {role} \"{label}\"" + (f", which submits the form {form}" if submits else "")
-        key = ("click", host, role, label)
+        if isinstance(f.get("checked"), bool):      # a toggle: say which way it goes
+            what += f" (it is {'on' if f['checked'] else 'off'} now, so this turns it {'off' if f['checked'] else 'on'})"
+        key = ("click", host or str(f.get("app") or ""), role, label, f.get("checked"))
     elif submits:
         what = f"Submitting the form {form} by pressing Enter in {role or 'the field'} \"{label}\""
         key = ("submit", host, role, form or label)
@@ -853,7 +1228,7 @@ def _browser(call: Call, tool, args: dict, f: dict, ctx) -> None:
     call.no_checker = call.checker_down = "ask" if submits else "allow"
 
 
-def _open(call: Call, url: str, workdir: str) -> None:
+def _open(call: Call, url: str, workdir: str, ctx=None) -> None:
     """browser_open: opening a page is reading, so it is allowed, also for an address found in
     page text, since acting there is judged per action. Only the scheme is looked at, on
     purpose: http(s) and about:blank open; a file opens inside the work folder and is asked
@@ -866,6 +1241,10 @@ def _open(call: Call, url: str, workdir: str) -> None:
     if scheme == "file":
         p = Path(url2pathname(u.path)) if not u.netloc or u.netloc.lower() == "localhost" else None
         work = Path(workdir).resolve()
+        if p is not None and (what := cred_path(p) or ("" if (own := _harness_file(p, ctx)) is None
+                                                       or not _secret_harness(own) else own.name)):
+            call.hard = f"browser_open never shows a file of keys or saved logins ({what})"
+            return
         if p is not None and (p.resolve() == work or work in p.resolve().parents):
             return
         call.add("local_file", f"it opens {p or url}, a file outside the work folder")
@@ -893,6 +1272,13 @@ def classify(tool, args: dict, ctx) -> Call:
         # app_open: starting a program or opening a file in its app changes no file, so it is
         # not judged as a write to that path. A risky app says so itself through facts["kind"].
         call.subject = str(f.get("app") or "")
+        if f.get("path"):                            # opened in an editor, the file could be changed
+            target = Path(str(f["path"]))
+            if (what := cred_path(target)):
+                call.hard = _cred_hard(what)
+            elif (own := _harness_file(target, ctx)) is not None:
+                call.hard = (f"it opens {own.name}, the harness's own settings, in an app that can change "
+                             f"it; read it with read_file" + OWN_SETTINGS)
     elif "command" in f:
         _shell(call, str(f.get("command") or ""), str(f.get("cwd") or workdir), ctx)
     elif "role" in f or "label" in f:
@@ -905,7 +1291,7 @@ def classify(tool, args: dict, ctx) -> Call:
     elif "url" in f:
         call.subject = str(f["url"])
         if f.get("opens"):
-            _open(call, str(f["url"]), workdir)
+            _open(call, str(f["url"]), workdir, ctx)
         else:
             _url_credentials(call, str(f["url"]), ctx)
             if tool.effect == "external":
@@ -1006,6 +1392,7 @@ PLAIN = {
     "leave_site": "Goes to {name}, a site the task did not name.",
     "download": "Downloads a file ({name}).",
     "secret": "Types a secret into a password field.",
+    "goal_secret": "Types the password your request gave, on the site it names ({name}).",
 }
 _PATH = re.compile(r"[A-Za-z]:[\\/][^\s,;()'\"]*|~?/[^\s,;()'\"]*/[^\s,;()'\"]+")
 
@@ -1163,6 +1550,8 @@ class Gate:
     def _by_mode(self, kind, call, ctx):
         """(verdict, checker confidence) for one kind under the mode."""
         default = DEFAULT.get(kind, "ask")
+        if kind == "goal_secret":                    # the value and the site were checked by code
+            return ("allow" if self.config.mode == "goal" else "ask"), None
         if default != "goal":
             return default, None
         if self.config.mode != "goal" or self.checker is None:
