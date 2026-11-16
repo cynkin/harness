@@ -4,7 +4,8 @@ import { icon } from '../icons.js';
 import { state, set, on, run as runOf, currentSession } from '../store.js';
 import { get, post, enc } from '../api.js';
 import { planOf, skeleton, errorBox } from './run.js';
-import { toast, togglePanel } from '../app.js';
+import { toast, togglePanel, openTrace } from '../app.js';
+import { openPreview } from './sheets.js';
 
 const TOOL_WORD = { write_file: 'Written', edit_file: 'Edited', shell_run: 'Changed by a command', download: 'Downloaded' };
 const TABS =[['plan', 'Plan'], ['changes', 'Changes'], ['artifacts', 'Artifacts'], ['details', 'Details']];
@@ -23,8 +24,8 @@ export function mountInspector(panel) {
     }
   });
   on(['inspectorTab', 'current', 'panels', 'view'], render);
-  on(['plan', 'sessions', 'runstatus'], () => { if (state.inspectorTab !== 'changes') render(); });
-  on(['changes'], () => { if (state.inspectorTab === 'changes') render(); });
+  on(['plan', 'sessions', 'runstatus'], () => { if (state.inspectorTab !== 'changes' && state.inspectorTab !== 'artifacts') render(); });
+  on(['changes'], () => { if (state.inspectorTab === 'changes' || state.inspectorTab === 'artifacts') render(); });
 }
 
 function render() {
@@ -81,29 +82,47 @@ async function changes() {
     h('div', { class: 'insp-row' }, h('span', { class: 'small muted' }, `${list.length} change${list.length === 1 ? '' : 's'}, newest first`), h('span', { class: 'spacer' }),
       open > 1 ? button('Undo all', (ev) => undo(null, ev.currentTarget), { kind: 'quiet small', icon: 'undo' }) : null),
     h('ul', { class: 'changes' }, list.map((c) => h('li', { class: `change${c.undone ? ' undone' : ''}` },
-      h('div', { class: 'change-files' }, (c.paths || []).map((p) => h('div', { class: 'change-file', title: p }, icon('file'), h('span', { class: 'ell' }, basename(p))))),
+      h('div', { class: 'change-files' }, (c.paths || []).map((p) => h('div', { class: 'change-file', title: p }, icon('file'), h('span', { class: 'ell' }, basename(p)),
+        iconButton('eye', `Preview ${basename(p)}`, () => openPreview(id, p))))),
       h('div', { class: 'change-meta' }, h('span', { class: 'small muted' }, `${TOOL_WORD[c.tool] || c.tool || 'Changed'} · ${clockTime(c.when)}`), h('span', { class: 'spacer' }),
         c.undone ? h('span', { class: 'small muted' }, 'Undone')
           : button('Undo', (ev) => undo(c.n, ev.currentTarget), { kind: 'quiet small', icon: 'undo', 'aria-label': `Undo change ${c.n} to ${(c.paths || []).map(basename).join(', ')}` }))))));
 }
 
+const HOW = { write_file: 'Written', edit_file: 'Edited', download: 'Downloaded', backup: 'Changed (backed up)', screenshot: 'Picture' };
+
+function size(n) {
+  if (n == null) return '';
+  return n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`;
+}
+
 async function artifacts() {
   const id = state.current;
   const r = runOf(id);
-  if (r.changes === null) {
+  if (r.artifacts == null) {
     clear(el.body, skeleton(3));
-    try { r.changes = await get(`/api/sessions/${enc(id)}/changes`); r.changesError = ''; }
-    catch (e) { r.changes = []; r.changesError = e.message; }
+    try { r.artifacts = await get(`/api/sessions/${enc(id)}/artifacts`); r.artifactsError = ''; }
+    catch (e) { r.artifacts = []; r.artifactsError = e.message; }
+    if (state.current !== id || state.inspectorTab !== 'artifacts') return;
   }
-  if (r.changesError) return clear(el.body, errorBox(`Artifacts could not be loaded. ${r.changesError}`, () => { r.changes = null; artifacts(); }));
-  const files = [...new Set(r.changes.flatMap((c) => c.paths || []))];
+  if (r.artifactsError) return clear(el.body, errorBox(`Artifacts could not be loaded. ${r.artifactsError}`, () => { r.artifacts = null; artifacts(); }));
+  const s = currentSession() || {};
+  const folders = [s.workdir, s.folder].filter(Boolean).map((f) => f.replace(/[\\/]+$/, '').toLowerCase());
+  const parent = (p) => p.replace(/[\\/][^\\/]*$/, '');
+  const list = r.artifacts;
   clear(el.body,
-    h('div', { class: 'artifact-intro' }, icon('layers'), h('div', null, h('strong', null, 'Run evidence'), h('p', { class: 'small muted' }, 'Files changed by this run appear here. Screenshots, downloads, DOM snapshots, and reports will join them when your artifact API is connected.'))),
-    files.length ? h('ul', { class: 'artifact-list', 'aria-label': 'Files changed by this run' }, files.map((path) => h('li', null,
-      h('div', { class: 'artifact-file' }, icon('file'), h('span', { class: 'ell mono', title: path }, basename(path))),
-      button('Preview', () => toast('Artifact preview is a UI placeholder — connect your file preview API when it is ready.'), { kind: 'quiet small', icon: 'eye' }))))
-      : h('p', { class: 'empty' }, 'No files were changed in this run yet.'),
-    h('section', { class: 'artifact-placeholder' }, icon('spark'), h('div', null, h('h3', null, 'Evidence gallery'), h('p', null, 'Reserve this space for screenshots, browser snapshots, downloads, and verifier evidence.')), button('Open trace', () => toast('Trace linking is a UI placeholder — connect your Harness trace API when it is ready.'), { kind: 'quiet small', icon: 'branch' })));
+    h('div', { class: 'insp-row' }, h('span', { class: 'small muted' }, list.length ? `${list.length} file${list.length === 1 ? '' : 's'} this run made or changed` : ''), h('span', { class: 'spacer' }),
+      iconButton('undo', 'Reload the list', () => { r.artifacts = null; artifacts(); })),
+    list.length ? h('ul', { class: 'artifact-list', 'aria-label': 'Files this run made or changed' }, list.map((a) => h('li', { class: a.exists ? '' : 'gone' },
+      h('div', { class: 'artifact-file' }, icon(a.image ? 'eye' : 'file'),
+        h('span', { class: 'artifact-name' }, h('span', { class: 'ell mono', title: a.path }, a.name),
+          h('span', { class: 'small muted' }, [HOW[a.how] || a.how, a.exists ? size(a.size) : 'no longer there'].filter(Boolean).join(' · ')))),
+      h('div', { class: 'artifact-actions' },
+        a.exists ? button('Preview', () => openPreview(id, a.path), { kind: 'quiet small', icon: 'eye', 'aria-label': `Preview ${a.name}` }) : null,
+        a.exists && folders.includes(parent(a.path).toLowerCase())
+          ? button('Show', () => post('/api/reveal', { path: parent(a.path) }).catch((e) => toast(e.message, 'error')), { kind: 'quiet small', icon: 'folder', 'aria-label': `Show the folder of ${a.name}` }) : null))))
+      : h('p', { class: 'empty' }, 'This run has not made or changed any files.'),
+    h('div', { class: 'insp-row' }, h('span', { class: 'spacer' }), button('Open trace', () => openTrace(id), { kind: 'quiet small', icon: 'branch' })));
 }
 
 function details() {

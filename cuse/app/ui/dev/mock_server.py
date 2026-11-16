@@ -557,7 +557,41 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, POLICY)
         if key == ("POST", "reveal"):
             return self._send(200, {"ok": True})
+        if key == ("POST", "pick-folder"):
+            return self._send(200, {"path": WORKDIR})
+        if key == ("GET", "doctor"):
+            return self._send(200, {"rows": [
+                {"what": "settings", "ok": True, "detail": "cuse.toml (mock)"},
+                {"what": "model driver", "ok": True, "detail": "deepseek:deepseek-flash (key stored by the app)"},
+                {"what": "browser", "ok": True, "detail": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"},
+                {"what": "Ollama", "ok": None, "detail": "not used by any role"},
+                {"what": "home", "ok": True, "detail": "(mock home, writable)"},
+                {"what": "versions", "ok": True, "detail": "cuse 0.1.0 (mock)"}]})
+        if p[0] == "harness":
+            return self.harness(method, p[1:], qs, body)
         return self._err(404, "no such endpoint")
+
+    def harness(self, method, p, qs, body):
+        """The /api/harness routes, from the mock sessions; no bench folder, as an installed copy."""
+        note = "This copy has no bench folder; bench runs are only in a development checkout."
+        if p == ["overview"]:
+            ends = [s for s in SESSIONS.values() if s["status"] not in ("running", "waiting", "paused")]
+            done = sum(s["status"] == "done" for s in ends)
+            secs = sorted(s["seconds"] or 0 for s in ends)
+            day = time.strftime("%Y-%m-%d")
+            return self._send(200, {"days": int(qs.get("days", ["30"])[0]), "total": len(ends), "done": done,
+                                    "verified": sum(s.get("verified") == "yes" for s in ends), "refused": 0,
+                                    "pass_rate": round(done / len(ends), 4) if ends else None,
+                                    "median_seconds": secs[len(secs) // 2] if secs else None, "median_cost": 0.004,
+                                    "trend": [{"day": day, "runs": len(ends), "done": done}],
+                                    "recent": [{"session": s["id"], "status": s["status"], "verified": s.get("verified") or "",
+                                                "seconds": s["seconds"], "t": s["started"], "answer": ""} for s in ends[:5]],
+                                    "gates": {"set": False, "rows": [], "run": None}, "bench": False})
+        if p == ["suites"]:
+            return self._send(200, {"suites": [], "note": note, "running": False})
+        if p == ["runs"]:
+            return self._send(200, {"runs": [], "note": note})
+        return self._err(404, "No such bench run.")
 
     def sessions(self, method, p, qs, body):
         if not p:
@@ -613,6 +647,49 @@ class Handler(BaseHTTPRequestHandler):
         if method == "GET" and sub == "file":
             text = "Cheapest: The Road to Little Dribbling: £23.21\n"
             return self._send(200, {"path": qs.get("path", [""])[0], "size": len(text.encode()), "truncated": False, "content": text})
+        # -- run controls (docs/designs/app-controls.md): the same shapes as cuse/app/server.py
+        if method == "POST" and sub in ("pause", "unpause"):
+            if s["status"] not in ("running", "waiting", "paused"):
+                return self._err(409, "That run is not going.")
+            s["paused"] = sub == "pause"
+            append(s, {"type": "pause", "on": s["paused"]})
+            set_status(s, "paused" if s["paused"] else "running")
+            return self._send(200, {"ok": True, "status": s["status"]})
+        if method == "POST" and sub == "checkpoint":
+            label = " ".join(str(body.get("label") or "").split())[:80] or "Checkpoint"
+            return self._send(200, append(s, {"type": "checkpoint", "label": label, "backup": len(s["changes"])}))
+        if method == "POST" and sub == "rewind":
+            if s["status"] in ("running", "waiting", "paused"):
+                return self._err(409, "Stop the run before rewinding it.")
+            mark = next((e for e in s["events"] if e["seq"] == body.get("seq") and e["type"] == "checkpoint"), None)
+            if mark is None:
+                return self._err(404, "No such checkpoint in this run.")
+            sid = time.strftime("%Y%m%d-%H%M%S-") + f"{random.randint(0, 0xffff):04x}"
+            f = new_session(sid, s["goal"], time.time(), status="stopped", mode=s.get("mode"), workdir=s.get("workdir"),
+                            toolsets=s.get("toolsets"))
+            f["events"] = [dict(e) for e in s["events"] if e["seq"] <= mark["seq"]]
+            append(f, {"type": "fork", "source": s["id"], "at": mark["seq"]})
+            restored = [x for c in s["changes"][mark.get("backup", 0):] for x in c["paths"]]
+            return self._send(201, {"id": sid, "restored": restored})
+        if method == "POST" and sub == "follow_up":
+            if not str(body.get("text") or "").strip():
+                return self._err(400, "Write the next request.")
+            append(s, {"type": "user", "content": body["text"], "from_person": True, "follow_up": True})
+            s["stopped"] = False
+            set_status(s, "running")
+            replay(s, synthetic_script(body["text"])[2:])
+            return self._send(200, {"ok": True})
+        if method == "GET" and sub == "artifacts":
+            paths = {x for c in s["changes"] for x in c["paths"]}
+            return self._send(200, [{"path": p, "name": p.split("\\")[-1].split("/")[-1], "how": "backup", "exists": True,
+                                     "size": 48, "image": False} for p in sorted(paths)])
+        if method == "GET" and sub == "export":
+            fmt = qs.get("format", ["md"])[0]
+            if fmt == "json":
+                return self._send(200, {"filename": f"{s['id']}.json", "kind": "application/json",
+                                        "content": json.dumps(s["events"], indent=1)})
+            return self._send(200, {"filename": f"{s['id']}.md", "kind": "text/markdown",
+                                    "content": f"# {s['goal']}\n\n(mock export)\n"})
         return self._err(404, "no such endpoint")
 
     def stream(self):

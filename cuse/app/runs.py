@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import queue
+import re
 import shutil
 import threading
 import time
@@ -23,6 +24,38 @@ MAX_RUNNING = 3
 STOP_WAIT = 5.0             # seconds a stopping run gets to close its browsers and write its end
 FINAL = ("done", "gave_up", "stopped", "error", "out_of_budget")
 OPTIONS = ("mode", "driver", "workdir", "toolsets", "browser")
+
+
+def report(events: list[dict]) -> str:
+    """A run as Markdown: goal, plan, one line per step, the answer, the facts line."""
+    goal = next((e.get("goal", "") for e in events if e["type"] == "start"), "")
+    plan = next((e["args"].get("steps") for e in reversed(events) if e["type"] == "tool"
+                 and e.get("name") == "update_plan" and isinstance(e.get("args"), dict)), None) or []
+    lines = [f"# {goal or 'Run'}", ""]
+    if plan:
+        lines += ["## Plan", ""] + [f"{i}. [{'x' if s.get('status') in ('done', 'completed') else ' '}] {s.get('text', '')}"
+                                    for i, s in enumerate(plan, 1)] + [""]
+    lines += ["## Steps", ""]
+    for e in events:
+        if e["type"] == "tool" and e.get("name") not in ("update_plan", "finish"):
+            args = e.get("args") if isinstance(e.get("args"), dict) else {}
+            what = next((str(args[k]) for k in ("path", "command", "url", "query", "text") if args.get(k)), "")
+            first = " ".join(re.sub(r"</?data>", " ", str(e.get("content") or "")).split())[:160]
+            mark = "" if e.get("ok", True) else " (failed)"
+            lines.append(f"- `{e.get('name')}` {what[:120]}{mark}: {first}".rstrip(": "))
+        elif e["type"] == "user" and e.get("from_person"):
+            lines.append(f"- You: {' '.join(str(e.get('content') or '').split())[:300]}")
+        elif e["type"] == "checkpoint":
+            lines.append(f"- Checkpoint: {e.get('label', '')}")
+    end = next((e for e in reversed(events) if e["type"] == "end"), None)
+    if end:
+        usage = end.get("usage") or {}
+        tokens = int(usage.get("prompt", 0)) + int(usage.get("completion", 0))
+        cost = f", ${float(usage['cost']):.4f}" if usage.get("cost") is not None else ""
+        lines += ["", "## Answer", "", str(end.get("answer") or "(no answer)"), "",
+                  f"*{end.get('status')}, checked: {end.get('verified') or 'no'}, {end.get('steps', 0)} steps, "
+                  f"{end.get('seconds', 0)} s, {tokens} tokens{cost}*"]
+    return "\n".join(lines) + "\n"
 
 
 class Refused(Exception):
@@ -70,6 +103,7 @@ class Live:
     inbox: queue.Queue
     thread: threading.Thread | None = None
     options: dict = field(default_factory=dict)
+    pause: threading.Event = field(default_factory=threading.Event)     # set: wait between steps
 
 
 class Runs:
@@ -161,6 +195,94 @@ class Runs:
             raise Refused("That run is not going; resume it first.")
         live.inbox.put(text)
 
+    # ---- pause, checkpoint, rewind, follow-up (docs/designs/app-controls.md)
+
+    def pause(self, sid: str, on: bool = True) -> None:
+        """Pause (on) or resume (off) a going run between steps; a call under way finishes first."""
+        live = self.live.get(sid)
+        if live is None or not self.running(sid):
+            raise Refused("That run is not going.")
+        if live.pause.is_set() == on:
+            return
+        (live.pause.set if on else live.pause.clear)()
+        live.session.append("pause", on=on)
+        self.hub.publish({"type": "status", "session": sid, "status": self.status(sid)})
+
+    def checkpoint(self, sid: str, label: str = "") -> dict:
+        """A named point in the run, with the file backups made so far (undo.mark)."""
+        label = " ".join(str(label or "").split())[:80] or "Checkpoint"
+        live = self.live.get(sid)
+        session = live.session if live else self._load(sid)
+        return session.append("checkpoint", label=label, backup=undo.mark(self.dir(sid)))
+
+    def rewind(self, sid: str, seq: int) -> dict:
+        """Put back every file backup made after checkpoint `seq`, then fork the session up to
+        it. The old session is kept. Clicks, messages and commands already run are not undone."""
+        if sid in self.live:
+            raise Refused("Stop the run before rewinding it.")
+        session = self._load(sid)
+        mark = next((e for e in session.events() if e["seq"] == seq and e["type"] == "checkpoint"), None)
+        if mark is None:
+            raise Refused("No such checkpoint in this run.", 404)
+        restored = undo.restore_after(self.dir(sid), int(mark.get("backup") or 0))
+        fork = session.fork(seq)
+        (fork.dir / "app.json").write_text(json.dumps(self._options(sid)), encoding="utf-8")
+        return {"id": fork.id, "restored": restored}
+
+    def follow_up(self, sid: str, text: str) -> None:
+        """Carry a finished, stopped or forked run on with the person's next request."""
+        text = str(text or "").strip()
+        if not text:
+            raise Refused("Write the next request.", 400)
+        with self.lock:
+            if self.running(sid):
+                raise Refused("That run is still going; send a note instead.")
+            session = self._load(sid)
+            options = self._options(sid)
+            cfg = self._configure(self.config(), options)
+            self._room()
+            self._launch(session, cfg, options, follow_up=text)
+
+    # ---- artifacts and export
+
+    FILE_TOOLS = ("write_file", "edit_file", "download")
+    IMAGES = (".png", ".jpg", ".jpeg", ".gif", ".webp")
+
+    def artifacts(self, sid: str) -> list[dict]:
+        """Files the run created or wrote (file tools' data.path), files it backed up, and the
+        pictures in its session folder; each once, with size and whether it still exists."""
+        folder = self.dir(sid)
+        found: dict[str, str] = {}
+        for e in self.events(sid):
+            if e["type"] == "tool" and e.get("ok") and e.get("name") in self.FILE_TOOLS:
+                path = (e.get("data") or {}).get("path") if isinstance(e.get("data"), dict) else None
+                if path:
+                    found.setdefault(str(Path(path).resolve()), e["name"])
+        for c in undo.changes(folder):
+            for p in list(c.get("kept") or {}) + list(c.get("not_kept") or []):
+                found.setdefault(str(Path(p).resolve()), "backup")
+        for p in sorted(folder.rglob("*")):
+            if p.suffix.lower() in self.IMAGES and "backup" not in p.relative_to(folder).parts:
+                found.setdefault(str(p.resolve()), "screenshot")
+        out = []
+        for path, how in found.items():
+            p = Path(path)
+            exists = p.is_file()
+            out.append({"path": path, "name": p.name, "how": how, "exists": exists,
+                        "size": p.stat().st_size if exists else None,
+                        "image": p.suffix.lower() in self.IMAGES})
+        return out
+
+    def export(self, sid: str, fmt: str = "md") -> dict:
+        """{filename, kind, content}: the log as JSON lines' list, or a Markdown report."""
+        events = self.events(sid)
+        if fmt == "json":
+            return {"filename": f"{sid}.json", "kind": "application/json",
+                    "content": json.dumps(events, ensure_ascii=False, indent=1, default=str)}
+        if fmt != "md":
+            raise Refused("format must be md or json.", 400)
+        return {"filename": f"{sid}.md", "kind": "text/markdown", "content": report(events)}
+
     def running(self, sid: str) -> bool:
         live = self.live.get(sid)
         return bool(live and live.thread and live.thread.is_alive())
@@ -204,7 +326,7 @@ class Runs:
         (session.dir / "events.jsonl").write_text(line + "\n", encoding="utf-8")
         session._events[0] = json.loads(line)
 
-    def _launch(self, session: Session, cfg: Config, options: dict) -> None:
+    def _launch(self, session: Session, cfg: Config, options: dict, follow_up: str | None = None) -> None:
         sid = session.id
         live = Live(session, threading.Event(), queue.Queue(), options=options)
         approver = AppApprover(self.requests, sid, cfg.limit("approval_seconds"))
@@ -214,8 +336,8 @@ class Runs:
         def work():
             try:
                 loop.run(session.goal, config=cfg, approver=approver, session=session,
-                         state={"ask_user": approver.ask_user, "inbox": live.inbox},
-                         cancel=live.cancel, workdir=workdir, **self.inject())
+                         state={"ask_user": approver.ask_user, "inbox": live.inbox, "pause": live.pause},
+                         cancel=live.cancel, workdir=workdir, follow_up=follow_up, **self.inject())
             except Exception as e:      # the loop's own errors end it; this is the unexpected rest
                 session.append("end", status="error", answer=f"The run failed: {type(e).__name__}: {str(e)[:300]}",
                                steps=0, seconds=0, usage={}, verified="")
@@ -263,7 +385,9 @@ class Runs:
 
     def status(self, sid: str) -> str:
         if sid in self.live and (self.running(sid) or self.live[sid].thread is None):
-            return "waiting" if sid in self.requests.sessions_waiting() else "running"
+            if sid in self.requests.sessions_waiting():
+                return "waiting"
+            return "paused" if self.live[sid].pause.is_set() else "running"
         try:
             events = self.events(sid)
         except (Refused, OSError):

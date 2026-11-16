@@ -3,9 +3,9 @@ import { h, clear, button, iconButton } from '../dom.js';
 import { icon } from '../icons.js';
 import { state, set, on } from '../store.js';
 import { get, put, post, del, enc } from '../api.js';
-import { toast, refreshInfo, closeSettings, setTheme } from '../app.js';
+import { toast, refreshInfo, closeSettings, setTheme, setReduceMotion } from '../app.js';
 import { skeleton, errorBox } from './run.js';
-import { showResult } from './sheets.js';
+import { showResult, openDiagnostics } from './sheets.js';
 
 const SECTIONS = [
   ['models', 'Models and keys', 'cpu'], ['permissions', 'Permissions', 'shield'], ['limits', 'Limits', 'gauge'],
@@ -185,10 +185,10 @@ function workspace() {
       h('div', { class: 'row' }, button('Save browser default', () => saveSettings({ browser: { use: use.value } }, 'Browser default'), { kind: 'primary' }))),
     section('Workspace', h('div', { class: 'details' },
       h('div', { class: 'drow' }, h('dt', null, 'Default working folder'), h('dd', { class: 'mono wrap' }, workdir, workdir !== '—' ? button('Show in Explorer', () => post('/api/reveal', { path: workdir }).catch(fail), { kind: 'link' }) : null)),
-      h('div', { class: 'drow' }, h('dt', null, 'Project organization'), h('dd', null, 'Pins and task drafts stay local to this device. Project folders and shared workspaces need your backend.'))),
+      h('div', { class: 'drow' }, h('dt', null, 'Project organization'), h('dd', null, 'Pins and the unsent task draft are kept on this device only.'))),
     ),
-    section('Diagnostics', h('p', { class: 'small muted' }, 'Add a read-only doctor report for browser readiness, providers, storage, policy, and evaluation queue health.'),
-      h('div', { class: 'row' }, button('Run diagnostics', () => toast('Diagnostics is a UI placeholder — connect your doctor API when it is ready.'), { kind: 'quiet', icon: 'spark' }), button('Export support bundle', () => toast('Support export is a UI placeholder — connect your redacted diagnostics API when it is ready.'), { kind: 'quiet', icon: 'download' }))));
+    section('Diagnostics', h('p', { class: 'small muted' }, 'The checks of cuse doctor: keys, each role’s model, the browser, Ollama, the home folder and the versions. Nothing is changed.'),
+      h('div', { class: 'row' }, button('Run diagnostics', () => openDiagnostics(), { kind: 'quiet', icon: 'spark' }))));
 }
 
 // --- Appearance ---
@@ -198,6 +198,8 @@ function appearance() {
     ['system', 'Use system setting', 'Follow Windows'],
     ['light', 'Light', 'Neutral light surfaces with an ink-blue accent'],
     ['dark', 'Dark', 'Neutral dark surfaces with an ink-blue accent'],
+    ['rose-light', 'Rose light', 'Warm white surfaces with a rose accent'],
+    ['rose-dark', 'Rose dark', 'Near-black surfaces with a rose accent'],
     ['pink-dark', 'Pink dark', 'Deep plum surfaces with muted pink controls'],
     ['green-dark', 'Green dark', 'Dark surfaces with a green accent'],
     ['green-light', 'Green light', 'Light surfaces with a fresh green accent'],
@@ -213,7 +215,11 @@ function appearance() {
     h('span', { class: 'theme-copy' }, h('strong', null, title), h('span', { class: 'small muted' }, detail)))));
   el.page.append(section('Colour theme',
     h('p', { class: 'muted' }, 'Choose the palette used across the desktop app. Your choice is saved on this device.'),
-    picker));
+    picker),
+  section('Motion', h('label', { class: 'check' },
+    h('input', { type: 'checkbox', checked: !!state.reduceMotion, onchange: (ev) => setReduceMotion(ev.target.checked) }),
+    h('span', null, 'Reduce motion')),
+    h('p', { class: 'small muted' }, 'Turns off transitions and animations. They are also off when Windows is set to show fewer animations. Saved on this device.')));
 }
 
 // --- Memory ---

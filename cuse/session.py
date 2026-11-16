@@ -18,6 +18,9 @@ Event types (every event also has "seq", its line number from 0, and "t", the ti
   compaction  stage, stubs, covers, summary   stage 1: stubs {seq: one line} replace tool results;
                                            stage 2: summary replaces events covers[0]..covers[1]
   end         status, answer, steps, seconds, usage, verified
+  pause       on                           the app paused (on true) or resumed (on false) the run
+  checkpoint  label, backup                a named point; backup is undo.mark() at that moment
+  fork        source, at                   this log is session `source` up to seq `at` (a rewind)
 """
 from __future__ import annotations
 
@@ -65,6 +68,20 @@ class Session:
             except json.JSONDecodeError:
                 break
         return cls(session_id, dir, events)
+
+    def fork(self, seq: int) -> "Session":
+        """A new session beside this one whose log is this one's events up to and including
+        `seq`, then a `fork` event naming where it came from. This session is not changed.
+        The fork can be carried on with loop.run(..., session=fork, follow_up=text)."""
+        keep = [e for e in self._events if e["seq"] <= seq]
+        if not keep or keep[-1]["seq"] != seq:
+            raise ValueError(f"no event {seq} in session {self.id}")
+        fork = Session.new(self.goal, root=self.dir.parent)
+        lines = [json.dumps(e, ensure_ascii=False, default=str) for e in keep]
+        (fork.dir / "events.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        fork._events = [json.loads(line) for line in lines]
+        fork.append("fork", source=self.id, at=seq)
+        return fork
 
     @property
     def goal(self) -> str:

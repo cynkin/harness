@@ -18,6 +18,8 @@ export const state = {
   runs: new Map(),          // id -> { events, status, pending, status: loading|ready|error, error }
   connection: 'connecting', // connecting | open | lost
   theme: load('cuse.theme', 'system'),
+  reduceMotion: load('cuse.reduce-motion', false),   // Settings > Appearance: no motion at all
+  trace: null,              // { session, seq } the Traces view opens on
 };
 
 const listeners = new Map();

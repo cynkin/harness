@@ -4,7 +4,7 @@ import { icon } from '../icons.js';
 import { state, set } from '../store.js';
 import { get, post, put, enc } from '../api.js';
 import { startTask, openSettings, openHarness, togglePanel, setTheme, toast, refreshInfo } from '../app.js';
-import { stopCurrent } from './run.js';
+import { stopCurrent, exportRun } from './run.js';
 import { focusSearch } from './sessions.js';
 
 let open = null;   // { root, close }
@@ -28,7 +28,11 @@ function sheet({ title, label, cls = '', body, wide = false, onClose }) {
   document.getElementById('app').setAttribute('inert', '');
   function close() {
     if (!open || open.root !== scrim) return;
-    scrim.remove(); open = null;
+    open = null;
+    // Played out only when motion is on (the stylesheet turns the animation off otherwise).
+    const still = document.documentElement.classList.contains('reduce-motion') || matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (still) scrim.remove();
+    else { scrim.classList.add('closing'); scrim.style.pointerEvents = 'none'; setTimeout(() => scrim.remove(), 150); }
     document.getElementById('app').removeAttribute('inert');
     onClose?.();
     if (before && document.contains(before)) before.focus();
@@ -91,7 +95,7 @@ export function openNewTask(goal = '') {
   goalEl.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); go(); } });
   const folderField = h('label', { class: 'field grow' },
     h('span', { class: 'field-label' }, 'Working folder'),
-    h('span', { class: 'field-inline' }, folder, button('Browse', () => toast('Folder picking is ready for your native-shell backend.', 'info'), { kind: 'quiet small', icon: 'folder' })));
+    h('span', { class: 'field-inline' }, folder, button('Browse', (ev) => pickFolder(folder, ev.currentTarget), { kind: 'quiet small', icon: 'folder' })));
   const browserHint = h('p', { class: 'small muted browser-note' },
     browserUse === 'everyday'
       ? 'Your current browser is selected. It is experimental: use a separate browser for safer task isolation.'
@@ -107,6 +111,60 @@ export function openNewTask(goal = '') {
       h('div', { class: 'sheet-foot' }, h('span', { class: 'small muted' }, 'Ctrl+Enter to start'), h('span', { class: 'spacer' }),
         button('Cancel', () => s.close(), { kind: 'quiet' }), startBtn)),
   });
+}
+
+// The native folder dialog opens from the server process (POST /api/pick-folder).
+async function pickFolder(input, btn) {
+  btn.disabled = true;
+  try {
+    const { path } = await post('/api/pick-folder', { start: input.value.trim() });
+    if (path) input.value = path;
+  } catch (e) { toast(e.message, 'error'); }
+  finally { btn.disabled = false; }
+}
+
+// --- Preview: a file of a run, text in monospace or a picture ---
+
+export async function openPreview(sid, path) {
+  const name = path.split(/[\\/]/).pop();
+  const body = h('div', { class: 'sheet-body preview-body' }, h('p', { class: 'muted' }, 'Loading…'));
+  sheet({ title: name, label: `Preview of ${name}`, wide: true, cls: 'preview-sheet', body });
+  try {
+    const f = await get(`/api/sessions/${enc(sid)}/file?path=${enc(path)}`);
+    clear(body,
+      h('p', { class: 'small muted mono wrap' }, f.path),
+      f.image ? h('img', { class: 'preview-image', src: f.content, alt: name })
+        : h('pre', { class: 'mono code preview-text' }, f.content || '(empty file)'),
+      f.truncated ? h('p', { class: 'small muted' }, `Only the first 200 KB of ${Math.round(f.size / 1024)} KB is shown.`) : null);
+  } catch (e) { clear(body, h('p', { class: 'error-text', role: 'alert' }, e.message)); }
+}
+
+// --- A question before something that cannot be taken back ---
+
+export function confirmSheet({ title, lines, confirm, onConfirm, danger = false }) {
+  const go = button(confirm, async () => {
+    go.disabled = true;
+    try { await onConfirm(); s.close(); } catch (e) { err.textContent = e.message; err.hidden = false; go.disabled = false; }
+  }, { kind: danger ? 'primary deny' : 'primary', autofocus: true });
+  const err = h('p', { class: 'error-text', role: 'alert', hidden: true });
+  const s = sheet({
+    title, body: h('div', { class: 'sheet-body' }, lines.map((t) => h('p', null, t)), err,
+      h('div', { class: 'sheet-foot' }, h('span', { class: 'spacer' }), button('Cancel', () => s.close(), { kind: 'quiet' }), go)),
+  });
+  return s;
+}
+
+// --- Diagnostics: the checks of `cuse doctor` ---
+
+export async function openDiagnostics() {
+  const body = h('div', { class: 'sheet-body' }, h('p', { class: 'muted' }, 'Running the checks…'));
+  sheet({ title: 'Diagnostics', wide: true, body });
+  try {
+    const { rows } = await get('/api/doctor');
+    clear(body, h('dl', { class: 'details doctor' }, rows.map((r) => h('div', { class: 'drow' },
+      h('dt', null, h('span', { class: `doctor-mark ${r.ok === true ? 'ok' : r.ok === false ? 'bad' : 'none'}`, role: 'img', 'aria-label': r.ok === true ? 'Fine' : r.ok === false ? 'Problem' : 'Not set up' }, icon(r.ok === true ? 'check' : r.ok === false ? 'alert' : 'dot')), r.what),
+      h('dd', { class: 'mono wrap small' }, r.detail || '')))));
+  } catch (e) { clear(body, h('p', { class: 'error-text', role: 'alert' }, e.message)); }
 }
 
 function select(label, options, value) {
@@ -190,13 +248,16 @@ export function openPalette() {
     ['Show or hide the inspector', 'Ctrl I', () => togglePanel('right')],
     ['Stop the run', 'Ctrl .', () => stopCurrent()],
     ['Duplicate current task', '', () => openNewTask(state.sessions.find((s) => s.id === state.current)?.goal || '')],
-    ['Export current run', '', () => toast('Export is a UI placeholder — connect your session export API when it is ready.')],
+    ['Export current run (Markdown)', '', () => exportRun(state.current, 'md')],
+    ['Run diagnostics', '', () => openDiagnostics()],
     ['Settings', '', () => openSettings()],
     ['Settings: models and keys', '', () => openSettings('models')],
     ['Settings: permissions', '', () => openSettings('permissions')],
     ['Theme: follow the system', '', () => setTheme('system')],
     ['Theme: light', '', () => setTheme('light')],
     ['Theme: dark', '', () => setTheme('dark')],
+    ['Theme: rose light', '', () => setTheme('rose-light')],
+    ['Theme: rose dark', '', () => setTheme('rose-dark')],
     ['Theme: pink dark', '', () => setTheme('pink-dark')],
     ['Theme: green dark', '', () => setTheme('green-dark')],
     ['Theme: green light', '', () => setTheme('green-light')],

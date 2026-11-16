@@ -44,7 +44,7 @@ packaging/        cuse-server.spec (PyInstaller, the sidecar)
 | Method and path | Does |
 |---|---|
 | `GET /api/state` | `{version, home, workdir, config: {mode, toolsets, limits, browser, memory, models: {role: [..]}}, providers: [{name, kind, url, has_key}]}` |
-| `GET /api/sessions?q=` | newest first: `[{id, goal, status, started, ended, steps, seconds, cost, verified, folder, mode, workdir, toolsets, model}]`; `started`/`ended` are seconds since the epoch (as is every event's `t`). status: `running`, `waiting` (on the person), `done`, `gave_up`, `stopped`, `error`, `out_of_budget` |
+| `GET /api/sessions?q=` | newest first: `[{id, goal, status, started, ended, steps, seconds, cost, verified, folder, mode, workdir, toolsets, model}]`; `started`/`ended` are seconds since the epoch (as is every event's `t`). status: `running`, `waiting` (on the person), `paused`, `done`, `gave_up`, `stopped`, `error`, `out_of_budget` |
 | `POST /api/sessions` | `{goal, mode?, driver?, workdir?, toolsets?, browser?}` → `{id}`; the run starts |
 | `GET /api/sessions/{id}/events?after=seq` | `{events: [...], status, pending: [...]}`: the session log as written |
 | `POST /api/sessions/{id}/stop` | stops the run |
@@ -53,7 +53,16 @@ packaging/        cuse-server.spec (PyInstaller, the sidecar)
 | `DELETE /api/sessions/{id}` | removes a finished session's folder |
 | `GET /api/sessions/{id}/changes` | the backups made: `[{n, tool, paths, when}]` |
 | `POST /api/sessions/{id}/undo` | `{n?}` → `{restored: [...]}` |
-| `GET /api/sessions/{id}/file?path=` | a text file under the session folder or its working folder, capped at 200 KB |
+| `GET /api/sessions/{id}/file?path=` | a text file under the session folder or its working folder, or one the run wrote, capped at 200 KB; a picture (png, jpg, gif, webp) as a data URL with `image: true`, capped at 5 MB |
+| `POST /api/sessions/{id}/pause`, `/unpause` | waits (or carries on) between steps; status `paused`; a `pause {on}` event |
+| `POST /api/sessions/{id}/checkpoint` | `{label?}` → the `checkpoint {label, backup}` event |
+| `POST /api/sessions/{id}/rewind` | `{seq}` of a checkpoint, run not going → `201 {id, restored}`: backups after it put back, a fork made |
+| `POST /api/sessions/{id}/follow_up` | `{text}`: carries a finished, stopped or forked run on with the next request |
+| `GET /api/sessions/{id}/artifacts` | `[{path, name, how, exists, size, image}]`: files the run wrote, backed up, or pictures in its folder |
+| `GET /api/sessions/{id}/export?format=md\|json` | `{filename, kind, content}` |
+| `POST /api/pick-folder` | `{start?}` → `{path}` ("" when cancelled): the native folder dialog |
+| `GET /api/doctor` | `{rows: [{what, ok, detail}]}`: the checks of `cuse doctor` plus home and versions |
+| `GET /api/harness/overview?days=`, `/suites`, `/runs`, `/runs/{id}`, `/compare?a=&b=`; `POST /api/harness/suites/{set}/run` | the Harness views (docs/designs/app-controls.md, section 2) |
 | `POST /api/requests/{rid}` | answers a pending request: `{answer: once\|session\|always\|no}` or `{text}` |
 | `GET /api/stream` | server-sent events, one JSON object each (below) |
 | `GET`, `PUT /api/settings` | mode, toolsets, limits, browser, memory, models per role |

@@ -1,0 +1,47 @@
+# App controls, Harness data, look and motion: status (16 Nov 2026)
+
+Design: `docs/designs/app-controls.md`. Nothing committed.
+
+## Part A: run controls (works, seen in the browser against the real server)
+- Pause / Resume: the run waits after the step under way and shows "Paused". Resume carries on. In the live run, 25 s paused did not count: end seconds were 5.3.
+- Checkpoint: works on live and finished runs. It shows as a row in the transcript.
+- Rewind here: asks first (the card says that clicks, messages and commands are not undone). It puts the backups back and opens the fork. The composer then says "Continue" and sends a follow-up.
+- Export menu: Markdown or JSON, saved as a download. The route was checked. A real download was not clicked.
+- Preview: works for text in Artifacts and Changes. Pictures are covered by a unit test.
+- Open trace (step body, Artifacts): opens Traces on that session and event.
+- Diagnostics: available in Settings, Workspace and in the palette. It shows the real doctor rows.
+- Artifacts tab: lists files the run wrote, backups and pictures, with their size and whether they still exist. Each has Preview, and Show for files in the run's own folders.
+- Browse in New task: wired to `POST /api/pick-folder` (tkinter dialog). Tested only with a stand-in picker. It was not clicked live because it would open a native dialog on the owner's desktop.
+- The mock server has the same routes. They were only parse-checked, not opened in the browser.
+
+## Part B: Harness on real data (works)
+- Overview: done rate, checked-and-agreed count, refused finishes, median time and cost, the done-per-day chart, latest runs, and the gates. No `[harness.gates]` exists, so the page says how to add one.
+- Suites: 7 sets with their task counts and last result. "Run" asks first, showing the task count, the cost estimate and whether a browser is needed. Cancelled; no suite was started.
+- Runs: the bench result list, a run's tasks, and Compare. The table scrolls inside its panel at 800 px.
+- Traces: the event timeline with time, duration and tokens. The detail shows arguments, result, the gate's decision and the checker's facts, plus Copy JSON and Open the run.
+- Datasets, Baselines and Schedules are removed.
+
+## Part C: look and motion (works)
+- Codex's pair is back as the opt-in themes "Rose light" and "Rose dark". Its error colour was moved off the accent. The base `:root` is light, and System follows the OS.
+- Motion: page and panel entry, list items entering, a pulse on the running dot, hover lift on cards, sheets animating in and out, menus and toasts. Timings are 150-250 ms, using transform and opacity only.
+- Motion is off under prefers-reduced-motion and when the new Settings toggle "Reduce motion" is on. The toggle is remembered, and `theme.js` applies it before the first paint.
+- Contrast: a script checked every theme for at least 4.5:1 (text, link, ok, warn and bad on all surfaces, and button text on the accent). It now passes in all 10 themes after the fixes appended to `app.css`.
+- The development window has a normal frame again, so it is resizable and snaps. pywebview 6.2 has no edge hit-testing for frameless windows. Not opened live.
+- Seen in light, dark (system), Rose dark and Ocean light, at 1280 and 800 wide. No page-level horizontal scroll and no JS errors in the console. The only errors logged were 401 and reset responses on the old stream after server restarts.
+
+## Live run
+"Write the numbers 1 to 5 … numbers.txt, then read it back", with tool sets core and files, in a scratch folder.
+1. Paused after the first step, then made a checkpoint while paused.
+2. Resumed; the run finished done and was checked.
+3. Rewound to the checkpoint, which made a fork.
+4. Follow-up "append 6": the write was approved once, and the run finished done (file is 1-6).
+5. Rewound the fork: numbers.txt was restored to 1-5.
+
+## Tests
+- New: `tests/harness/test_app_controls.py` (8) and `tests/harness/test_harness_data.py` (4). All pass.
+- `pytest tests/harness`: 934 passed, 5 skipped, 1 failed. The failure is `test_browser_tools.py::test_a_sub_agents_tab_opens_behind_and_its_close_leaves_the_parents` (FakePage has no `opened`). It is in another builder's `cuse/tools/browser.py` change.
+
+## Not done / notes
+- Export uses a browser download; there is no Tauri save dialog.
+- The run header's clock counts paused time. Only the end record leaves it out.
+- Diagnostics checks for keys but does not call the models (the same as `cuse doctor`).

@@ -49,11 +49,15 @@ class App:
     """What the handlers share: the token, the runs, the stream, the flags."""
 
     def __init__(self, runs: Runs, hub: Hub, *, token: str | None = None, dev: bool = False,
-                 keepalive: float = KEEPALIVE, ui: Path = UI, reveal=None, version: str = ""):
+                 keepalive: float = KEEPALIVE, ui: Path = UI, reveal=None, version: str = "",
+                 pick=None, launch=None):
         self.runs, self.hub = runs, hub
         self.token = token or secrets.token_urlsafe(32)
         self.dev, self.keepalive, self.ui = dev, keepalive, Path(ui).resolve()
         self.reveal = reveal or _explorer
+        self.pick = pick or _pick_folder            # the native folder dialog (tests hand in their own)
+        self.launch = launch or subprocess.Popen    # starts the bench (tests hand in their own)
+        self.bench = None                           # the suite run this server started, if any
         self.version = version or _version()
         self.port = 0
         self.closing = threading.Event()
@@ -72,6 +76,28 @@ def _version() -> str:
 
 def _explorer(folder: Path) -> None:
     subprocess.Popen(["explorer.exe", str(folder)])
+
+
+_picking = threading.Lock()
+
+
+def _pick_folder(start: str = "") -> str:
+    """The native folder dialog (tkinter), on top of other windows; "" when cancelled."""
+    if not _picking.acquire(blocking=False):
+        raise ApiError(409, "A folder dialog is already open.")
+    try:
+        import tkinter
+        from tkinter import filedialog
+        root = tkinter.Tk()
+        root.withdraw()
+        root.attributes("-topmost", True)
+        try:
+            return filedialog.askdirectory(parent=root, initialdir=start or None, mustexist=True,
+                                           title="Choose the working folder") or ""
+        finally:
+            root.destroy()
+    finally:
+        _picking.release()
 
 
 # ---------------------------------------------------------------- the handler
@@ -315,7 +341,23 @@ def _ollama_answers(p: dict) -> bool:
 
 @route("GET", "/api/sessions")
 def sessions(app, query, **_):
-    return app.runs.list((query.get("q") or [""])[0])
+    """Every session, newest first; with q, the runs whose logs hold those words, best first
+    (cuse/search.py), each with its snippets. If the index cannot be used, the goal filter."""
+    q = (query.get("q") or [""])[0].strip()
+    if not q:
+        return app.runs.list()
+    from .. import search
+    try:
+        hits = search.find(app.runs.root, q, limit=None)
+    except Exception:               # no FTS5, a locked or unreadable index: search goals only
+        return app.runs.list(q)
+    rows = []
+    for hit in hits:
+        try:
+            rows.append({**app.runs.summary(hit["id"]), "snippets": hit["snippets"]})
+        except (OSError, ValueError, Refused):
+            continue                # removed since it was indexed
+    return rows
 
 
 @route("POST", "/api/sessions")
@@ -385,17 +427,169 @@ def read_file(app, sid, query, **_):
     folders = [f.resolve() for f in app.runs.folders(sid)]
     path = Path(raw)
     path = (path if path.is_absolute() else folders[0] / path).resolve()
-    if not any(path == f or f in path.parents for f in folders):
-        raise ApiError(403, "Only files under the session's folder or its working folder.")
+    if not any(path == f or f in path.parents for f in folders) \
+            and str(path) not in {a["path"] for a in app.runs.artifacts(sid)}:     # a file the run wrote
+        raise ApiError(403, "Only files under the session's folder or its working folder, or files the run wrote.")
     if SECRET_NAMES.match(path.name):
         raise ApiError(403, "That file holds secrets; it is not shown.")
     if not path.is_file():
         raise ApiError(404, "No such file.")
     size = path.stat().st_size
+    kind = IMAGE_TYPES.get(path.suffix.lower())
+    if kind:                                    # a picture: as a data URL, up to IMAGE_CAP
+        if size > IMAGE_CAP:
+            raise ApiError(413, "The picture is over 5 MB; open its folder instead.")
+        import base64
+        return {"path": str(path), "size": size, "truncated": False, "image": True,
+                "content": f"data:{kind};base64,{base64.b64encode(path.read_bytes()).decode()}"}
     with open(path, "rb") as f:
         data = f.read(FILE_CAP)
     return {"path": str(path), "size": size, "truncated": size > FILE_CAP,
             "content": data.decode("utf-8", errors="replace")}
+
+
+IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
+               ".webp": "image/webp"}
+IMAGE_CAP = 5 * 1024 * 1024
+
+
+# ---- run controls (docs/designs/app-controls.md)
+
+def _seq(body) -> int:
+    seq = body.get("seq")
+    if not isinstance(seq, int) or isinstance(seq, bool):
+        raise ApiError(400, "seq must be an event number.")
+    return seq
+
+
+@route("POST", "/api/sessions/{sid}/pause")
+def pause(app, sid, **_):
+    app.runs.dir(sid)
+    app.runs.pause(sid, True)
+    return {"ok": True, "status": app.runs.status(sid)}
+
+
+@route("POST", "/api/sessions/{sid}/unpause")
+def unpause(app, sid, **_):
+    app.runs.dir(sid)
+    app.runs.pause(sid, False)
+    return {"ok": True, "status": app.runs.status(sid)}
+
+
+@route("POST", "/api/sessions/{sid}/checkpoint")
+def checkpoint(app, sid, body, **_):
+    app.runs.dir(sid)
+    return app.runs.checkpoint(sid, str(body.get("label") or ""))
+
+
+@route("POST", "/api/sessions/{sid}/rewind")
+def rewind(app, sid, body, **_):
+    app.runs.dir(sid)
+    return 201, app.runs.rewind(sid, _seq(body))
+
+
+@route("POST", "/api/sessions/{sid}/follow_up")
+def follow_up(app, sid, body, **_):
+    app.runs.dir(sid)
+    app.runs.follow_up(sid, body.get("text", ""))
+    return {"ok": True}
+
+
+@route("GET", "/api/sessions/{sid}/artifacts")
+def artifacts(app, sid, **_):
+    app.runs.dir(sid)
+    return app.runs.artifacts(sid)
+
+
+@route("GET", "/api/sessions/{sid}/export")
+def export(app, sid, query, **_):
+    app.runs.dir(sid)
+    return app.runs.export(sid, (query.get("format") or ["md"])[0])
+
+
+@route("POST", "/api/pick-folder")
+def pick_folder(app, body, **_):
+    start = str(body.get("start") or "")
+    return {"path": app.pick(start if start and Path(start).is_dir() else "")}
+
+
+@route("GET", "/api/doctor")
+def doctor(app, **_):
+    """The checks of `cuse doctor` (less the terminal's size), the home folder, the versions."""
+    cfg = app.config()
+    rows = []
+    try:
+        from ..tui import commands
+        rows = [{"what": w, "ok": ok, "detail": d} for w, ok, d in commands.doctor_rows(cfg) if w != "terminal"]
+    except Exception as e:
+        rows.append({"what": "checks", "ok": False, "detail": f"could not run: {type(e).__name__}"})
+    home = Path(cfg.root)
+    try:
+        probe = home / f".write-test-{secrets.token_hex(3)}"
+        probe.write_text("", encoding="utf-8")
+        probe.unlink()
+        rows.append({"what": "home", "ok": True, "detail": f"{home} (writable)"})
+    except OSError as e:
+        rows.append({"what": "home", "ok": False, "detail": f"{home}: {type(e).__name__}"})
+    rows.append({"what": "versions", "ok": True,
+                 "detail": f"cuse {app.version}, Python {sys.version.split()[0]}"})
+    return {"rows": rows}
+
+
+# ---- the Harness views (cuse/app/harness_data.py)
+
+def _days(query) -> int:
+    try:
+        return max(1, min(365, int((query.get("days") or ["30"])[0])))
+    except ValueError:
+        raise ApiError(400, "days must be a number.") from None
+
+
+@route("GET", "/api/harness/overview")
+def harness_overview(app, query, **_):
+    from . import harness_data
+    return harness_data.overview(app.config(), app.runs, _days(query))
+
+
+@route("GET", "/api/harness/suites")
+def harness_suites(app, **_):
+    from . import harness_data
+    return harness_data.suites(app.config(), running=_bench_running(app))
+
+
+@route("POST", "/api/harness/suites/{name}/run")
+def harness_run_suite(app, name, **_):
+    from . import harness_data
+    if _bench_running(app):
+        raise ApiError(409, "A suite is already running.")
+    command = harness_data.suite_command(app.config(), name)
+    app.bench = app.launch(command, cwd=str(harness_data.repo()))
+    return 202, {"ok": True, "set": name, "pid": getattr(app.bench, "pid", None)}
+
+
+def _bench_running(app) -> bool:
+    return bool(app.bench is not None and app.bench.poll() is None)
+
+
+@route("GET", "/api/harness/runs")
+def harness_runs(app, **_):
+    from . import harness_data
+    return harness_data.runs(app.config())
+
+
+@route("GET", "/api/harness/runs/{rid}")
+def harness_run(app, rid, **_):
+    from . import harness_data
+    return harness_data.run(app.config(), rid)
+
+
+@route("GET", "/api/harness/compare")
+def harness_compare(app, query, **_):
+    from . import harness_data
+    a, b = (query.get("a") or [""])[0], (query.get("b") or [""])[0]
+    if not a or not b:
+        raise ApiError(400, "Give two runs: a and b.")
+    return harness_data.compare(app.config(), a, b)
 
 
 @route("POST", "/api/requests/{rid}")

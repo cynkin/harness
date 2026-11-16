@@ -4,7 +4,8 @@ import { icon } from '../icons.js';
 import { state, set, on, run as runOf, currentSession, touch } from '../store.js';
 import { get, post, del, enc } from '../api.js';
 import { summarize, noteText, ANSWER } from '../summary.js';
-import { toast, openNewTask, startTask, loadRun, refreshSessions } from '../app.js';
+import { toast, openNewTask, startTask, loadRun, refreshSessions, openTrace } from '../app.js';
+import { confirmSheet } from './sheets.js';
 
 const PAGE = 300;                  // rows rendered at once; earlier ones on request
 const NOTES = new Set(['reminder', 'compaction', 'compaction_short', 'retry']);
@@ -33,7 +34,7 @@ export function mountRun(main) {
   on(['current', 'view'], render);
   on(['events'], () => appendNew());
   on(['pending'], () => renderPending());
-  on(['sessions', 'runstatus'], () => { renderHeader(); el.composer.update(); renderPlanLine(); });
+  on(['sessions', 'runstatus'], () => { renderHeader(); el.composer.update(); renderPlanLine(); syncRewind(); });
   on(['panels'], renderPlanLine);
   setInterval(() => { const s = currentSession(); if (s && isLive(s.status)) renderHeader(); }, 1000);
 }
@@ -116,10 +117,13 @@ function renderHeader() {
     started ? h('span', null, `Started ${clockTime(started)}`) : null,
   ].filter(Boolean);
   const actions = [];
+  if (status === 'running' || status === 'waiting') actions.push(button('Pause', () => act('pause'), { icon: 'pause', kind: 'quiet', title: 'Pause before the next step; a step under way finishes first' }));
+  if (status === 'paused') actions.push(button('Resume', () => act('unpause'), { icon: 'play', kind: 'primary' }));
   if (status === 'stopped') actions.push(button('Resume', () => act('resume'), { icon: 'play' }));
+  if (status) actions.push(button('Checkpoint', () => addCheckpoint(), { icon: 'bookmark', kind: 'quiet', title: 'Mark this point; a finished run can be rewound to it' }));
   if (status && !isLive(status)) actions.push(button('Run again', () => openNewTask(goal), { icon: 'play', kind: 'quiet' }));
   if (s?.workdir || s?.folder) actions.push(button('Show folder', () => post('/api/reveal', { path: s.folder || s.workdir }).catch(fail), { icon: 'folder', kind: 'quiet' }));
-  if (status && !isLive(status)) actions.push(button('Export', () => preview('Run export'), { icon: 'download', kind: 'quiet', title: 'Export is ready for your session-report backend' }));
+  if (status && !isLive(status)) actions.push(exportMenu());
   if (status && !isLive(status)) actions.push(removeButton());
   clear(el.header,
     h('h1', { class: 'goal' }, goal),
@@ -147,7 +151,79 @@ async function act(what) {
 }
 
 const fail = (e) => toast(e.message, 'error');
-const preview = (name) => toast(`${name} is a UI placeholder — connect your run-control API when it is ready.`);
+
+// A run that is not going writes its checkpoint with no listener: fetch the new event.
+async function addCheckpoint() {
+  const r = runOf(shown);
+  const n = r.events.filter((e) => e.type === 'checkpoint').length + 1;
+  try {
+    await post(`/api/sessions/${enc(shown)}/checkpoint`, { label: `Checkpoint ${n}` });
+    toast(`Checkpoint ${n} marked.`);
+    if (!isLive(r.status || currentSession()?.status)) { r.load = 'idle'; loadRun(shown); }
+  } catch (e) { fail(e); }
+}
+
+function exportMenu() {
+  const close = () => { menu.hidden = true; b.setAttribute('aria-expanded', 'false'); };
+  const menu = h('div', { class: 'menu', role: 'menu', hidden: true },
+    [['md', 'Markdown report'], ['json', 'Event log (JSON)']].map(([fmt, label]) =>
+      h('button', { class: 'menu-item', type: 'button', role: 'menuitem', onclick: () => { close(); exportAs(fmt); } }, label)));
+  const b = button('Export', () => {
+    const open = menu.hidden;
+    menu.hidden = !open; b.setAttribute('aria-expanded', String(open));
+    if (open) menu.querySelector('button').focus();
+  }, { icon: 'download', kind: 'quiet', 'aria-haspopup': 'menu', 'aria-expanded': 'false' });
+  menu.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') { ev.stopPropagation(); close(); b.focus(); } });
+  menu.addEventListener('focusout', (ev) => { if (!menu.contains(ev.relatedTarget) && ev.relatedTarget !== b) close(); });
+  return h('span', { class: 'menu-wrap' }, b, menu);
+}
+
+const exportAs = (fmt) => exportRun(shown, fmt);
+
+export async function exportRun(id, fmt = 'md') {
+  if (!id) { toast('Open a run first.', 'error'); return; }
+  try {
+    const f = await get(`/api/sessions/${enc(id)}/export?format=${fmt}`);
+    const url = URL.createObjectURL(new Blob([f.content], { type: f.kind }));
+    const a = h('a', { href: url, download: f.filename, hidden: true });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+    toast(`Saved ${f.filename} to your downloads.`);
+  } catch (e) { fail(e); }
+}
+
+function rewindTo(e) {
+  const label = e.label || 'this checkpoint';
+  confirmSheet({
+    title: 'Rewind to this checkpoint?',
+    lines: [
+      `Files this run changed after “${label}” are put back from their backups, and a new run starts from this point. This run is kept as it is.`,
+      'Clicks, sent messages and commands that already ran are not undone. Files the run created after the checkpoint stay where they are.',
+    ],
+    confirm: 'Rewind',
+    onConfirm: async () => {
+      const res = await post(`/api/sessions/${enc(shown)}/rewind`, { seq: e.seq });
+      await refreshSessions();
+      set({ current: res.id, view: 'run' });
+      const n = res.restored?.length || 0;
+      toast(`Rewound. ${n ? `${n} file${n === 1 ? '' : 's'} put back. ` : ''}Write the next request to carry on.`);
+    },
+  });
+}
+
+function checkpointRow(e, r) {
+  const live = isLive(r.status || currentSession()?.status);
+  return h('div', { class: 'checkpoint', dataset: { say: `Checkpoint: ${e.label || ''}` } },
+    icon('bookmark'), h('span', { class: 'checkpoint-label' }, e.label || 'Checkpoint'),
+    e.t ? h('span', { class: 'secs' }, clockTime(toMs(e.t))) : null, h('span', { class: 'spacer' }),
+    button('Rewind here', () => rewindTo(e), { kind: 'quiet small rewind', icon: 'undo', hidden: live }));
+}
+
+function syncRewind() {
+  if (!el.log || !shown) return;
+  const live = isLive(runOf(shown).status || currentSession()?.status);
+  el.log.querySelectorAll('.rewind').forEach((b) => { b.hidden = live; });
+}
 
 // --- transcript ---
 
@@ -225,6 +301,12 @@ function rowFor(e, ctx, r) {
     case 'approval': return approvalLine(e);
     case 'verify': ctx.verify = e; return e.ok ? null : noteRow(e);
     case 'end': return endCard(e, ctx.verify);
+    case 'checkpoint': return checkpointRow(e, r);
+    case 'pause': return h('div', { class: 'hnote pause-note', dataset: { say: e.on ? 'Paused' : 'Resumed' } },
+      h('span', { class: 'hnote-line' }, h('span', { class: 'chev' }, icon(e.on ? 'pause' : 'play')), h('span', null, e.on ? 'Paused by you' : 'Resumed')));
+    case 'fork': return h('div', { class: 'hnote fork-note', dataset: { say: 'Rewound from an earlier run' } },
+      h('span', { class: 'hnote-line' }, h('span', { class: 'chev' }, icon('undo')), h('span', null, 'Rewound to here from an earlier run.'),
+        button('Open the original', () => set({ current: e.source }), { kind: 'link' })));
     case 'change': case 'start': case 'system': return null;
     default: return NOTES.has(e.type) ? noteRow(e) : noteRow(e);
   }
@@ -256,6 +338,7 @@ function fillBody(body, e) {
   body.append(
     args ? block('Arguments', args) : null,
     block(e.ok === false ? 'Result (failed)' : 'Result', content || '(nothing returned)'),
+    h('div', { class: 'step-actions' }, button('Open trace', () => openTrace(shown, e.seq), { kind: 'quiet small', icon: 'branch' })),
   );
 }
 
@@ -406,6 +489,12 @@ function composer() {
     return !!(s && state.view === 'run' && isLive(runOf(s.id).status || s.status));
   }
 
+  // A run made by Rewind carries on with the person's next request (a follow-up).
+  function forked() {
+    const s = currentSession();
+    return !!(s && state.view === 'run' && !live() && runOf(s.id).events.some((e) => e.type === 'fork'));
+  }
+
   async function submit() {
     const text = ta.value.trim();
     if (!text || busy) { ta.focus(); return; }
@@ -414,6 +503,9 @@ function composer() {
       if (live()) {
         await post(`/api/sessions/${enc(state.current)}/message`, { text });
         toast('Note sent. The agent reads it before its next step.');
+      } else if (forked()) {
+        await post(`/api/sessions/${enc(state.current)}/follow_up`, { text });
+        refreshSessions();
       } else {
         await startTask({ goal: text });
       }
@@ -423,14 +515,14 @@ function composer() {
   }
 
   function update() {
-    const l = live();
-    ta.placeholder = l ? 'Add a note for the agent' : 'Describe a task for this PC';
-    ta.setAttribute('aria-label', l ? 'Note for the agent' : 'New task');
-    send.lastChild.textContent = l ? 'Send note' : 'Start task';
-    stop.hidden = !l; options.hidden = l;
-    hint.textContent = l ? 'The agent reads notes before its next step' : 'Ctrl+Enter to start';
-    context.hidden = l;
-    if (!l) {
+    const l = live(), f = forked();
+    ta.placeholder = l ? 'Add a note for the agent' : f ? 'Ask for the next thing in this run' : 'Describe a task for this PC';
+    ta.setAttribute('aria-label', l ? 'Note for the agent' : f ? 'Next request' : 'New task');
+    send.lastChild.textContent = l ? 'Send note' : f ? 'Continue' : 'Start task';
+    stop.hidden = !l; options.hidden = l || f;
+    hint.textContent = l ? 'The agent reads notes before its next step' : f ? 'Carries this run on from the checkpoint' : 'Ctrl+Enter to start';
+    context.hidden = l || f;
+    if (!l && !f) {
       const mode = state.info?.config?.mode || 'ask';
       context.textContent = mode === 'plan' ? 'Plan only' : mode === 'goal' ? 'Follows your goal' : 'Asks before risky actions';
     }

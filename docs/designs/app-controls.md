@@ -22,6 +22,25 @@ and flattened the look. This design puts both back, working. It replaces "The lo
 Any button whose backend is not there yet is not shown. No toast may tell the person to
 "connect an API".
 
+As built (16 Nov):
+- The pause is logged by the app as `{"type": "pause", "on": true|false}`; the loop's wait is
+  one place at the top of `Run.go`'s step loop and moves `Run.started` on by the paused time.
+- A checkpoint's `backup` field is `undo.mark()`; Rewind calls `undo.restore_after(mark)` (newest
+  change first) and `Session.fork(seq)`, which writes the log up to `seq` and a
+  `{"type": "fork", "source", "at"}` event. The fork is continued with
+  `POST /api/sessions/{id}/follow_up {text}` (loop.run with `follow_up=`); in the run view, the
+  composer of a forked run says "Continue". A checkpoint can be added to a finished run too.
+- Export answers JSON `{filename, kind, content}`; the page saves it as a download (no Tauri
+  save dialog yet).
+- `/file` also serves a file the run itself wrote (from the artifacts list) when it lies outside
+  the session's working folder, so Preview works for CLI and bench sessions.
+- Diagnostics reuses `cuse.tui.commands.doctor_rows` (keys and models are checked for a key,
+  not called), without the terminal row, plus home writable and versions. It opens from
+  Settings, Workspace and from the command palette.
+- Artifacts lists `write_file`, `edit_file` and `download` paths, backups, and pictures in the
+  session folder; "Show" appears only when the file's folder is the run's working or session
+  folder (`/api/reveal` allows nothing else).
+
 ## 2. Harness views on real data
 
 One source: the bench's result files and the session logs. New module `cuse/app/harness_data.py`;
@@ -37,6 +56,12 @@ routes under `/api/harness/`. Nothing in `views/harness.js` may be a constant.
 
 An installed copy has no `bench/` folder: Suites and Runs then say so in one line, and Overview
 and Traces work from sessions alone.
+
+As built (16 Nov): results are read from `runs/bench_harness/<stamp>/results.jsonl` (the bench's
+real folder). A suite's "last result" is the newest bench run that holds any of its tasks. The
+estimate is that run's cost for those tasks. The false-claim rate is the share of `done` rows
+the bench judged failed. With no `[harness.gates]` in cuse.toml the Overview says how to add one.
+Run suite starts `python scripts/bench_harness.py --set <set>` (one at a time, 409 otherwise).
 
 ## 3. Look and motion
 
@@ -57,6 +82,15 @@ file, and the review file describes Codex's block) and keep the review's bug fix
   `easy_drag=False` with a resize border, or go back to a normal frame).
 - **Not negotiable:** untrusted text is never inserted as HTML; an approval card never invents
   a reason; no control without a working backend.
+
+As built (16 Nov): Codex's default pair is back as the opt-in themes "Rose light" and "Rose
+dark" (its error colour moved to an orange-red so it is not the accent); system, Light and Dark
+keep the neutral ink look, and the base `:root` is light. Motion is one block at the end of
+`app.css` (`m-*` keyframes, 150-250 ms); `html.reduce-motion` (Settings, Appearance, "Reduce
+motion", stored as `cuse.reduce-motion`, applied before first paint by `theme.js`) and
+`prefers-reduced-motion` switch all of it off. Every theme passes 4.5:1 for text, links and
+status colours on every surface. The development window went back to the normal Windows frame
+(pywebview 6.2 cannot resize a frameless WinForms window from its edges).
 
 ## Files
 

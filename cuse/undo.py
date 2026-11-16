@@ -89,6 +89,21 @@ def undo(session_dir, n: int | None = None) -> list[str]:
     return restored
 
 
+def mark(session_dir) -> int:
+    """The number of the latest change so far (0 when none): what a checkpoint remembers."""
+    return max((int(r.get("n", 0)) for r in changes(session_dir)), default=0)
+
+
+def restore_after(session_dir, n: int) -> list[str]:
+    """Put back every change numbered above `n` that is not undone yet, newest first, so each
+    file ends as it was at mark `n`. Returns the paths put back."""
+    restored = []
+    for record in sorted(changes(session_dir), key=lambda r: -int(r.get("n", 0))):
+        if int(record.get("n", 0)) > n and not record.get("undone"):
+            restored += [p for p in undo(session_dir, record["n"]) if p not in restored]
+    return restored
+
+
 def _session_dir(name: str) -> Path:
     p = Path(name)
     if p.is_dir():

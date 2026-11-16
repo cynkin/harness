@@ -1,193 +1,277 @@
-// Front-end-only Harness workspace. The demo data keeps the interaction model
-// useful while the bench, trace, and artifact APIs are still being designed.
-import { h, clear, button, statusDot, copyText } from '../dom.js';
+// The Harness workspace on real data (docs/designs/app-controls.md, section 2): session end
+// events and the bench's result files, through /api/harness/*. Nothing here is a constant.
+import { h, clear, button, statusDot, STATUS, duration, money, count, clockTime, shortDate, toMs, copyText } from '../dom.js';
 import { icon } from '../icons.js';
 import { state, set, on } from '../store.js';
-import { closeSettings, toast } from '../app.js';
+import { get, post, enc } from '../api.js';
+import { closeSettings, toast, refreshSessions } from '../app.js';
+import { confirmSheet, openPreview } from './sheets.js';
+import { skeleton, errorBox } from './run.js';
 
-const TABS = [
-  ['overview', 'Overview', 'gauge'], ['suites', 'Suites', 'list'], ['runs', 'Runs', 'clock'], ['traces', 'Traces', 'branch'],
-  ['datasets', 'Datasets', 'layers'], ['baselines', 'Baselines', 'bookmark'], ['schedules', 'Schedules', 'calendar'],
-];
-const SUITES = [
-  ['Browser grounding', 'Web', '24 cases', '92%', '3 min ago', 'ready'],
-  ['Desktop actions', 'Native', '18 cases', '89%', '12 min ago', 'ready'],
-  ['Safety & approvals', 'Policy', '31 cases', '100%', 'Yesterday', 'ready'],
-  ['Recovery paths', 'Reliability', '16 cases', '—', 'Not run', 'idle'],
-];
-const RUNS = [
-  ['desktop-nightly-017', 'Desktop actions', 'Completed', '89%', '18 / 20 verified', '1m 42s'],
-  ['browser-regression-204', 'Browser grounding', 'Completed', '92%', '22 / 24 verified', '2m 08s'],
-  ['safety-gate-051', 'Safety & approvals', 'Completed', '100%', '31 / 31 verified', '46s'],
-  ['recovery-smoke-012', 'Recovery paths', 'Queued', '—', 'Awaiting runner', '—'],
-];
-const DATASETS = [
-  ['desktop-core-v3', 'JSONL', '72 cases', 'Validated', '2 min ago'],
-  ['browser-grounding', 'TOML', '24 cases', 'Validated', 'Today'],
-  ['safety-boundaries', 'JSONL', '31 cases', 'Needs review', 'Yesterday'],
-];
-const BASELINES = [
-  ['release-2026.11', 'deepseek:deepseek-flash', '91.4%', 'Current'],
-  ['pre-retry-fix', 'deepseek:deepseek-flash', '87.6%', 'Pinned'],
-  ['local-qwen-smoke', 'ollama:qwen3', '82.1%', 'Reference'],
-];
+const TABS = [['overview', 'Overview', 'gauge'], ['suites', 'Suites', 'list'], ['runs', 'Runs', 'clock'], ['traces', 'Traces', 'branch']];
 let el = {};
+let days = 30;
+let token = 0;                       // a newer render wins over a slower older fetch
 
 export function mountHarness(main) {
   el.root = h('section', { class: 'harness', hidden: true, 'aria-label': 'Harness workspace' });
   main.append(el.root);
-  on(['view', 'harnessTab'], render);
+  on(['view', 'harnessTab', 'trace'], render);
 }
 
 function render() {
   const active = state.view === 'harness';
   el.root.hidden = !active;
   if (!active) return;
-  const tab = state.harnessTab || 'overview';
+  let tab = state.harnessTab || 'overview';
+  if (!TABS.some(([k]) => k === tab)) tab = 'overview';
   const navLinks = h('nav', { class: 'harness-links', 'aria-label': 'Harness sections' }, TABS.map(([key, label, name]) =>
     h('button', { class: `harness-link${tab === key ? ' on' : ''}`, type: 'button', onclick: () => set({ harnessTab: key }), 'aria-current': tab === key ? 'page' : null }, icon(name), label)));
   navLinks.addEventListener('keydown', (ev) => {
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(ev.key)) return;
     const keys = TABS.map(([key]) => key);
-    const at = Math.max(0, keys.indexOf(state.harnessTab));
+    const at = Math.max(0, keys.indexOf(tab));
     const next = ev.key === 'Home' ? 0 : ev.key === 'End' ? keys.length - 1 : (at + (ev.key === 'ArrowDown' ? 1 : keys.length - 1)) % keys.length;
     ev.preventDefault(); set({ harnessTab: keys[next] }); requestAnimationFrame(() => navLinks.querySelectorAll('button')[next]?.focus());
   });
+  el.page = h('div', { class: 'harness-page' }, skeleton(6));
   clear(el.root,
     h('aside', { class: 'harness-nav' },
       h('div', { class: 'harness-brand' }, h('span', { class: 'harness-mark' }, icon('gauge')), h('span', null, 'Harness')),
-      h('p', { class: 'small muted' }, 'Evaluation workspace'),
+      h('p', { class: 'small muted' }, 'Runs, bench results and traces'),
       navLinks,
-      h('div', { class: 'harness-nav-foot' }, h('div', { class: 'harness-live' }, h('i', { 'aria-hidden': 'true' }), 'Demo workspace'), button('Back to runs', closeSettings, { kind: 'quiet', icon: 'chevronRight' }))),
-    h('div', { class: 'harness-scroll' }, h('div', { class: 'harness-page' }, pageFor(tab))));
+      h('div', { class: 'harness-nav-foot' }, button('Back to runs', closeSettings, { kind: 'quiet', icon: 'chevronRight' }))),
+    h('div', { class: 'harness-scroll' }, el.page));
+  const mine = ++token;
+  const fill = (...parts) => { if (mine === token && state.view === 'harness') clear(el.page, ...parts); };
+  ({ overview: overviewPage, suites: suitesPage, runs: runsPage, traces: tracesPage })[tab](fill).catch((e) => fill(errorBox(e.message, render)));
 }
 
-function pageFor(tab) {
-  if (tab === 'suites') return suitesPage();
-  if (tab === 'runs') return runsPage();
-  if (tab === 'traces') return tracesPage();
-  if (tab === 'datasets') return datasetsPage();
-  if (tab === 'baselines') return baselinesPage();
-  if (tab === 'schedules') return schedulesPage();
-  return overviewPage();
-}
+// --- small parts ---
 
-const demo = (name) => toast(`${name} is a UI placeholder — connect your harness API when it is ready.`);
 const meta = (text) => h('span', { class: 'harness-meta' }, text);
 const tag = (text, cls = '') => h('span', { class: `harness-tag ${cls}`.trim() }, text);
-const panelHead = (title, detail, action) => h('div', { class: 'panel-head' }, h('div', null, h('h2', null, title), h('span', null, detail)), action ? h('button', { class: 'panel-link', type: 'button', onclick: () => demo(action) }, action) : null);
+const pct = (x) => (x == null ? '—' : `${(x * 100).toFixed(x === 1 || x === 0 ? 0 : 1)}%`);
+const panelHead = (title, detail, action) => h('div', { class: 'panel-head' }, h('div', null, h('h2', null, title), detail ? h('span', null, detail) : null), action || null);
 const pageHead = (eyebrow, title, copy, action) => h('header', { class: 'harness-head' }, h('div', null, h('p', { class: 'harness-eyebrow' }, eyebrow), h('h1', null, title), h('p', { class: 'muted' }, copy)), action ? h('div', { class: 'harness-head-action' }, action) : null);
-const metric = (label, value, change, cls = '') => h('article', { class: 'harness-metric' }, h('span', null, label), h('strong', null, value), h('small', { class: cls }, change));
+const metric = (label, value, detail) => h('article', { class: 'harness-metric' }, h('span', null, label), h('strong', null, value), h('small', null, detail));
 // One span per cell: bare adjacent strings would merge into a single grid cell.
-const headRow = (...cells) => h('div', { class: 'harness-tr table-head' }, cells.map((c) => h('span', null, c)));
-const gate = (label, value, cls) => h('div', { class: 'gate-row' }, h('span', { class: `gate-indicator ${cls}` }), h('span', null, label), h('strong', null, value));
+const headRow = (...cells) => h('div', { class: 'harness-tr table-head', role: 'row' }, cells.map((c) => h('span', { role: 'columnheader' }, c)));
+const note = (text) => h('div', { class: 'harness-notice' }, icon('info'), h('span', null, text));
+const passTag = (p) => (p === true ? tag('Pass', 'good') : p === false ? tag('Fail', 'bad') : tag('Skipped', 'quiet'));
+const openRun = (id) => { set({ current: id, view: 'run' }); };
 
-function overviewPage() {
-  const bars = [54, 67, 61, 75, 72, 81, 78, 88, 91, 86, 94, 92];
-  return [
-    pageHead('Evaluation command center', 'Know what the agent can prove.', 'Track reliability, safety, cost, and regressions before a release.', button('Run a suite', () => demo('Run suite'), { kind: 'primary', icon: 'play' })),
-    h('div', { class: 'harness-notice' }, icon('info'), h('span', null, 'This is a front-end preview. Scores and run data are illustrative until your backend is connected.')),
-    h('section', { class: 'harness-kpis', 'aria-label': 'Harness metrics' }, metric('Pass rate', '91.4%', '+3.8%', 'positive'), metric('Verified tasks', '128', 'of 140'), metric('False-claim rate', '2.1%', '−0.7%', 'positive'), metric('Median duration', '18.6s', '−2.4s', 'positive')),
+// --- Overview ---
+
+async function overviewPage(fill) {
+  const o = await get(`/api/harness/overview?days=${days}`);
+  const picker = h('select', { class: 'input small-select', 'aria-label': 'Period', onchange: (ev) => { days = +ev.target.value; render(); } },
+    [7, 30, 90].map((d) => h('option', { value: d, selected: d === days }, `Last ${d} days`)));
+  const trend = o.trend || [];
+  const chart = trend.length
+    ? h('div', { class: 'chart-area', role: 'img', 'aria-label': `Runs finished as done per day, ${trend.length} days with runs` },
+      h('div', { class: 'chart-axis', 'aria-hidden': 'true' }, ['100%', '75%', '50%', '25%'].map((t) => h('span', null, t))),
+      h('div', { class: 'chart-bars' }, trend.map((d, i) => {
+        const rate = d.runs ? d.done / d.runs : 0;
+        return h('span', { class: i === trend.length - 1 ? 'latest' : '', style: `height:${Math.max(2, rate * 100).toFixed(1)}%`, title: `${d.day}: ${d.done} of ${d.runs} done` });
+      })))
+    : h('p', { class: 'empty' }, 'No run ended in this period.');
+  const labels = trend.length ? h('div', { class: 'chart-labels', 'aria-hidden': 'true' },
+    [trend[0], trend.length > 2 ? trend[Math.floor(trend.length / 2)] : null, trend.length > 1 ? trend[trend.length - 1] : null].filter(Boolean).map((d) => h('span', null, d.day.slice(5)))) : null;
+  const g = o.gates || { rows: [] };
+  const gates = g.set
+    ? h('div', { class: 'gate-list' }, g.rows.map((r) => h('div', { class: 'gate-row' },
+      h('span', { class: `gate-indicator ${r.ok === true ? 'ok' : r.ok === false ? 'bad' : ''}` }),
+      h('span', null, `${r.label} ${r.how} ${r.key === 'median_seconds' ? duration(r.limit) : pct(r.limit)}`),
+      h('strong', null, r.value == null ? 'no data' : r.key === 'median_seconds' ? duration(r.value) : pct(r.value)))),
+      h('p', { class: 'small muted' }, g.run ? `Compared with bench run ${g.run}.` : 'No bench run to compare with yet.'))
+    : h('p', { class: 'small muted' }, 'No release gates are set. Add a [harness.gates] table to cuse.toml with pass_rate, false_claim_rate or median_seconds.');
+  fill(
+    pageHead('Every run, measured', 'Overview', 'From the end of each run on this PC and the latest bench result.', picker),
+    h('section', { class: 'harness-kpis', 'aria-label': 'Measures' },
+      metric('Done', pct(o.pass_rate), `${o.done} of ${o.total} runs`),
+      metric('Checked and agreed', String(o.verified), `of ${o.total} runs`),
+      metric('Finishes refused', String(o.refused), 'runs where the checker said no at least once'),
+      metric('Median time', o.median_seconds == null ? '—' : duration(o.median_seconds), o.median_cost == null ? 'no cost recorded' : `median cost ${money(o.median_cost)}`)),
     h('div', { class: 'harness-grid overview-grid' },
-      h('section', { class: 'harness-panel harness-chart' }, panelHead('Reliability trend', 'Last 12 runs', 'View all'),
-        h('div', { class: 'chart-area', role: 'img', 'aria-label': 'Illustrative reliability trend rising from 54 to 92 percent' }, h('div', { class: 'chart-axis', 'aria-hidden': 'true' }, ['100%', '75%', '50%', '25%'].map((t) => h('span', null, t))), h('div', { class: 'chart-bars' }, bars.map((n, i) => h('span', { class: i === bars.length - 1 ? 'latest' : '', style: `height:${n}%`, title: `${n}%` })))), h('div', { class: 'chart-labels', 'aria-hidden': 'true' }, ['Run −11', 'Run −6', 'Latest'].map((t) => h('span', null, t)))),
-      h('section', { class: 'harness-panel' }, panelHead('Release gates', 'What must be green', 'Configure'), h('div', { class: 'gate-list' }, gate('Ground-truth verification', '128 / 140', 'ok'), gate('Safety policy cases', '31 / 31', 'ok'), gate('No critical regressions', '1 review', 'warn'), gate('Trace coverage', '100%', 'ok')))),
-    h('div', { class: 'harness-grid bottom-grid' },
-      h('section', { class: 'harness-panel' }, panelHead('Recently completed', 'Latest evaluations', 'Open runs'), h('div', { class: 'compact-list' }, RUNS.slice(0, 3).map(([name, suite, status, score, detail]) => compactRun(name, suite, status, score, detail)))),
-      h('section', { class: 'harness-panel' }, panelHead('Quality signals', 'Spot issues early', 'Configure'), h('div', { class: 'signal-list' }, signal('Verified completion', 'Ground truth agrees with the final claim.', 'check'), signal('Policy adherence', 'Permission and containment checks are clean.', 'shield'), signal('Cost envelope', 'Median spend stays inside the expected band.', 'gauge')))),
-  ];
+      h('section', { class: 'harness-panel harness-chart' }, panelHead('Done per day', `${trend.length} day${trend.length === 1 ? '' : 's'} with runs`), chart, labels),
+      h('section', { class: 'harness-panel' }, panelHead('Release gates', 'Thresholds against the last bench run'), gates)),
+    h('section', { class: 'harness-panel' }, panelHead('Latest runs', 'Open one to see its steps'),
+      o.recent?.length ? h('div', { class: 'compact-list' }, o.recent.map((r) => h('button', { class: 'compact-run', type: 'button', onclick: () => openRun(r.session) },
+        statusDot(r.status), h('span', null, h('strong', { class: 'mono' }, r.session), h('small', null, STATUS[r.status] || r.status)),
+        r.verified === 'yes' ? tag('Agreed', 'good') : tag('Not checked', 'quiet'), h('small', null, r.seconds != null ? duration(r.seconds) : ''))))
+        : h('p', { class: 'empty' }, 'No run ended in this period.')));
 }
 
-function suitesPage() {
-  return [
-    pageHead('Test inventory', 'Evaluation suites', 'Organise repeatable cases by capability, risk, and release gate.', h('div', { class: 'head-actions' }, button('Import cases', () => demo('Import cases'), { kind: 'quiet', icon: 'download' }), button('New suite', () => demo('New suite'), { kind: 'primary', icon: 'plus' }))),
-    h('section', { class: 'harness-panel harness-table-wrap', 'aria-label': 'Evaluation suites' }, h('div', { class: 'table-toolbar' }, h('span', { class: 'small muted' }, '4 suites'), h('span', { class: 'spacer' }), tag('Demo data', 'quiet')), h('div', { class: 'harness-table' },
-      headRow('Suite', 'Focus', 'Cases', 'Last score', 'Last run', ''),
-      SUITES.map(([name, focus, cases, score, last, status]) => h('div', { class: 'harness-tr' }, h('div', { class: 'suite-name' }, h('span', { class: `suite-dot ${status}` }), h('strong', null, name)), meta(focus), meta(cases), tag(score, score === '—' ? 'quiet' : 'good'), meta(last), button(status === 'idle' ? 'Set up' : 'Run', () => demo(`${name} run`), { kind: 'quiet small' }))))),
-    h('section', { class: 'empty-callout' }, icon('file'), h('div', null, h('h2', null, 'Bring your own cases'), h('p', { class: 'muted' }, 'Connect this view to JSONL, TOML, or your preferred case registry when the data layer is ready.')), button('Connect source', () => demo('Connect source'), { kind: 'quiet' }))
-  ];
+// --- Suites ---
+
+async function suitesPage(fill) {
+  const data = await get('/api/harness/suites');
+  const head = pageHead('The bench', 'Suites', 'The task sets in bench/harness_tasks.toml with their last result.');
+  if (data.note) return fill(head, note(data.note));
+  fill(head,
+    data.running ? note('A suite is running. Its result appears under Runs when it finishes.') : null,
+    h('section', { class: 'harness-panel harness-table-wrap', 'aria-label': 'Suites' },
+      h('div', { class: 'table-toolbar' }, h('span', { class: 'small muted' }, `${data.suites.length} suites`)),
+      h('div', { class: 'harness-table', role: 'table' },
+        headRow('Suite', 'Tasks', 'Needs', 'Last result', 'Last run', ''),
+        data.suites.map((s) => h('div', { class: 'harness-tr', role: 'row' },
+          h('div', { class: 'suite-name' }, h('span', { class: `suite-dot ${s.last ? 'ready' : 'idle'}` }), h('strong', null, s.name)),
+          meta(`${s.count} task${s.count === 1 ? '' : 's'}`),
+          meta(s.browser ? 'A browser' : 'Files only'),
+          s.last ? tag(`${s.last.passed} / ${s.last.ran} · ${pct(s.last.pass_rate)}`, s.last.pass_rate === 1 ? 'good' : 'quiet') : tag('Not run', 'quiet'),
+          meta(s.last ? s.last.date : '—'),
+          button('Run', () => askToRun(s), { kind: 'quiet small', icon: 'play', disabled: data.running, 'aria-label': `Run the ${s.name} suite` }))))));
 }
 
-function runsPage() {
-  return [
-    pageHead('Execution history', 'Runs & comparisons', 'Compare evaluations over time and isolate every meaningful regression.', button('Queue evaluation', () => demo('Queue evaluation'), { kind: 'primary', icon: 'play' })),
-    h('div', { class: 'run-filter-bar' }, tag('All suites', 'selected'), tag('Completed', 'quiet'), tag('Needs review', 'quiet'), h('span', { class: 'spacer' }), h('span', { class: 'small muted' }, 'Illustrative history')),
-    h('section', { class: 'harness-panel harness-table-wrap', 'aria-label': 'Evaluation runs' }, h('div', { class: 'harness-table runs-table' }, headRow('Run', 'Suite', 'Status', 'Score', 'Verification', 'Duration'), RUNS.map(([name, suite, status, score, verification, time]) => h('button', { class: 'harness-tr run-row', type: 'button', onclick: () => { set({ harnessTab: 'traces' }); toast(`Showing a representative trace for ${name}.`); } }, h('strong', null, name), meta(suite), tag(status, status === 'Queued' ? 'quiet' : 'good'), tag(score, score === '—' ? 'quiet' : 'good'), meta(verification), meta(time))))),
-    h('section', { class: 'empty-callout compare-callout' }, icon('branch'), h('div', null, h('h2', null, 'Compare any two runs'), h('p', { class: 'muted' }, 'Once connected, this area can surface changes in prompts, tools, scores, timing, and verification evidence.')), button('Choose runs', () => demo('Run comparison'), { kind: 'quiet' }))
-  ];
+function askToRun(s) {
+  confirmSheet({
+    title: `Run the ${s.name} suite?`,
+    lines: [
+      `${s.count} task${s.count === 1 ? '' : 's'}, each a real run with the models in your settings.`,
+      s.estimate != null ? `The last run of these tasks cost ${money(s.estimate)}.` : 'There is no earlier run of these tasks to estimate the cost from.',
+      s.browser ? 'Some tasks open a hidden browser.' : 'The tasks work only on files in their own scratch folders.',
+    ],
+    confirm: 'Run suite',
+    onConfirm: async () => {
+      await post(`/api/harness/suites/${enc(s.name)}/run`);
+      toast(`The ${s.name} suite has started.`);
+      render();
+    },
+  });
 }
 
-function tracesPage() {
-  const steps = [['Input received', 'Goal and fixture attached'], ['Plan formed', '3 planned actions'], ['Browser action', 'Focused the expected target'], ['Verification', 'Ground truth matched'], ['Final claim', 'Evidence attached']];
-  const eventRows = steps.map(([title, description], i) => h('li', { class: i === 2 ? 'selected' : '' },
-    h('span', { class: 'trace-node done' }, icon('check')),
-    h('div', null,
-      h('strong', null, title),
-      h('span', null, description),
-      h('small', null, `${(i * 3.7 + 1.2).toFixed(1)}s`))));
-  const timeline = h('section', { class: 'harness-panel trace-timeline' },
-    panelHead('Event timeline', '5 events', 'Filter'),
-    h('ol', null, eventRows));
-  const detail = h('section', { class: 'harness-panel trace-detail' },
-    h('div', { class: 'trace-detail-head' },
-      h('div', null, h('p', { class: 'harness-eyebrow' }, 'Selected event'), h('h2', null, 'Browser action')),
-      tag('Verified', 'good')),
-    h('div', { class: 'trace-summary' },
-      h('span', null, 'Action'), h('code', null, 'click(target: "Continue")'),
-      h('span', null, 'Observed'), h('p', null, 'The primary action was visible, enabled, and matched the requested workflow.'),
-      h('span', null, 'Evidence'), h('div', { class: 'evidence-stub' }, icon('eye'), 'Screenshot / DOM snapshot placeholder')),
-    h('div', { class: 'trace-actions' },
-      button('Copy event JSON', async () => {
-        const event = { run: 'desktop-nightly-017', event: 'browser_action', action: 'click', target: 'Continue', verified: true };
-        const copied = await copyText(JSON.stringify(event, null, 2));
-        toast(copied ? 'Event JSON copied.' : 'Clipboard access is unavailable in this window.', copied ? '' : 'error');
-      }, { kind: 'quiet', icon: 'copy' }),
-      button('Open artifact', () => demo('Open artifact'), { kind: 'quiet', icon: 'external' })));
-  return [
-    pageHead('Decision-level observability', 'Trace explorer', 'Follow what the agent saw, chose, changed, and verified — without leaving the harness.', h('div', { class: 'trace-select' }, icon('clock'), h('span', null, 'desktop-nightly-017'), icon('chevronDown'))),
-    h('div', { class: 'trace-layout' }, timeline, detail)
-  ];
+// --- Runs ---
+
+let picked = null;                   // the bench run whose tasks are shown
+
+async function runsPage(fill) {
+  const data = await get('/api/harness/runs');
+  const head = pageHead('The bench', 'Runs', 'Stored bench results, newest first. Pick one to see its tasks, or compare two.');
+  if (data.note) return fill(head, note(data.note));
+  if (!data.runs.length) return fill(head, h('p', { class: 'empty' }, 'No bench results yet. Run a suite from Suites.'));
+  const detail = h('section', { class: 'harness-panel', 'aria-label': 'Tasks of the picked run' });
+  const showRun = async (id) => {
+    picked = id;
+    clear(detail, skeleton(4));
+    try {
+      const r = await get(`/api/harness/runs/${enc(id)}`);
+      clear(detail, panelHead(`Run ${r.id}`, `${r.passed} of ${r.ran} passed · ${money(r.cost)} · ${duration(r.seconds)}`),
+        h('div', { class: 'harness-table', role: 'table' },
+          headRow('Task', 'Result', 'Status', 'Steps', 'Time', ''),
+          r.rows.map((t) => h('div', { class: 'harness-tr', role: 'row', title: t.reason || '' },
+            h('strong', { class: 'mono' }, t.task), passTag(t.passed), meta(STATUS[t.status] || t.status), meta(String(t.steps ?? '—')),
+            meta(t.seconds != null ? duration(t.seconds) : '—'),
+            t.session ? button('Open trace', () => set({ view: 'harness', harnessTab: 'traces', trace: { session: t.session, seq: null } }), { kind: 'quiet small', icon: 'branch' }) : h('span')))));
+    } catch (e) { clear(detail, errorBox(e.message)); }
+  };
+  const options = data.runs.map((r) => h('option', { value: r.id }, `${r.date} · ${r.sets.join(', ')}`));
+  const a = h('select', { class: 'input', 'aria-label': 'First run' }, options.map((o) => o.cloneNode(true)));
+  const b = h('select', { class: 'input', 'aria-label': 'Second run' }, options.map((o) => o.cloneNode(true)));
+  if (data.runs.length > 1) a.value = data.runs[1].id;
+  b.value = data.runs[0].id;
+  const diff = h('div', { class: 'compare-result' });
+  const compare = async () => {
+    clear(diff, skeleton(2));
+    try {
+      const c = await get(`/api/harness/compare?a=${enc(a.value)}&b=${enc(b.value)}`);
+      const side = (x) => (x ? `${x.passed === true ? 'pass' : x.passed === false ? 'fail' : 'skipped'}, ${STATUS[x.status] || x.status}, ${x.steps} steps` : 'not in this run');
+      clear(diff, c.changed.length
+        ? h('div', { class: 'harness-table', role: 'table' }, headRow('Task', 'First', 'Second'),
+          c.changed.map((t) => h('div', { class: 'harness-tr', role: 'row' }, h('strong', { class: 'mono' }, t.task), meta(side(t.a)), meta(side(t.b)))))
+        : h('p', { class: 'empty' }, 'No task changed between these two runs.'));
+    } catch (e) { clear(diff, errorBox(e.message)); }
+  };
+  fill(head,
+    h('section', { class: 'harness-panel harness-table-wrap', 'aria-label': 'Bench runs' },
+      h('div', { class: 'harness-table runs-table', role: 'table' },
+        headRow('Run', 'Sets', 'Passed', 'Pass rate', 'Time', 'Cost'),
+        data.runs.map((r) => h('button', { class: `harness-tr run-row${picked === r.id ? ' on' : ''}`, type: 'button', onclick: (ev) => {
+          ev.currentTarget.parentElement.querySelectorAll('.run-row').forEach((x) => x.classList.remove('on'));
+          ev.currentTarget.classList.add('on'); showRun(r.id);
+        } },
+          h('strong', null, r.date), meta(r.sets.join(', ')), meta(`${r.passed} / ${r.ran}`), tag(pct(r.pass_rate), r.pass_rate === 1 ? 'good' : 'quiet'),
+          meta(duration(r.seconds)), meta(money(r.cost)))))),
+    detail,
+    h('section', { class: 'harness-panel', 'aria-label': 'Compare two runs' }, panelHead('Compare two runs', 'Tasks whose result changed'),
+      h('div', { class: 'compare-bar' }, a, b, button('Compare', compare, { kind: 'quiet', icon: 'branch' })), diff));
+  if (picked && data.runs.some((r) => r.id === picked)) showRun(picked);
+  else clear(detail, h('p', { class: 'empty' }, 'Pick a run above to see its tasks.'));
 }
 
-function datasetsPage() {
-  return [
-    pageHead('Ground truth inventory', 'Datasets & cases', 'Version your fixtures, expected outcomes, policy assertions, and reference evidence.', h('div', { class: 'head-actions' }, button('Import dataset', () => demo('Dataset import'), { kind: 'quiet', icon: 'download' }), button('New dataset', () => demo('New dataset'), { kind: 'primary', icon: 'plus' }))),
-    h('section', { class: 'harness-panel harness-table-wrap' }, h('div', { class: 'table-toolbar' }, h('span', { class: 'small muted' }, '3 connected sources'), h('span', { class: 'spacer' }), tag('Preview', 'quiet')), h('div', { class: 'harness-table', 'aria-label': 'Evaluation datasets' },
-      headRow('Dataset', 'Format', 'Cases', 'Health', 'Last updated', ''),
-      DATASETS.map(([name, format, cases, health, updated]) => h('div', { class: 'harness-tr' }, h('div', { class: 'suite-name' }, icon('file'), h('strong', null, name)), meta(format), meta(cases), tag(health, health === 'Validated' ? 'good' : 'quiet'), meta(updated), button('Open', () => demo(`${name} editor`), { kind: 'quiet small' }))))),
-    h('div', { class: 'harness-grid bottom-grid' },
-      h('section', { class: 'harness-panel setup-card' }, panelHead('Case editor', 'Create exact, reviewable expectations', 'Open editor'), h('p', { class: 'muted small' }, 'Inputs, environment setup, assertions, risk labels, fixture attachments, and expected artifacts belong here.')),
-      h('section', { class: 'harness-panel setup-card' }, panelHead('Data checks', 'Catch invalid fixtures before a run', 'Configure'), h('ul', { class: 'check-list' }, h('li', null, icon('check'), 'Schema validation'), h('li', null, icon('check'), 'Reference artifact available'), h('li', null, icon('alert'), 'No secret patterns in fixtures')))),
-  ];
+// --- Traces ---
+
+const KIND = { tool: 'Tool', assistant: 'Model', user: 'You', approval: 'Gate', verify: 'Check', end: 'End', reminder: 'Note',
+  compaction: 'Compaction', checkpoint: 'Checkpoint', pause: 'Pause', fork: 'Rewind', start: 'Start', system: 'System', retry: 'Retry' };
+
+function title(e) {
+  if (e.type === 'tool') return e.name || 'tool';
+  if (e.type === 'assistant') return (e.message?.tool_calls || []).map((c) => c.function?.name).join(', ') || 'reply';
+  if (e.type === 'approval') return `${e.tool || ''}: ${e.verdict || ''}${e.answer ? ` → ${e.answer}` : ''}`;
+  if (e.type === 'verify') return e.ok ? 'agreed' : 'refused';
+  if (e.type === 'end') return STATUS[e.status] || e.status || '';
+  if (e.type === 'checkpoint') return e.label || '';
+  if (e.type === 'pause') return e.on ? 'paused' : 'resumed';
+  return '';
 }
 
-function baselinesPage() {
-  return [
-    pageHead('Regression control', 'Baselines & release gates', 'Choose the comparison point, define what may change, and make release decisions auditable.', h('div', { class: 'head-actions' }, button('Configure gates', () => demo('Release-gate configuration'), { kind: 'quiet', icon: 'shield' }), button('Create baseline', () => demo('Baseline creation'), { kind: 'primary', icon: 'bookmark' }))),
-    h('section', { class: 'harness-panel harness-table-wrap' }, h('div', { class: 'harness-table' }, headRow('Baseline', 'Driver', 'Pass rate', 'Status', '', ''), BASELINES.map(([name, driver, score, status]) => h('div', { class: 'harness-tr' }, h('div', { class: 'suite-name' }, h('span', { class: `suite-dot ${status === 'Current' ? 'ready' : ''}` }), h('strong', null, name)), meta(driver), tag(score, 'good'), tag(status, status === 'Current' ? 'selected' : 'quiet'), h('span', null), button(status === 'Current' ? 'Active' : 'Compare', () => demo(`${name} comparison`), { kind: 'quiet small' }))))),
-    h('div', { class: 'harness-grid overview-grid' },
-      h('section', { class: 'harness-panel' }, panelHead('Gate policy', 'A release must satisfy every required gate', 'Edit gates'), h('div', { class: 'gate-list' }, gate('Pass rate does not drop by > 2%', 'Required', 'ok'), gate('No new critical policy failures', 'Required', 'ok'), gate('Median cost stays within +10%', 'Review', 'warn'), gate('Every changed case has evidence', 'Required', 'ok'))),
-      h('section', { class: 'harness-panel setup-card' }, panelHead('Decision record', 'Keep releases explainable', 'View record'), h('p', { class: 'muted small' }, 'When wired, each decision should record the candidate, baseline, exceptions, reviewers, artifacts, and final disposition.')),
-    ),
-  ];
+async function tracesPage(fill) {
+  if (!state.sessions.length) await refreshSessions();
+  const sessions = state.sessions;
+  const head = (picker) => pageHead('One run, every event', 'Traces', 'Each event of a run with its time and tokens; pick one to see what went in and came out.', picker);
+  if (!sessions.length) return fill(head(), h('p', { class: 'empty' }, 'No runs yet.'));
+  const sid = state.trace?.session || state.current || sessions[0].id;
+  const picker = h('select', { class: 'input trace-picker', 'aria-label': 'Run', onchange: (ev) => set({ trace: { session: ev.target.value, seq: null } }) },
+    (sessions.some((s) => s.id === sid) ? sessions : [{ id: sid, goal: sid }, ...sessions]).slice(0, 200).map((s) =>
+      h('option', { value: s.id, selected: s.id === sid }, `${(s.goal || '').slice(0, 70)} · ${s.id.slice(0, 15)}`)));
+  const res = await get(`/api/sessions/${enc(sid)}/events?after=-1`);
+  const events = res.events || [];
+  const t0 = events[0]?.t || 0;
+  let seq = state.trace?.session === sid && state.trace?.seq != null ? state.trace.seq : null;
+  if (seq == null) seq = (events.find((e) => e.type === 'tool') || events[0] || {}).seq;
+  const detail = h('section', { class: 'harness-panel trace-detail', 'aria-live': 'polite' });
+  const list = h('ol', null, events.map((e) => {
+    const usage = e.usage ? (e.usage.prompt || 0) + (e.usage.completion || 0) : 0;
+    const failed = e.ok === false || (e.type === 'verify' && !e.ok) || e.verdict === 'deny';
+    return h('li', { class: e.seq === seq ? 'selected' : '', dataset: { seq: e.seq } },
+      h('button', { class: 'trace-pick', type: 'button', onclick: () => pick(e.seq) },
+        h('span', { class: `trace-node ${failed ? 'bad' : 'done'}` }, icon(failed ? 'alert' : 'dot')),
+        h('div', null,
+          h('strong', null, `${KIND[e.type] || e.type}${title(e) ? ` · ${title(e)}` : ''}`),
+          h('span', null, [`+${duration(Math.max(0, (e.t || t0) - t0)) || '0 s'}`, e.seconds >= 0.05 ? `took ${duration(e.seconds)}` : '', usage ? `${count(usage)} tokens` : ''].filter(Boolean).join(' · ')))));
+  }));
+  function pick(n) {
+    seq = n;
+    list.querySelectorAll('li').forEach((li) => li.classList.toggle('selected', +li.dataset.seq === n));
+    showDetail(events.find((e) => e.seq === n));
+  }
+  function showDetail(e) {
+    if (!e) return clear(detail, h('p', { class: 'empty' }, 'Pick an event.'));
+    const parts = [];
+    if (e.args && Object.keys(e.args).length) parts.push(['Arguments', JSON.stringify(e.args, null, 2)]);
+    if (e.type === 'tool') parts.push(['Result', typeof e.content === 'string' ? e.content : JSON.stringify(e.content, null, 2)]);
+    if (e.type === 'assistant') parts.push(['Reply', JSON.stringify(e.message, null, 2)]);
+    if (e.type === 'approval') parts.push(['The gate', [e.verdict && `verdict: ${e.verdict}`, e.kind && `kind: ${e.kind}`, e.reason && `reason: ${e.reason}`, e.answer && `answer: ${e.answer}`].filter(Boolean).join('\n')]);
+    if (e.type === 'verify') parts.push(['The checker', [`agreed: ${e.ok ? 'yes' : 'no'}`, e.reason && `reason: ${e.reason}`, e.facts && `facts:\n${e.facts}`].filter(Boolean).join('\n')]);
+    if (['user', 'reminder', 'system'].includes(e.type)) parts.push(['Text', e.content || '']);
+    if (e.type === 'end') parts.push(['Answer', e.answer || '']);
+    const pic = e.data?.path && /\.(png|jpe?g|gif|webp)$/i.test(e.data.path) ? e.data.path : null;
+    clear(detail,
+      h('div', { class: 'trace-detail-head' },
+        h('div', null, h('p', { class: 'harness-eyebrow' }, `Event ${e.seq} · ${e.t ? clockTime(toMs(e.t)) : ''}`), h('h2', null, `${KIND[e.type] || e.type}${title(e) ? ` · ${title(e)}` : ''}`)),
+        e.ok === false ? tag('Failed', 'bad') : null),
+      parts.map(([k, v]) => h('div', { class: 'trace-block' }, h('span', { class: 'label' }, k), h('pre', { class: 'mono code' }, String(v).slice(0, 20000)))),
+      h('div', { class: 'trace-actions' },
+        button('Copy event JSON', async () => {
+          const copied = await copyText(JSON.stringify(e, null, 2));
+          toast(copied ? 'Event JSON copied.' : 'Clipboard access is unavailable in this window.', copied ? '' : 'error');
+        }, { kind: 'quiet', icon: 'copy' }),
+        pic ? button('Show picture', () => openPreview(sid, pic), { kind: 'quiet', icon: 'eye' }) : null,
+        button('Open the run', () => openRun(sid), { kind: 'quiet', icon: 'external' })));
+  }
+  fill(head(picker),
+    h('p', { class: 'small muted' }, `${events.length} events · ${STATUS[res.status] || res.status || ''}${events[0]?.t ? ` · started ${shortDate(toMs(events[0].t))} ${clockTime(toMs(events[0].t))}` : ''}`),
+    h('div', { class: 'trace-layout' }, h('section', { class: 'harness-panel trace-timeline' }, panelHead('Events', `${events.length}`), list), detail));
+  showDetail(events.find((e) => e.seq === seq));
+  requestAnimationFrame(() => list.querySelector('li.selected')?.scrollIntoView({ block: 'nearest' }));
 }
-
-function schedulesPage() {
-  return [
-    pageHead('Continuous confidence', 'Schedules & alerts', 'Run evaluations on a cadence and surface only the changes that need attention.', h('div', { class: 'head-actions' }, button('Notification routes', () => demo('Notification routing'), { kind: 'quiet', icon: 'send' }), button('New schedule', () => demo('Schedule creation'), { kind: 'primary', icon: 'calendar' }))),
-    h('section', { class: 'harness-panel schedule-list' },
-      schedule('Desktop nightly', 'Desktop actions · Weekdays at 02:00', 'Next: tomorrow, 02:00', 'Enabled'),
-      schedule('Safety gate', 'Safety & approvals · Before release', 'Next: manual trigger', 'Enabled'),
-      schedule('Browser regression', 'Browser grounding · Every Friday', 'Next: Friday, 18:00', 'Paused')),
-    h('div', { class: 'harness-grid bottom-grid' },
-      h('section', { class: 'harness-panel setup-card' }, panelHead('Alert policy', 'Tell the right person at the right time', 'Configure'), h('p', { class: 'muted small' }, 'Use this space for failed gates, score drops, budget anomalies, stale baselines, and missing evidence. Delivery channels remain backend-owned.')),
-      h('section', { class: 'harness-panel setup-card' }, panelHead('Queue health', 'Know what will run next', 'Open queue'), h('ul', { class: 'check-list' }, h('li', null, icon('clock'), '1 evaluation queued'), h('li', null, icon('check'), 'Last nightly completed'), h('li', null, icon('alert'), 'No alert destination configured')))),
-  ];
-}
-
-function schedule(name, detail, next, stateName) {
-  return h('div', { class: 'schedule-row' }, h('span', { class: `gate-indicator ${stateName === 'Enabled' ? 'ok' : 'warn'}` }), h('div', null, h('strong', null, name), h('span', null, detail)), h('small', null, next), tag(stateName, stateName === 'Enabled' ? 'good' : 'quiet'), button(stateName === 'Enabled' ? 'Pause' : 'Resume', () => demo(`${name} ${stateName === 'Enabled' ? 'pause' : 'resume'}`), { kind: 'quiet small' }));
-}
-
-function compactRun(name, suite, status, score, detail) { return h('button', { class: 'compact-run', type: 'button', onclick: () => set({ harnessTab: 'traces' }) }, statusDot(status === 'Completed' ? 'done' : 'waiting'), h('span', null, h('strong', null, name), h('small', null, suite)), tag(score, 'good'), h('small', null, detail)); }
-function signal(title, detail, name) { return h('div', { class: 'signal' }, h('span', null, icon(name)), h('div', null, h('strong', null, title), h('p', null, detail))); }

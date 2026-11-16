@@ -130,12 +130,12 @@ export function basename(p) {
 
 export function clip(s, n) {
   s = String(s ?? '');
-  return s.length > n ? s.slice(0, n - 1) + '…' : s;
+  return s.length > n ? s.slice(0, n - 1) + 'â€¦' : s;
 }
 
 export const STATUS = {
   running: 'Running', waiting: 'Waiting for you', done: 'Done', gave_up: 'Gave up',
-  stopped: 'Stopped', error: 'Failed', out_of_budget: 'Out of budget',
+  stopped: 'Stopped', error: 'Failed', out_of_budget: 'Out of budget', paused: 'Paused',
 };
 
 export function statusDot(status) {
@@ -161,4 +161,4 @@ export function prose(text) {
   return frag;
 }
 
-export const isLive =(status) => status === 'running' || status === 'waiting';
+export const isLive =(status) => status === 'running' || status === 'waiting' || status === 'paused';

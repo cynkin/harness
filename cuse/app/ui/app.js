@@ -80,6 +80,13 @@ export function openSettings(section) {
 export const closeSettings = () => set({ view: 'run' });
 // A click handler passes its event: only a string names a tab.
 export const openHarness = (tab) => set({ view: 'harness', harnessTab: typeof tab === 'string' ? tab : 'overview' });
+// Open trace: the Traces view on one session, and one event of it when seq is given.
+export const openTrace = (session, seq = null) => set({ view: 'harness', harnessTab: 'traces', trace: { session, seq } });
+
+export function setReduceMotion(on) {
+  set({ reduceMotion: !!on });
+  save('cuse.reduce-motion', !!on);
+}
 
 export function togglePanel(side) {
   set({ panels: { ...state.panels, [side]: !state.panels[side] } });
@@ -112,6 +119,7 @@ function onMessage(m) {
       if (m.event.seq > last + 1) { r.load = 'idle'; loadRun(m.session).then(() => touch('events')); return; }
       if (addEvents(r, [m.event])) {
         if (m.event.type === 'change') r.changes = null, touch('changes');
+        if (m.event.type === 'tool' && m.event.changed) r.artifacts = null, touch('changes');
         if (m.session === state.current) touch('events');
       }
     }
@@ -192,9 +200,11 @@ function renderTelemetry() {
 
 function applyTheme() {
   const t = state.theme;
-  if (['light', 'dark', 'pink-dark', 'green-dark', 'green-light', 'violet-dark', 'amber-dark', 'ocean-light'].includes(t)) document.documentElement.dataset.theme = t;
+  if (THEMES.includes(t)) document.documentElement.dataset.theme = t;
   else delete document.documentElement.dataset.theme;
+  document.documentElement.classList.toggle('reduce-motion', !!state.reduceMotion);
 }
+export const THEMES = ['light', 'dark', 'rose-light', 'rose-dark', 'pink-dark', 'green-dark', 'green-light', 'violet-dark', 'amber-dark', 'ocean-light'];
 
 // The frameless development window (window.py) exposes minimize, toggle_maximize and close.
 // Anywhere else (a browser, the Tauri shell with its own frame) the controls stay hidden.
@@ -247,7 +257,7 @@ async function boot() {
   on(['panels', 'current', 'view', 'sessions'], renderChrome);
   on(['connection'], renderConnection);
   on(['connection', 'sessions', 'current', 'events', 'runstatus', 'info'], renderTelemetry);
-  on(['theme'], applyTheme);
+  on(['theme', 'reduceMotion'], applyTheme);
   applyTheme();
   renderChrome();
   renderTelemetry();
