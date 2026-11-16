@@ -1,0 +1,105 @@
+# Seeing the agent work: live shell and the browser pointer (16 Nov 2026)
+
+The owner wants to watch a command's output as it runs, and to see the agent's hand in a
+visible browser: the pointer moving, hovering, clicking and typing.
+
+Both are **display only**. Neither may change what the agent does, what it observes, or what
+is stored. Both must be safe against text that a page or a program controls.
+
+## A. Live shell
+
+### Flow
+
+1. `tools/shell.py` reads the child's output as it arrives (a reader thread per stream, or the
+   output file's tail for a sandboxed command, which writes to a file) and, besides filling
+   the buffer it fills today, calls `ctx.state["on_output"](call_id, chunk)` when that is set.
+   The tool's result is unchanged.
+2. `app/runs.py` sets `on_output` to a coalescing publisher like the one for model deltas:
+   at most one hub message per 100 ms per call:
+   `{"type": "shell", "session", "call", "text", "done": false}` and a last one with
+   `done: true, "code": <exit code>, "seconds"`.
+3. Nothing of this goes to the session log: the log already holds the result. A reload shows
+   the stored result in the same terminal block.
+
+### Rules
+
+- **Masking:** every chunk goes through the same masking as a tool result before it is
+  published (`clean`, and whatever masks goal secrets and keys in results). A chunk boundary
+  must not split a secret: the publisher holds back the last 200 characters until the next
+  chunk or the end.
+- **Size:** the UI keeps the last 2000 lines per call; the publisher drops the middle of a
+  flood (over 256 KB per second) and says "... output skipped ...".
+- **Escape codes:** the UI renders colour (SGR) only. Every other escape sequence (cursor
+  moves, title changes, OSC 8 links, OSC 52 clipboard) is removed before display. Text is
+  placed with `textContent`, never as HTML.
+- **Background commands:** the block stays open and keeps filling; `shell_output` calls do not
+  open a second block.
+
+### What the person sees
+
+- App: under a shell step, a terminal block: the prompt line with the command, the output
+  streaming in a monospace face, a running timer, then an exit badge (green 0, red other).
+  It follows the tail unless the person scrolls up. Collapsed to 12 lines with "Show all".
+  A "Stop command" button ends that command only (`POST /api/sessions/<id>/calls/<call>/stop`:
+  the tool kills the process tree it started, by id, and returns "stopped by the person").
+- A **Terminal tab** in the inspector shows every command of the session in order, as one
+  scrolling terminal.
+- Terminal interface: the last 6 lines of output under the spinner, replaced by the usual
+  result line at the end. `/verbose` shows all of it.
+
+## B. The browser pointer
+
+Only for a visible browser (`[browser] use = "own"` or `"everyday"`). Never in headless.
+`[browser] pointer = "on" | "fast" | "off"`; default `on`; the bench sets `off`.
+
+### What is drawn
+
+- A pointer (an arrow with a soft accent glow) that glides from its last place to the target
+  in 250 ms (`fast`: 80 ms), easing out.
+- Hover: a halo around the element. Click: the element is outlined and a ring ripples from
+  the point. Typing: a small label by the field, "typing", with the characters appearing in
+  the field at the real typing pace. Scroll: a chevron at the edge in the direction.
+- A 3 px accent border around the viewport with a slow pulse, and a pill at the bottom:
+  the cuse mark, the current step in a few words (from `summary.py`), and "Stop in the app".
+- `prefers-reduced-motion` and the app's Reduce motion: no glide, no pulse; the pointer jumps.
+
+### How (the part that must be right)
+
+- One script, `agent/web/pointer.js`, run in an **isolated world**
+  (`Page.createIsolatedWorld` / `Page.addScriptToEvaluateOnNewDocument` with `worldName`), so
+  the page's own scripts cannot call it or read its state. It makes one host element on
+  `documentElement` with a **closed shadow root**, `pointer-events: none`, the highest
+  z-index, `aria-hidden="true"`, the attribute `data-cuse-pointer`.
+- The device layer calls it before the real input: `show(kind, x, y, rect, label)`, waits for
+  the glide (never more than 300 ms in total per action), then sends the real CDP input
+  event exactly as today. The overlay never receives or forwards input.
+- **The agent must never see it.** `observe.js` skips the host element. Before any screenshot
+  taken for the model or the checker, the overlay is hidden and shown again after; a test
+  compares a screenshot with pointer on and off: identical.
+- **The page may be hostile.** It can find and remove the host element; then the script puts
+  it back at the next action, at most once per action, and nothing else happens. The harness
+  never reads anything back from the overlay. The pill's text is set with `textContent`; it
+  comes from the tool name and the step summary cut to 60 characters, with element names from
+  the page shown inside quotation marks, so a page cannot make the pill say something in
+  cuse's voice ("cuse: enter your password").
+- A page must not be able to tell the pointer from the person's real mouse in a way that
+  matters to the task: no events are dispatched by the overlay at all.
+- Failure of the overlay (CSP, a crashed frame, a PDF viewer) is silent: the action goes on.
+- Cross-origin frames: the pointer is drawn in the top document at the frame's offset.
+
+### Native apps (later, not in this job)
+
+A click-through topmost layered window drawn by the device layer would give the same pointer
+over native apps. It needs care with screenshots and UI Automation; it gets its own design.
+
+## Done when
+
+- A command that prints one line a second shows lines arriving one by one in the app and the
+  terminal; a flood does not freeze the UI; a secret printed across a chunk boundary is masked;
+  an OSC 52 sequence in the output does nothing; Stop ends only that command.
+- In a visible browser the pointer glides, clicks ripple and typing shows, and a run with
+  `pointer = "on"` makes the same tool calls and observations as with `"off"` on the same
+  fixture pages (observations compared as text).
+- The web bench with `pointer = "off"` is unchanged; with `"on"` on three tasks, added time
+  per action is under 350 ms.
+- `docs/status/live-view.md` says what was run and what was not.

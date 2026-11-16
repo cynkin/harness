@@ -10,7 +10,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 # Anchor to the project, not the working directory — otherwise running a script
 # from elsewhere silently misses .env and falls back to localhost.
 load_dotenv(PROJECT_ROOT / ".env")
-load_dotenv()                      # then any .env near the caller; never overrides
+# Nothing else: a search upward from the working folder made an installed copy pick up the key
+# (or a proxy setting) of whatever project it happened to be started in.
 
 RUNS_DIR = PROJECT_ROOT / "runs"   # debug artifacts land here, not in your cwd
 RUNS_DIR.mkdir(exist_ok=True)
