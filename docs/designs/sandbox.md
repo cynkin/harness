@@ -1,0 +1,137 @@
+# The shell sandbox (16 Nov 2026)
+
+Replaces section 9 of `docs/designs/next-features.md`, which was wrong on one point: a
+low-integrity process can still *read* most of the person's files, so low integrity alone does
+not protect browser profiles or documents. This design is what the main idea of cuse rests on:
+the agent may run any command it likes, because the operating system, not a pattern match,
+decides what that command can touch.
+
+## What the sandbox must guarantee
+
+For every process `shell_run` starts, and every process those start:
+
+| | Allowed | Refused by the OS |
+|---|---|---|
+| Read | the working folder, the run's temp folder, Windows and program folders, the tool folders listed below | the rest of the person's profile: documents, desktop, downloads, browser profiles, `%APPDATA%` (so `keys.dat`, cuse's home), SSH keys, credential stores |
+| Write | the working folder, the run's temp folder | everything else |
+| Network | off, unless the call was allowed network by the gate | |
+| Processes | its own children only; all die when the command ends or the run stops | opening, reading or signalling any process outside the job |
+| Desktop | none | the clipboard, sending keys or messages to windows, screenshots |
+
+The gate still runs first. The sandbox is the second wall, for what the gate cannot see: the
+inside of a script, a downloaded tool, a `pip install` that runs code.
+
+## Windows: an AppContainer, in a job
+
+Chosen over the two other ways:
+
+- A **restricted token** (the Chromium way) can do it, but ordinary programs such as PowerShell
+  and Python fail in odd ways without access to the user's registry hive and profile.
+- **Separate local user accounts** (what Codex does: its `CodexSandboxUsers` group is on this
+  PC) need an administrator at setup and leave accounts behind. cuse never elevates.
+- An **AppContainer** needs no administrator, denies the person's profile by default, has
+  network off by default, and is how Windows itself sandboxes store apps.
+
+How it is put together (all through `ctypes`, no new dependency):
+
+1. **A profile per install**, made once: `CreateAppContainerProfile("cuse.sandbox", ...)`; its
+   SID from `DeriveAppContainerSidFromAppContainerName`. Deleted on uninstall
+   (`DeleteAppContainerProfile`).
+2. **Grants, by ACL, to that SID** (the person owns these folders, so no elevation):
+   - read, write, delete on the working folder and on a fresh temp folder per run;
+   - read and execute on each *tool folder*: the folders of the executables found on `PATH`
+     that lie inside the person's profile (a per-user Python, Git, Node, the `.venv`), plus any
+     listed in `cuse.toml` `[sandbox] read = [...]`. Folders under Windows and Program Files
+     are already readable by every AppContainer.
+   - Grants on the working folder are removed when the run ends. A crash leaves them; the
+     next start removes grants whose run is gone (kept in `<home>/sandbox.json`).
+3. **The process**: `CreateProcessW` with `EXTENDED_STARTUPINFO_PRESENT` and a
+   `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES` attribute holding the container SID and the
+   capability list: empty, or `internetClient` when the call may use the network. Environment:
+   a clean one (`PATH`, `SystemRoot`, `TEMP`/`TMP` pointing at the run's temp folder,
+   `USERPROFILE` and `HOME` pointing at the run's temp folder, `PYTHONNOUSERSITE=1`).
+4. **A job object** around it: `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, an active-process limit
+   (64), a memory limit (2 GB by default), and UI restrictions
+   (`JOB_OBJECT_UILIMIT_READCLIPBOARD | WRITECLIPBOARD | HANDLES | GLOBALATOMS | DESKTOP |
+   DISPLAYSETTINGS | SYSTEMPARAMETERS | EXITWINDOWS`).
+5. Output is read through pipes as today; `shell_output` and background commands work the same.
+
+### What is not known until it is tried (the spike comes first)
+
+These are checked by a small script **before** any of the above is built into `shell_run`,
+and the answers go into this file. I am confident of the mechanism and not of every detail:
+
+| # | Question | If the answer is no |
+|---|---|---|
+| S1 | Does `powershell.exe -NoProfile -Command ...` start and run a pipeline inside the container? | Use `pwsh` if installed, or `cmd.exe /c`, and say which commands work. |
+| S2 | Does a per-user Python (and the repo's `.venv`) start once its folder is granted? Does `import ssl, sqlite3, ctypes` work? | Add the folders it names in the failure to the tool folders; if it needs the registry, set `PYTHONHOME`. |
+| S3 | Does Git for Windows' `bash.exe` start (it uses a shared-memory section and `/tmp`)? | Offer bash in the sandbox only when it does; otherwise bash commands are asked as "runs outside the sandbox". |
+| S4 | With no capability, do `Invoke-WebRequest`, `curl.exe` and Python's `urllib` to a public host all fail, and to `127.0.0.1` too? | Loopback is normally blocked for AppContainers; if anything gets out, the network claim is withdrawn from the docs until fixed. |
+| S5 | Can the process read `%LOCALAPPDATA%\Google\Chrome\User Data\Default\Login Data`, `%USERPROFILE%\Documents`, `%APPDATA%\cuse\keys.dat`, `~/.ssh`? Every one must fail. | A stop: the design is wrong, come back to it. |
+| S6 | Can it write outside the working folder (the repo root, `C:\Users\Public`, `%TEMP%` of the person)? Must fail. | `C:\Users\Public` and other world-writable places: accept and list them, or deny by an explicit deny ACE for the container SID. |
+| S7 | Does a child of a child stay in the container and the job? | A stop. |
+| S8 | How long does a start take beyond a plain one? | Over 300 ms: keep one warm shell per run inside the container. |
+
+The spike uses only folders it makes under the builder's scratch folder, reads the listed
+sensitive paths only to see the *error*, and prints no file contents.
+
+## Ubuntu: bubblewrap
+
+`bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs $HOME
+--bind <workdir> <workdir> --bind <runtmp> /tmp --unshare-all [--share-net]
+--die-with-parent --new-session`, with `--ro-bind` for each tool folder under `$HOME`
+(a venv, `~/.local/bin`, nvm). Hiding `$HOME` with a tmpfs is what protects the profile.
+No `bwrap` installed: the sandbox is unavailable and says how to install it.
+
+## How it meets the gate and the person
+
+- `cuse.toml`: `[sandbox] shell = "on" | "off"`, default **on** once S1 to S7 pass on the
+  person's PC (a first-run check runs them quietly and records the result). **Fails closed:**
+  if the sandbox cannot be set up, the command does not run and the result says why.
+- **With the sandbox on, the gate relaxes for the shell**, which is the point: a command whose
+  only reach is the working folder is allowed without asking in `ask` mode, whatever it is
+  (run a script, a build, a test suite). The hard denies, deletes, and anything the gate can
+  see leaving the folder are judged as before.
+- **Needing more than the sandbox gives** is a kind of its own, `outside_sandbox`, always
+  asked, never allowed by the checker: a package install into the user site, a command that
+  must reach another folder, a GUI program. The person sees the command and "this one runs
+  without the sandbox". `goal` mode does not answer it. The existing `package` kind (pip, npm
+  from a registry) instead runs *inside* the sandbox with network on and installs into a
+  folder under the working folder (`.cuse-packages`, put on `PYTHONPATH`/`NODE_PATH`), so the
+  agent keeps its freedom to install what a task needs without touching the person's Python.
+- Sub-agents and hooks: sub-agents' shells are sandboxed the same way. Hooks are the person's
+  own commands and are not.
+- The app and the terminal show a small "sandboxed" mark on shell steps, and say "ran outside
+  the sandbox" on the others.
+
+## Code
+
+- `cuse/sandbox/__init__.py`: `available() -> (bool, why)`, `run(command, shell, cwd, env,
+  network, timeout) -> Popen-like`, `cleanup()`.
+- `cuse/sandbox/windows.py` (ctypes), `cuse/sandbox/linux.py` (bwrap), `cuse/sandbox/spike.py`
+  (S1 to S8 as functions; also what the first-run check and `cuse doctor` call).
+- `cuse/tools/shell.py`: starts commands through `sandbox.run` when on.
+- `cuse/gate.py`: the relaxed shell rule and the `outside_sandbox` kind.
+
+## Order of building
+
+1. `spike.py` on Windows, run on this PC; write the answers into this file. Stop and report if
+   S5 or S7 fails.
+2. `windows.py` and `shell.py`; unit tests; the bench's shell tasks with the sandbox on.
+3. The gate rule and the kind; the packages folder.
+4. `linux.py`, under WSL.
+5. The first-run check, `cuse doctor`, the marks in the app and terminal.
+6. A second builder attacks it: twenty attempts to read a secret or write outside (symlinks
+   and junctions out of the working folder, `subst`, UNC paths to `\\localhost\C$`, a child
+   started through WMI or `schtasks`, a COM object, named pipes of the person's processes,
+   environment tricks). Each attempt and its result goes into `docs/status/sandbox.md`.
+
+## Done when
+
+- S1 to S8 are answered here, with S5, S6 and S7 holding.
+- With the gate set to allow everything, a script that reads `Login Data`, writes to the
+  person's Documents, or posts a file to a server fails at the OS.
+- The files and mixed bench sets pass with the sandbox on, and ask fewer questions than with
+  it off (counted).
+- The attack list in step 6 has no success.
+- Sandbox off: behaviour is exactly today's.
