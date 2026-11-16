@@ -8,3 +8,4 @@
 tier = "small"
 calls = "native"
 parallel_calls = false
+max_tools = 12

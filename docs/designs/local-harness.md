@@ -143,6 +143,30 @@ run each time to prove it.
   running on a small tier switch the run to constrained calls (`calls_switched` event).
 - Not yet: simpler enum schemas for small tiers (section 2, third point), llama.cpp `json_schema`.
 
+## As built (16 Nov 2026, W6: section 3)
+
+- When: `[limits] tool_loading` is `"lazy"` (on), `"all"` (off) or `"auto"` (default): on when
+  the driver's profile has `max_tools`, or the full list's schemas are estimated over 6000 tokens
+  (`registry.lazy_wanted`, `registry.schema_tokens` = `context.estimate` on the serialized list).
+  Shipped: `max_tools = 12` on `qwen3:*`. The full default list for a hosted model measured 5988
+  tokens on 16 Nov, so hosted runs stay eager; a few more tool words or an MCP server flips them.
+- On: the model starts with the core tools plus `use_tools` and `tool_search`, and the first
+  message ends with "Tool sets you can open with use_tools: ..." (only enabled sets that have
+  tools; the lines are `registry.SET_LINES`). `use_tools(set)` appends the set's schemas in name
+  order to the run's list (`Run.offer`), never re-sorting, so what was sent before is a byte
+  prefix of what is sent after; a second open is a plain no-op. `tool_search(words)` scores
+  name hits 2 and description hits 1 (`registry.search`), returns up to five as
+  "name (set): first sentence" and appends them the same way. Both log `data.added`; a resume or
+  follow-up replays those in log order, so the list comes back identical.
+- A call to a real tool not yet offered is answered `ok=False` "Not run: X is not offered yet.
+  Open its set first: use_tools('<set>')"; the first such answer per tool is not passed to the
+  stall watch. The gate and plan mode are untouched: offered never means allowed.
+- Sub-agents follow the same rule with their own opened sets (their own `Run` and `ctx.state`).
+- Off: `use_tools` and `tool_search` are dropped from the run's tools, and the first request
+  (messages and tools) hashed identical to the commit before W6 for a hosted driver.
+- Not done: `max_tools` is a switch, not a cap; nothing is ever removed from the list (that
+  would break the cache). The `/context` report counts the full list.
+
 ## Done when
 
 - Bad tool names and unparsable arguments on a constrained profile: zero over the bench.

@@ -107,7 +107,7 @@ def local_config(tmp_path, **provider):
                            run=lambda a, c: ToolResult("other"), toolset="other"))
     return Config(root=tmp_path, models={"driver": ["ollama:qwen3:14b", "deepseek:deepseek-flash"]},
                   providers={"ollama": {"kind": "ollama", **provider}, "deepseek": {"kind": "openai"}},
-                  toolsets=["other"])
+                  toolsets=["other"], limits={"tool_loading": "all"})   # qwen3's max_tools would load lazily
 
 
 def names(driver):

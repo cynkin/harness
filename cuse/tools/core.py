@@ -1,4 +1,5 @@
-"""The tools every run has: update_plan, note, ask_user, wait, finish.
+"""The tools every run has: update_plan, note, ask_user, wait, finish (and use_tools,
+tool_search while tools load lazily: docs/designs/local-harness.md section 3).
 
 They touch nothing outside the run, so their effect is "read". The loop treats two of
 them specially: the first call of a run must be update_plan, and finish goes through the
@@ -82,6 +83,36 @@ def finish(args: dict, ctx: Context) -> ToolResult:
         return ToolResult("Give the evidence: what the tool results showed that proves the goal is met.", ok=False)
     return ToolResult("Finish requested.")
 
+
+def use_tools(args: dict, ctx: Context) -> ToolResult:
+    """Offer a tool set's tools for the rest of the run (the loop's Loader does the work)."""
+    loader = ctx.state.get("loader")
+    if loader is None:
+        return ToolResult("Every tool is already offered.")
+    return loader.open(str(args.get("set", "")).strip())
+
+
+def tool_search(args: dict, ctx: Context) -> ToolResult:
+    """Up to five matching tools, which are then offered."""
+    loader = ctx.state.get("loader")
+    if loader is None:
+        return ToolResult("Every tool is already offered.")
+    return loader.find(str(args.get("words", "")).strip())
+
+
+register(Tool(
+    name="use_tools",
+    description=("Open a tool set: its tools are offered from your next reply for the rest of the "
+                 "run. The sets are listed in the first message."),
+    parameters=params({"set": {"type": "string"}}),
+    run=use_tools, toolset="core"))
+
+register(Tool(
+    name="tool_search",
+    description=("Find tools by words in their name or description; up to five matches are "
+                 "offered from your next reply."),
+    parameters=params({"words": {"type": "string"}}),
+    run=tool_search, toolset="core"))
 
 register(Tool(
     name="update_plan",

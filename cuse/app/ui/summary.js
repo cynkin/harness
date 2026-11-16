@@ -36,6 +36,8 @@ const TABLE = {
   find_files: ['search', (a) => `Looked for ${a.pattern || 'files'} in ${basename(a.path) || 'a folder'}`],
   search_text: ['search', (a) => `Searched files for ${q(a.pattern)}`],
   update_plan: ['list', () => 'Updated the plan'],
+  use_tools: ['list', (a) => `Opened the ${a.set || ''} tools`],
+  tool_search: ['search', (a) => `Looked for tools: ${q(a.words)}`],
   note: ['note', () => 'Made a note', (a) => clip(a.text, 120)],
   ask_user: ['question', () => 'Asked you a question', (a) => clip(a.question, 120)],
   wait: ['clock', (a) => `Waited ${a.seconds ?? ''} s`],

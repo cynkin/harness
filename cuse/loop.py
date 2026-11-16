@@ -147,8 +147,8 @@ def context_report(session: Session, config: Config) -> dict:
     prompt, the tool list (config.toolsets), the goal and first message, the rest of the
     history, and the tool results; their total; and limits.context_tokens."""
     messages = session.messages()
-    tools = registry.tools_for(set(config.toolsets) | {"core"})
-    parts = {"system prompt": 0, "tool list": int(len(json.dumps(registry.schemas(tools))) / context.CHARS_PER_TOKEN),
+    tools = [t for t in registry.tools_for(set(config.toolsets) | {"core"}) if t.name not in registry.LOADERS]
+    parts ={"system prompt": 0, "tool list": int(len(json.dumps(registry.schemas(tools))) / context.CHARS_PER_TOKEN),
              "goal and first message": 0, "history": 0, "tool results": 0}
     first = True
     for m in messages:
@@ -193,7 +193,23 @@ class Run:
         self.failed = (None, 0)         # (call and arguments, times in a row it failed)
         self.prior_tokens = 0           # tokens the session spent before this follow-up
         self.driver, self.checker, self.strong, self.helper = driver, checker, strong, helper
-        self.schemas = registry.schemas(list(tools.values()))     # fixed for the run: cached prefix
+        # Lazy tool loading (local-harness.md section 3): the run may start with only the core
+        # tools; use_tools and tool_search append schemas, never re-sort, so the cached prefix
+        # holds. Off: use_tools and tool_search are not offered and the list is today's.
+        full = [t for t in tools.values() if t.name not in registry.LOADERS]
+        self.lazy = registry.lazy_wanted(full, self.profile, ctx.config.tool_loading())
+        if not self.lazy:
+            self.tools = tools = {n: t for n, t in tools.items() if n not in registry.LOADERS}
+        first = list(tools.values()) if not self.lazy else [t for t in tools.values() if t.toolset == "core"]
+        self.offered: list[str] = [t.name for t in sorted(first, key=lambda t: t.name)]
+        self.schemas = registry.schemas(first)     # the start is fixed for the run: cached prefix
+        self.unoffered_calls: set[str] = set()      # call ids answered "open its set first"
+        self.hinted: set[str] = set()               # tools whose first such answer was no stall
+        if self.lazy:
+            ctx.state["loader"] = Loader(self)
+            for e in self.session.events():         # a resume or follow-up: the same list again
+                if e["type"] == "tool" and e.get("ok") and e.get("name") in registry.LOADERS:
+                    self.offer(list((e.get("data") or {}).get("added") or []))
         self.started = time.monotonic()
         self.steps = 0                  # replies from the driver
         self.usage, self.calls = Usage(), 0     # this run's model calls, and its children's
@@ -284,6 +300,9 @@ class Run:
         prefix is untouched, so it still caches) and must plan again for it."""
         events = self.session.events()
         if not any(e["type"] == "system" for e in events):
+            if self.lazy and self.set_names():
+                sets = "; ".join(f"{s} — {registry.SET_LINES[s]}" for s in self.set_names())
+                extra = "\n\n".join(p for p in (extra.strip(), prompts.TOOL_SETS.format(sets=sets)) if p)
             self.session.append("system", content=prompts.SYSTEM)
             self.session.append("user", content=prompts.goal_message(self.ctx.goal, extra, str(self.ctx.workdir)))
             self.hook("run_start")
@@ -444,6 +463,20 @@ class Run:
             return prompts.UNREADABLE_CALL.format(names=", ".join(self.tools))
         return prompts.NO_TOOL_CALL
 
+    # ---- lazy tool loading (local-harness.md section 3) ------------------------------------------
+
+    def set_names(self) -> list[str]:
+        """The sets use_tools can open: enabled for this run and with tools, in SET_LINES order."""
+        have = {t.toolset for t in self.tools.values()}
+        return [s for s in registry.SET_LINES if s in have]
+
+    def offer(self, names: list[str]) -> list[str]:
+        """Append these tools' schemas (in name order) to the list; returns the ones that were new."""
+        new = sorted(n for n in dict.fromkeys(names) if n in self.tools and n not in self.offered)
+        self.offered.extend(new)
+        self.schemas.extend(registry.schemas([self.tools[n] for n in new]))
+        return new
+
     # ---- one reply's tool calls -----------------------------------------------------------------
 
     def act(self, calls: list[ToolCall]) -> Outcome | None:
@@ -486,6 +519,9 @@ class Run:
             return ToolResult(prompts.UNKNOWN_TOOL.format(name=call.name, names=", ".join(self.tools)), ok=False)
         if not self.planned and call.name != "update_plan":
             return ToolResult(prompts.PLAN_FIRST, ok=False)
+        if call.name not in self.offered:    # lazy loading: a real tool whose set is not open
+            self.unoffered_calls.add(call.id)
+            return ToolResult(prompts.NOT_OFFERED.format(name=call.name, set=tool.toolset), ok=False)
         if call.error:
             return ToolResult(prompts.BAD_JSON.format(name=call.name, error=call.error), ok=False)
         fault = schema_fault(tool.parameters, call.args)
@@ -626,7 +662,11 @@ class Run:
                             seconds=seconds, saved=saved and str(saved), data=result.data)
         if call.name == "update_plan" and result.ok:
             self.planned = True
-        self.watch(call, result)
+        if call.id in self.unoffered_calls and call.name not in self.hinted:
+            self.unoffered_calls.discard(call.id)
+            self.hinted.add(call.name)  # the first "open its set first" is no stall or failure
+        else:
+            self.watch(call, result)
         if ran and call.name != "finish":
             self.hook("after_tool", tool=call.name, args=call.args, result=result)
 
@@ -863,6 +903,33 @@ class Run:
 # ---- helpers ---------------------------------------------------------------------------------
 
 MASK = "•••"
+
+
+class Loader:
+    """What use_tools and tool_search (tools/core.py) act on while a run loads tools lazily."""
+
+    def __init__(self, run: "Run"):
+        self.run = run
+
+    def open(self, name: str) -> ToolResult:
+        sets = self.run.set_names()
+        if name not in sets:
+            return ToolResult(prompts.NO_SUCH_SET.format(set=name, sets=", ".join(sets)), ok=False)
+        names = sorted(n for n, t in self.run.tools.items() if t.toolset == name)
+        new = self.run.offer(names)
+        if not new:
+            return ToolResult(prompts.SET_ALREADY_OPEN.format(set=name, names=", ".join(names)), data={"added": []})
+        return ToolResult(prompts.SET_OPENED.format(set=name, names=", ".join(new)), data={"added": new})
+
+    def find(self, words: str) -> ToolResult:
+        pool = [t for t in self.run.tools.values() if t.toolset != "core"]
+        found = registry.search(pool, words)
+        if not found:
+            return ToolResult(prompts.NO_TOOLS_FOUND.format(words=words, sets=", ".join(self.run.set_names())))
+        new = self.run.offer([t.name for t in found])
+        lines = "\n".join(f"{t.name} ({t.toolset}): {t.description.split('. ')[0].strip().rstrip('.')}"
+                          for t in found)
+        return ToolResult(prompts.TOOLS_FOUND.format(lines=lines), data={"added": new})
 
 
 def _mask(args: dict) -> dict:

@@ -180,3 +180,11 @@ same thing through another tool is the same refused action (`prompts.UNASKED_REF
 and the log is append-only and written before the gate decides); `web_fetch`'s helper usage is
 added through `Run.count`; `doctor` rates the writable home `low` when the only other writers are
 Authenticated Users / Users and `Get-LocalUser` shows one enabled account with id 1000 or above.
+
+**O3, fewer tools at a time (W6).** `[limits] tool_loading` (`auto` default, `lazy`, `all`):
+lazy when the profile has `max_tools` (shipped on `qwen3:*`) or the full list is over 6000
+estimated tokens. The run starts with core tools plus `use_tools(set)` and `tool_search(words)`
+and a one-line-per-set list in the first message; opened schemas are appended, never re-sorted,
+so the cached prefix holds; a call to a tool not yet offered gets "open its set first". Off, the
+request is byte-identical to before. Details in `local-harness.md` "As built (W6)" and
+`docs/status/tool-loading.md`.

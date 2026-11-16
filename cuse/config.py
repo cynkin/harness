@@ -68,6 +68,11 @@ class Config:
     def limit(self, name: str) -> int:
         return int(self.limits.get(name, DEFAULT_LIMITS[name]))
 
+    def tool_loading(self) -> str:
+        """[limits] tool_loading: "auto" (default), "lazy" or "all" (local-harness.md section 3)."""
+        value = str(self.limits.get("tool_loading", "auto")).lower()
+        return value if value in ("auto", "lazy", "all") else "auto"
+
     def driver_provider(self) -> dict:
         """The settings of the provider of the driver chain's first model ({} if none)."""
         chain = self.chain("driver")

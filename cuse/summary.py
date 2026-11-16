@@ -98,6 +98,8 @@ TABLE = {
     "find_files": ("search", lambda a, c: f"Looked for {a.get('pattern') or 'files'} in {basename(a.get('path')) or 'a folder'}", None),
     "search_text": ("search", lambda a, c: f"Searched files for {q(a.get('pattern'))}", None),
     "update_plan": ("list", lambda a, c: "Updated the plan", None),
+    "use_tools": ("list", lambda a, c: f"Opened the {a.get('set', '')} tools", None),
+    "tool_search": ("search", lambda a, c: f"Looked for tools: {q(a.get('words'))}", None),
     "note": ("note", lambda a, c: "Made a note", lambda a: clip(a.get("text"), 120)),
     "ask_user": ("question", lambda a, c: "Asked you a question", lambda a: clip(a.get("question"), 120)),
     "wait": ("clock", lambda a, c: f"Waited {a.get('seconds', '')} s", None),
