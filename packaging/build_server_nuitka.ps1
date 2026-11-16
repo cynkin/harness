@@ -2,6 +2,12 @@
 # to native code, one folder, into dist\cuse-server-release. No .py, no .pyc, no docstrings.
 # The UI inside is the minified one (packaging\minify_ui.ps1). Slow: ten to twenty minutes.
 # The fast development build stays packaging\build_server.ps1 (PyInstaller).
+#
+# -Variant sitepkgs (default): only cuse/ and agent/ (and the standard library they use, as
+# bytecode inside the exe) go through Nuitka; third-party libraries ship as .pyc in
+# site-packages\ beside the exe (packaging\site_bundle.py), put on sys.path by server_entry.py.
+# -Variant all: everything compiled into the exe, less the packages the harness never imports.
+param([ValidateSet("sitepkgs", "all")] [string]$Variant = "sitepkgs")
 $ErrorActionPreference = "Continue"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
@@ -12,20 +18,30 @@ $out = Join-Path $root "dist\cuse-server-release"
 & $py -m pip install --quiet --disable-pip-version-check nuitka ordered-set zstandard
 if ($LASTEXITCODE -ne 0) { throw "pip install nuitka failed" }
 
+# Never wanted: the window shells (pywebview), the optional laya/legacy extras and what only
+# they pull in (torch, tokenizers, huggingface, numpy ...), test and notebook packages.
+$never = "cuse.app.window", "cuse.app.ui", "agent.panel.window", "agent.panel.__main__", "agent.laya",
+    "webview", "laya", "legacy", "torch", "langgraph", "langchain", "langchain_core", "transformers",
+    "tokenizers", "huggingface_hub", "hf_xet", "safetensors", "numpy", "regex", "yaml", "zstandard",
+    "pytest", "_pytest", "matplotlib", "IPython", "jupyter", "notebook", "tests", "*.tests"
+$opts = @($never | ForEach-Object { "--nofollow-import-to=$_" })
+if ($Variant -eq "sitepkgs") {
+    $opts += & $py (Join-Path $PSScriptRoot "site_bundle.py") args
+    if ($LASTEXITCODE -ne 0) { throw "site_bundle args failed" }
+} else {
+    $opts += "--include-package=uiautomation", "--include-module=winocr", "--include-package=comtypes",
+        "--include-package-data=uiautomation"
+}
+
 & $py -m nuitka --standalone --assume-yes-for-downloads --remove-output `
     "--output-dir=$work" --output-filename=cuse-server.exe `
+    "--report=$work\report-$Variant.xml" `
     --windows-console-mode=disable `
     "--windows-icon-from-ico=$root\desktop\src-tauri\icons\icon.ico" `
     --python-flag=no_docstrings,no_asserts `
+    --no-deployment-flag=excluded-module-usage `
     --include-package=cuse --include-package=agent `
-    --include-package=uiautomation --include-module=winocr --include-package=comtypes `
-    --include-package-data=uiautomation `
-    --nofollow-import-to=cuse.app.window --nofollow-import-to=agent.panel `
-    --nofollow-import-to=cuse.app.ui `
-    --nofollow-import-to=webview --nofollow-import-to=torch --nofollow-import-to=langgraph `
-    --nofollow-import-to=pytest --nofollow-import-to=_pytest --nofollow-import-to=tkinter `
-    --nofollow-import-to=matplotlib --nofollow-import-to=IPython --nofollow-import-to=legacy `
-    --nofollow-import-to=tests --nofollow-import-to=*.tests `
+    @opts `
     "--include-data-files=$root\cuse.toml=defaults/cuse.toml" `
     "--include-data-files=$root\policy.toml=defaults/policy.toml" `
     "--include-data-dir=$root\skills=defaults/skills" `
@@ -39,8 +55,14 @@ Move-Item (Join-Path $work "server_entry.dist") $out
 # The minified UI, where cuse/app/server.py looks for it (cuse/app/ui beside the binary).
 & (Join-Path $PSScriptRoot "minify_ui.ps1") -OutDir (Join-Path $out "cuse\app\ui")
 
-# Nothing that explains the design: no Python source or bytecode anywhere in the folder.
-$left = Get-ChildItem -Recurse $out -Include *.py, *.pyc, *.pyo
+# Nothing that explains the design: no Python source or bytecode of ours anywhere in the folder.
+# Third-party bytecode in site-packages is expected (and its .py removed where a .pyc exists).
+$site = Join-Path $out "site-packages"
+$left = Get-ChildItem -Recurse $out -Include *.py, *.pyc, *.pyo | Where-Object { -not $_.FullName.StartsWith($site) }
 if ($left) { $left | ForEach-Object { Write-Warning "removing $($_.FullName)" }; $left | Remove-Item -Force }
+if ($Variant -eq "sitepkgs") {
+    & $py (Join-Path $PSScriptRoot "site_bundle.py") copy $out
+    if ($LASTEXITCODE -ne 0) { throw "site_bundle copy failed" }
+}
 $size = (Get-ChildItem -Recurse $out | Measure-Object Length -Sum).Sum / 1MB
 Write-Host ("server: {0}\cuse-server.exe  ({1:N1} MB folder)" -f $out, $size)

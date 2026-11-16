@@ -42,9 +42,51 @@ package); there is no PyInstaller archive.
 | NSIS installer | not re-measured | 91.7 MB |
 | MSI | not re-measured | 147.2 MB |
 
-The Nuitka folder is 4.5x larger because every imported third-party package (numpy, PIL,
-tokenizers, hf_xet, cryptography, pydantic ...) is compiled into the exe. Trimming what the
-server does not need is open.
+The first Nuitka folder was 4.5x larger because every imported third-party package was compiled
+into the exe, including ones the harness never imports. Trimmed the same day, below.
+
+## Trim (16 Nov)
+
+What the old build held and why (largest third-party, from `dist\cuse-server-release`):
+
+| Package | Pulled in by | Used at run time |
+|---|---|---|
+| numpy (26 MB with numpy.libs) | `agent/laya.py` -> laya; PIL's optional paths | no |
+| PIL (13 MB) | `agent` screen capture, `PIL.ImageGrab` | yes |
+| cryptography (9 MB) | `mcp` (pyjwt[crypto]), lazy in `cuse/tools` MCP client | yes, when MCP loads |
+| hf_xet (9 MB), tokenizers (8 MB), huggingface_hub, safetensors, regex, yaml | laya only | no |
+| pydantic_core / pydantic (5 MB) | `mcp` | yes, when MCP loads |
+| winrt (2 MB) | `winocr` (lazy) | yes |
+| wcwidth, prompt_toolkit, rich | `cuse/tui` (doctor checks) | yes |
+| zstandard | Nuitka's own install | no |
+| torch, langgraph | laya / legacy extras (already excluded) | no |
+
+Lazily imported libraries (inside functions in `cuse/`, `agent/`), all kept: mcp, prompt_toolkit,
+psutil, pypdf, rich, winocr/winrt, PIL.ImageGrab, tkinter (the Browse folder dialog), websockets,
+requests, uiautomation, comtypes.
+
+| Variant | Server folder | Exe | Handshake | `--selftest` | check_server |
+|---|---|---|---|---|---|
+| Before (all compiled, nothing excluded) | 436.2 MB | 337.9 MB | 0.23-0.73 s | no flag | ok |
+| `sitepkgs` (recommended, default): own code compiled, third party as `.pyc` | 113.6 MB | 18.6 MB | 0.18-0.26 s | 0 failed | ok |
+| `all`: everything compiled, same exclusions | 187.7 MB | 129.5 MB | 0.20-0.24 s | 0 failed | ok |
+
+Builds made: 3 (the first `sitepkgs` failed its selftest: dotenv's `find_dotenv` asserted without
+`sys.frozen`, pywin32 looked for its DLL on `sys.path`, and the stable-ABI `.pyd`s of
+cryptography and psutil needed `python3.dll`; all fixed in `server_entry.py` / `site_bundle.py`,
+the last checked by adding the DLL to the built folder rather than a fourth build).
+Fixes found on the way: `agent.panel` was excluded whole, but `agent/hands/consent.py`,
+`notify.py`, `primitives.py`, `usage.py` import it, so the doctor's browser check failed in the
+release build ("actively excluded"); now only `agent.panel.window` and `__main__` are excluded,
+and `--no-deployment-flag=excluded-module-usage` lets excluded names fall through to the
+bundled site-packages. `site-packages` drops tests, demos, Pythonwin, `.chm`, `.pyi`, `.exe`.
+
+Installers rebuilt from it (`desktop\build.ps1 -Release -KeepServer`): NSIS 31.3 MB (was 91.7),
+MSI 47.0 MB (was 147.2). Not installed, not published. check_server on the bundled
+`target\release\server` folder: ok, selftest 0 failed.
+
+Checks on the recommended folder: 0 `.py`/`.pyc` outside `site-packages`; no `cuse`/`agent` in
+`site-packages`; a docstring sentence of `server_entry.py` not found in the exe.
 
 ## Not done (owner's steps)
 

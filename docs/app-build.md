@@ -28,15 +28,22 @@ file with its size and SHA-256.
 
     powershell -ExecutionPolicy Bypass -File desktop\build.ps1 -Release
 
-Uses `packaging/build_server_nuitka.ps1` in place of PyInstaller: Nuitka compiles the server to
-native code (no `.py`, no `.pyc`, no docstrings) into `dist/cuse-server-release/`, and
+Uses `packaging/build_server_nuitka.ps1` in place of PyInstaller: Nuitka compiles `cuse/` and
+`agent/` to native code (no `.py`, no `.pyc`, no docstrings of ours) into
+`dist/cuse-server-release/`; the third-party libraries they use ship beside the exe as ordinary
+bytecode in `site-packages/` (`packaging/site_bundle.py` picks them by a real import of the server,
+every tool module and the lazily imported libraries). `-Variant all` compiles those too (bigger,
+slower to build). The packages the harness never imports (laya, torch, tokenizers, numpy ...) are
+left out either way. And
 `packaging/minify_ui.ps1` replaces the UI inside it with one bundled, minified `app.js`, a
 minified `app.css` and `index.html` (theme script inlined). esbuild is a single binary downloaded
 into `packaging/tools/` (git-ignored). Nuitka is installed into `.venv`; the C compiler is Visual
 Studio Build Tools. The server build takes about twenty minutes. `-KeepServer` reuses the server
 folder already built and only rebuilds the shell and installers.
 `.venv\Scripts\python.exe packaging\check_server.py <folder>\cuse-server.exe` checks a built
-server: handshake time, token refused without it, page and script load.
+server: `--selftest` (a hidden flag of `packaging/server_entry.py`: imports `cuse.loop`, every tool
+module and the lazily imported libraries, prints what failed), handshake time, token refused
+without it, page and script load, `/api/doctor` runs its checks.
 
 ## What is produced
 

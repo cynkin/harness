@@ -3,8 +3,22 @@
 On first run it also copies the bundled skills into the home (%APPDATA%\\cuse\\skills) when the
 home has none; existing files are never touched."""
 import shutil
+import site
 import sys
 from pathlib import Path
+
+# The release build compiles only cuse/ and agent/; third-party libraries ship as bytecode in
+# site-packages beside the binary (packaging/site_bundle.py). addsitedir also runs their .pth
+# files (pywin32 puts its DLL folder and win32/ on the path that way).
+_bundled_site = Path(__file__).resolve().parent / "site-packages"
+if "__compiled__" in globals():
+    # Like a PyInstaller build: libraries that look at sys.frozen (python-dotenv's find_dotenv
+    # walks the stack for a .py file otherwise and asserts) and cuse's own checks treat it as built.
+    sys.frozen = True
+    if _bundled_site.is_dir():
+        site.addsitedir(str(_bundled_site))
+        # pywin32 under sys.frozen looks for pywintypes314.dll on sys.path, not its own folder.
+        sys.path.append(str(_bundled_site / "pywin32_system32"))
 
 
 def seed_skills() -> None:
@@ -15,7 +29,33 @@ def seed_skills() -> None:
         shutil.copytree(bundled, target)
 
 
+# Libraries cuse/ and agent/ import inside functions: a trimmed build must still have them.
+LAZY = ("mcp", "prompt_toolkit", "psutil", "pypdf", "rich", "winocr", "winrt", "PIL.ImageGrab",
+        "tkinter.filedialog", "websockets", "requests", "uiautomation", "comtypes.client")
+
+
+def selftest() -> int:
+    """--selftest (hidden): import cuse.loop, every tool module and the lazily imported
+    libraries; print what failed; non-zero if anything did."""
+    import importlib
+    import cuse.loop  # noqa: F401
+    from cuse.tools import registry
+    registry.load()
+    failed = dict(registry.failed)
+    for name in LAZY:
+        try:
+            importlib.import_module(name)
+        except Exception as e:  # noqa: BLE001 - report every kind of failure
+            failed[name] = f"{type(e).__name__}: {e}"
+    for name, why in failed.items():
+        print(f"FAILED {name}: {why}")
+    print(f"selftest: {len(registry.MODULES)} tool modules, {len(LAZY)} libraries, {len(failed)} failed")
+    return 1 if failed else 0
+
+
 if __name__ == "__main__":
+    if "--selftest" in sys.argv[1:]:
+        sys.exit(selftest())
     args = [a for a in sys.argv[1:] if a != "--no-window"]
     try:
         seed_skills()

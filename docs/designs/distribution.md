@@ -63,6 +63,15 @@ and `desktop/build.ps1 -KeepServer`. Departures: winocr is a module, so it is in
 page-injected `agent/web/observe.js` ships beside the UI as it is (it is not part of the UI).
 Results in `docs/status/release-build.md`.
 
+Built (16 Nov, trim): only `cuse/` and `agent/` (and the standard library, as bytecode inside the
+exe) go through Nuitka; the third-party libraries ship as `.pyc` in `site-packages/` beside the exe
+(`packaging/site_bundle.py`, chosen by a real import of the server, every tool module and the
+lazily imported libraries; `server_entry.py` puts the folder on `sys.path` and sets `sys.frozen`).
+Packages the harness never imports (laya, torch, tokenizers, hf_xet, huggingface_hub, numpy ...)
+are left out. Server folder 436 MB to 114 MB (exe 338 MB to 19 MB). No `.py` or `.pyc` of `cuse/`
+or `agent/` ships. `-Variant all` (everything compiled, same trim) is kept: 188 MB. A hidden
+`--selftest` flag proves a build can load its tools.
+
 ## Done when
 
 - The release installer contains no `.py`, no `.pyc`, no PyInstaller archive, no docstrings
