@@ -72,13 +72,14 @@ def test_step_and_time_budgets_start_again(tmp_path):
     assert (nxt.status, nxt.steps) == ("done", 3)
 
 
-def test_the_token_budget_is_the_sessions(tmp_path):
+def test_the_token_budget_is_the_turns_own(tmp_path):
+    # docs/designs/conversation.md, 1: limits are per turn. Turn 1 spent 330 of 400; turn 2
+    # starts again at 0, so its three replies (330) fit.
     config, out, _ = first_run(tmp_path, limits={"tokens": 400})     # three replies of 110 tokens: 330
     assert out.status == "done"
     nxt, d2, _, s = again(tmp_path, config, out, "more",
-                          reply(PLAN), reply(content="Summary: planned only."))
-    assert nxt.status == "out_of_budget" and nxt.steps == 1
-    assert any(e["type"] == "reminder" and "budget" in e["kinds"] for e in s.events())
+                          reply(PLAN), reply(("echo", {"text": "x"})), reply(done()))
+    assert nxt.status == "done" and nxt.steps == 3
 
 
 def test_the_finish_is_judged_on_the_latest_request_with_the_first_goal_as_background(tmp_path):

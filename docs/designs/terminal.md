@@ -66,7 +66,9 @@ as Hermes Agent's and Claude Code's, and stays readable in a plain pipe.
 - **The end of a run** is one line of facts and the answer rendered as markdown.
 - **Colour:** restrained. One accent (default a warm amber, like the wordmark), green/red/amber
   only for the marks, the rest in the terminal's own foreground and dim. Themes: `amber`
-  (default), `ink` (blue, matches the desktop app), `mono`. 16-colour terminals and `NO_COLOR`
+  (default), `ink` (blue, matches the desktop app), `red`, `purple`, `neon-red`,
+  `neon-purple`, and `neon-green` (each uses only its respective hue, including state marks),
+  `mono`. 16-colour terminals and `NO_COLOR`
   are respected. No emoji; the marks are in the basic Unicode ranges every terminal font has,
   with ASCII fallbacks when the output encoding is not UTF-8.
 
@@ -111,7 +113,7 @@ as Hermes Agent's and Claude Code's, and stays readable in a plain pipe.
 | `/mcp`, `/hooks` | what is configured and whether each MCP server started |
 | `/cost` | tokens, cache rate and cost of this conversation |
 | `/verbose` | show tool arguments, results and reasoning |
-| `/theme name` | amber, ink, mono |
+| `/theme name` | amber, ink, red, purple, neon-red, neon-purple, neon-green, mono |
 | `/doctor` | check keys, models, browser, Ollama host |
 | `/exit` | leave |
 

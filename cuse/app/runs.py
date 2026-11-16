@@ -17,14 +17,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .. import loop, undo
-from ..config import MODES, Config, load as load_config
+from ..config import EFFORTS, MODES, Config, load as load_config
 from ..session import Session
 from .approver import AppApprover, Requests
 
 MAX_RUNNING = 3
 STOP_WAIT = 5.0             # seconds a stopping run gets to close its browsers and write its end
 FINAL = ("done", "gave_up", "stopped", "error", "out_of_budget")
-OPTIONS = ("mode", "driver", "workdir", "toolsets", "browser")
+OPTIONS = ("mode", "driver", "workdir", "toolsets", "browser", "effort")
 
 
 class Deltas:
@@ -136,6 +136,7 @@ class Live:
     thread: threading.Thread | None = None
     options: dict = field(default_factory=dict)
     pause: threading.Event = field(default_factory=threading.Event)     # set: wait between steps
+    control: dict = field(default_factory=dict)     # loop.Run.control: in_call, a compaction asked for
 
 
 class Runs:
@@ -291,8 +292,9 @@ class Runs:
         (fork.dir / "app.json").write_text(json.dumps(self._options(sid)), encoding="utf-8")
         return {"id": fork.id, "restored": restored}
 
-    def follow_up(self, sid: str, text: str) -> None:
-        """Carry a finished, stopped or forked run on with the person's next request."""
+    def follow_up(self, sid: str, text: str, effort: str | None = None) -> None:
+        """Carry a finished, stopped or forked run on with the person's next request. `effort`
+        sets the driver's effort for this turn and the ones after (kept in app.json)."""
         text = str(text or "").strip()
         if not text:
             raise Refused("Write the next request.", 400)
@@ -301,7 +303,11 @@ class Runs:
                 raise Refused("That run is still going; send a note instead.")
             session = self._load(sid)
             options = self._options(sid)
+            if effort not in (None, ""):
+                options["effort"] = effort
             cfg = self._configure(self._settings(options), options)
+            if effort not in (None, ""):
+                (self.dir(sid) / "app.json").write_text(json.dumps(options), encoding="utf-8")
             self._room()
             self._launch(session, cfg, options, follow_up=text)
 
@@ -397,6 +403,13 @@ class Runs:
                 raise Refused("browser must be own, everyday, headless, hidden or visible.", 400)
             use = {"hidden": "headless", "visible": "own"}.get(options["browser"], options["browser"])
             cfg.browser["use"] = use
+        if "effort" in options:
+            if options["effort"] not in EFFORTS + ("default",):
+                raise Refused(f"effort must be one of {', '.join(EFFORTS)} or default.", 400)
+            if options["effort"] == "default":
+                cfg.effort.pop("driver", None)
+            else:
+                cfg.effort["driver"] = options["effort"]
         if "workdir" in options and not Path(str(options["workdir"])).is_dir():
             raise Refused("The working folder does not exist.", 400)
         return cfg
@@ -423,7 +436,7 @@ class Runs:
             try:
                 loop.run(session.goal, config=cfg, approver=approver, session=session,
                          state={"ask_user": approver.ask_user, "inbox": live.inbox, "pause": live.pause,
-                                "on_delta": deltas},
+                                "on_delta": deltas, "control": live.control},
                          cancel=live.cancel, workdir=workdir, follow_up=follow_up, **self.inject())
             except Exception as e:      # the loop's own errors end it; this is the unexpected rest
                 session.append("end", status="error", answer=f"The run failed: {type(e).__name__}: {str(e)[:300]}",

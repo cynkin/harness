@@ -64,6 +64,26 @@ def test_banner_ascii_fallback():
     assert "█" not in out and "cuse" in out
 
 
+def test_default_theme_stays_amber():
+    assert theme.make().name == "amber"
+
+
+@pytest.mark.parametrize(("name", "accent", "shade"), [
+    ("red", "#FF6B6B", "#B42318"),
+    ("purple", "#B66BFF", "#6D28D9"),
+    ("neon-red", "#FF1744", "#D50000"),
+    ("neon-purple", "#A334E0", "#5A1683"),
+    ("neon-green", "#39FF14", "#00A82A"),
+])
+def test_single_hue_themes(name, accent, shade):
+    th = theme.make(name)
+    assert (th.name, th.accent, th.shade) == (name, accent, shade)
+    styles = th.rich().styles
+    assert styles["ok"].color.name != "green"
+    assert styles["fail"].color.name != "red"
+    assert styles["warn"].color.name != "yellow"
+
+
 @pytest.mark.parametrize("width", [80, 120])
 def test_session_log(width):
     th = theme.make("amber")

@@ -46,9 +46,10 @@ class Session:
         self.listener = None            # called with each new event (the CLI shows progress with it)
 
     @classmethod
-    def new(cls, goal: str, root: Path = Path("runs/sessions"), workdir: Path | str | None = None) -> "Session":
+    def new(cls, goal: str, root: Path = Path("runs/sessions"), workdir: Path | str | None = None, **extra) -> "Session":
         """A fresh session. Ids sort by the time they were made. `workdir` goes in the start
-        event, so `cuse -c` can find the newest session of a working folder."""
+        event, so `cuse -c` can find the newest session of a working folder. `extra` fields go in
+        the start event too (`scheduled="<id>"` for a scheduled run)."""
         global _last_stamp
         with _stamp_lock:               # strictly increasing within this process, even in one microsecond
             micros = _last_stamp = max(time.time_ns() // 1000, _last_stamp + 1)
@@ -56,7 +57,7 @@ class Session:
                + f"-{micros % 1_000_000:06d}-{secrets.token_hex(2)}")
         session = cls(sid, Path(root) / sid)
         session.dir.mkdir(parents=True, exist_ok=False)
-        session.append("start", goal=goal, **({"workdir": str(Path(workdir).resolve())} if workdir else {}))
+        session.append("start", goal=goal, **({"workdir": str(Path(workdir).resolve())} if workdir else {}), **extra)
         return session
 
     @staticmethod

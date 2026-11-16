@@ -78,8 +78,47 @@ shown as turns, and effort does not exist.
   - `none`: the picker is shown disabled with "This model has no effort setting".
 - The existing `thinking=` argument of `Chain.chat` is the single point where effort is turned
   into body fields. No other code writes those fields.
-- Effort is not part of the message prefix, so changing it does not break the cache.
+- Effort is not part of the message prefix. Changing the level keeps the cache; switching
+  thinking on or off (to or from `off`) cost about a third of it on DeepSeek in one live run
+  (65% on the next call, 96% the call after). The picker's hint says so.
 - The usage panel shows `reasoning` tokens per turn so the cost of a higher effort is visible.
+
+## As built (16 Nov 2026)
+
+- **Turns.** The goal's `user` event has `turn: 1`; a follow-up's has `turn: n`, `request` (the
+  raw words), `follow_up`, `from_person`; both carry `effort` when one was set. Every budget,
+  tokens included, is the turn's own (`Run.budget` no longer adds earlier turns' tokens; the old
+  test that said otherwise now says this). Each turn ends with its own `end` event, whose usage
+  is that turn's. Test: turn 2's first call begins byte for byte with turn 1's last call.
+- **Context.** `loop.context_report` keeps `parts`/`total` and adds `context_figures`: `limit`
+  (as `Run.context_limit`: 0.7 of the smallest `num_ctx` when smaller), `used`, `by_kind`
+  (system, tools, person, **reminders**, assistant, tool_results, summaries; reminders are a
+  seventh kind so the figures still add up), `prompt_last_call`, `cached_last_call`,
+  `cache_hit_turn`, `cache_hit_session`, `compactions {count, saved}`, `largest` (`seq`, step,
+  tool, tokens; only results still read whole), `compact_cost {tokens, usd}` (tokens after the
+  goal message × (miss − hit price)), `effort`, `effort_style`. The route adds `running`, `in_call`.
+- **Drop.** `context.drop(session, seq)` appends a `compaction` event with `stage: "drop"` and one
+  stub; `POST /api/sessions/<id>/drop {seq}`. Refused (400) for a result already out, not a tool
+  result, or shorter than its stub (dropping it would grow the context).
+- **Compact while running.** `Run.control` (the app's `Live.control`, passed in `state["control"]`)
+  holds `in_call` (set around each driver call) and `compact` (the keep words). The route answers
+  409 during a call, 202 `{queued}` between steps; `Run.compact_asked()` runs it at the top of the
+  next step (not at the second `hold()`, which sits between a reply and its tools).
+- **Effort.** `[models.<role>] effort`; `Config.effort` / `effort_of(role)` ("default" or nothing:
+  None). `llm.effort_style(provider)`: the provider's `effort_style`, else by kind: ollama
+  `think`, jev `none`, openai **`thinking`** (departure: the design implied `reasoning_effort`;
+  `thinking` is what the harness always sent, so an older cuse.toml behaves as before; cuse.toml
+  and the app's template now say `effort_style = "thinking"` for DeepSeek). `Model._body_openai`
+  / `_body_ollama` are the only writers of `thinking`, `reasoning_effort` and `think`; Ollama
+  retries once with `think: true` when a level word gets a 400. `Chain(effort=)` carries the
+  role's effort for calls that leave it open; the loop passes the turn's effort (it wins over the
+  profile's think-on-plan). The app: `effort` in `POST /api/sessions` and in follow-ups (kept in
+  app.json for later turns), the composer picker, the new-task sheet, Settings per role. The
+  terminal: `/effort [off|low|medium|high|default]`, shown in `/context` and the turn divider.
+- **Finding (live):** on DeepSeek, switching thinking off→on between turns cost part of the cache:
+  turn 2's first call (effort high after turn 1 at off) read 65% from cache; turn 3's (same
+  thinking mode as turn 2) read 96.5%. Effort is not in our prefix, but the provider treats the
+  thinking mode as part of it. The picker's hint should say so if this holds up.
 
 ## Done when
 

@@ -80,7 +80,7 @@ if str(ROOT) not in sys.path:
 
 TASKS = ROOT / "bench" / "harness_tasks.toml"
 OUT = ROOT / "runs" / "bench_harness"
-SETS = ("files", "web", "mixed", "hard", "hooks", "mcp", "app")
+SETS = ("files", "web", "mixed", "hard", "hooks", "mcp", "app", "skills")
 FIXTURES = ROOT / "bench" / "fixtures" / "sites.py"
 # Gate kinds a bench run never says yes to: secrets, the person's private files, money, accounts,
 # deletes, installs and system changes, and anything outside the task's own folder.
@@ -461,6 +461,7 @@ def run_task(task: Task, workdir: Path, args, rep: int) -> dict:
         cfg.hooks = list(task.hooks)        # the bench never runs the person's own hooks or servers
         cfg.mcp = dict(task.mcp)
         cfg.browser["use"] = args.browser
+        cfg.browser["pointer"] = "off"      # the bench measures the agent, not the display
         cfg.limits["steps"] = task.steps
         cfg.limits["seconds"] = task.seconds
         cfg.limits.update(task.limits)
@@ -468,6 +469,7 @@ def run_task(task: Task, workdir: Path, args, rep: int) -> dict:
             cfg.models["driver"] = [task.driver or args.driver]
         if hasattr(cfg, "memory"):
             cfg.memory = False          # runs stay comparable: nothing carried over from earlier runs
+            cfg.skills_propose = False  # and no skill proposals written from bench runs
         approver = approver_for(task, fixture, asked)
         root = cfg.root / "runs" / "sessions"
         if task.sessions:

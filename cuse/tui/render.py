@@ -189,6 +189,11 @@ class Renderer:
         # The person's own words: live, the conversation already shows what was typed.
         text = re.sub(r"^[^\n]*:\n", "", e.get("content", ""), count=1)
         if e.get("follow_up"):
+            # The turn divider (docs/designs/conversation.md, 1): "-- Turn 2 . 14:05 --".
+            when = time.strftime("%H:%M", time.localtime(e["t"])) if isinstance(e.get("t"), (int, float)) else ""
+            label = f"Turn {e.get('turn') or ''}".strip() + (f" {self.theme.marks['sep']} {when}" if when else "")
+            label += f" {self.theme.marks['sep']} effort {e['effort']}" if e.get("effort") else ""
+            self._print(Text(f"── {label} ──", style="muted"))
             if not self.live:
                 self._print(Text.assemble((f"{self.theme.marks['prompt']} ", "accent.b"),
                                           (summary.clip(text, 400), "bold")))

@@ -38,6 +38,7 @@ DEFAULT_LIMITS = {
 DEFAULT_TOOLSETS = ["core", "browser", "app", "shell", "files", "web", "system", "agents", "memory", "mcp"]
 # The permission modes, strictest first: a project file may only move a run to the left.
 MODES = ("plan", "ask", "edits", "goal")
+EFFORTS = ("off", "low", "medium", "high")      # how hard a role's model thinks (conversation.md 3)
 PROJECT_FILE = Path(".cuse") / "cuse.toml"
 
 
@@ -53,11 +54,13 @@ class Config:
     extra_rules: dict[str, list[str]] = field(default_factory=lambda: {"deny": [], "ask": [], "allow": []})
     ignored: list[str] = field(default_factory=list)               # project-file keys that would widen
     memory: bool = True                                            # read memory/MEMORY.md at run start
+    skills_propose: bool = False   # [skills] propose (default true when cuse.toml is read; a bare Config() never calls a model)
     browser: dict = field(default_factory=dict)                    # how the browser is reached
     hooks: list[dict] = field(default_factory=list)                # [[hooks]] as read; cuse.hooks checks them
     mcp: dict[str, dict] = field(default_factory=dict)             # [mcp.<name>] as read; cuse.mcp checks them
     profiles: dict[str, dict] = field(default_factory=dict)        # [profiles."pattern"]: llm.profile reads them
     sandbox: dict = field(default_factory=lambda: {"shell": "off"})  # [sandbox]: shell = "on" | "off"
+    effort: dict[str, str] = field(default_factory=dict)          # role -> off|low|medium|high (conversation.md 3)
     policy_path: Path = ROOT / "policy.toml"
     root: Path = ROOT
 
@@ -72,6 +75,12 @@ class Config:
         """[limits] tool_loading: "auto" (default), "lazy" or "all" (local-harness.md section 3)."""
         value = str(self.limits.get("tool_loading", "auto")).lower()
         return value if value in ("auto", "lazy", "all") else "auto"
+
+    def effort_of(self, role: str) -> str | None:
+        """[models.<role>] effort: "off" | "low" | "medium" | "high", or None for the
+        provider's own default (nothing written, or "default")."""
+        value = str((getattr(self, "effort", None) or {}).get(role) or "").lower()
+        return value if value in EFFORTS else None
 
     def driver_provider(self) -> dict:
         """The settings of the provider of the driver chain's first model ({} if none)."""
@@ -134,11 +143,15 @@ def _load_home(path: Path | None = None) -> Config:
     data = tomllib.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     cfg = Config()
     cfg.models = {role: list(spec.get("chain", [])) for role, spec in (data.get("models") or {}).items()}
+    cfg.effort = {role: str(spec["effort"]).lower() for role, spec in (data.get("models") or {}).items()
+                  if isinstance(spec, dict) and str(spec.get("effort") or "").lower() in EFFORTS}
     cfg.providers = dict(data.get("providers") or {})
     cfg.limits.update(data.get("limits") or {})
     cfg.toolsets = list(data.get("toolsets", DEFAULT_TOOLSETS))
     cfg.mode = data.get("mode", "ask")
     cfg.memory = bool(data.get("memory", True))
+    skills_cfg = data.get("skills") or {}
+    cfg.skills_propose = bool(skills_cfg.get("propose", True)) if isinstance(skills_cfg, dict) else True
     cfg.browser = dict(data.get("browser") or {})
     hooks = data.get("hooks") or []
     cfg.hooks = list(hooks) if isinstance(hooks, list) else [hooks]     # a bad shape is reported at run start

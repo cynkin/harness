@@ -6,6 +6,7 @@ or for a file the goal asks for.
 """
 from __future__ import annotations
 
+import contextlib
 import tempfile
 import time
 from pathlib import Path
@@ -44,6 +45,14 @@ def clipboard_write(args: dict, ctx: Context) -> ToolResult:
 
 # ------------------------------------------------------------------ screenshot, look
 
+def _pointer_hidden(ctx: Context):
+    """The browser pointer (docs/designs/live-view.md) out of sight while the screen is taken:
+    the model never sees it."""
+    page = ctx.state.get("browser")
+    hidden = getattr(page, "pointer_hidden", None) if getattr(page, "pointer", None) else None
+    return hidden() if hidden else contextlib.nullcontext()
+
+
 def _capture(target: str):
     """A PIL image of the whole screen, or of the window in front."""
     from agent import primitives
@@ -78,7 +87,8 @@ def screenshot(args: dict, ctx: Context) -> ToolResult:
     target = (args.get("target") or "screen").strip().lower()
     if target not in ("screen", "window"):
         return ToolResult(f"target is {target!r}: screen or window.", ok=False)
-    image = _capture(target)
+    with _pointer_hidden(ctx):
+        image = _capture(target)
     path = _save(image, ctx)
     return ToolResult(f"saved a screenshot of the {target}: {path} ({image.width}x{image.height}, "
                       f"{path.stat().st_size} bytes). You cannot see it; use look to ask about it.",
@@ -130,7 +140,8 @@ def look(args: dict, ctx: Context) -> ToolResult:
     if model is None:
         return ToolResult("no vision model is set (models.vision in cuse.toml). Read the screen as text "
                           "instead.", ok=False)
-    image = _capture("screen")
+    with _pointer_hidden(ctx):
+        image = _capture("screen")
     path = _save(image, ctx)
     answer = " ".join(_ask(model, image, question).split())
     if not answer:

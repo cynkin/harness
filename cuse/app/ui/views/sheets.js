@@ -70,6 +70,7 @@ export function openNewTask(goal = '') {
   const mode = select('Mode', MODES.map(([k, t]) => [k, t]), cfg.mode || 'ask');
   const folder = h('input', { class: 'input', type: 'text', value: state.info?.workdir || '', 'aria-label': 'Working folder', spellcheck: 'false' });
   const model = select('Model', [['', `Default${cfg.models?.driver?.[0] ? ` (${cfg.models.driver[0]})` : ''}`], ...models.map((m) => [m, m])], '');
+  const effort = select('Effort', [['', 'Default'], ['off', 'Off'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High']], '');
   const browserUse = cfg.browser?.use || 'own';
   const browser = select('Browser', [['headless', 'Hidden browser'], ['own', 'Separate visible browser'], ['everyday', 'Your current browser (experimental)']], browserUse);
   const on = new Set(cfg.toolsets || Object.keys(TOOLSETS));
@@ -84,6 +85,7 @@ export function openNewTask(goal = '') {
     try {
       await startTask({
         goal: text, mode: mode.value, workdir: folder.value.trim() || undefined, driver: model.value || undefined,
+        effort: effort.value || undefined,
         browser: browser.value, toolsets: [...chips.querySelectorAll('input:checked')].map((x) => x.value),
       });
       writeDraft(null);
@@ -103,7 +105,7 @@ export function openNewTask(goal = '') {
     title: 'New task', wide: true, body: h('div', { class: 'sheet-body' },
       goalEl,
       h('div', { class: 'choices' },
-        field('Mode', mode), field('Model', model), field('Browser', browser),
+        field('Mode', mode), field('Model', model), field('Effort', effort), field('Browser', browser),
         folderField, browserHint),
       h('div', { class: 'field' }, h('span', { class: 'field-label' }, 'Tool sets'), chips),
       err,

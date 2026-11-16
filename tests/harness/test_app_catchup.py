@@ -154,7 +154,7 @@ def test_context_report_of_a_session(make):
     sid = c.call("POST", "/api/sessions", {"goal": "job"})[1]["id"]
     assert c.h.finished(sid) == "done"
     status, body, _ = c.call("GET", f"/api/sessions/{sid}/context")
-    assert status == 200 and set(body) == {"parts", "total", "limit"}
+    assert status == 200 and {"parts", "total", "limit", "used", "by_kind", "largest", "in_call"} <= set(body)
     assert body["total"] == sum(body["parts"].values()) and body["parts"]["goal and first message"] > 0
     assert c.call("GET", "/api/sessions/nope/context")[0] == 404
 

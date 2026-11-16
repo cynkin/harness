@@ -1028,3 +1028,30 @@ html.reduce-motion *, html.reduce-motion *::before, html.reduce-motion *::after 
 /* Wide tables scroll inside their panel, never the page. */
 .harness-table-wrap, .harness-panel:has(> .harness-table), .compare-result { overflow-x: auto; }
 .runs-table .harness-tr { grid-template-columns: minmax(170px, 1.3fr) minmax(110px, 1fr) 70px 80px 90px 80px; }
+
+/* Conversations: turn dividers, the context meter, the effort picker and the context panel. */
+.turn-divider { margin: 20px 0 8px; padding-top: 10px; border-top: 1px solid var(--line-strong, var(--line)); }
+.turn-head { display: flex; align-items: center; gap: 8px; }
+.turn-n { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-3); }
+.turn-text { margin-top: 2px; font-weight: 500; white-space: pre-wrap; overflow-wrap: anywhere; }
+.end-head .small { margin-left: 8px; }
+.ctx-meter { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 6px; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer; }
+.ctx-meter:hover { background: var(--bg-hover); color: var(--text-2); }
+.ctx-meter-bar { display: block; width: 56px; height: 4px; border-radius: 2px; background: var(--bg-hover); overflow: hidden; }
+.ctx-meter-fill { display: block; height: 100%; width: 0; border-radius: 2px; background: var(--accent); transition: width var(--m, 200ms) ease; }
+.ctx-meter.warn .ctx-meter-fill { background: var(--warn-dot); }
+.ctx-meter.warn .ctx-meter-text { color: var(--warn); }
+.ctx-meter.bad .ctx-meter-fill { background: var(--bad); }
+.ctx-meter.bad .ctx-meter-text { color: var(--bad); }
+.effort-pick { flex: none; height: 28px; max-width: 150px; padding: 0 4px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg-raised); color: var(--text-2); font-size: 12px; }
+.effort-pick:disabled { opacity: .55; cursor: not-allowed; }
+.ctx-seg.s5 { background: var(--text-2); }
+.ctx-seg.s6 { background: var(--warn-dot); }
+.ctx-panel .label { margin: 14px 0 4px; }
+.ctx-cache { margin: 0; padding-left: 18px; }
+.ctx-bigs { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.ctx-big { display: flex; align-items: center; gap: 8px; }
+.ctx-big-what { flex: 1; min-width: 0; display: grid; }
+.set-effort { display: grid; gap: 8px; }
+.effort-row { display: flex; align-items: center; gap: 12px; }
+.effort-row > div { flex: 1; min-width: 0; }

@@ -356,6 +356,8 @@ class Conversation:
                       cancel=cancel, workdir=self.workdir)
         if follow is not None:
             kwargs["follow_up"] = follow
+        if getattr(self, "effort", None) and "effort" in inspect.signature(self.run_fn).parameters:
+            kwargs["effort"] = self.effort          # /effort: the driver's effort from now on
 
         def work():
             try:

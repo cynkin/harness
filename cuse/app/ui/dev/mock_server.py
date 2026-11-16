@@ -56,6 +56,7 @@ STATE = {
     ],
 }
 SAVED_KEYS = {"deepseek"}
+EFFORT = {"driver": "medium", "strong": None, "checker": None, "helper": None}
 MEMORY = {"content": "# Memory\n\n- The person's name is Sam; he/him.\n- Reports go to Documents\\Reports as .txt.\n"
                      "- Prefer the hidden browser unless a site needs a login.\n"}
 SKILLS = {
@@ -64,6 +65,12 @@ SKILLS = {
     "price-check": {"description": "Compare a product's price on three shops and write the cheapest.",
                     "body": "Open each shop's search, read the first result's price, write a table."},
     "tidy-desktop": {"description": "Sort desktop files into folders by type.", "body": "Images, documents, archives, other."},
+}
+PROPOSED = {
+    "semicolon-csv": {"description": "Sum a column of a CSV whose header is not on line 1 (<b>markup shown as text</b>).",
+                      "from_session": "20261114-171005-aa01", "proposed": "2026-11-14",
+                      "body": "## When to use\nA data file that does not parse at first.\n## Procedure\n1. Read the first 5 lines.\n"
+                              "2. Find the header row and the separator.\n## Pitfalls\nA ; separator.\n## Verification\nRecount one row."},
 }
 POLICY = {"deny": ["shell: format *", "shell: Remove-Item -Recurse C:\\*", "site: *.bank.*"],
           "ask": ["shell: * -Force", "app: whatsapp", "app: settings", "download: *"],
@@ -82,8 +89,10 @@ def _ev(s, type_, **kw):
 
 def _assistant(s, text, model="deepseek:deepseek-flash", secs=1.4):
     s["clock"] += secs
+    prompt = random.randint(3000, 9000)
     _ev(s, "assistant", message={"role": "assistant", "content": text}, model=model, seconds=secs,
-        usage={"prompt": random.randint(3000, 9000), "completion": random.randint(60, 400)})
+        usage={"prompt": prompt, "cached": int(prompt * random.uniform(0.6, 0.95)),
+               "completion": random.randint(60, 400), "reasoning": random.randint(0, 200)})
 
 
 def _tool(s, name, args, content, ok=True, changed=None, secs=0.0):
@@ -106,7 +115,7 @@ def new_session(sid, goal, started, status="done", **meta):
     _ev(s, "start", goal=goal)
     _ev(s, "system", content="You are an agent that completes a person's goal on their Windows PC by calling tools. "
                              "You work on your own until the goal is done.\n\n(1,840 more characters)")
-    _ev(s, "user", content=f"Goal: {goal}")
+    _ev(s, "user", content=f"Goal: {goal}", turn=1)
     SESSIONS[sid] = s
     return s
 
@@ -120,7 +129,8 @@ def finish(s, status, answer, verified="yes", cost=0.0041):
     steps = sum(1 for e in s["events"] if e["type"] == "assistant")
     secs = round(s["clock"] - s["started"], 1)
     _ev(s, "end", status=status, answer=answer, steps=steps, seconds=secs, verified=verified,
-        usage={"prompt": 48210, "cached": 40100, "completion": 2630, "reasoning": 610, "calls": steps, "cost": cost})
+        usage={"prompt": 48210, "cached": 40100, "completion": 2630, "reasoning": 610, "cache_hit": 0.83,
+               "calls": steps, "cost": cost})
     s.update(status=status, ended=s["clock"], steps=steps, seconds=secs, cost=cost,
              verified=verified if status == "done" else None)
 
@@ -260,6 +270,30 @@ def build_short(sid, started, goal, status, answer):
     return s
 
 
+def build_conversation(sid, started):
+    """One session of three turns: the goal, then two follow-ups (one with an effort), each with its own end."""
+    s = new_session(sid, "Make a one-page summary of the notes in my working folder.", started)
+    _assistant(s, "Reading the notes first.")
+    _tool(s, "list_dir", {"path": WORKDIR}, "notes.md\nreports\\", secs=0.01)
+    _tool(s, "read_file", {"path": WORKDIR + r"\notes.md"}, "# Notes\n- ship the report\n- call Sam", secs=0.02)
+    _assistant(s, "Writing the summary.")
+    _tool(s, "write_file", {"path": WORKDIR + r"\summary.md", "content": "Ship the report; call Sam."}, "Wrote 26 characters.", changed=True)
+    finish(s, "done", "summary.md is in your working folder.", cost=0.0019)
+    s["events"][-1]["usage"].update(prompt=14200, cached=9800, completion=900, reasoning=120, cache_hit=0.69)
+    for turn, request, effort, answer in ((2, "Make it shorter: three bullet points.", None, "summary.md now has three bullets."),
+                                          (3, "Now translate it to French.", "high", "summary-fr.md is written.")):
+        s["clock"] += 600
+        _ev(s, "user", content=f"[harness] The person has a further request for this task:\n\n{request}", request=request,
+            from_person=True, follow_up=True, turn=turn, effort=effort)
+        _assistant(s, "On it.")
+        _tool(s, "write_file", {"path": WORKDIR + r"\summary.md", "content": request}, "Wrote it.", changed=True)
+        finish(s, "done", answer, cost=0.0012 * turn)
+        s["events"][-1]["usage"].update(prompt=9000 * turn, cached=int(9000 * turn * 0.92), cache_hit=0.92,
+                                        reasoning=900 if effort == "high" else 60)
+    s["cost"] = round(sum(e["usage"]["cost"] for e in s["events"] if e["type"] == "end"), 5)
+    return s
+
+
 def real_log():
     """The longest real session log in runs/sessions with browser steps, or None."""
     best = None
@@ -284,7 +318,7 @@ def real_log():
 def synthetic_script(goal):
     tmp = {"events": [], "clock": time.time()}
     tmp["events"].append({"seq": 0, "t": 0, "type": "start", "goal": goal})
-    tmp["events"].append({"seq": 1, "t": 0, "type": "user", "content": f"Goal: {goal}"})
+    tmp["events"].append({"seq": 1, "t": 0, "type": "user", "content": f"Goal: {goal}", "turn": 1})
     _assistant(tmp, "Planning first.")
     _plan(tmp, [("Look at the working folder", "in_progress"), ("Do the work", "pending"), ("Check it", "pending")])
     _tool(tmp, "list_dir", {"path": WORKDIR}, "notes.md\nreports\\", secs=0.01)
@@ -299,7 +333,8 @@ def synthetic_script(goal):
     _ev(tmp, "verify", ok=True, reason="the checker agrees the goal is met")
     _tool(tmp, "finish", {"status": "done", "answer": "Done: result.txt is in your working folder."}, "Finished.")
     _ev(tmp, "end", status="done", answer="Done: result.txt is in your working folder.", steps=4, seconds=12.0,
-        verified="yes", usage={"prompt": 12000, "completion": 800, "cost": 0.0016})
+        verified="yes", usage={"prompt": 12000, "cached": 9800, "completion": 800, "reasoning": 240,
+                               "cache_hit": 0.82, "calls": 4, "cost": 0.0016})
     return tmp["events"]
 
 
@@ -396,6 +431,35 @@ def answer_request(rid, body):
     return False
 
 
+def context_reply(s):
+    """GET /api/sessions/<id>/context as cuse/app/server.py will serve it (docs/designs/conversation.md)."""
+    dropped = s.get("dropped", set())
+    results = [(e["seq"], e.get("name", ""), 0 if e["seq"] in dropped else max(40, len(str(e.get("content", ""))) // 3))
+               for e in s["events"] if e["type"] == "tool" and e.get("name") != "finish"]
+    n_asst = sum(1 for e in s["events"] if e["type"] == "assistant")
+    by_kind = {"system": 1800, "tools": 2400, "person": 150 * max(1, sum(1 for e in s["events"] if e["type"] == "user")),
+               "reminders": 60 * sum(1 for e in s["events"] if e["type"] == "reminder"), "assistant": 120 * n_asst,
+               "tool_results": sum(t for _, _, t in results), "summaries": 400 * s.get("compactions", 0)}
+    ends = [e["usage"] for e in s["events"] if e["type"] == "end" and e.get("usage")]
+    last = next((e["usage"] for e in reversed(s["events"]) if e["type"] == "assistant" and e.get("usage")), None)
+    p_all = sum(u.get("prompt", 0) for u in ends) or None
+    comp = s.get("compactions", 0)
+    return {"limit": 128000, "used": sum(by_kind.values()), "by_kind": by_kind,
+            "prompt_last_call": last["prompt"] if last else None,
+            "cached_last_call": round(last["cached"] / last["prompt"], 3) if last and last.get("prompt") else None,
+            "cache_hit_turn": ends[-1].get("cache_hit") if ends else None,
+            "cache_hit_session": round(sum(u.get("cached", 0) for u in ends) / p_all, 3) if p_all else None,
+            "compactions": {"count": comp, "saved": s.get("saved", 0)},
+            "largest": [{"seq": q, "step": i + 1, "tool": t, "tokens": k}
+                        for i, (q, t, k) in sorted(enumerate(results), key=lambda x: -x[1][2])[:5] if k],
+            "compact_cost": {"tokens": 5200, "usd": 0.0007},
+            "running": s["status"] in ("running", "waiting", "paused"), "in_call": s["status"] == "waiting",
+            "effort": s.get("effort"), "effort_style": "reasoning_effort",
+            "parts": {"system prompt": 1800, "tool list": 2400, "goal and first message": 120,
+                      "history": by_kind["assistant"], "tool results": by_kind["tool_results"]},
+            "total": sum(by_kind.values())}
+
+
 def meta(s):
     return {k: s[k] for k in ("id", "goal", "status", "started", "ended", "steps", "seconds", "cost", "verified",
                               "mode", "workdir", "toolsets", "model")} | {"paused_seconds": s.get("paused_seconds", 0)}
@@ -407,6 +471,7 @@ def seed():
     build_waiting_approval("20261114-171005-aa01", now - 300)
     build_waiting_question("20261114-165012-aa02", now - 1500)
     build_done("20261114-150210-aa03", now - 3 * 3600)
+    build_conversation("20261114-140000-aa0a", now - 4 * 3600)
     build_failed("20261114-120000-aa04", now - 6 * 3600)
     build_long("20261113-201500-aa05", now - day - 3600)
     build_short("20261113-101500-aa06", now - day - 9 * 3600, "Count the files in my Documents folder, sub-folders included.", "done", "Documents holds 214 files.")
@@ -507,6 +572,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True})
         if key == ("GET", "state"):
             return self._send(200, STATE)
+        if key == ("GET", "schedules"):
+            return self._send(200, [{"id": "a1b2c3", "goal": "Summarise yesterday's downloads", "every": "day",
+                                     "at": "08:00", "mode": "ask", "workdir": WORKDIR, "enabled": True,
+                                     "skip_on_battery": False, "installed": True}])
         if p[0] == "sessions":
             return self.sessions(method, p[1:], qs, body)
         if key == ("POST", "requests") and len(p) == 2:
@@ -520,7 +589,12 @@ class Handler(BaseHTTPRequestHandler):
                     pr = next((x for x in STATE["providers"] if x["name"] == name), None)
                     if pr and conf.get("url"):
                         pr["url"] = conf["url"]
-            return self._send(200, STATE["config"])
+                for role, level in (body.get("effort") or {}).items():
+                    if role in EFFORT and level in ("off", "low", "medium", "high"):
+                        EFFORT[role] = level
+                    elif role in EFFORT and level == "default":
+                        EFFORT[role] = None
+            return self._send(200, {**STATE["config"], "effort": EFFORT})
         if p[0] == "keys" and len(p) == 2:
             pr = next((x for x in STATE["providers"] if x["name"] == p[1]), None)
             if not pr:
@@ -543,6 +617,21 @@ class Handler(BaseHTTPRequestHandler):
         if p[0] == "skills":
             if len(p) == 1:
                 return self._send(200, [{"name": n, "description": v["description"]} for n, v in sorted(SKILLS.items())])
+            if p[1] == "proposals":
+                if len(p) == 2 and method == "GET":
+                    return self._send(200, [{"name": n, **v} for n, v in sorted(PROPOSED.items())])
+                name = p[2] if len(p) > 2 else ""
+                if name not in PROPOSED:
+                    return self._err(404, "no such proposal")
+                if method == "DELETE" and len(p) == 3:
+                    PROPOSED.pop(name)
+                    return self._send(200, {"ok": True})
+                if method == "POST" and p[3:] == ["keep"]:
+                    if name in SKILLS and not body.get("replace"):
+                        return self._err(409, f"A skill {name} already exists; keep with replace to overwrite it.")
+                    v = PROPOSED.pop(name)
+                    SKILLS[name] = {"description": v["description"], "body": body.get("body") or v["body"]}
+                    return self._send(200, {"name": name, **SKILLS[name]})
             name = p[1]
             if method == "GET":
                 return self._send(200, {"name": name, **SKILLS[name]}) if name in SKILLS else self._err(404, "no such skill")
@@ -624,6 +713,8 @@ class Handler(BaseHTTPRequestHandler):
             s = new_session(sid, goal, time.time(), status="running", mode=body.get("mode", "ask"),
                             workdir=body.get("workdir") or WORKDIR, toolsets=body.get("toolsets") or STATE["config"]["toolsets"])
             s["events"] = s["events"][:1]
+            if body.get("effort") in ("off", "low", "medium", "high"):
+                s["effort"] = body["effort"]
             broadcast({"type": "status", "session": sid, "status": "running"})
             replay(s, synthetic_script(goal))
             return self._send(201, {"id": sid})
@@ -690,7 +781,13 @@ class Handler(BaseHTTPRequestHandler):
         if method == "POST" and sub == "follow_up":
             if not str(body.get("text") or "").strip():
                 return self._err(400, "Write the next request.")
-            append(s, {"type": "user", "content": body["text"], "from_person": True, "follow_up": True})
+            if s["status"] in ("running", "waiting", "paused"):
+                return self._err(409, "That run is still going; send a note instead.")
+            turn = 1 + sum(1 for e in s["events"] if e["type"] == "end")
+            effort = body.get("effort") if body.get("effort") in ("off", "low", "medium", "high") else None
+            s["effort"] = effort or s.get("effort")
+            append(s, {"type": "user", "content": f"[harness] The person has a further request for this task:\n\n{body['text']}",
+                       "request": body["text"], "from_person": True, "follow_up": True, "turn": turn, "effort": effort})
             s["stopped"] = False
             set_status(s, "running")
             replay(s, synthetic_script(body["text"])[2:])
@@ -700,13 +797,26 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, [{"path": p, "name": p.split("\\")[-1].split("/")[-1], "how": "backup", "exists": True,
                                      "size": 48, "image": False} for p in sorted(paths)])
         if method == "GET" and sub == "context":
-            parts = {"system prompt": 1800, "tool list": 2400, "goal and first message": 120,
-                     "history": 40 * len(s["events"]), "tool results": 90 * len(s["events"])}
-            return self._send(200, {"parts": parts, "total": sum(parts.values()), "limit": 60000})
+            return self._send(200, context_reply(s))
         if method == "POST" and sub == "compact":
-            if s["status"] in ("running", "waiting", "paused"):
-                return self._err(409, "Compact a run that is not going; stop it first.")
-            return self._send(200, {"before": 6000, "after": 2100, "stage": 2})
+            before = context_reply(s)["used"]
+            if s["status"] == "running":
+                s["compact_queued"] = True
+                return self._send(202, {"queued": True})
+            if s["status"] in ("waiting", "paused"):
+                return self._err(409, "A request to the model is in flight; try again in a moment.")
+            s["compactions"] = s.get("compactions", 0) + 1
+            s["saved"] = s.get("saved", 0) + before * 2 // 3
+            s["dropped"] = set()
+            append(s, {"type": "compaction", "stage": 2, "stubs": {}, "summary": "(mock summary) " + str(body.get("keep") or "")})
+            return self._send(200, {"before": before, "after": context_reply(s)["used"], "stage": 2})
+        if method == "POST" and sub == "drop":
+            seq = body.get("seq")
+            if not any(e["seq"] == seq and e["type"] == "tool" for e in s["events"]):
+                return self._err(404, "No tool result with that number in this conversation.")
+            before = context_reply(s)["used"]
+            s.setdefault("dropped", set()).add(seq)
+            return self._send(200, {"before": before, "after": context_reply(s)["used"]})
         if method == "GET" and sub == "export":
             fmt = qs.get("format", ["md"])[0]
             if fmt == "json":

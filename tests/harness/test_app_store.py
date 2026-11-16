@@ -119,7 +119,8 @@ def test_settings_round_trip_and_keep_comments(tmp_path):
         "mode": "goal", "toolsets": ["core", "files", "web"], "memory": False,
         "limits": {**config_module.DEFAULT_LIMITS, "steps": 30, "seconds": 120},
         "browser": {"use": "headless"},
-        "models": {"driver": ["deepseek:deepseek-v4-pro"], "checker": ["deepseek:deepseek-flash"]}}
+        "models": {"driver": ["deepseek:deepseek-v4-pro"], "checker": ["deepseek:deepseek-flash"]},
+        "effort": {"driver": None, "strong": None, "checker": None, "helper": None}}
     assert new.providers["ollama"]["url"] == "http://localhost:11434"
 
 

@@ -452,9 +452,30 @@ def c_memory(conv, arg):
 
 
 def c_skills(conv, arg):
+    """/skills; /skills show|keep|discard <name> for a skill a run proposed."""
     from .. import skills
-    found = skills.skills(conv.cfg.root)
-    if not found:
+    root = conv.cfg.root
+    verb, _, name = (arg or "").strip().partition(" ")
+    name = name.strip()
+    if verb in ("show", "keep", "discard"):
+        if not name:
+            conv.say(f"Usage: /skills {verb} <name>")
+            return
+        if verb == "show":
+            found = next((p for p in skills.proposals(root) if p["name"] == name), None)
+            if found is None:
+                conv.say(f"There is no proposed skill {name!r}.")
+            else:
+                _out(conv, Text(found["text"]))     # as text: a proposal is not rendered as markup
+            return
+        ok, said = skills.keep(root, name) if verb == "keep" else skills.discard(root, name)
+        conv.say(said)
+        return
+    if verb:
+        conv.say("Usage: /skills, /skills show <name>, /skills keep <name>, /skills discard <name>")
+        return
+    found, proposed = skills.skills(root), skills.proposals(root)
+    if not found and not proposed:
         conv.say("No skills yet.")
         return
     g = Table.grid(padding=(0, 3))
@@ -462,6 +483,13 @@ def c_skills(conv, arg):
     g.add_column(ratio=1)
     for name, desc in found:
         g.add_row(Text(name), Text(desc))
+    if not found:
+        g.add_row(Text("(no skills)"), Text(""))
+    if proposed:
+        g.add_row(Text(""), Text(""))
+        g.add_row(Text("Proposed"), Text("not used until kept: /skills show|keep|discard <name>"))
+        for p in proposed:
+            g.add_row(Text(p["name"]), Text(f"{p['description']}  (from {p['from_session']}, {p['proposed']})"))
     _out(conv, g)
 
 
@@ -532,12 +560,22 @@ def c_context(conv, arg):
     g.add_column(no_wrap=True)
     g.add_column(justify="right", style="accent")
     g.add_column(style="muted")
-    for name, n in r["parts"].items():
-        g.add_row(Text(name), Text(tokens(n)), Text(f"{n / r['limit']:.0%}" if r["limit"] else ""))
-    share = min(1.0, r["total"] / r["limit"]) if r["limit"] else 0.0
+    for name, n in r["by_kind"].items():
+        g.add_row(Text(name.replace("_", " ")), Text(tokens(n)), Text(f"{n / r['limit']:.0%}" if r["limit"] else ""))
+    share = min(1.0, r["used"] / r["limit"]) if r["limit"] else 0.0
     bar = "#" * round(share * width) + "." * (width - round(share * width))
-    g.add_row(Text("total", style="accent.b"), Text(tokens(r["total"])),
+    g.add_row(Text("used", style="accent.b"), Text(tokens(r["used"])),
               Text(f"[{bar}] {share:.0%} of {tokens(r['limit'])}"))
+    pct = lambda v: "-" if v is None else f"{v:.0%}"
+    g.add_row(Text("cache"), Text(pct(r["cached_last_call"])),
+              Text(f"last request; this turn {pct(r['cache_hit_turn'])}, session {pct(r['cache_hit_session'])}"))
+    c = r["compactions"]
+    g.add_row(Text("compactions"), Text(str(c["count"])), Text(f"saved {tokens(c['saved'])}"))
+    for row in r["largest"]:
+        g.add_row(Text(f"  step {row['step']} {row['tool']}", style="muted"), Text(tokens(row["tokens"])),
+                  Text(f"#{row['seq']}"))
+    g.add_row(Text("effort"), Text(getattr(conv, "effort", None) or r.get("effort") or "default"),
+              Text(r.get("effort_style") or ""))
     _out(conv, g)
 
 
@@ -595,6 +633,40 @@ def c_doctor(conv, arg):
     _out(conv, doctor_table(doctor_rows(conv.cfg), conv.theme.marks))
 
 
+def c_schedule(conv, arg):
+    """The schedules, read-only: `cuse schedule add|remove` changes them."""
+    from .. import schedule
+    try:
+        items = schedule.load(conv.cfg.root)
+    except (OSError, ValueError) as e:
+        conv.say(f"schedules.toml cannot be read: {e}")
+        return
+    if not items:
+        conv.say("No schedules. `cuse schedule add \"goal\" --every day --at 08:00` makes one.")
+        return
+    last = schedule.last_runs(conv.root)
+    for s in items:
+        run = last.get(s["id"])
+        ran = f"last {'needs you' if run['refused'] else run['status']}" if run else "not run yet"
+        off = "" if s.get("enabled", True) else ", disabled"
+        conv.say(f"{s['id']}  {schedule.when(s)}, {s.get('mode', 'ask')}, {ran}{off}: {' '.join(str(s['goal']).split())}")
+
+
+def c_effort(conv, arg):
+    """/effort [off|low|medium|high|default]: the driver's effort for the turns that follow."""
+    from ..config import EFFORTS
+    word = arg.strip().lower()
+    now = getattr(conv, "effort", None) or conv.cfg.effort_of("driver")
+    if not word:
+        conv.say(f"effort {now or 'default'} (off, low, medium, high, or default: the provider's own)")
+        return
+    if word not in EFFORTS + ("default",):
+        conv.say(f"Effort is one of {', '.join(EFFORTS)} or default.", "warn")
+        return
+    conv.effort = None if word == "default" else word
+    conv.say(Text.assemble(("effort ", "muted"), (word, "accent"), (" from the next request", "muted")))
+
+
 def c_exit(conv, arg):
     return "exit"
 
@@ -608,6 +680,7 @@ COMMANDS = {
     "search": ("words", "search past runs", c_search),
     "model": ("[role] [provider:model]", "show or set a role's model", c_model),
     "mode": ("|".join(MODES), "the permission mode", c_mode),
+    "effort": ("off|low|medium|high|default", "how hard the model thinks", c_effort),
     "allow": ("<rule>", "allow a rule for this conversation", c_allow),
     "fork": ("[n|id]", "copy a session and go on in the copy", c_fork),
     "tools": ("[+set|-set]", "tool sets on and off", c_tools),
@@ -615,15 +688,16 @@ COMMANDS = {
     "undo": ("[n]", "undo the last change, or change n", c_undo),
     "changes": ("", "the files this session changed", c_changes),
     "memory": ("", "what the agent remembers", c_memory),
-    "skills": ("", "the skills", c_skills),
+    "skills": ("[show|keep|discard name]", "the skills, and those a run proposed", c_skills),
     "mcp": ("", "MCP servers and whether each started", c_mcp),
     "hooks": ("", "the hooks", c_hooks),
     "cost": ("", "tokens, cache rate and cost so far", c_cost),
     "context": ("", "what fills the context window", c_context),
     "compact": ("[what to keep]", "shorten the history now", c_compact),
     "verbose": ("", "show tool arguments, results and reasoning", c_verbose),
-    "theme": ("amber|ink|mono", "the colours", c_theme),
+    "theme": ("amber|ink|red|purple|neon-red|neon-purple|neon-green|mono", "the colours", c_theme),
     "doctor": ("[security]", "check keys, models, browser, Ollama; security: the setup's risks", c_doctor),
+    "schedule": ("", "the scheduled runs (read-only)", c_schedule),
     "exit": ("", "leave", c_exit),
     "quit": ("", "leave", c_exit),
 }

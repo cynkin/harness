@@ -68,6 +68,29 @@ function models() {
       for (const [r, i] of Object.entries(inputs)) m[r] = i.value.split(',').map((x) => x.trim()).filter(Boolean);
       saveSettings({ models: m }, 'Models');
     }, { kind: 'primary' }))));
+  effortBlock();
+}
+
+// How hard each role thinks. "Default" writes nothing, so the provider's own default applies.
+const EFFORT_ROLES = [['driver', 'Main model'], ['strong', 'For hard steps'], ['checker', 'Checks the result'], ['helper', 'Sub-agents']];
+const EFFORT_LEVELS = [['default', 'Default'], ['off', 'Off'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High']];
+
+async function effortBlock() {
+  const slot = h('div', null, skeleton(2));
+  el.page.append(section('Effort', h('p', { class: 'small muted' }, 'How hard the model thinks. Higher is slower and costs more reasoning tokens. A task can override this for its next request.'), slot));
+  let current;
+  try { current = (await get('/api/settings')).effort || {}; }
+  catch (e) { return clear(slot, errorBox(`Effort could not be loaded. ${e.message}`, () => render())); }
+  const picks = {};
+  clear(slot, h('div', { class: 'set-effort' }, EFFORT_ROLES.map(([role, label]) => {
+    picks[role] = h('select', { class: 'input', 'aria-label': `${label} effort` },
+      EFFORT_LEVELS.map(([v, t]) => h('option', { value: v, selected: (current[role] || 'default') === v }, t)));
+    return h('div', { class: 'effort-row' }, h('div', null, h('div', null, label), h('div', { class: 'small muted mono' }, role)), picks[role]);
+  })), h('div', { class: 'row' }, button('Save effort', () => {
+    const out = {};
+    for (const [role, sel] of Object.entries(picks)) out[role] = sel.value;
+    saveSettings({ effort: out }, 'Effort');
+  }, { kind: 'primary' })));
 }
 
 function providerCard(p) {
@@ -241,6 +264,9 @@ async function memory() {
 
 async function skills() {
   el.page.append(h('p', { class: 'muted' }, 'Skills are written instructions the agent can look up for a kind of task.'));
+  const proposedSlot = h('div', null);
+  el.page.append(proposedSlot);
+  proposed(proposedSlot);
   const slot = h('div', null, skeleton(4));
   el.page.append(slot, h('div', { class: 'row' }, button('New skill', () => editSkill(slot, { name: '', description: '', body: '' }, true), { icon: 'plus' })));
   let list;
@@ -257,6 +283,42 @@ async function skills() {
       button('View', () => openSkill(slot, s.name, false), { kind: 'quiet small' }),
       button('Edit', () => openSkill(slot, s.name, true), { kind: 'quiet small' }), delBtn);
   })));
+}
+
+// Skills a run proposed (next-features.md, 4): never used until kept. All text as text nodes.
+async function proposed(slot) {
+  let list;
+  try { list = await get('/api/skills/proposals'); } catch (e) { return clear(slot, errorBox(`Proposed skills could not be loaded. ${e.message}`, render)); }
+  if (!list.length) return clear(slot);
+  clear(slot, h('h2', { class: 'set-sub' }, 'Proposed'),
+    h('p', { class: 'small muted' }, 'Written by a run after a task that took a wrong turn. Not used until you keep it.'),
+    h('ul', { class: 'skills proposed' }, list.map((p) => {
+      const text = h('pre', { class: 'mono small proposal-text' }, p.body || '');
+      const edit = h('textarea', { class: 'input mono editor', rows: 14, hidden: true, 'aria-label': `Instructions of ${p.name}`, spellcheck: 'false' });
+      edit.value = p.body || '';
+      const editBtn = button('Edit', () => { text.hidden = !text.hidden; edit.hidden = !edit.hidden; }, { kind: 'quiet small' });
+      const keep = async (replace) => {
+        try {
+          await post(`/api/skills/proposals/${enc(p.name)}/keep`, { body: edit.hidden ? null : edit.value, replace });
+          toast(`Skill “${p.name}” kept.`); render();
+        } catch (e) {
+          if (!replace && /already exists/.test(e.message || '') && confirm(`A skill “${p.name}” exists. Replace it?`)) return keep(true);
+          fail(e);
+        }
+      };
+      const from = p.from_session
+        ? h('button', { class: 'btn quiet small', type: 'button', onclick: () => set({ current: p.from_session, view: 'run' }) }, `From run ${p.from_session}`)
+        : null;
+      return h('li', { class: 'skill' },
+        h('div', { class: 'skill-text' }, h('div', { class: 'mono' }, p.name), h('div', { class: 'small muted' }, p.description || ''),
+          h('div', { class: 'small muted' }, p.proposed ? `Proposed ${p.proposed}` : ''), from, text, edit),
+        editBtn,
+        button('Keep', () => keep(false), { kind: 'primary small' }),
+        button('Discard', async () => {
+          try { await del(`/api/skills/proposals/${enc(p.name)}`); toast(`Proposed skill “${p.name}” discarded.`); render(); } catch (e) { fail(e); }
+        }, { kind: 'quiet small' }));
+    })),
+    h('h2', { class: 'set-sub' }, 'Skills'));
 }
 
 async function openSkill(slot, name, edit) {

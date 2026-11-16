@@ -86,7 +86,9 @@ function sessionRow(s) {
     h('button', {
       class: 'srow', type: 'button', 'aria-current': selected ? 'page' : null,
       title: s.goal, onclick: () => set({ current: s.id, view: 'run' }),
-    }, statusDot(s.status), h('span', { class: 'sgoal' }, s.goal), h('span', { class: 'stime' }, shortDate(s.started)),
+    }, statusDot(s.status), h('span', { class: 'sgoal' }, s.goal),
+    s.scheduled ? h('span', { class: 'sched', title: 'Scheduled run', 'aria-label': 'Scheduled run' }, icon('clock')) : null,
+    h('span', { class: 'stime' }, shortDate(s.started)),
     h('span', { class: 'sr-only' }, `, ${STATUS[s.status] || s.status}`)),
     state.query && s.snippets?.length ? h('div', { class: 'ssnips' }, s.snippets.filter(Boolean).slice(0, 2).map(snippet)) : null,
     h('button', { class: `pin-run${pinned ? ' on' : ''}`, type: 'button', 'aria-label': `${pinned ? 'Unpin' : 'Pin'} ${s.goal}`, title: pinned ? 'Unpin run' : 'Pin run', 'aria-pressed': String(pinned), onclick: () => togglePinnedSession(s.id) }, icon('pin')));

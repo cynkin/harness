@@ -26,6 +26,7 @@ url = "https://api.deepseek.com"
 key_env = "DEEPSEEK_API_KEY"
 timeout = 120
 stream = true                       # read the reply as it arrives (a stop stops paying at once)
+effort_style = "thinking"           # effort goes as thinking {type} and reasoning_effort (docs/designs/conversation.md)
 
 [providers.ollama]
 kind = "ollama"                     # the native /api/chat: /v1 ignores num_ctx
@@ -65,9 +66,16 @@ result_chars = 6000
 context_tokens = 60000
 approval_seconds = 300
 
+[skills]
+# After a verified run that stalled, was refused or was long, one helper call may propose a
+# skill into skills/_proposed/ for you to keep or discard (Settings > Skills, /skills).
+propose = true
+
 [browser]
 # own: cuse's own Chrome profile.  everyday: the person's running Chrome over CDP.  headless: no window.
 use = "own"
+# The agent's pointer drawn over a visible browser (display only; never in headless): on, fast, off.
+# pointer = "on"
 
 # The shell sandbox (docs/designs/sandbox.md): shell_run's PowerShell commands run in a Windows
 # AppContainer in a job, able to write only the working folder and a temp folder, no network.

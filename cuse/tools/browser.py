@@ -149,9 +149,38 @@ def _open_link(ctx: Context, url: str) -> Page:
         except SystemExit as e:                     # agent.browser says so with SystemExit
             raise RuntimeError(str(e)) from None
         page = Page(CDP(ws), url, visible=front)
+    if use != "headless" and hasattr(page, "set_pointer"):
+        with contextlib.suppress(Exception):                # display only: never in the way of the run
+            page.set_pointer(pointer_mode(ctx))
     ctx.state["browser"] = page
     ctx.state["browser_opened"] = getattr(page, "opened", [])   # the tab ids this run opened: all it closes
     return page
+
+
+def pointer_mode(ctx: Context) -> str | None:
+    """[browser] pointer: "on" (the default), "fast", or None for "off" (docs/designs/live-view.md)."""
+    mode = str(((ctx.config.browser if ctx.config else None) or {}).get("pointer", "on")).strip().lower()
+    return mode if mode in ("on", "fast") else None
+
+
+def _step_words(name: str, args: dict, ctx: Context) -> str:
+    """The pointer's pill: the step in a few words from summary.py, names from the page in
+    quotation marks, at most 60 characters, so a page cannot make it speak in cuse's voice."""
+    from .. import summary
+    content = None
+    c = _control(ctx, args["id"])[0] if args.get("id") not in (None, "", 0) else None
+    if c:
+        verb = "filled" if name == "browser_fill" else "clicked"
+        content = f'{verb} [0] control "{(c.get("label") or "").replace(chr(34), "")}"'
+    words = summary.clip(summary.ongoing(summary.summarize(name, args, content).text), 59)
+    return words + "”" if words.count("“") > words.count("”") else words   # a cut name stays quoted
+
+
+def _point_step(name: str, args: dict, ctx: Context) -> None:
+    page = ctx.state.get("browser")
+    if getattr(page, "pointer", None):
+        with contextlib.suppress(Exception):
+            page.point_step(_step_words(name, args, ctx))
 
 
 def close(ctx: Context) -> None:
@@ -260,6 +289,7 @@ def _control(ctx: Context, cid) -> tuple[dict | None, str]:
 def _safe(name: str, run):
     """Any failure of the layer becomes one line the model can act on, never a traceback."""
     def wrapped(args: dict, ctx: Context) -> ToolResult:
+        _point_step(name, args, ctx)
         try:
             return run(args, ctx)
         except PageChanged as e:

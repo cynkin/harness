@@ -52,6 +52,7 @@ kind = "openai"
 url = "https://api.deepseek.com"
 key_env = "DEEPSEEK_API_KEY"
 timeout = 120
+effort_style = "thinking"
 
 [providers.ollama]
 kind = "ollama"
@@ -244,7 +245,8 @@ PROVIDER_FIELDS = {"kind": str, "url": str, "key_env": str, "timeout": (int, flo
 def settings(cfg) -> dict:
     return {"mode": cfg.mode, "toolsets": list(cfg.toolsets), "limits": dict(cfg.limits),
             "browser": dict(cfg.browser), "memory": cfg.memory,
-            "models": {role: list(chain) for role, chain in cfg.models.items()}}
+            "models": {role: list(chain) for role, chain in cfg.models.items()},
+            "effort": {role: cfg.effort_of(role) for role in ("driver", "strong", "checker", "helper")}}
 
 
 def _check_settings(body: dict, cfg) -> list[tuple[str, str, object]]:
@@ -292,6 +294,11 @@ def _check_settings(body: dict, cfg) -> list[tuple[str, str, object]]:
             if provider not in providers or not model:
                 raise ValueError(f"models.{role}: {spec!r} names no known provider")
         edits.append((f"models.{role}", "chain", chain))
+    for role, level in (body.get("effort") or {}).items():
+        # "default" stays written but means the provider's own (config.effort_of reads it as None).
+        if not NAME.match(role) or level not in config_module.EFFORTS + ("default",):
+            raise ValueError(f"effort.{role}: one of {', '.join(config_module.EFFORTS)} or default")
+        edits.append((f"models.{role}", "effort", level))
     return edits
 
 

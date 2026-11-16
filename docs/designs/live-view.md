@@ -87,6 +87,42 @@ Only for a visible browser (`[browser] use = "own"` or `"everyday"`). Never in h
 - Failure of the overlay (CSP, a crashed frame, a PDF viewer) is silent: the action goes on.
 - Cross-origin frames: the pointer is drawn in the top document at the frame's offset.
 
+### As built (B, 16 Nov)
+
+- `agent/web/pointer.js`: one idempotent script (`globalThis.__cusePointer ||= ...`) with
+  `show({kind, x, y, step, glide, way})`, `hide()` (resolves after two frames or 120 ms) and
+  `unhide()`. Host `<cuse-pointer data-cuse-pointer aria-hidden="true">` on `<html>`, zero-size,
+  closed shadow root, `:host { all: initial !important; ... }` so page CSS cannot restyle it,
+  `pointer-events: none` on every part. Kinds: `step` (pill only), `hover` (halo), `click`,
+  `select`, `type`, `drag` (halo during the glide, then outline + ripple; `type` adds a
+  "typing" tag, `select` "choosing", `drag` "dragging"), `key` ("keys" tag), `scroll` (chevron
+  at the top or bottom edge). Reduced motion: no glide, pulse, ripple or chevron motion. The
+  only `innerHTML` is our fixed SVG; all text is `textContent`. State changes happen inside the
+  shadow root, so the page's MutationObservers (and `settle()`) see nothing but the host being
+  added; the element under the point is found by the overlay itself for drawing.
+- `agent/web/page.py` (`Page`): `set_pointer(mode)` (off unless the tab is visible),
+  `point_step(words)`, `pointer_hidden()` (context manager). Injection:
+  `Page.addScriptToEvaluateOnNewDocument(worldName="cuse-pointer")` at every attach; each call
+  goes through `Page.createIsolatedWorld` on the top frame (Chrome hands back the same world,
+  checked live) and evaluates pointer.js plus the call, so a document it missed or a removed
+  host is made again within that one call. Before `act` and `gesture`, an `AIM` script checks
+  the control's guard and scrolls it exactly as ACT/GESTURE do (so with the pointer on the page
+  is in the same state), the pointer glides to its centre, and the input waits out the glide:
+  at most 300 ms from the start of the show call. Cross-origin frame controls are drawn at the
+  page point the real click goes to. `scroll`, `scroll_in`, `key`, `shortcut`, `type_keys` show
+  without waiting. `screenshot()` hides it. Every pointer CDP call has a 300 ms timeout and any
+  exception is swallowed; nothing is read back (`returnByValue=False`).
+- `observe.js`: `shown()` also skips `cuse-pointer[data-cuse-pointer]` (it is aria-hidden as
+  well). `extension/page.js` regenerated.
+- `cuse/tools/browser.py`: `pointer_mode(ctx)` reads `[browser] pointer` (default "on";
+  anything but on/fast is off); `_open_link` turns it on for `own`/`everyday`, never `headless`;
+  `_safe` sets the pill to `summary.ongoing(summarize(...))`, the control's label from the last
+  read in curly quotes, cut to 60 characters with the closing quote kept.
+- `cuse/tools/system.py`: `screenshot` and `look` capture the screen with the pointer hidden.
+- `scripts/bench_harness.py` sets `pointer = "off"`. `cuse.toml` documents the setting.
+- Departures: the app's own "Reduce motion" is not passed to the pointer (only the OS
+  `prefers-reduced-motion`); the pill shows the current tool step, not the model's plan words.
+
 ### Native apps (later, not in this job)
 
 A click-through topmost layered window drawn by the device layer would give the same pointer

@@ -72,7 +72,7 @@ def ask_user(question: str) -> str:
         return ""
 
 
-SUBCOMMANDS = ("sessions", "search", "doctor")
+SUBCOMMANDS = ("sessions", "search", "doctor", "schedule", "run-scheduled")
 
 
 def main(argv=None) -> int:
@@ -100,7 +100,7 @@ def main(argv=None) -> int:
     parser.add_argument("--json", action="store_true", help="print the outcome as one JSON line")
     parser.add_argument("--plain", action="store_true", help="one line per event, no drawing")
     parser.add_argument("--no-banner", action="store_true", help="no start screen")
-    parser.add_argument("--theme", choices=("amber", "ink", "mono"))
+    parser.add_argument("--theme", choices=("amber", "ink", "red", "purple", "neon-red", "neon-purple", "neon-green", "mono"))
     parser.add_argument("--verbose", action="store_true", help="show tool arguments, results and reasoning")
     args = parser.parse_args(argv)
 
@@ -216,6 +216,8 @@ def terminal(args, cfg, carried: Session | None = None) -> int:
 
 def subcommand(name: str, rest: list[str]) -> int:
     """`cuse sessions`, `cuse search "words"`, `cuse doctor`: the conversation's listings."""
+    if name in ("schedule", "run-scheduled"):
+        return schedule_command(name, rest)
     from rich.console import Console
     from rich.padding import Padding
     from .tui import commands, theme
@@ -246,6 +248,76 @@ def subcommand(name: str, rest: list[str]) -> int:
     rows = commands.doctor_rows(cfg)
     console.print(Padding(commands.doctor_table(rows, th.marks), (1, 0, 1, 2)))
     return 0 if all(ok is not False for _, ok, _ in rows) else 1
+
+
+def schedule_command(name: str, rest: list[str], root: Path | None = None) -> int:
+    """`cuse schedule add|list|remove|run|enable|disable`, and `cuse run-scheduled <id>` (what the
+    system task runs). See docs/designs/next-features.md, section 5."""
+    from . import schedule
+    root = Path(root or config_module.load().root)
+    if name == "run-scheduled":
+        if len(rest) != 1:
+            print("usage: cuse run-scheduled <id>")
+            return 2
+        return schedule.run_scheduled(root, rest[0])
+    action, rest = (rest[0], rest[1:]) if rest else ("list", [])
+    try:
+        if action == "add":
+            p = argparse.ArgumentParser(prog="cuse schedule add")
+            p.add_argument("goal", nargs="+")
+            p.add_argument("--every", choices=schedule.EVERY, default="day")
+            p.add_argument("--at")
+            p.add_argument("--mode", default="ask", help="plan, ask or edits")
+            p.add_argument("--workdir", type=Path)
+            p.add_argument("--toolsets", metavar="A,B")
+            p.add_argument("--active", metavar="HH:MM-HH:MM")
+            p.add_argument("--skip-on-battery", action="store_true")
+            a = p.parse_args(rest)
+            start, end = (a.active.split("-", 1) + [""])[:2] if a.active else (None, None)
+            sid = schedule.add(root, " ".join(a.goal), every=a.every, at=a.at, mode=a.mode,
+                               workdir=a.workdir or Path.cwd(),
+                               toolsets=[t.strip() for t in (a.toolsets or "").split(",") if t.strip()] or None,
+                               active_from=start, active_to=end, skip_on_battery=a.skip_on_battery)
+            s = schedule.get(root, sid)
+            print(f"scheduled {sid}: {schedule.when(s)}, mode {s['mode']}, in {s['workdir']}")
+            return 0
+        if action == "list":
+            items = schedule.load(root)
+            if not items:
+                print("No schedules.")
+                return 0
+            try:
+                tasks = schedule.installed()
+            except Exception:
+                tasks = set()
+            last = schedule.last_runs(root / "runs" / "sessions")
+            for s in items:
+                run = last.get(s["id"])
+                ran = (f"last {run['id']} {'needs you' if run['refused'] else run['status']}" if run
+                       else "not run yet")
+                flags = ("" if s.get("enabled", True) else " disabled") + ("" if s["id"] in tasks else " NO TASK")
+                print(f"{s['id']}  {schedule.when(s):<28} {s.get('mode', 'ask'):<5} {ran}{flags}  "
+                      f"{' '.join(str(s['goal']).split())}")
+            return 0
+        if action in ("remove", "run", "enable", "disable"):
+            if len(rest) != 1:
+                print(f"usage: cuse schedule {action} <id>")
+                return 2
+            sid = rest[0]
+            if action == "remove":
+                schedule.remove(root, sid)
+                print(f"removed {sid}")
+                return 0
+            if action == "run":
+                return schedule.run_scheduled(root, sid)
+            schedule.set_enabled(root, sid, action == "enable")
+            print(f"{action}d {sid}")
+            return 0
+    except schedule.ScheduleError as e:
+        print(e)
+        return 2
+    print("usage: cuse schedule add \"goal\" --every day --at 08:00 | list | remove <id> | run <id> | enable <id> | disable <id>")
+    return 2
 
 
 if __name__ == "__main__":

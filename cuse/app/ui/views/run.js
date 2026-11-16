@@ -1,7 +1,7 @@
 // The centre: one run's header, transcript, waiting cards, and the composer.
 import { h, clear, button, iconButton, duration, money, count, clockTime, clip, prose, STATUS, statusDot, isLive, toMs, copyText, liveSeconds } from '../dom.js';
 import { icon } from '../icons.js';
-import { state, set, on, run as runOf, currentSession, touch, modeLabel } from '../store.js';
+import { state, set, on, run as runOf, currentSession, touch, modeLabel, save } from '../store.js';
 import { get, post, del, enc } from '../api.js';
 import { summarize, noteText, ANSWER } from '../summary.js';
 import { toast, openNewTask, startTask, loadRun, refreshSessions, openTrace } from '../app.js';
@@ -15,6 +15,8 @@ let shown = null;                  // the session id the transcript shows
 let firstShown = 0;                // index into events of the first rendered event
 let rendered = 0;                  // events consumed so far (index into events)
 let atBottom = true, unseen = 0;
+let seenCtx = 0;                   // events looked at for an end or a compaction (index into events)
+const EFFORTS = [['', 'default'], ['off', 'off'], ['low', 'low'], ['medium', 'medium'], ['high', 'high']];
 
 export function mountRun(main) {
   el.main = main;
@@ -33,6 +35,8 @@ export function mountRun(main) {
 
   on(['current', 'view'], render);
   on(['events'], () => appendNew());
+  on(['events'], watchContext);
+  on(['ctx'], () => { el.composer.update(); });
   on(['pending'], () => renderPending());
   on(['delta'], () => renderStream());
   on(['sessions', 'runstatus'], () => { renderHeader(); el.composer.update(); renderPlanLine(); syncRewind(); });
@@ -65,6 +69,8 @@ function render() {
   }
   firstShown = Math.max(0, r.events.length - PAGE);
   rendered = firstShown;
+  seenCtx = r.events.length;
+  refreshContext(shown);          // once when the view opens; again after an end or a compaction
   renderMore();
   appendNew(true);
   renderPending();
@@ -111,11 +117,14 @@ function renderHeader() {
   const status = r.status || s?.status;
   const started = toMs(s?.started);
   const secs = isLive(status) && started ? liveSeconds(started, status, s?.paused) : s?.seconds;
+  const t = totals(r);            // over every turn that has ended; the session's own figures until one has
   const facts = [
     h('span', { class: 'status' }, statusDot(status), STATUS[status] || status || ''),
+    t.turns > 1 ? h('span', null, `${t.turns} turns`) : null,
     secs != null ? h('span', null, duration(secs)) : null,
-    s?.steps ? h('span', null, `${s.steps} steps`) : null,
-    s?.cost != null ? h('span', null, money(s.cost)) : null,
+    (t.turns ? t.steps : s?.steps) ? h('span', null, `${t.turns ? t.steps : s.steps} steps`) : null,
+    (t.turns ? t.cost : s?.cost) != null ? h('span', null, money(t.turns ? t.cost : s.cost)) : null,
+    t.cache != null ? h('span', { title: 'Share of all input read from the provider\'s cache' }, `${pct(t.cache)} cached`) : null,
     started ? h('span', null, `Started ${clockTime(started)}`) : null,
   ].filter(Boolean);
   const actions = [];
@@ -311,11 +320,12 @@ function rowFor(e, ctx, r) {
     }
     case 'user': {
       if (e.seq <= 3 && /^Goal: /.test(e.content || '')) return null;   // the goal itself
+      if (e.follow_up) return turnDivider(e);
       return h('div', { class: 'you', dataset: { say: 'Your note was added.' } }, h('span', { class: 'you-label' }, 'You'), h('div', { class: 'you-text' }, e.content || ''));
     }
     case 'approval': return approvalLine(e);
     case 'verify': ctx.verify = e; return e.ok ? null : noteRow(e);
-    case 'end': return endCard(e, ctx.verify);
+    case 'end': return endCard(e, ctx.verify, r);
     case 'checkpoint': return checkpointRow(e, r);
     case 'pause': return h('div', { class: 'hnote pause-note', dataset: { say: e.on ? 'Paused' : 'Resumed' } },
       h('span', { class: 'hnote-line' }, h('span', { class: 'chev' }, icon(e.on ? 'pause' : 'play')), h('span', null, e.on ? 'Paused by you' : 'Resumed')));
@@ -396,19 +406,47 @@ function approvalLine(e) {
     h('span', null, h('strong', null, `${ANSWER[e.answer] || e.answer}: `), e.reason || e.tool || ''));
 }
 
-function endCard(e, verify) {
+// A turn is one request and everything up to its end event; the first turn is the goal.
+function turnDivider(e) {
+  return h('div', { class: 'turn-divider', role: 'separator', dataset: { say: `Turn ${e.turn || ''}: ${e.request || ''}` } },
+    h('div', { class: 'turn-head' }, h('span', { class: 'turn-n' }, `Turn ${e.turn || ''}`.trim()),
+      e.effort ? h('span', { class: 'tag' }, `Effort ${e.effort}`) : null,
+      h('span', { class: 'spacer' }), e.t ? h('span', { class: 'secs' }, clockTime(toMs(e.t))) : null),
+    h('div', { class: 'turn-text' }, e.request || e.content || ''));
+}
+
+const pct = (v) => `${Math.round(v > 1 ? v : v * 100)}%`;
+
+// Totals over the end events: cost and steps summed, cache hit = cached / prompt over all of them.
+function totals(r) {
+  if (r._tot && r._tot.n === r.events.length) return r._tot;
+  const t = { n: r.events.length, turns: 0, steps: 0, cost: 0, cache: null };
+  let prompt = 0, cached = 0;
+  for (const e of r.events) {
+    if (e.type !== 'end') continue;
+    t.turns++; t.steps += e.steps || 0; t.cost += e.usage?.cost || 0;
+    prompt += e.usage?.prompt || 0; cached += e.usage?.cached || 0;
+  }
+  if (prompt) t.cache = cached / prompt;
+  return (r._tot = t);
+}
+
+function endCard(e, verify, r) {
   const usage = e.usage || {};
   const tokens = (usage.prompt || 0) + (usage.completion || 0);
   const check = e.verified === 'yes' || verify?.ok ? 'Agreed' : e.verified === 'no' || verify?.ok === false ? 'Did not agree' : 'Not checked';
   const ok = e.status === 'done';
-  return h('section', { class: `end-card ${ok ? 'ok' : 'notok'}`, 'aria-label': 'Result', dataset: { say: `Run ended: ${STATUS[e.status] || e.status}` } },
-    h('div', { class: 'end-head' }, statusDot(e.status), h('h2', null, ok ? 'Done' : STATUS[e.status] || e.status)),
+  const turn = r.events.filter((x) => x.type === 'end' && x.seq <= e.seq).length;
+  const several = r.events.some((x) => x.type === 'end' && x.seq !== e.seq);
+  return h('section', { class: `end-card ${ok ? 'ok' : 'notok'}`, 'aria-label': several ? `Result of turn ${turn}` : 'Result', dataset: { say: `${several ? `Turn ${turn}` : 'Run'} ended: ${STATUS[e.status] || e.status}` } },
+    h('div', { class: 'end-head' }, statusDot(e.status), h('h2', null, ok ? 'Done' : STATUS[e.status] || e.status), several ? h('span', { class: 'small muted' }, `Turn ${turn}`) : null),
     e.answer ? h('div', { class: 'answer' }, prose(e.answer)) : null,
     e.error ? h('p', { class: 'error-text' }, e.error) : null,
     !e.answer && !e.error ? h('p', { class: 'muted' }, 'The run ended without an answer.') : null,
     h('dl', { class: 'end-facts' },
       fact('Check', check, check === 'Did not agree' ? 'warn' : ''), fact('Steps', e.steps ?? '—'), fact('Time', duration(e.seconds) || '—'),
-      fact('Tokens', tokens ? count(tokens) : '—'), fact('Cost', usage.cost != null ? money(usage.cost) : '—')));
+      fact('Tokens', tokens ? count(tokens) : '—'), fact('Reasoning', usage.reasoning != null ? count(usage.reasoning) : '—'),
+      fact('Cached', usage.cache_hit != null ? pct(usage.cache_hit) : '—'), fact('Cost', usage.cost != null ? money(usage.cost) : '—')));
 }
 
 const fact = (k, v, cls = '') => h('div', { class: `fact ${cls}` }, h('dt', null, k), h('dd', null, String(v)));
@@ -488,14 +526,68 @@ function renderPlanLine() {
 
 // --- composer ---
 
+// --- context: the meter in the composer bar, and the figures the panel reads ---
+
+// Loaded when the view opens and after an end or a compaction; there is no timer.
+export async function refreshContext(id) {
+  const r = runOf(id);
+  if (r.ctxLoading) { r.ctxAgain = true; return; }
+  r.ctxLoading = true;
+  try { r.ctxData = await get(`/api/sessions/${enc(id)}/context`); r.ctxError = ''; }
+  catch (e) { r.ctxError = e.message; }
+  r.ctxLoading = false;
+  if (r.ctxAgain) { r.ctxAgain = false; return refreshContext(id); }
+  touch('ctx');
+}
+
+function watchContext() {
+  if (!shown || state.view !== 'run' || state.current !== shown) return;
+  const r = runOf(shown);
+  if (r.load !== 'ready') return;
+  let again = false;
+  for (; seenCtx < r.events.length; seenCtx++) if (['end', 'compaction'].includes(r.events[seenCtx].type)) again = true;
+  if (again) refreshContext(shown); else el.composer.update();
+}
+
+// The latest assistant event's prompt tokens over the model's limit; after a compaction the server's own figure.
+export function meterInfo(id) {
+  const c = id && runOf(id).ctxData;
+  if (!c || !c.limit) return null;
+  const events = runOf(id).events;
+  let used = null;
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i];
+    if (e.type === 'compaction') break;
+    if (e.type === 'assistant' && e.usage?.prompt != null) { used = e.usage.prompt; break; }
+  }
+  if (used == null) used = c.used ?? c.prompt_last_call ?? 0;
+  return { used, limit: c.limit, pct: (used / c.limit) * 100 };
+}
+
+export const kTokens = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1).replace(/\.0$/, '')}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
+
+function openContextPanel() {
+  set({ panels: { ...state.panels, right: true }, inspectorTab: 'context' });
+  save('cuse.panels', state.panels);
+}
+
 function composer() {
   const ta = h('textarea', { class: 'composer-input', rows: 1, id: 'composer', 'aria-label': 'Task' });
   const hint = h('span', { class: 'small muted hint' });
   const context = h('span', { class: 'composer-context' });
+  const meterFill = h('span', { class: 'ctx-meter-fill' });
+  const meterText = h('span', { class: 'ctx-meter-text' });
+  const meter = h('button', { class: 'ctx-meter', type: 'button', hidden: true, title: 'How full the context is. Open the context panel', onclick: openContextPanel },
+    h('span', { class: 'ctx-meter-bar', 'aria-hidden': 'true' }, meterFill), meterText);
+  const effort = h('select', { class: 'effort-pick', 'aria-label': 'Effort for the next request' },
+    EFFORTS.map(([v, l]) => h('option', { value: v }, `Effort: ${l}`)));
+  let effortSession = null, effortTouched = false;
+  effort.addEventListener('change', () => { effortTouched = true; });
   const stop = button('Stop', () => stopCurrent(), { icon: 'stop', kind: 'quiet', 'aria-keyshortcuts': 'Control+.' });
   const options = button('Options', () => openNewTask(ta.value), { kind: 'quiet' });
+  const newTask = button('New task', () => openNewTask(), { kind: 'quiet', hidden: true, title: 'Start a separate task' });
   const send = button('Start task', () => submit(), { kind: 'primary', 'aria-keyshortcuts': 'Control+Enter' });
-  const root = h('div', { class: 'composer' }, ta, h('div', { class: 'composer-bar' }, hint, context, h('span', { class: 'spacer' }), options, stop, send));
+  const root = h('div', { class: 'composer' }, ta, h('div', { class: 'composer-bar' }, hint, meter, context, h('span', { class: 'spacer' }), effort, options, newTask, stop, send));
   const grow = () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 200) + 'px'; };
   ta.addEventListener('input', grow);
   ta.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); submit(); } });
@@ -506,40 +598,66 @@ function composer() {
     return !!(s && state.view === 'run' && isLive(runOf(s.id).status || s.status));
   }
 
-  // A run made by Rewind carries on with the person's next request (a follow-up).
-  function forked() {
+  // A task is open: a running one takes notes, an ended one takes the next request (a follow-up).
+  function open() {
     const s = currentSession();
-    return !!(s && state.view === 'run' && !live() && runOf(s.id).events.some((e) => e.type === 'fork'));
+    return !!(s && state.view === 'run');
   }
 
   async function submit() {
     const text = ta.value.trim();
     if (!text || busy) { ta.focus(); return; }
     busy = true; send.disabled = true;
+    const level = effort.value && !effort.disabled ? { effort: effort.value } : {};
     try {
       if (live()) {
         await post(`/api/sessions/${enc(state.current)}/message`, { text });
         toast('Note sent. The agent reads it before its next step.');
-      } else if (forked()) {
-        await post(`/api/sessions/${enc(state.current)}/follow_up`, { text });
+      } else if (open()) {
+        await post(`/api/sessions/${enc(state.current)}/follow_up`, { text, ...level });
         refreshSessions();
       } else {
-        await startTask({ goal: text });
+        await startTask({ goal: text, ...level });
       }
       ta.value = ''; grow();
     } catch (e) { fail(e); }
     finally { busy = false; send.disabled = false; }
   }
 
+  // The picker starts from the effort the session reports; a choice of the person's stays until they send.
+  function syncEffort(l, has) {
+    const c = has ? runOf(state.current).ctxData : null;
+    if (state.current !== effortSession) { effortSession = state.current; effortTouched = false; effort.value = ''; }
+    if (!effortTouched) effort.value = EFFORTS.some(([v]) => v === c?.effort) ? c.effort : '';
+    const none = c?.effort_style === 'none';
+    effort.disabled = none;
+    effort.title = none ? 'This model has no effort setting' : 'How hard the model thinks, from the next request on';
+    effort.hidden = l;
+  }
+
+  function syncMeter() {
+    const m = state.view === 'run' ? meterInfo(state.current) : null;
+    meter.hidden = !m;
+    if (!m) return;
+    const p = Math.min(100, Math.max(0, m.pct));
+    meterFill.style.width = `${p.toFixed(1)}%`;
+    meter.classList.toggle('warn', m.pct >= 70 && m.pct < 90);
+    meter.classList.toggle('bad', m.pct >= 90);
+    meterText.textContent = `${Math.round(m.pct)}% of ${kTokens(m.limit)}`;
+    meter.setAttribute('aria-label', `Context ${Math.round(m.pct)} percent full, ${count(m.used)} of ${count(m.limit)} tokens. Open the context panel`);
+  }
+
   function update() {
-    const l = live(), f = forked();
-    ta.placeholder = l ? 'Add a note for the agent' : f ? 'Ask for the next thing in this run' : 'Describe a task for this PC';
-    ta.setAttribute('aria-label', l ? 'Note for the agent' : f ? 'Next request' : 'New task');
-    send.lastChild.textContent = l ? 'Send note' : f ? 'Continue' : 'Start task';
-    stop.hidden = !l; options.hidden = l || f;
-    hint.textContent = l ? 'The agent reads notes before its next step' : f ? 'Carries this run on from the checkpoint' : 'Ctrl+Enter to start';
-    context.hidden = l || f;
-    if (!l && !f) {
+    const l = live(), has = open();
+    ta.placeholder = l ? 'Add a note for the agent' : has ? 'Ask for the next thing in this task' : 'Describe a task for this PC';
+    ta.setAttribute('aria-label', l ? 'Note for the agent' : has ? 'Next request' : 'New task');
+    send.lastChild.textContent = l ? 'Send note' : has ? 'Continue' : 'Start task';
+    stop.hidden = !l; options.hidden = has; newTask.hidden = !has;
+    hint.textContent = l ? 'Sends a note to the running task' : has ? 'Adds to this task' : 'Ctrl+Enter to start';
+    context.hidden = has;
+    syncEffort(l, has);
+    syncMeter();
+    if (!has) {
       const mode = state.info?.config?.mode || 'ask';
       context.textContent = modeLabel(mode);
     }

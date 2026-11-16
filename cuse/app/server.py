@@ -345,24 +345,50 @@ def sessions(app, query, **_):
     (cuse/search.py), each with its snippets. If the index cannot be used, the goal filter."""
     q = (query.get("q") or [""])[0].strip()
     if not q:
-        return app.runs.list()
+        return _marked(app.runs.list())
     from .. import search
     try:
         hits = search.find(app.runs.root, q, limit=None)
     except Exception:               # no FTS5, a locked or unreadable index: search goals only
-        return app.runs.list(q)
+        return _marked(app.runs.list(q))
     rows = []
     for hit in hits:
         try:
             rows.append({**app.runs.summary(hit["id"]), "snippets": hit["snippets"]})
         except (OSError, ValueError, Refused):
             continue                # removed since it was indexed
+    return _marked(rows)
+
+
+def _marked(rows: list[dict]) -> list[dict]:
+    """Each summary with `scheduled`: the schedule id from its start event (cuse run-scheduled), or None."""
+    for row in rows:
+        if "folder" not in row:
+            continue
+        row["scheduled"] = None
+        try:
+            with open(Path(row["folder"]) / "events.jsonl", encoding="utf-8") as f:
+                row["scheduled"] = json.loads(f.readline() or "{}").get("scheduled")
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
     return rows
+
+
+@route("GET", "/api/schedules")
+def schedules(app, **_):
+    """The schedules in <home>/schedules.toml (read-only), each with whether its system task exists."""
+    from .. import schedule
+    root = app.config().root
+    try:
+        installed = schedule.installed()
+    except Exception:
+        installed = set()
+    return [{**s, "installed": s["id"] in installed} for s in schedule.load(root)]
 
 
 @route("POST", "/api/sessions")
 def create(app, body, **_):
-    options = {k: body.get(k) for k in ("mode", "driver", "workdir", "toolsets", "browser")}
+    options = {k: body.get(k) for k in ("mode", "driver", "workdir", "toolsets", "browser", "effort")}
     return 201, {"id": app.runs.start(body.get("goal", ""), options)}
 
 
@@ -491,7 +517,7 @@ def rewind(app, sid, body, **_):
 @route("POST", "/api/sessions/{sid}/follow_up")
 def follow_up(app, sid, body, **_):
     app.runs.dir(sid)
-    app.runs.follow_up(sid, body.get("text", ""))
+    app.runs.follow_up(sid, body.get("text", ""), body.get("effort"))
     return {"ok": True}
 
 
@@ -580,18 +606,44 @@ def _run_config(app, sid):
 @route("GET", "/api/sessions/{sid}/context")
 def session_context(app, sid, **_):
     from .. import loop
-    session = app.runs.live[sid].session if sid in app.runs.live else app.runs._load(sid)
-    return loop.context_report(session, _run_config(app, sid))
+    live = app.runs.live.get(sid)
+    session = live.session if live else app.runs._load(sid)
+    report = loop.context_report(session, _run_config(app, sid))
+    report["running"] = bool(live and app.runs.running(sid))
+    report["in_call"] = bool(live and live.control.get("in_call"))
+    return report
 
 
 @route("POST", "/api/sessions/{sid}/compact")
 def session_compact(app, sid, body, **_):
+    """Compact now (conversation.md, section 2): at once when the run has ended; while it runs,
+    queued for its next step; refused while a model call is under way."""
     from .. import loop
     app.runs.dir(sid)
-    if sid in app.runs.live:
-        raise ApiError(409, "Compact a run that is not going; stop it first.")
     keep = " ".join(str(body.get("keep") or "").split())[:500]
+    live = app.runs.live.get(sid)
+    if live and app.runs.running(sid):
+        if live.control.get("in_call"):
+            raise ApiError(409, "The model is answering now; compact when this step's call is back.")
+        live.control["compact"] = keep
+        return 202, {"queued": True}
     return loop.compact_now(app.runs._load(sid), _run_config(app, sid), keep=keep)
+
+
+@route("POST", "/api/sessions/{sid}/drop")
+def session_drop(app, sid, body, **_):
+    """Drop one tool result from the context: it becomes its stub; the log keeps the full text."""
+    from .. import context
+    app.runs.dir(sid)
+    live = app.runs.live.get(sid)
+    session = live.session if live else app.runs._load(sid)
+    before = context.estimate(session.messages())
+    try:
+        context.drop(session, int(body.get("seq")))
+    except (TypeError, ValueError) as e:
+        raise ApiError(400, str(e) if isinstance(e, ValueError) and "invalid literal" not in str(e)
+                       else "seq must be a tool result's number.") from None
+    return {"before": before, "after": context.estimate(session.messages())}
 
 
 # ---- the Harness views (cuse/app/harness_data.py)
@@ -714,6 +766,32 @@ def _skill_name(name: str) -> str:
     if not skills.NAME.match(name or "") or len(name) > 48:
         raise ApiError(400, "A skill name is lowercase letters and digits joined by hyphens.")
     return name
+
+
+# Proposed skills (next-features.md, 4): registered before /api/skills/{name}, which would match.
+@route("GET", "/api/skills/proposals")
+def list_proposals(app, **_):
+    return [{k: p[k] for k in ("name", "description", "from_session", "proposed", "body")}
+            for p in skills.proposals(app.config().root)]
+
+
+@route("POST", "/api/skills/proposals/{name}/keep")
+def keep_proposal(app, name, body, **_):
+    """{body?, replace?}: the body as edited, if it was."""
+    text = (body or {}).get("body")
+    ok, said = skills.keep(app.config().root, _skill_name(name), None if text is None else str(text),
+                           replace=bool((body or {}).get("replace")))
+    if not ok:
+        raise ApiError(409 if "already exists" in said else 400, said)
+    return get_skill(app, name)
+
+
+@route("DELETE", "/api/skills/proposals/{name}")
+def discard_proposal(app, name, **_):
+    ok, said = skills.discard(app.config().root, _skill_name(name))
+    if not ok:
+        raise ApiError(404, said)
+    return {"ok": True}
 
 
 @route("GET", "/api/skills/{name}")

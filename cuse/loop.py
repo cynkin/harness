@@ -65,13 +65,16 @@ def run(goal: str, *, config: Config | None = None, approver=None, session: Sess
         gate=None, checker=None, strong=None, helper=None,
         state: dict | None = None, cancel: threading.Event | None = None,
         workdir: Path | None = None, extra: str | None = None, memory: bool | None = None,
-        depth: int = 0, follow_up: str | None = None) -> Outcome:
+        depth: int = 0, follow_up: str | None = None, effort: str | None = None) -> Outcome:
     """Run `goal` to an Outcome. Pass `session` (from Session.load) to resume a stopped run.
 
     `follow_up`, with `session`: the person's next request in the same conversation. It is
-    appended as a user message and the loop runs again on the whole history; the step and time
-    budgets start again, the token budget is the session's, and the finish is judged against
-    this request with the first goal as background. `goal` is then not used.
+    appended as a user message and the loop runs again on the whole history; every budget
+    (steps, seconds, tokens) is the turn's own, and the finish is judged against this request
+    with the first goal as background. `goal` is then not used.
+
+    `effort` ("off" | "low" | "medium" | "high"): the driver's effort for this turn, over
+    [models.driver] effort; recorded in the turn's user event (docs/designs/conversation.md).
 
     Toolsets: `toolsets` if given; else the driver provider's `toolsets` in cuse.toml, if it
     has some (a small local model gets fewer tools); else config.toolsets.
@@ -133,6 +136,10 @@ def run(goal: str, *, config: Config | None = None, approver=None, session: Sess
         ctx.state["request"] = follow_up.strip()
     run_ = Run(ctx, tools, driver=driver, checker=checker, strong=strong, helper=helper,
                follow_up=follow_up)
+    if depth == 0:
+        word = str(effort or "").lower()
+        run_.effort = word if word in ("off", "low", "medium", "high") else \
+            (config.effort_of("driver") if hasattr(config, "effort_of") else None)
     if "delegate" in tools:
         # What delegate hands a child: the same judges and first-message extra, and a way back
         # for the child's tokens and cost.
@@ -159,7 +166,84 @@ def context_report(session: Session, config: Config) -> dict:
         else:
             key = "tool results" if m["role"] == "tool" else "history"
         parts[key] += context.estimate([m])
-    return {"parts": parts, "total": sum(parts.values()), "limit": config.limit("context_tokens")}
+    out = {"parts": parts, "total": sum(parts.values()), "limit": config.limit("context_tokens")}
+    out.update(context_figures(session, config, parts["tool list"]))
+    return out
+
+
+KINDS = ("system", "tools", "person", "reminders", "assistant", "tool_results", "summaries")
+
+
+def context_figures(session: Session, config: Config, tool_tokens: int = 0) -> dict:
+    """The context panel's figures (conversation.md, section 2): `limit` (the driver's), `used`
+    and `by_kind` (estimates that add up to `used`), the cache figures from the real usage of
+    the assistant events, compactions and what they saved, the five largest tool results, and
+    what a compaction would cost in cache misses."""
+    events = session.events()
+    by_seq = {e["seq"]: e for e in events}
+    summaries = {e.get("summary") for e in events if e["type"] == "compaction" and e.get("summary")}
+    by_kind = dict.fromkeys(KINDS, 0)
+    by_kind["tools"] = tool_tokens
+    results, step = [], 0
+    steps_at = {}
+    for e in events:
+        if e["type"] == "assistant":
+            step += 1
+        steps_at[e["seq"]] = step
+    entries = session.entries()
+    first_user = next((i for i, (_, m) in enumerate(entries) if m["role"] == "user"), len(entries))
+    after_first = 0
+    for i, (seq, m) in enumerate(entries):
+        n = context.estimate([m])
+        kind = by_seq.get(seq, {}).get("type")
+        if m["role"] == "system":
+            key = "system"
+        elif m["role"] == "assistant":
+            key = "assistant"
+        elif m["role"] == "tool":
+            key = "tool_results"
+            if kind == "tool" and m.get("content") == by_seq[seq].get("content"):    # not a stub yet
+                results.append({"seq": seq, "step": steps_at.get(seq, 0),
+                                "tool": by_seq[seq].get("name", ""), "tokens": n})
+        elif m.get("content") in summaries:
+            key = "summaries"
+        elif kind == "reminder":
+            key = "reminders"
+        else:
+            key = "person"
+        by_kind[key] += n
+        if i > first_user:
+            after_first += n
+    calls = [e for e in events if e["type"] == "assistant" and isinstance(e.get("usage"), dict)]
+    turn_at = max((e["seq"] for e in events if e["type"] == "user" and e.get("follow_up")), default=-1)
+
+    def hit(rows):
+        prompt = sum(int(e["usage"].get("prompt") or 0) for e in rows)
+        return round(sum(int(e["usage"].get("cached") or 0) for e in rows) / prompt, 3) if prompt else None
+
+    last = calls[-1]["usage"] if calls else {}
+    raw = Session(session.id, session.dir, [e for e in events if e["type"] != "compaction"]).messages()
+    used = sum(by_kind.values())
+    limit = config.limit("context_tokens")
+    windows = [int((config.providers.get(s.partition(":")[0]) or {}).get("num_ctx") or 0) for s in config.chain("driver")]
+    if any(windows):                    # as Run.context_limit: 0.7 of the smallest window
+        limit = min(limit, int(0.7 * min(w for w in windows if w)))
+    model = (config.chain("driver") or [""])[0]
+    # Compaction rewrites everything after the goal message: the next call reads it uncached.
+    usd = (_from_llm("cost", model, Usage(prompt=after_first)) or 0.0) \
+        - (_from_llm("cost", model, Usage(prompt=after_first, cached=after_first)) or 0.0)
+    driver = (config.providers.get(model.partition(":")[0]) or {}) if model else {}
+    return {"limit": limit, "used": used, "by_kind": by_kind,
+            "prompt_last_call": int(last.get("prompt") or 0) or None,
+            "cached_last_call": round(last["cached"] / last["prompt"], 3) if last.get("prompt") else None,
+            "cache_hit_turn": hit([e for e in calls if e["seq"] > turn_at]),
+            "cache_hit_session": hit(calls),
+            "compactions": {"count": sum(e["type"] == "compaction" for e in events),
+                            "saved": max(0, context.estimate(raw) - context.estimate(session.messages()))},
+            "largest": sorted(results, key=lambda r: -r["tokens"])[:5],
+            "compact_cost": {"tokens": after_first, "usd": round(max(0.0, usd), 6)},
+            "effort": config.effort_of("driver") if hasattr(config, "effort_of") else None,
+            "effort_style": _from_llm("effort_style", driver) if driver else "none"}
 
 
 def compact_now(session: Session, config: Config, keep: str = "", helper=None) -> dict:
@@ -190,6 +274,10 @@ class Run:
         self.calls_mode = None          # "constrained" once native calls came back empty twice
         self.empty_native = 0           # empty replies in a row from native Ollama calls
         self.think_next = False         # think = "plan": think on the next step (after a stall or refusal)
+        self.effort: str | None = None  # the driver's effort this turn (run() sets it); None: the provider's
+        # Shared with the app (runs.py): {"in_call": a model call is under way, "compact": keep
+        # words of a compaction asked for while running, taken at the next hold()}.
+        self.control = ctx.state.get("control") if isinstance(ctx.state.get("control"), dict) else {}
         self.failed = (None, 0)         # (call and arguments, times in a row it failed)
         self.prior_tokens = 0           # tokens the session spent before this follow-up
         self.driver, self.checker, self.strong, self.helper = driver, checker, strong, helper
@@ -257,6 +345,7 @@ class Run:
                 self.hold()
                 if self.ctx.cancel.is_set():
                     return self.end("stopped")
+                self.compact_asked()
                 spent = self.budget()
                 if spent:
                     return self.out_of_budget(spent)
@@ -292,6 +381,18 @@ class Run:
                 pass
             self.started += time.monotonic() - paused_at
 
+    def compact_asked(self) -> None:
+        """"Compact now" pressed in the app while the run was going: done here, at the top of
+        a step, when no call is waiting for its results (conversation.md, section 2)."""
+        if "compact" in self.control:
+            keep = str(self.control.pop("compact") or "")
+            try:
+                compact_now(self.session, self.ctx.config, keep=keep, helper=self.helper)
+            except Exception as e:      # the run goes on uncompacted; the log says why
+                self.session.append("compaction_short", note=f"compact now failed: {type(e).__name__}")
+            self.last_prompt = None
+            self.compacted_at = context.estimate(self.session.messages())
+
     # ---- start --------------------------------------------------------------------------------
 
     def begin(self, extra: str) -> None:
@@ -304,7 +405,8 @@ class Run:
                 sets = "; ".join(f"{s} — {registry.SET_LINES[s]}" for s in self.set_names())
                 extra = "\n\n".join(p for p in (extra.strip(), prompts.TOOL_SETS.format(sets=sets)) if p)
             self.session.append("system", content=prompts.SYSTEM)
-            self.session.append("user", content=prompts.goal_message(self.ctx.goal, extra, str(self.ctx.workdir)))
+            self.session.append("user", content=prompts.goal_message(self.ctx.goal, extra, str(self.ctx.workdir)),
+                                turn=1, **({"effort": self.effort} if self.effort else {}))
             self.hook("run_start")
             return
         for e in events:
@@ -314,11 +416,12 @@ class Run:
             elif e["type"] == "tool" and e.get("ok") and e.get("name") == "note":
                 self.ctx.state.setdefault("notes", []).append(e["args"]["text"])
         if self.follow_up is not None:
-            self.prior_tokens = sum(int((e.get("usage") or {}).get(k, 0)) for e in events
-                                    if e["type"] == "end" for k in ("prompt", "completion"))
+            # A turn's limits are its own (conversation.md, 1): no tokens carried from earlier turns.
+            turn = 2 + sum(1 for e in events if e["type"] == "user" and e.get("follow_up"))
             old = [dict(s, status="done") for s in self.ctx.state.get("plan") or []]
             self.session.append("user", content=prompts.follow_up_message(self.follow_up, render_plan(old) if old else ""),
-                                from_person=True, follow_up=True)
+                                from_person=True, follow_up=True, turn=turn, request=self.follow_up.strip(),
+                                **({"effort": self.effort} if self.effort else {}))
             self.planned = False        # a new request gets its own plan
             self.hook("run_start")
             return
@@ -331,7 +434,7 @@ class Run:
         limit = self.ctx.config.limit
         used = {"steps": (self.steps, limit("steps")),
                 "seconds": (int(time.monotonic() - self.started), limit("seconds")),
-                "tokens": (self.prior_tokens + self.usage.prompt + self.usage.completion, limit("tokens"))}
+                "tokens": (self.usage.prompt + self.usage.completion, limit("tokens"))}
         for name, (n, cap) in used.items():
             if n >= cap:
                 return name
@@ -411,8 +514,10 @@ class Run:
         on_delta = self.ctx.state.get("on_delta") or (lambda d: None)
         streams = isinstance(self.driver, (llm.Chain, llm.Model))
         extra = {"on_delta": on_delta, "cancel": self.ctx.cancel} if streams else {}
+        if streams and self.effort:     # the person's effort wins over the profile's plan
+            extra["thinking"] = self.effort
         if streams and tools:
-            if self.profile.get("think") == "plan":
+            if not self.effort and self.profile.get("think") == "plan":
                 # Thinking where it pays: the first step, and the step after a stall or a refused finish.
                 extra["thinking"] = self.steps == 0 or self.think_next
             if self.calls_mode:
@@ -420,6 +525,7 @@ class Run:
         self.think_next = False
         for attempt in range(RETRIES + 1):
             try:
+                self.control["in_call"] = True
                 reply = _wait(lambda: self.driver.chat(messages, self.schemas if tools else None,
                                                        max_tokens=cap, **extra), self.ctx.cancel)
                 break
@@ -429,6 +535,8 @@ class Run:
                 self.session.append("retry", attempt=attempt + 1, error=str(e)[:300])
                 if self.ctx.cancel.wait(RETRY_WAIT):
                     return None
+            finally:
+                self.control["in_call"] = False
         if reply is None:
             return None
         self.count(reply.usage, reply.model)
@@ -897,6 +1005,16 @@ class Run:
             self.session.append("pause", on=False)
         self.session.append("end", status=status, answer=answer, steps=self.steps, seconds=seconds,
                             usage=usage, verified=self.verified)
+        if self.ctx.depth == 0 and getattr(self.ctx.config, "skills_propose", False):
+            # A proposed skill (next-features.md, 4): off the run's path, its tokens not the run's.
+            try:
+                from . import proposals
+                if proposals.worth_proposing(self.session):
+                    helper = self.helper or _from_llm("provider", "helper", self.ctx.config)
+                    threading.Thread(target=proposals.propose, args=(self.session, self.ctx.config, helper),
+                                     daemon=True, name="skill-proposal").start()
+            except Exception:
+                pass
         return Outcome(status, answer, self.steps, seconds, usage, self.session.id, self.verified)
 
 

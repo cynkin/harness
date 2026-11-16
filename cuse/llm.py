@@ -139,7 +139,31 @@ def _repair(text: str) -> str:
 HOSTED_DEFAULTS = {"tier": "large", "calls": "native"}
 OLLAMA_DEFAULTS = {"tier": "small", "calls": "native", "parallel_calls": False,
                    "temperature": OLLAMA_TEMPERATURE, "think": "plan", "result_chars": 2500}
-PROVIDER_KEYS = ("temperature", "think", "toolsets", "result_chars")
+PROVIDER_KEYS = ("temperature", "think", "toolsets", "result_chars", "effort_style")
+# How a provider takes effort (docs/designs/conversation.md, section 3), when it does not say:
+# Ollama's `think`; Jev none; an OpenAI-compatible API "thinking", the switch this harness
+# always sent (so an older cuse.toml behaves as before); "reasoning_effort" is chosen in cuse.toml.
+EFFORT_STYLES = ("reasoning_effort", "thinking", "think", "none")
+LEVELS = ("low", "medium", "high")
+
+
+def effort_style(settings: dict) -> str:
+    """The provider's `effort_style`, or its kind's default."""
+    style = str(settings.get("effort_style") or "")
+    if style in EFFORT_STYLES:
+        return style
+    return {"ollama": "think", "jev": "none"}.get(_kind(settings), "thinking")
+
+
+def _level(thinking) -> str | None:
+    """`thinking` as an effort word: None (the provider's default), "off", "on" (thinking with
+    no level: True from the loop's think-on-plan), or low/medium/high."""
+    if thinking is None:
+        return None
+    if isinstance(thinking, bool):
+        return "on" if thinking else "off"
+    word = str(thinking).lower()
+    return word if word in ("off", "on") + LEVELS else None
 _shipped: dict = {}
 
 
@@ -238,6 +262,8 @@ class Model(Provider):
         self.url = url
         self.timeout = float(p.get("timeout", 120))
         self.profile = profile(spec, config)
+        self.effort_style = effort_style({**self.settings, **{k: v for k, v in self.profile.items()
+                                                                if k == "effort_style"}})
 
     def context_limit(self) -> int | None:
         """The context window this model is loaded with (`num_ctx` in cuse.toml), or None when
@@ -328,6 +354,19 @@ class Model(Provider):
         else:
             body, path, parse = self._body_openai(messages, tools, max_tokens, thinking, json_mode), \
                 "/chat/completions", self._reply_openai
+        try:
+            data = self._fetch(path, body, stream, on_delta, cancel)
+        except ProviderError:
+            if not isinstance(body.get("think"), str):
+                raise
+            # A model that takes no named level refuses it: thinking on, without the level.
+            data = self._fetch(path, dict(body, think=True), stream, on_delta, cancel)
+        reply = parse(data)
+        reply.seconds = time.perf_counter() - started
+        _count(self.spec, reply.usage, reply.seconds)
+        return reply
+
+    def _fetch(self, path, body, stream, on_delta, cancel) -> dict:
         data = None
         if stream:
             try:
@@ -341,10 +380,7 @@ class Model(Provider):
             else:
                 body.pop("stream", None)
             data = self._post(path, body)
-        reply = parse(data)
-        reply.seconds = time.perf_counter() - started
-        _count(self.spec, reply.usage, reply.seconds)
-        return reply
+        return data
 
     # ---- streaming: the pieces are put back into the shape of the non-stream answer, which the
     # same parser then reads, so a streamed Reply equals the non-stream one for the same content.
@@ -461,8 +497,17 @@ class Model(Provider):
             body["tools"] = tools               # never tool_choice: DeepSeek refuses it while thinking
         if max_tokens:
             body["max_tokens"] = max_tokens
-        if thinking is not None:                # DeepSeek's switch; None leaves the model's default
-            body["thinking"] = {"type": "enabled" if thinking else "disabled"}
+        # Effort (conversation.md 3): the only place it becomes body fields. None leaves the
+        # provider's default. "thinking" is DeepSeek's switch plus its reasoning_effort (read
+        # from api-docs.deepseek.com, 16 Nov 2026: thinking {type: enabled|disabled}; effort
+        # low|high|max, medium mapped to high by the server).
+        level = _level(thinking)
+        if level is not None and self.effort_style == "thinking":
+            body["thinking"] = {"type": "disabled" if level == "off" else "enabled"}
+            if level in LEVELS:
+                body["reasoning_effort"] = level
+        elif level in LEVELS and self.effort_style == "reasoning_effort":
+            body["reasoning_effort"] = level    # "off" has no switch here: nothing is sent
         if json_mode:
             body["response_format"] = {"type": "json_object"}
         return body
@@ -505,8 +550,10 @@ class Model(Provider):
             body["tools"] = tools
         if thinking is None:            # the caller left it open: the profile decides ("plan": the loop)
             thinking = {"always": True, "never": False}.get(self.profile.get("think"))
-        if thinking is not None:
-            body["think"] = thinking
+        level = _level(thinking)
+        if level is not None and self.effort_style == "think":
+            # Ollama's think: false, true, or a level word (a 400 on a word: chat() retries with true).
+            body["think"] = {"off": False, "on": True}.get(level, level)
         if json_mode:
             body["format"] = "json"
         return body
@@ -674,9 +721,10 @@ class Chain(Provider):
     could not be reached at all, the whole chain is tried again with growing waits, for up
     to NETWORK_WAIT seconds in all, since a dropped network usually comes back."""
 
-    def __init__(self, models: list[Model], role: str = ""):
+    def __init__(self, models: list[Model], role: str = "", effort: str | None = None):
         self.models = models
         self.role = role
+        self.effort = effort            # the role's effort from cuse.toml, when a call leaves it open
 
     def context_limit(self) -> int | None:
         """The smallest context window among the chain's models, or None when none sets one:
@@ -686,6 +734,10 @@ class Chain(Provider):
 
     def chat(self, messages, tools=None, *, max_tokens=None, thinking=None, on_delta=None, cancel=None,
              calls=None) -> Reply:
+        """`thinking`: None (the role's effort, else the provider's default), a bool, or an effort
+        word ("off" | "low" | "medium" | "high"); each model turns it into its own body fields."""
+        if thinking is None:
+            thinking = self.effort
         waited, round_ = 0.0, 0
         while True:
             failures, network = [], False
@@ -712,7 +764,8 @@ def provider(role: str, config: Config) -> Provider:
     specs = config.chain(role)
     if not specs:
         raise ProviderError(f"no models for role {role!r} in cuse.toml", lasting=True)
-    return Chain([Model(s, config) for s in specs], role)
+    effort = config.effort_of(role) if hasattr(config, "effort_of") else None
+    return Chain([Model(s, config) for s in specs], role, effort)
 
 
 # ---------------------------------------------------------------- the checker

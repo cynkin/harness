@@ -96,6 +96,8 @@ def skills(root: Path) -> list[tuple[str, str]]:
         return []
     out = []
     for path in sorted(base.glob("*/SKILL.md")):
+        if not NAME.match(path.parent.name):        # _proposed and anything else not a skill name
+            continue
         try:
             meta = _front(path.read_text(encoding="utf-8"))
         except OSError:
@@ -122,6 +124,8 @@ def view(root: Path, name: str) -> str | None:
     if not NAME.match(name):
         return None
     path = skills_dir(root) / name / "SKILL.md"
+    if skills_dir(root).resolve() != path.resolve().parent.parent:     # a junction out, or into _proposed
+        return None
     return clean(path.read_text(encoding="utf-8")) if path.is_file() else None
 
 
@@ -154,6 +158,109 @@ def save(root: Path, name: str, description: str, body: str) -> tuple[bool, str]
     with _lock:
         _write(path, text)
     return True, f"Skill {name} {'updated' if existed else 'saved'} ({path}). Later runs will see it in their index."
+
+
+# ---------------------------------------------------------------- proposals
+# docs/designs/next-features.md, section 4. A run may propose a skill into skills/_proposed/;
+# it is never indexed or loaded until the person keeps it. "_proposed" fails NAME, so skills(),
+# index() and view() cannot reach it.
+
+PROPOSED = "_proposed"
+
+
+def proposed_dir(root: Path) -> Path:
+    return skills_dir(root) / PROPOSED
+
+
+def _proposal_path(root: Path, name: str) -> Path | None:
+    name = str(name).strip()
+    if not NAME.match(name) or len(name) > 48:
+        return None
+    return proposed_dir(root) / name / "SKILL.md"
+
+
+def _split(text: str) -> tuple[dict, str]:
+    m = re.match(r"\A---\s*\n(.*?)\n---\s*\n", text, re.S)
+    return _front(text), (text[m.end():] if m else text).strip()
+
+
+def check(name: str, description: str, body: str) -> tuple[bool, str]:
+    """The rules save() applies (name, description, sections, size), without writing."""
+    name, description, body = str(name).strip(), " ".join(str(description).split()), str(body).strip()
+    if not NAME.match(name) or len(name) > 48:
+        return False, "bad name"
+    if not description or len(description) > DESCRIPTION_CHARS:
+        return False, "bad description"
+    missing = [s for s in SECTIONS if not re.search(rf"^#+\s*{s}\s*$", body, re.M | re.I)]
+    if missing:
+        return False, "missing sections: " + ", ".join(missing)
+    if len(f"---\nname: {name}\ndescription: {description}\n---\n\n{body}\n") > SKILL_CHARS:
+        return False, "too long"
+    return True, ""
+
+
+def propose(root: Path, name: str, description: str, body: str, from_session: str,
+            proposed: str) -> tuple[bool, str]:
+    """Write skills/_proposed/<name>/SKILL.md after the same checks as save()."""
+    ok, why = check(name, description, body)
+    if not ok:
+        return False, why
+    name, description = str(name).strip(), " ".join(str(description).split())
+    path = _proposal_path(root, name)
+    text = (f"---\nname: {name}\ndescription: {description}\nfrom_session: {from_session}\n"
+            f"proposed: {proposed}\n---\n\n{str(body).strip()}\n")
+    with _lock:
+        _write(path, text)
+    return True, str(path)
+
+
+def proposals(root: Path) -> list[dict]:
+    """Every proposal: name, description, from_session, proposed, body, text."""
+    base = proposed_dir(root)
+    if not base.is_dir():
+        return []
+    out = []
+    for path in sorted(base.glob("*/SKILL.md")):
+        if not NAME.match(path.parent.name):
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        meta, body = _split(text)
+        out.append({"name": path.parent.name, "description": meta.get("description", ""),
+                    "from_session": meta.get("from_session", ""), "proposed": meta.get("proposed", ""),
+                    "body": body, "text": text})
+    return out
+
+
+def keep(root: Path, name: str, body: str | None = None, replace: bool = False) -> tuple[bool, str]:
+    """Move a proposal to skills/<name>/ (its body replaced when given), through save()'s checks."""
+    path = _proposal_path(root, name)
+    if path is None or not path.is_file():
+        return False, f"There is no proposed skill {name!r}."
+    name = str(name).strip()
+    if skill_path(root, name).exists() and not replace:
+        return False, f"A skill {name} already exists; keep with replace to overwrite it."
+    meta, old = _split(path.read_text(encoding="utf-8"))
+    if body is not None:
+        # An edit may carry its own front matter: only the body counts.
+        body = _split(str(body))[1] if str(body).lstrip().startswith("---") else str(body)
+    ok, text = save(root, name, meta.get("description", ""), old if body is None else body)
+    if not ok:
+        return False, text
+    discard(root, name)
+    return True, text
+
+
+def discard(root: Path, name: str) -> tuple[bool, str]:
+    path = _proposal_path(root, name)
+    if path is None or not path.parent.is_dir():
+        return False, f"There is no proposed skill {name!r}."
+    import shutil
+    with _lock:
+        shutil.rmtree(path.parent, ignore_errors=True)
+    return True, f"Proposed skill {name} discarded."
 
 
 # ---------------------------------------------------------------- the first message

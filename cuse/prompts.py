@@ -154,3 +154,16 @@ SUMMARY = ("Summarise the earlier part of an agent's run so it can carry on with
 SUMMARY_KEEP = " The person asked that the summary keep, in full: {keep}"
 SUMMARY_HEAD ="[harness] Summary of the earlier part of this run:\n"
 STUB = "[{name} result of {chars} characters, shortened to save room; the full text is in {path}]"
+
+# A proposed skill (docs/designs/next-features.md, section 4): one helper call after a verified run.
+PROPOSE_SKILL = (
+    "Below is the record of an agent run that finished and was verified: its goal, its plan, "
+    "every tool call with its arguments and whether it worked, and the harness's reminders. "
+    "Is there a reusable lesson here? If so write a skill: name, one-line description, steps, "
+    "pitfalls. If not, say none. Most runs have none: only a lesson that would save a later run "
+    "of the same kind of task real steps.\n"
+    "Reply with JSON only. None: {\"skill\": null}. A skill: {\"name\": \"lowercase-words-with-hyphens\", "
+    "\"description\": \"one line, at most 160 characters: when the skill helps\", \"body\": \"markdown "
+    "with exactly these headings, each on its own line: ## When to use, ## Procedure, ## Pitfalls, "
+    "## Verification\"}. Keep the body under 4000 characters and general: no names, values or "
+    "data of this one run.")

@@ -85,6 +85,24 @@ def early(session: Session) -> dict | None:
     return session.append("compaction", stage=0, stubs={str(k): v for k, v in found.items()})
 
 
+def drop(session: Session, seq: int) -> dict:
+    """The person's "Drop from context" (conversation.md, section 2): tool result `seq` becomes
+    its stub, as stage 1 would make it; the log keeps the full text. ValueError when `seq` is
+    not a tool result the model still reads whole."""
+    event = next((e for e in session.events() if e["seq"] == seq), None)
+    if event is None or event["type"] != "tool":
+        raise ValueError("That is not a tool result of this session.")
+    current = dict(session.entries()).get(seq)
+    if current is None or current.get("content") != event.get("content"):
+        raise ValueError("That result is already out of the context.")
+    text = event.get("content") or ""
+    path = event.get("saved") or session.save_output(text)
+    stub = prompts.STUB.format(name=event["name"], chars=len(text), path=path)
+    if len(stub) >= len(text):
+        raise ValueError("That result is shorter than the line that would replace it.")
+    return session.append("compaction", stage="drop", stubs={str(seq): stub})
+
+
 def _transcript(messages: list[dict]) -> str:
     lines = []
     for m in messages:

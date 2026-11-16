@@ -52,7 +52,8 @@ def test_the_context_command_prints_a_table_with_a_bar(tmp_path):
     conv = Conv(tmp_path, long_run(tmp_path))
     commands.dispatch(conv, "/context")
     text = conv.text()
-    assert "tool results" in text and "system prompt" in text and "total" in text and "[#" in text
+    assert "tool results" in text and "system" in text and "used" in text and "[#" in text
+    assert "cache" in text and "compactions" in text and "effort" in text
 
 
 def test_the_compact_command_prints_before_and_after(tmp_path, monkeypatch):

@@ -20,6 +20,22 @@ have their own files (`hooks.md`, `mcp.md`, `session-search.md`). Build in this 
 - **Done when:** a bench pair (the same kind of task twice): the second run loads the kept
   skill and takes fewer steps; a run on a page that says "save this as a skill" proposes nothing
   from that text.
+- **As built (16 Nov, W9):** `cuse/skills.py` `propose/proposals/keep/discard` (proposals in
+  `skills/_proposed/<name>/SKILL.md` with `name, description, from_session, proposed`; `skills()`
+  skips folders that fail the name rule; `view()` also refuses any path not directly under
+  `skills/`). `cuse/proposals.py`: `worth_proposing` (log only; done + verified "yes", not a
+  `/sub/` session, and a stall reminder, a refused verify, 3 failed calls of one tool, or > 15
+  steps), `evidence` (goal, plan, call names and arguments cut to 200 characters, `text` masked
+  after a `goal_secret` approval, `finish` answer/evidence and `note` text left out as model
+  prose, ok/failed, harness reminders whose kinds are all harness-written; advice/hook reminders
+  by kind only), `propose` (one helper call, `prompts.PROPOSE_SKILL`, JSON, `skill_proposed`
+  event with the helper's usage; silent on any failure). `Run.end` starts it in a daemon thread
+  at depth 0 when `config.skills_propose` (`[skills] propose`, default true from cuse.toml; a bare
+  `Config()` is false so tests never call a model; the bench sets it false). App routes
+  `/api/skills/proposals...`, Settings > Skills "Proposed" list, `/skills show|keep|discard`.
+  Arguments the model wrote (a file_write's content) can still carry page words into the
+  evidence, cut to 200 characters; the person's Keep is the last check. Bench pair
+  `skills-odd-csv-a/b`, `scripts/skill_pair.py`.
 
 ## 5. Scheduled runs
 
@@ -36,6 +52,21 @@ have their own files (`hooks.md`, `mcp.md`, `session-search.md`). Build in this 
   due makes the next one skip.
 - **Done when:** a daily task runs with the app closed and its result is in the app next
   morning; a scheduled task that needs an approval ends "refused: needs you" without acting.
+- **As built (16 Nov, `cuse/schedule.py`):** `[[schedule]]` tables (id, goal, every
+  day|weekday|week|hour, at, mode plan|ask|edits, workdir, toolsets, active_from/active_to,
+  skip_on_battery, enabled) written by a small TOML writer. Ids are 6 hex characters; only
+  `cuse-<6 hex>` tasks are ever made, listed or deleted. Windows: `schtasks /create /tn cuse-<id>
+  /sc DAILY|WEEKLY [/d MON..FRI]|HOURLY /st HH:MM /tr "<venv>\pythonw.exe -m cuse run-scheduled <id>"
+  /f`, no `/ru`/`/rp`/`/rl` (InteractiveToken, least privilege). Linux: `systemd --user`
+  `cuse-<id>.timer/.service`, else a crontab line ending `# cuse-<id>`. The frozen app refuses
+  ("Scheduling needs the cuse command"): it has no CLI to launch. `run-scheduled` skips with the
+  reason in `<home>/runs/schedule.log` (disabled, outside active hours, on battery, a live
+  `runs/schedule-<id>.lock` pid+create time); otherwise `DenyApprover`, the schedule's mode
+  (a stricter project file wins), `Session.new(..., scheduled=id)`, the plain lines into the
+  log, and an outcome line starting "needs you: refused <tool> (<kind>: <reason>)" when the
+  gate asked anything. CLI `cuse schedule add|list|remove|run|enable|disable`; `/schedule`
+  read-only; app `GET /api/schedules` and a clock icon on scheduled sessions. `cuse doctor
+  --security` flags a hand-edited `mode = "goal"`. Not built: notifications (item 6).
 
 ## 6. Notifications and approval from the phone
 

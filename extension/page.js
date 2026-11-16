@@ -88,7 +88,9 @@ globalThis.__cuseRun = {
   };
 
   const squash = s => (s || '').replace(/\s+/g, ' ').trim();
-  const shown = e => !e.closest('[aria-hidden="true"],[inert]') &&
+  // The browser pointer cuse draws over a visible page (pointer.js) is never part of it:
+  // its host is aria-hidden, childless in the page's DOM, and skipped here by name too.
+  const shown = e => !e.closest('[aria-hidden="true"],[inert],cuse-pointer[data-cuse-pointer]') &&
     e.checkVisibility({checkOpacity: true, checkVisibilityCSS: true});
   // Text a person sees, though hidden from screen readers: a shop draws its
   // price aria-hidden beside a copy for screen readers at opacity 0, and both

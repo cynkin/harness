@@ -297,7 +297,16 @@ def schedule_yes(config) -> list[Finding]:
             continue
         if "--yes" in text or re.search(r"^\s*yes\s*=\s*true", text, re.M):
             out.append(Finding("high", f"{f.name} runs a goal with --yes: every approval is answered yes unattended",
-                               f"remove --yes from {f}; scheduled runs should use --mode goal at most"))
+                               f"remove --yes from {f}; scheduled runs refuse whatever needs a yes"))
+    try:                                         # the same file cuse/schedule.py writes
+        from .schedule import load
+        for s in load(root):
+            if s.get("mode") == "goal":
+                out.append(Finding("high", f"schedule {s.get('id')} in schedules.toml is set to goal mode: "
+                                           "an unattended run would take its goal's words as the yes",
+                                   f"set mode = \"ask\" (or plan, edits) for {s.get('id')} in {root / 'schedules.toml'}"))
+    except (OSError, ValueError):
+        pass
     return out
 
 

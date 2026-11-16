@@ -3,12 +3,12 @@ import { h, clear, button, iconButton, basename, clockTime, duration, money, cou
 import { icon } from '../icons.js';
 import { state, set, on, run as runOf, currentSession, modeLabel } from '../store.js';
 import { get, post, enc } from '../api.js';
-import { planOf, skeleton, errorBox } from './run.js';
+import { planOf, skeleton, errorBox, refreshContext } from './run.js';
 import { toast, togglePanel, openTrace } from '../app.js';
 import { openPreview } from './sheets.js';
 
 const TOOL_WORD = { write_file: 'Written', edit_file: 'Edited', shell_run: 'Changed by a command', download: 'Downloaded' };
-const TABS =[['plan', 'Plan'], ['changes', 'Changes'], ['artifacts', 'Artifacts'], ['details', 'Details']];
+const TABS =[['plan', 'Plan'], ['changes', 'Changes'], ['artifacts', 'Artifacts'], ['context', 'Context'], ['details', 'Details']];
 let el = {};
 
 export function mountInspector(panel) {
@@ -24,7 +24,8 @@ export function mountInspector(panel) {
     }
   });
   on(['inspectorTab', 'current', 'panels', 'view'], render);
-  on(['plan', 'sessions', 'runstatus'], () => { if (state.inspectorTab !== 'changes' && state.inspectorTab !== 'artifacts') render(); });
+  on(['plan', 'sessions', 'runstatus'], () => { if (!['changes', 'artifacts', 'context'].includes(state.inspectorTab)) render(); });
+  on(['ctx'], () => { if (state.inspectorTab === 'context') render(); });
   on(['changes'], () => { if (state.inspectorTab === 'changes' || state.inspectorTab === 'artifacts') render(); });
 }
 
@@ -37,7 +38,7 @@ function render() {
   }, label)));
   el.body.setAttribute('aria-labelledby', `tab-${state.inspectorTab}`);
   if (!state.current || state.view !== 'run') return clear(el.body, h('p', { class: 'empty' }, 'Open a run to see its plan, changes and details.'));
-  ({ plan, changes, artifacts, details })[state.inspectorTab]();
+  ({ plan, changes, artifacts, context, details })[state.inspectorTab]();
 }
 
 function plan() {
@@ -125,6 +126,74 @@ async function artifacts() {
     h('div', { class: 'insp-row' }, h('span', { class: 'spacer' }), button('Open trace', () => openTrace(id), { kind: 'quiet small', icon: 'branch' })));
 }
 
+// --- Context panel: what fills the model's context, the cache, Drop and Compact now (conversation.md, 2).
+
+const KINDS = [['system', 'System prompt'], ['tools', 'Tools'], ['person', 'Your requests'], ['reminders', 'Reminders'],
+  ['assistant', 'Replies'], ['tool_results', 'Tool results'], ['summaries', 'Summaries']];
+let keepText = '', ctxNote = { id: null, text: '', bad: false };
+const percent = (v) => `${Math.round(v > 1 ? v : v * 100)}%`;
+
+function context() {
+  const id = state.current;
+  const r = runOf(id);
+  const c = r.ctxData;
+  if (!c) {
+    if (r.ctxError) return clear(el.body, errorBox(`The context could not be loaded. ${r.ctxError}`, () => { r.ctxError = ''; refreshContext(id); render(); }));
+    if (!r.ctxLoading) refreshContext(id);
+    return clear(el.body, skeleton(4));
+  }
+  const used = c.used || 0;
+  const scale = Math.max(c.limit || 0, used) || 1;
+  const by = c.by_kind || {};
+  const bar = h('div', { class: 'ctx-bar', role: 'img', 'aria-label': `${count(used)} of ${count(c.limit)} tokens in the context` },
+    KINDS.map(([k], i) => h('span', { class: `ctx-seg s${i}`, style: `width:${((by[k] || 0) / scale * 100).toFixed(2)}%` })));
+  const legend = h('ul', { class: 'ctx-legend' }, KINDS.map(([k, label], i) =>
+    h('li', null, h('i', { class: `ctx-seg s${i}`, 'aria-hidden': 'true' }), h('span', null, label), h('span', { class: 'muted' }, count(by[k] || 0)))));
+  const cache = [
+    c.cached_last_call != null ? `${percent(c.cached_last_call)} of the last request was read from cache.` : null,
+    c.cache_hit_turn != null ? `${percent(c.cache_hit_turn)} of this turn's input was read from cache.` : null,
+    c.cache_hit_session != null ? `${percent(c.cache_hit_session)} over the whole task.` : null,
+  ].filter(Boolean);
+  const comp = c.compactions || {};
+  const note = ctxNote.id === id && ctxNote.text ? h('p', { class: `small${ctxNote.bad ? ' error-text' : ' muted'}`, role: 'status' }, ctxNote.text) : null;
+  const say = (text, bad = false) => { ctxNote = { id, text, bad }; };
+
+  const act = async (btn, path, body, done) => {
+    btn.disabled = true;
+    try { say(done(await post(`/api/sessions/${enc(id)}/${path}`, body))); }
+    catch (e) { say(e.message, true); }
+    await refreshContext(id);           // the meter follows through the same refresh
+    if (state.current === id && state.inspectorTab === 'context') render();
+  };
+
+  const largest = (c.largest || []).map((x) => {
+    const b = button('Drop from context', (ev) => act(ev.currentTarget, 'drop', { seq: x.seq },
+      (res) => `Dropped step ${x.step}: ${count(res.before)} to ${count(res.after)} tokens.`), { kind: 'quiet small' });
+    return h('li', { class: 'ctx-big' }, h('span', { class: 'ctx-big-what' }, h('span', { class: 'mono' }, x.tool || 'result'), h('span', { class: 'small muted' }, `step ${x.step} · ${count(x.tokens)} tokens`)), b);
+  });
+
+  const keep = h('input', { class: 'input', type: 'text', value: keepText, placeholder: 'What to keep (optional)', 'aria-label': 'What the summary should keep' });
+  keep.addEventListener('input', () => { keepText = keep.value; });
+  const usd = c.compact_cost?.usd;
+  const go = button('Compact now', (ev) => act(ev.currentTarget, 'compact', { keep: keep.value.trim() }, (res) => {
+    if (res.queued) return 'Queued: the run compacts at its next step.';
+    return res.stage ? `Compacted: ${count(res.before)} to ${count(res.after)} tokens.` : `Nothing to compact (${count(res.before)} tokens).`;
+  }), { kind: 'primary small' });
+
+  clear(el.body, h('div', { class: 'ctx-panel' },
+    h('p', { class: 'small' }, h('strong', null, `${count(used)} of ${count(c.limit)} tokens`), c.running ? ' (the run is going)' : ''),
+    bar, legend,
+    h('h3', { class: 'label' }, 'Cache'),
+    cache.length ? h('ul', { class: 'ctx-cache small' }, cache.map((t) => h('li', null, t))) : h('p', { class: 'small muted' }, 'No request has been made yet.'),
+    h('p', { class: 'small muted' }, comp.count ? `Compacted ${comp.count} time${comp.count === 1 ? '' : 's'}, saving ${count(comp.saved || 0)} tokens.` : 'Not compacted yet.'),
+    h('h3', { class: 'label' }, 'Largest results'),
+    largest.length ? h('ul', { class: 'ctx-bigs' }, largest) : h('p', { class: 'small muted' }, 'No tool results yet.'),
+    h('h3', { class: 'label' }, 'Compact'),
+    h('p', { class: 'small muted' }, usd ? `The next request will cost about ${money(usd)} more because the cache restarts.` : 'The cache restarts after a compaction.'),
+    h('div', { class: 'ctx-compact' }, keep, go),
+    note));
+}
+
 function details() {
   const s = currentSession() || {};
   const r = runOf(state.current);
@@ -183,7 +252,7 @@ function contextBlock(id, r, live) {
     go.disabled = true; said.textContent = 'Compacting…';
     try {
       const res = await post(`/api/sessions/${enc(id)}/compact`, { keep: keep.value.trim() });
-      r.compacted = res.stage ? `Compacted: ${count(res.before)} to ${count(res.after)} tokens.` : `Nothing to compact (${count(res.before)} tokens).`;
+      r.compacted = res.queued ? 'Queued: the run compacts at its next step.' : res.stage ? `Compacted: ${count(res.before)} to ${count(res.after)} tokens.` : `Nothing to compact (${count(res.before)} tokens).`;
       r.context = null;
     } catch (e) { r.compacted = ''; toast(e.message, 'error'); }
     go.disabled = false;

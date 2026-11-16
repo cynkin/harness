@@ -5,6 +5,7 @@ the id observe.js gave its node, never by coordinates the model chose and never
 by a selector: the model picks a row from a table, and the row is the node.
 """
 import base64
+import contextlib
 import hashlib
 import json
 import re
@@ -166,6 +167,21 @@ SCRIPTS = {
       hit[0].scrollIntoView({block: 'center', behavior: 'instant'});
       return true; })""",
 }
+
+# Where a control is about to be used, for the pointer (pointer.js): checked and scrolled
+# exactly as ACT and GESTURE check and scroll it, so a run reads the same page with the
+# pointer on or off. Nothing is dispatched.
+AIM = """(a => { const c = window.__cuse, e = c && c.nodes.get(a.id);
+  if (!e || !e.isConnected || c.guard(e) !== a.guard) return null;
+  if ((!a.gesture && e.matches(':disabled')) || !c.shown(e)) return null;
+  e.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
+  const r = c.rectOf(e); return [r.x + r.width / 2, r.y + r.height / 2]; })"""
+
+# The browser pointer (docs/designs/live-view.md, B): display only, in a world of its own.
+POINTER = Path(__file__).with_name("pointer.js").read_text(encoding="utf-8")
+POINTER_WORLD = "cuse-pointer"
+POINTER_GLIDE = {"on": 0.25, "fast": 0.08}      # seconds the pointer glides before the input
+POINTER_CAP = 0.3                               # never more than this added to one action
 
 KEYS = {"Enter": ("Enter", 13, "\r"), "Escape": ("Escape", 27, None)}
 
@@ -421,6 +437,7 @@ class Page(Dom):
         self.call("Emulation.setFocusEmulationEnabled", enabled=True)
         # Page events on: a dialog the page opens is then heard (cdp.DialogOpen).
         self.call("Page.enable")
+        self._pointer_install()
 
     def follow_new_tab(self):
         """Move to a tab the page just opened, as a person's browser would. True if it did.
@@ -538,6 +555,7 @@ class Page(Dom):
         x, y = detail["x"] + ox, detail["y"] + oy
         if self.run("covers_frame", [x, y]):
             return False, {"why": "covered", "by": "something in front of its frame"}
+        self._pointer("type" if control["kind"] == "fill" and text is not None else "click", x, y, wait=True)
         try:
             for kind in ("mousePressed", "mouseReleased"):
                 self.call("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
@@ -674,6 +692,8 @@ class Page(Dom):
             a["value"] = option["value"]
         if control["kind"] == "fill" and control.get("format") and text is not None:
             a.update(set=True, text=text)
+        self._pointer_at(control, {"select": "select"}.get(control["kind"])
+                         or ("type" if control["kind"] == "fill" and text is not None else "click"))
         detail = self.run("act", a)
         if not detail or not detail.get("ok"):
             return False, detail or {"why": "gone"}
@@ -711,6 +731,7 @@ class Page(Dom):
         controls' centres, checked first as act() checks a click."""
         a = {"id": control["id"], "guard": control["guard"], "how": how,
              "to": to and {"id": to["id"], "guard": to["guard"]}}
+        self._pointer_at(control, {"hover": "hover", "drag": "drag"}.get(how, "click"), gesture=True)
         detail = self.run("gesture", a)
         if not detail or not detail.get("ok") or detail.get("dropped"):
             return bool(detail and detail.get("ok")), detail or {"why": "gone"}
@@ -740,6 +761,7 @@ class Page(Dom):
     def scroll_in(self, panel, way="down"):
         """Scroll one panel (state["scrollables"]) and not the page: "down", "up",
         or "end", straight to its last line. True if it moved."""
+        self._pointer("scroll", way=way)
         return bool(self.run("scroll_in", [int(panel), way]))
 
     def upload(self, upload_id, paths):
@@ -764,6 +786,7 @@ class Page(Dom):
         """`text` typed onto the page as key presses, one character at a time,
         to whatever the page listens with (TYPE_ON_PAGE): a typing test reads
         each keydown, and a pasted or inserted text is not typing."""
+        self._pointer("type")
         for ch in text:
             # A letter, a digit or the space bar has its key code; other
             # characters go as their text alone (a code of 44 is Print Screen).
@@ -777,6 +800,7 @@ class Page(Dom):
                 time.sleep(interval)
 
     def key(self, name):
+        self._pointer("key")
         key, code, text = KEYS[name]
         down = dict(type="keyDown", key=key, code=key, windowsVirtualKeyCode=code)
         if text:
@@ -791,6 +815,7 @@ class Page(Dom):
         Ctrl+W closes no tab here."""
         *mods, name = keys.split("+")
         key, code, vk = cdp_key(name)
+        self._pointer("key")
         bits = sum(MODIFIER_BITS[m] for m in mods)
         text = {"enter": "\r", "space": " "}.get(name, key if len(key) == 1 else "")
         text = "" if {"ctrl", "alt"} & set(mods) else text.upper() if "shift" in mods else text
@@ -803,10 +828,102 @@ class Page(Dom):
                   windowsVirtualKeyCode=vk, modifiers=bits)
 
     def scroll(self, direction):
+        self._pointer("scroll", way=direction)
         self.run("scroll", direction)
 
     def screenshot(self):
-        return base64.b64decode(self.call("Page.captureScreenshot", format="png")["data"])
+        with self.pointer_hidden():
+            return base64.b64decode(self.call("Page.captureScreenshot", format="png")["data"])
+
+    # ------------------------------------------------------------ the pointer
+    # docs/designs/live-view.md, B. Display only: pointer.js runs in an isolated world the
+    # page's scripts cannot reach, is told where the next input goes, and is never read
+    # back. Every failure here is silent and the input goes on exactly as without it.
+
+    pointer = None          # "on" or "fast" while drawn; None (off) otherwise
+    step = ""               # the words in its pill: the step under way
+
+    def set_pointer(self, mode):
+        """Draw the pointer in this (visible) tab and the tabs it moves to: "on", "fast" or off."""
+        self.pointer = mode if mode in POINTER_GLIDE and self.visible else None
+        self._pointer_install()
+        self._pointer("step")
+
+    def point_step(self, words):
+        """The pill's words for the step under way (page-derived names already quoted)."""
+        self.step = str(words or "")[:60]
+        self._pointer("step")
+
+    def _pointer_install(self):
+        """pointer.js on every new document of this tab, in its own world."""
+        if not self.pointer:
+            return
+        try:
+            self.cdp.call("Page.addScriptToEvaluateOnNewDocument", session=self.session,
+                          source=POINTER, worldName=POINTER_WORLD, timeout=POINTER_CAP)
+        except Exception:
+            pass
+
+    def _pointer_eval(self, call, timeout, await_promise=False):
+        """`call` in the pointer's world of the top document; pointer.js is evaluated again
+        first, which keeps the instance there or makes it anew (a document it missed)."""
+        if getattr(self, "_pointer_frame", (None,))[0] != self.session:
+            tree = self.cdp.call("Page.getFrameTree", session=self.session, timeout=timeout)
+            self._pointer_frame = (self.session, tree["frameTree"]["frame"]["id"])
+        world = self.cdp.call("Page.createIsolatedWorld", session=self.session, timeout=timeout,
+                              frameId=self._pointer_frame[1], worldName=POINTER_WORLD)
+        self.cdp.call("Runtime.evaluate", session=self.session, timeout=timeout,
+                      contextId=world["executionContextId"], expression=f"{POINTER}\n;{call}",
+                      awaitPromise=await_promise, returnByValue=False, silent=True)
+
+    def _pointer(self, kind, x=None, y=None, wait=False, **more):
+        """Show one move of the pointer; with `wait`, until its glide ends (at most
+        POINTER_CAP in all, the call included). Returns nothing: nothing is read back."""
+        if not self.pointer or not getattr(self, "session", None) or self.dialog():
+            return
+        start = time.monotonic()
+        glide = POINTER_GLIDE[self.pointer]
+        a = {"kind": kind, "step": self.step, "glide": round(glide * 1000), **more}
+        if x is not None and y is not None:
+            a.update(x=x, y=y)
+        try:
+            self._pointer_eval(f"globalThis.__cusePointer.show({json.dumps(a)})", POINTER_CAP)
+        except Exception:
+            return
+        if wait:
+            pause = min(glide, POINTER_CAP) - (time.monotonic() - start)
+            if pause > 0:
+                time.sleep(pause)
+
+    def _pointer_at(self, control, kind, gesture=False):
+        """The pointer to `control`, checked and scrolled as the input then finds it."""
+        if not self.pointer:
+            return
+        try:
+            at = self.evaluate(f"({AIM})({json.dumps({'id': control['id'], 'guard': control['guard'], 'gesture': gesture})})")
+        except Exception:
+            return
+        if at:
+            self._pointer(kind, at[0], at[1], wait=True)
+
+    @contextlib.contextmanager
+    def pointer_hidden(self):
+        """The pointer out of sight for a screenshot taken for the model or the checker."""
+        hid = False
+        if self.pointer and getattr(self, "session", None) and not self.dialog():
+            try:
+                self._pointer_eval("globalThis.__cusePointer.hide()", POINTER_CAP, await_promise=True)
+                hid = True
+            except Exception:
+                pass
+        try:
+            yield
+        finally:
+            if hid:
+                try:
+                    self._pointer_eval("globalThis.__cusePointer.unhide()", POINTER_CAP)
+                except Exception:
+                    pass
 
     browser = "chrome"              # "msedge" for a tab of the person's Edge
 
