@@ -120,14 +120,36 @@ class Renderer:
         self.cost = 0.0
         self.activity = "Thinking"
         self.waiting = False
+        self._stream_reset()
+
+    def _stream_reset(self) -> None:
+        self.streaming, self.streamed = "", ""
+        self.reasoning_buf, self.reasoning_shown = "", False
 
     def status(self, now: float | None = None) -> tuple[str, str]:
         """(what is going on, "step 6 · 14s · $0.002") for the live line."""
         now = now if now is not None else time.time()
         sep = f" {self.theme.marks['sep']} "
         right = sep.join([f"step {max(self.steps, 1)}", duration(now - self.started), money(self.cost)])
-        doing = "Waiting for your answer" if self.waiting else self.activity
+        doing = "Waiting for your answer" if self.waiting else (self.streaming or self.activity)
         return doing, right
+
+    def delta(self, d: dict) -> None:
+        """One streamed piece of the reply (O1): the live line shows the last 60 characters of
+        text or "calling <tool>"; with /verbose, reasoning is printed line by line as it comes."""
+        kind, text = d.get("kind"), d.get("text") or ""
+        if kind == "tool":
+            self.streaming = f"calling {d.get('name') or 'a tool'}"
+        elif kind == "text":
+            self.streamed = (self.streamed + text)[-200:]
+            self.streaming = " ".join(self.streamed.split())[-60:]
+        elif kind == "reasoning" and self.verbose:
+            self.reasoning_shown = True
+            self.reasoning_buf += text
+            *lines, self.reasoning_buf = self.reasoning_buf.split("\n")
+            for line in lines:
+                if line.strip():
+                    self._indented(Text(line, style="muted italic"))
 
     # ---- events -----------------------------------------------------------------------------
 
@@ -203,7 +225,12 @@ class Renderer:
         self.cost += _cost(e.get("model", ""), e.get("usage") or {})
         message = e.get("message") or {}
         reasoning = message.get("reasoning_content")
-        if self.verbose and reasoning:
+        shown, rest = self.reasoning_shown, self.reasoning_buf
+        self._stream_reset()
+        if shown:                       # streamed already; only its unfinished last line is left
+            if self.verbose and rest.strip():
+                self._indented(Text(rest, style="muted italic"))
+        elif self.verbose and reasoning:
             self._indented(Text(summary.clip(reasoning.strip(), 1200), style="muted italic"))
         content = (message.get("content") or "").strip()
         if content:

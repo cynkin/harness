@@ -128,3 +128,17 @@ run's (from the session's last `end` event). The `/model` cache warning is not d
 **Follow-up planning fault.** `prompts.follow_up_message` now says plainly that a new plan is
 needed (update_plan first, exactly one step in_progress), and shows the previous plan with every
 step marked done. The plan-first rule is unchanged.
+
+**O1 / F11, streaming.** `Model.chat(..., on_delta, cancel)` streams when a listener is given and
+the provider's `stream` (cuse.toml, default true) is on: SSE for `openai` with
+`stream_options.include_usage`, NDJSON for `ollama`. The pieces are put back into the shape of
+the non-stream answer and read by the same parser, so the `Reply` is identical (`reasoning_content`
+kept, `tool_choice` never sent). A stream that breaks off, or ends without usage, is asked once
+without streaming, so usage is never recorded as zero. `cancel` set while reading closes the
+response; the chain stops at once (`ProviderError("stopped")`) rather than trying the next model.
+`Run.ask` always streams the driver through our own providers (a no-op listener when
+`ctx.state["on_delta"]` is unset), so a stop stops paying in every front end; the terminal shows
+the last 60 characters or "calling <tool>" on the spinner line and `/verbose` prints reasoning
+line by line; the app forwards `{"type": "delta"}` at most 20 a second per session
+(`runs.Deltas`) to a live row in the run view, cleared by the logged assistant event. Deltas are
+never logged. Not done: a tool call starting before the whole reply has arrived.

@@ -365,10 +365,17 @@ class Run:
         self.flush()
         messages = self.session.messages()
         cap = self.ctx.config.limit("step_tokens") if tools else None     # O11: a step's reply is short
+        # O1: the driver's reply streams (a stop closes it at once, so it stops paying); a
+        # listener in ctx.state gets the pieces. Deltas never enter the log. Only our own
+        # providers take these arguments; a provider's `stream = false` turns it off.
+        from . import llm
+        on_delta = self.ctx.state.get("on_delta") or (lambda d: None)
+        streams = isinstance(self.driver, (llm.Chain, llm.Model))
+        extra = {"on_delta": on_delta, "cancel": self.ctx.cancel} if streams else {}
         for attempt in range(RETRIES + 1):
             try:
                 reply = _wait(lambda: self.driver.chat(messages, self.schemas if tools else None,
-                                                       max_tokens=cap), self.ctx.cancel)
+                                                       max_tokens=cap, **extra), self.ctx.cancel)
                 break
             except ProviderError as e:
                 if attempt == RETRIES or getattr(e, "lasting", False):

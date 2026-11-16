@@ -279,6 +279,11 @@ class Conversation:
             event.current_buffer.insert_text("\n")
         return kb
 
+    def _delta(self, d: dict) -> None:
+        """A streamed piece of the reply: onto the spinner line (O1)."""
+        self.renderer.delta(d)
+        self._invalidate()
+
     def _stop(self) -> None:
         run = self._run
         if not run or run["stopping"]:
@@ -342,7 +347,7 @@ class Conversation:
         self.renderer.begin_run()
         sess.listener = self.renderer.event
         kwargs = dict(config=self.cfg, approver=approver, session=sess,
-                      state={"ask_user": approver.ask_user, "inbox": inbox},
+                      state={"ask_user": approver.ask_user, "inbox": inbox, "on_delta": self._delta},
                       cancel=cancel, workdir=self.workdir)
         if follow is not None:
             kwargs["follow_up"] = follow

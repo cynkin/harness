@@ -124,6 +124,16 @@ function onMessage(m) {
       }
     }
     if (m.event.type === 'end') refreshSessions();
+    if (r && r.stream && ['assistant', 'end'].includes(m.event.type)) { r.stream = null; touch('delta'); }
+  } else if (m.type === 'delta') {
+    // The reply as it streams (O1); the logged assistant event replaces it.
+    if (r) {
+      const s = r.stream || (r.stream = { text: '', reasoning: '', tool: '' });
+      if (m.kind === 'tool') s.tool = m.text;
+      else if (m.kind === 'reasoning') s.reasoning = (s.reasoning + m.text).slice(-2000);
+      else s.text = (s.text + m.text).slice(-4000);
+      if (m.session === state.current) touch('delta');
+    }
   } else if (m.type === 'status') {
     if (r) r.status = m.status;
     const s = state.sessions.find((x) => x.id === m.session);

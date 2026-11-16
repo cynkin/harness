@@ -215,14 +215,18 @@ class Model(Provider):
             url = re.sub(r"/v1$", "", url)
         return url
 
-    def _post(self, path: str, body: dict) -> dict:
-        """One request with two retries on a busy or overloaded server."""
+    def _post(self, path: str, body: dict, stream: bool = False):
+        """One request with two retries on a busy or overloaded server. With `stream`, the open
+        response (status already checked) is returned for the caller to read line by line."""
         key = self._key()
         headers = {"Authorization": f"Bearer {key}"} if key else {}
         url = self._base() + path
         for attempt in range(len(BACKOFF) + 1):
             try:
-                r = _HTTP.post(url, json=body, headers=headers, timeout=(10, self.timeout))
+                if stream:
+                    r = _HTTP.post(url, json=body, headers=headers, timeout=(10, self.timeout), stream=True)
+                else:
+                    r = _HTTP.post(url, json=body, headers=headers, timeout=(10, self.timeout))
             except requests.ReadTimeout:
                 # A model that took the whole timeout would take it again: next model.
                 raise _Failed(f"{self.spec}: no answer in {self.timeout:.0f}s") from None
@@ -244,6 +248,8 @@ class Model(Provider):
                                     lasting=True)
             if not r.ok:                        # 401, 402 no balance, 404 no such model...
                 raise _Failed(f"{self.spec}: HTTP {r.status_code} {r.text[:200]}")
+            if stream:
+                return r
             try:
                 data = r.json()
             except ValueError:
@@ -253,20 +259,150 @@ class Model(Provider):
             return data
         raise AssertionError("unreachable")
 
-    def chat(self, messages, tools=None, *, max_tokens=None, thinking=None, json_mode=False) -> Reply:
-        """`json_mode` (private to this module): ask the server for a JSON object reply."""
+    def chat(self, messages, tools=None, *, max_tokens=None, thinking=None, json_mode=False,
+             on_delta=None, cancel=None) -> Reply:
+        """`json_mode` (private to this module): ask the server for a JSON object reply.
+        `on_delta`: stream the reply (unless the provider sets `stream = false`), calling it with
+        {"kind": "text"|"reasoning"|"tool", "text", "name"} per piece; the Reply is the same as
+        without. `cancel` (a threading.Event) set while reading closes the response: _Stopped."""
         if self.kind == "jev":
             raise _Failed(f"{self.spec}: Jev answers questions, it does not chat")
         started = time.perf_counter()
+        stream = on_delta is not None and bool(self.settings.get("stream", True))
         if self.kind == "ollama":
-            reply = self._chat_ollama(messages, tools, max_tokens, thinking, json_mode)
+            body, path, parse = self._body_ollama(messages, tools, max_tokens, thinking, json_mode), \
+                "/api/chat", self._reply_ollama
         else:
-            reply = self._chat_openai(messages, tools, max_tokens, thinking, json_mode)
+            body, path, parse = self._body_openai(messages, tools, max_tokens, thinking, json_mode), \
+                "/chat/completions", self._reply_openai
+        data = None
+        if stream:
+            try:
+                data = self._stream(path, body, on_delta, cancel)
+            except _Broken:
+                data = None             # a broken stream, or one without usage: once without
+        if data is None:
+            body = {k: v for k, v in body.items() if k != "stream_options"}
+            if self.kind == "ollama":
+                body["stream"] = False
+            else:
+                body.pop("stream", None)
+            data = self._post(path, body)
+        reply = parse(data)
         reply.seconds = time.perf_counter() - started
         _count(self.spec, reply.usage, reply.seconds)
         return reply
 
-    def _chat_openai(self, messages, tools, max_tokens, thinking, json_mode) -> Reply:
+    # ---- streaming: the pieces are put back into the shape of the non-stream answer, which the
+    # same parser then reads, so a streamed Reply equals the non-stream one for the same content.
+
+    def _stream(self, path, body, on_delta, cancel) -> dict:
+        body = dict(body, stream=True)
+        if self.kind != "ollama":
+            body["stream_options"] = {"include_usage": True}
+        r = self._post(path, body, stream=True)
+        try:
+            if self.kind == "ollama":
+                return self._read_ndjson(r, on_delta, cancel)
+            return self._read_sse(r, on_delta, cancel)
+        except (requests.RequestException, ValueError, AttributeError, TypeError) as e:
+            raise _Broken(str(e)) from None
+        finally:
+            try:
+                r.close()
+            except Exception:
+                pass
+
+    def _lines(self, r, cancel):
+        for line in r.iter_lines():
+            if cancel is not None and cancel.is_set():
+                raise _Stopped(f"{self.spec}: stopped")
+            if isinstance(line, bytes):
+                line = line.decode("utf-8", "replace")
+            if line and line.strip():
+                yield line.strip()
+        if cancel is not None and cancel.is_set():
+            raise _Stopped(f"{self.spec}: stopped")
+
+    def _read_sse(self, r, on_delta, cancel) -> dict:
+        content, reasoning, saw_reasoning, calls, usage, role = [], [], False, {}, None, "assistant"
+        done = False
+        for line in self._lines(r, cancel):
+            if not line.startswith("data:"):
+                continue
+            payload = line[5:].strip()
+            if payload == "[DONE]":
+                done = True
+                break
+            chunk = json.loads(payload)
+            if chunk.get("error"):
+                raise _Broken(str(chunk["error"])[:200])
+            if chunk.get("usage"):
+                usage = chunk["usage"]
+            for choice in chunk.get("choices") or []:
+                delta = choice.get("delta") or {}
+                role = delta.get("role") or role
+                if "reasoning_content" in delta:
+                    saw_reasoning = True
+                    if delta["reasoning_content"]:
+                        reasoning.append(delta["reasoning_content"])
+                        _tell(on_delta, "reasoning", delta["reasoning_content"])
+                if delta.get("content"):
+                    content.append(delta["content"])
+                    _tell(on_delta, "text", delta["content"])
+                for c in delta.get("tool_calls") or []:
+                    slot = calls.setdefault(c.get("index", len(calls)),
+                                            {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+                    if c.get("id"):
+                        slot["id"] = c["id"]
+                    fn = c.get("function") or {}
+                    if fn.get("name"):
+                        slot["function"]["name"] += fn["name"]
+                    if fn.get("arguments"):
+                        slot["function"]["arguments"] += fn["arguments"]
+                    _tell(on_delta, "tool", fn.get("arguments") or "", slot["function"]["name"])
+        if not done or usage is None:   # cut off, or no usage to record: ask once without streaming
+            raise _Broken("stream ended early" if not done else "no usage in the stream")
+        msg = {"role": role, "content": "".join(content)}
+        if calls:
+            msg["tool_calls"] = [calls[i] for i in sorted(calls)]
+        if saw_reasoning:
+            msg["reasoning_content"] = "".join(reasoning)
+        return {"choices": [{"message": msg}], "usage": usage}
+
+    def _read_ndjson(self, r, on_delta, cancel) -> dict:
+        content, thinking, calls, last = [], [], [], None
+        for line in self._lines(r, cancel):
+            chunk = json.loads(line)
+            if chunk.get("error"):
+                raise _Broken(str(chunk["error"])[:200])
+            msg = chunk.get("message") or {}
+            if msg.get("thinking"):
+                thinking.append(msg["thinking"])
+                _tell(on_delta, "reasoning", msg["thinking"])
+            if msg.get("content"):
+                content.append(msg["content"])
+                _tell(on_delta, "text", msg["content"])
+            for c in msg.get("tool_calls") or []:
+                calls.append(c)
+                fn = c.get("function") or {}
+                raw = fn.get("arguments")
+                _tell(on_delta, "tool", raw if isinstance(raw, str) else json.dumps(raw or {}), fn.get("name") or "")
+            if chunk.get("done"):
+                last = chunk
+                break
+        if last is None:
+            raise _Broken("stream ended early")
+        data = {k: v for k, v in last.items() if k != "message"}
+        message = {"role": "assistant", "content": "".join(content)}
+        if calls:
+            message["tool_calls"] = calls
+        if thinking:
+            message["thinking"] = "".join(thinking)
+        data["message"] = message
+        return data
+
+    def _body_openai(self, messages, tools, max_tokens, thinking, json_mode) -> dict:
         body = {"model": self.model, "messages": messages}
         if tools:
             body["tools"] = tools               # never tool_choice: DeepSeek refuses it while thinking
@@ -276,7 +412,9 @@ class Model(Provider):
             body["thinking"] = {"type": "enabled" if thinking else "disabled"}
         if json_mode:
             body["response_format"] = {"type": "json_object"}
-        data = self._post("/chat/completions", body)
+        return body
+
+    def _reply_openai(self, data: dict) -> Reply:
         try:
             msg = data["choices"][0]["message"]
         except (KeyError, IndexError, TypeError):
@@ -299,7 +437,7 @@ class Model(Provider):
         return Reply(content=msg.get("content") or "", tool_calls=calls, usage=usage, message=message,
                      model=self.spec)
 
-    def _chat_ollama(self, messages, tools, max_tokens, thinking, json_mode) -> Reply:
+    def _body_ollama(self, messages, tools, max_tokens, thinking, json_mode) -> dict:
         # Sampling: Ollama's own default temperature (0.8) makes a small model invent tool names
         # and arguments; 0.2 unless cuse.toml says otherwise (docs/designs/local-models.md).
         options = {"temperature": float(self.settings.get("temperature", OLLAMA_TEMPERATURE))}
@@ -318,7 +456,9 @@ class Model(Provider):
             body["think"] = thinking
         if json_mode:
             body["format"] = "json"
-        data = self._post("/api/chat", body)
+        return body
+
+    def _reply_ollama(self, data: dict) -> Reply:
         msg = data.get("message") or {}
         calls, wire = [], []
         for i, c in enumerate(msg.get("tool_calls") or []):
@@ -338,6 +478,22 @@ class Model(Provider):
         usage = Usage(prompt=data.get("prompt_eval_count") or 0, cached=data.get("prompt_eval_cached_count") or 0,
                       completion=data.get("eval_count") or 0)
         return Reply(content=message["content"], tool_calls=calls, usage=usage, message=message, model=self.spec)
+
+
+class _Broken(Exception):
+    """A stream that broke off or carried no usage: the call is made once without streaming."""
+
+
+class _Stopped(_Failed):
+    """The run was stopped while the reply streamed: no other model is tried."""
+
+
+def _tell(on_delta, kind: str, text: str, name: str = "") -> None:
+    """One piece to the listener; a listener's error never breaks the call."""
+    try:
+        on_delta({"kind": kind, "text": text, "name": name})
+    except Exception:
+        pass
 
 
 def _stored_key(provider: str) -> str | None:
@@ -404,13 +560,16 @@ class Chain(Provider):
         limits = [n for n in (m.context_limit() for m in self.models) if n]
         return min(limits) if limits else None
 
-    def chat(self, messages, tools=None, *, max_tokens=None, thinking=None) -> Reply:
+    def chat(self, messages, tools=None, *, max_tokens=None, thinking=None, on_delta=None, cancel=None) -> Reply:
         waited, round_ = 0.0, 0
         while True:
             failures, network = [], False
             for m in self.models:
                 try:
-                    return m.chat(messages, tools, max_tokens=max_tokens, thinking=thinking)
+                    return m.chat(messages, tools, max_tokens=max_tokens, thinking=thinking,
+                                  on_delta=on_delta, cancel=cancel)
+                except _Stopped as e:
+                    raise ProviderError(str(e), lasting=True) from None
                 except _Failed as e:
                     failures.append(str(e))
                     network = network or e.network

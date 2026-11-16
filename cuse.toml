@@ -25,12 +25,14 @@ kind = "openai"
 url = "https://api.deepseek.com"
 key_env = "DEEPSEEK_API_KEY"
 timeout = 120
+stream = true                       # read the reply as it arrives (a stop stops paying at once)
 
 [providers.ollama]
 kind = "ollama"                     # the native /api/chat: /v1 ignores num_ctx
 url = "http://{host}:11434"         # {host}: the first of HOSTS in .env that answers
 key_env = ""
 timeout = 300
+stream = true
 num_ctx = 32768
 temperature = 0.2
 think = false                       # qwen3 thinking: 5x slower per step, no gain (docs/status/local-models.md)

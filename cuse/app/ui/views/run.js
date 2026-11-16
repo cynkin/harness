@@ -34,6 +34,7 @@ export function mountRun(main) {
   on(['current', 'view'], render);
   on(['events'], () => appendNew());
   on(['pending'], () => renderPending());
+  on(['delta'], () => renderStream());
   on(['sessions', 'runstatus'], () => { renderHeader(); el.composer.update(); renderPlanLine(); syncRewind(); });
   on(['panels'], renderPlanLine);
   setInterval(() => { const s = currentSession(); if (s && isLive(s.status)) renderHeader(); }, 1000);
@@ -50,7 +51,8 @@ function render() {
   el.log = h('div', { class: 'transcript', role: 'log', 'aria-label': 'Steps of this run' });
   el.more = h('div', { class: 'more-slot' });
   el.pending = h('div', { class: 'pending' });
-  clear(el.column, el.header, el.more, el.log, el.pending);
+  el.stream = h('div', { class: 'row note streaming', hidden: true });
+  clear(el.column, el.header, el.more, el.log, el.stream, el.pending);
   renderHeader();
   if (r.load === 'idle' || r.load === 'loading') {
     el.log.append(skeleton());
@@ -273,6 +275,17 @@ function appendNew(initial = false) {
   else if (added) { unseen += added; el.jump.hidden = false; el.jump.lastChild.textContent = `${unseen} new · Jump to latest`; }
   renderPlanLine();
   touch('plan');
+}
+
+// The live row: the reply as it streams, until the logged assistant event replaces it (O1).
+function renderStream() {
+  if (!el.stream || !shown) return;
+  const s = runOf(shown).stream;
+  const text = s && (s.tool ? `Calling ${s.tool}` : (s.text || s.reasoning).trim());
+  el.stream.hidden = !text;
+  el.stream.textContent = text ? text.slice(-600) : '';
+  el.stream.classList.toggle('muted', !!(s && !s.text && !s.tool));
+  if (text && atBottom) requestAnimationFrame(() => scrollToEnd(false));
 }
 
 function onScroll() {

@@ -26,6 +26,37 @@ FINAL = ("done", "gave_up", "stopped", "error", "out_of_budget")
 OPTIONS = ("mode", "driver", "workdir", "toolsets", "browser")
 
 
+class Deltas:
+    """A run's streamed reply onto the stream as {"type": "delta", session, kind, text}, at most
+    RATE messages a second: pieces of the same kind that arrive sooner are joined (O1)."""
+
+    RATE = 20
+
+    def __init__(self, hub, sid: str, clock=time.monotonic):
+        self.hub, self.sid, self.clock = hub, sid, clock
+        self.kind, self.text, self.last = "", "", -1e9
+        self.lock = threading.Lock()
+
+    def __call__(self, d: dict) -> None:
+        kind = d.get("kind") or "text"
+        text = d.get("text") or ""
+        if kind == "tool":              # the UI shows "calling <tool>", not the argument pieces
+            text = d.get("name") or ""
+        with self.lock:
+            if kind != self.kind:
+                self._send()
+                self.kind = kind
+            self.text = text if kind == "tool" else self.text + text
+            if self.clock() - self.last >= 1 / self.RATE:
+                self._send()
+
+    def _send(self) -> None:
+        if self.kind and self.text:
+            self.hub.publish({"type": "delta", "session": self.sid, "kind": self.kind, "text": self.text})
+            self.last = self.clock()
+        self.text = ""
+
+
 def report(events: list[dict]) -> str:
     """A run as Markdown: goal, plan, one line per step, the answer, the facts line."""
     goal = next((e.get("goal", "") for e in events if e["type"] == "start"), "")
@@ -332,11 +363,13 @@ class Runs:
         approver = AppApprover(self.requests, sid, cfg.limit("approval_seconds"))
         session.listener = lambda e: self.hub.publish({"type": "event", "session": sid, "event": e})
         workdir = Path(options["workdir"]).resolve() if options.get("workdir") else self.workdir(cfg)
+        deltas = Deltas(self.hub, sid)
 
         def work():
             try:
                 loop.run(session.goal, config=cfg, approver=approver, session=session,
-                         state={"ask_user": approver.ask_user, "inbox": live.inbox, "pause": live.pause},
+                         state={"ask_user": approver.ask_user, "inbox": live.inbox, "pause": live.pause,
+                                "on_delta": deltas},
                          cancel=live.cancel, workdir=workdir, follow_up=follow_up, **self.inject())
             except Exception as e:      # the loop's own errors end it; this is the unexpected rest
                 session.append("end", status="error", answer=f"The run failed: {type(e).__name__}: {str(e)[:300]}",
