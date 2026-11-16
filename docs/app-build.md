@@ -24,6 +24,20 @@ small native window (Tauri 2, in `desktop/`). The window starts the server with
 `npm run tauri build`, which also downloads NSIS and WiX the first time. At the end it prints each
 file with its size and SHA-256.
 
+## Release build (compiled)
+
+    powershell -ExecutionPolicy Bypass -File desktop\build.ps1 -Release
+
+Uses `packaging/build_server_nuitka.ps1` in place of PyInstaller: Nuitka compiles the server to
+native code (no `.py`, no `.pyc`, no docstrings) into `dist/cuse-server-release/`, and
+`packaging/minify_ui.ps1` replaces the UI inside it with one bundled, minified `app.js`, a
+minified `app.css` and `index.html` (theme script inlined). esbuild is a single binary downloaded
+into `packaging/tools/` (git-ignored). Nuitka is installed into `.venv`; the C compiler is Visual
+Studio Build Tools. The server build takes about twenty minutes. `-KeepServer` reuses the server
+folder already built and only rebuilds the shell and installers.
+`.venv\Scripts\python.exe packaging\check_server.py <folder>\cuse-server.exe` checks a built
+server: handshake time, token refused without it, page and script load.
+
 ## What is produced
 
 - `desktop/src-tauri/target/release/cuse.exe` — the shell, runnable in place (it finds the server in

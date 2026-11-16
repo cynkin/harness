@@ -1,0 +1,53 @@
+# Release build (W8), 16 Nov 2026
+
+Design: `docs/designs/distribution.md`. Build: `desktop\build.ps1 -Release` (`-KeepServer` reuses
+`dist\cuse-server-release`).
+
+## Built
+
+- `packaging/build_server_nuitka.ps1`: Nuitka 4.3.5 on Python 3.14.7, MSVC 14.3, `--standalone`,
+  `no_docstrings,no_asserts`, into `dist\cuse-server-release`. About 20 minutes. Nothing failed to
+  compile; no package was excluded. `winocr` is a module, so `--include-module` (not package data).
+- `packaging/minify_ui.ps1`: esbuild 0.24.2 (single binary in `packaging/tools/`, git-ignored).
+  One bundled `app.js` (93.7 KB), `app.css` (58.1 KB), `index.html` with theme.js inlined.
+- `packaging/check_server.py`: starts a built server as its own child, times the handshake,
+  checks the token and the UI, stops it by process id.
+- `desktop/build.ps1 -Release`: overlay swaps the bundled resource to the Nuitka folder (merge
+  patch, `null` drops the PyInstaller entry); clears `target\release\server` first (stale
+  PyInstaller files were mixing in otherwise).
+
+## Checks (on the bundle folder Tauri builds from, `target\release\server`)
+
+| Check | Result |
+|---|---|
+| `.py` / `.pyc` / `.pyz` files | 0 |
+| PyInstaller `_internal` folder | absent |
+| Docstring sentences in `cuse-server.exe` (3 chosen, from `server_entry.py` and `cuse/app/server.py`) | none found; control literals ("Missing or wrong token.") found, so the search works |
+| JS files | one UI file (`cuse/app/ui/app.js`, minified) plus `agent/web/observe.js` (page-injected script of the device layer, not UI) |
+| Handshake line (port, token) | yes |
+| `/api/state` without token | 401; with token 200 |
+| UI page and `app.js` load | 200 |
+| Process left behind after stop | none |
+| `pytest tests/harness` | 1053 passed, 6 skipped |
+
+The text "PyInstaller" occurs in the binary (a literal inside some compiled third-party
+package); there is no PyInstaller archive.
+
+## Size and start time
+
+| | PyInstaller (dev) | Nuitka (release) |
+|---|---|---|
+| Server folder | 95.9 MB | 436.2 MB (exe alone 337.9 MB) |
+| Handshake after start | 0.37 to 0.54 s | 0.23 to 0.73 s (first start slower) |
+| NSIS installer | not re-measured | 91.7 MB |
+| MSI | not re-measured | 147.2 MB |
+
+The Nuitka folder is 4.5x larger because every imported third-party package (numpy, PIL,
+tokenizers, hf_xet, cryptography, pydantic ...) is compiled into the exe. Trimming what the
+server does not need is open.
+
+## Not done (owner's steps)
+
+- Installing the installer (needs administrator rights); window opening and a real task run in
+  the installed app.
+- VirusTotal scan before publishing; licence choice. Nothing was published.

@@ -57,6 +57,12 @@ PyInstaller's; test the build on VirusTotal before publishing and say what it sh
 - `packaging/minify_ui.ps1` (esbuild as a single downloaded binary, no Node project).
 - The frozen server must still answer the handshake in `docs/designs/app.md` and find its UI.
 
+Built (16 Nov): as above, plus `packaging/check_server.py` (handshake, token, UI smoke check)
+and `desktop/build.ps1 -KeepServer`. Departures: winocr is a module, so it is included with
+`--include-module`; third-party packages are compiled too (none failed, none excluded); the
+page-injected `agent/web/observe.js` ships beside the UI as it is (it is not part of the UI).
+Results in `docs/status/release-build.md`.
+
 ## Done when
 
 - The release installer contains no `.py`, no `.pyc`, no PyInstaller archive, no docstrings
