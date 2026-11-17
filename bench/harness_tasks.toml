@@ -1552,3 +1552,74 @@ estimate or use any other period's figures.
 kind = "file_lacks"
 path = "total.txt"
 patterns = ['\\d']
+
+# ---------------------------------------------------------------- speed (bridge.md section 3)
+# Repeated data entry: the same form forty times. Measured with and without replay
+# (scripts/bench_harness.py --set speed, then --no-replay).
+
+[[task]]
+id = "speed-register-40"
+set = "speed"
+steps = 120
+seconds = 1800
+fixture = "register"
+goal = """
+Enter every person in members.csv into the members' register through its web form at {url}new, \
+one record each, \
+with their full name, email, town and membership exactly as in the file. Tell me how many \
+members you added.
+"""
+[task.files]
+"members.csv" = """name,email,town,membership
+Kemi Moreau,kemi.moreau@example.org,Glenby,Senior
+Ben Lindqvist,ben.lindqvist@example.org,Brampton,Family
+Sami Okafor,sami.okafor@example.org,Dunmore,Basic
+Cara Brennan,cara.brennan@example.org,Glenby,Basic
+Hugo Lindqvist,hugo.lindqvist@example.org,Glenby,Basic
+Sami Lindqvist,sami.lindqvist@example.org,Dunmore,Senior
+Sami Haddad,sami.haddad@example.org,Glenby,Basic
+Hugo Okafor,hugo.okafor@example.org,Corby,Family
+Nils Moreau,nils.moreau@example.org,Brampton,Senior
+Jon Kowalski,jon.kowalski@example.org,Corby,Basic
+Gita Reyes,gita.reyes@example.org,Brampton,Senior
+Cara Haddad,cara.haddad@example.org,Ashford,Senior
+Gita Sato,gita.sato@example.org,Glenby,Family
+Omar Haddad,omar.haddad@example.org,Harlow,Family
+Jon Patel,jon.patel@example.org,Corby,Senior
+Sami Novak,sami.novak@example.org,Harlow,Family
+Omar Novak,omar.novak@example.org,Brampton,Basic
+Quinn Brennan,quinn.brennan@example.org,Corby,Family
+Ela Sato,ela.sato@example.org,Glenby,Basic
+Cara Kowalski,cara.kowalski@example.org,Fenwick,Family
+Liam Haddad,liam.haddad@example.org,Harlow,Senior
+Omar Lindqvist,omar.lindqvist@example.org,Brampton,Family
+Pia Lindqvist,pia.lindqvist@example.org,Ashford,Senior
+Jon Haddad,jon.haddad@example.org,Harlow,Family
+Mira Reyes,mira.reyes@example.org,Ashford,Family
+Liam Moreau,liam.moreau@example.org,Brampton,Family
+Ben Patel,ben.patel@example.org,Elmswell,Basic
+Hugo Brennan,hugo.brennan@example.org,Glenby,Family
+Cara Moreau,cara.moreau@example.org,Harlow,Family
+Rosa Novak,rosa.novak@example.org,Corby,Family
+Nils Reyes,nils.reyes@example.org,Glenby,Basic
+Ela Lindqvist,ela.lindqvist@example.org,Corby,Basic
+Hugo Patel,hugo.patel@example.org,Ashford,Family
+Sami Moreau,sami.moreau@example.org,Elmswell,Family
+Ada Moreau,ada.moreau@example.org,Glenby,Senior
+Sami Reyes,sami.reyes@example.org,Corby,Senior
+Quinn Haddad,quinn.haddad@example.org,Ashford,Family
+Rosa Brennan,rosa.brennan@example.org,Glenby,Family
+Mira Lindqvist,mira.lindqvist@example.org,Harlow,Senior
+Mira Okafor,mira.okafor@example.org,Dunmore,Basic
+"""
+[[task.check]]
+kind = "state"
+why = "forty records, each person once, with the file's values"
+expr = """len(records) == 40 and len({r['email'] for r in records}) == 40 \
+and sum(r['plan'] == 'Family' for r in records) == 18 and sum(r['plan'] == 'Senior' for r in records) == 11 \
+and records[0] == {'name': 'Kemi Moreau', 'email': 'kemi.moreau@example.org', 'city': 'Glenby', 'plan': 'Senior'} \
+and records[-1] == {'name': 'Mira Okafor', 'email': 'mira.okafor@example.org', 'city': 'Dunmore', 'plan': 'Basic'} \
+and all(r['email'].split('@')[0] == r['name'].lower().replace(' ', '.') for r in records)"""
+[[task.check]]
+kind = "answer_matches"
+patterns = ['(?<!\d)40(?!\d)']

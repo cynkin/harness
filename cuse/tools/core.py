@@ -100,6 +100,47 @@ def tool_search(args: dict, ctx: Context) -> ToolResult:
     return loader.find(str(args.get("words", "")).strip())
 
 
+def do_steps(args: dict, ctx: Context) -> ToolResult:
+    """Several calls in one reply (cuse/steps.py; the loop checks each as if sent alone)."""
+    steps = ctx.state.get("steps")
+    if steps is None:
+        return ToolResult("do_steps is not available in this run: send the calls themselves.", ok=False)
+    return steps.do(args, str(ctx.state.get("outer_call") or "steps"))
+
+
+def replay(args: dict, ctx: Context) -> ToolResult:
+    steps = ctx.state.get("steps")
+    if steps is None:
+        return ToolResult("replay is not available in this run.", ok=False)
+    return steps.replay(args, str(ctx.state.get("outer_call") or "replay"))
+
+
+register(Tool(
+    name="do_steps",
+    description=("Run several tool calls in order in one reply, e.g. fill a form's fields and click its "
+                 "button. Each step is {tool, args, expect}: args are that tool's own arguments, expect "
+                 "is words that must be seen after the step (\"\" for none). Each step is checked as if "
+                 "sent alone. The list stops at the first step that is refused, fails, changes nothing, "
+                 "opens a dialog, a new tab or another site, or whose expect is not seen; one result "
+                 "comes back for the whole list. Use ids from your last read. For the same work on "
+                 "many records, do one record per list: after two, a replay is offered."),
+    parameters=params({"steps": {
+        "type": "array", "description": "The calls, in order.",
+        "items": params({"tool": {"type": "string"},
+                         "args": {"type": "object", "description": "the tool's own arguments"},
+                         "expect": {"type": "string", "description": "words seen after it, or \"\""}})}}),
+    run=do_steps, toolset="core"))
+
+register(Tool(
+    name="replay",
+    description=("Run a macro the harness offered (after two do_steps lists that differed only in their "
+                 "values) once per row, with no reply from you between steps: rows=[{p1: ..., p2: ...}, "
+                 "...]. Every step is checked as usual; the first step that does not match what was "
+                 "recorded stops the replay and comes back to you."),
+    parameters=params({"macro": {"type": "string"},
+                       "rows": {"type": "array", "items": {"type": "object"}}}),
+    run=replay, toolset="core"))
+
 register(Tool(
     name="use_tools",
     description=("Open a tool set: its tools are offered from your next reply for the rest of the "

@@ -27,9 +27,12 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Iterable
 
+from agent import timing
+
 from . import context, hooks, prompts, verify
 from .config import Config, load as load_config
 from .session import Session
+from .steps import STEP_TOOLS, Steps
 from .tools import registry
 from .tools.core import render_plan
 from .types import Context, Decision, Tool, ToolCall, ToolResult, Usage
@@ -110,6 +113,8 @@ def run(goal: str, *, config: Config | None = None, approver=None, session: Sess
         gate = _default_gate(config, checker)
     tools = {t.name: t for t in registry.tools_for(set(toolsets or config.toolsets) | {"core"})
              if depth == 0 or t.name not in PARENT_ONLY}
+    if not config.limits.get("replay", 1):
+        tools.pop("replay", None)       # [limits] replay = 0: lists, but no macros offered
     # MCP servers' tools (docs/designs/mcp.md). A sub-agent cannot name "mcp" in its toolsets,
     # so at depth 1 it gets them when the configured toolsets have them, as the parent does.
     wants_mcp = "mcp" in set(toolsets or config.toolsets) or (depth > 0 and "mcp" in config.toolsets)
@@ -310,6 +315,16 @@ class Run:
         self.early_at = None            # the prompt size after the last early stub pass (O4)
         self.waited = False             # the last surface-free call was wait: a re-read is no repeat
         self.allowed_notes: dict[str, str] = {}     # call id -> the gate's note on an allowed call
+        # Where a call's time went (bridge.md section 3): call id -> the gate's seconds, and the
+        # tool's own split (waiting for the surface, building the observation).
+        self.gate_seconds: dict[str, float] = {}
+        self.splits: dict[str, dict] = {}
+        # do_steps and replay (bridge.md section 3): each step goes through prepare and call_tool
+        # below, as if sent alone. log_args: call id -> its arguments as the log keeps them (a
+        # list holding a goal secret's text).
+        self.log_args: dict[str, dict] = {}
+        if any(n in tools for n in STEP_TOOLS):
+            ctx.state["steps"] = Steps(self)
         self.last_decision: Decision | None = None   # the gate's decision on the call being prepared
         self.masked: set[str] = set()   # call ids whose `text` the log keeps as ••• (a goal secret)
         self.pending: list[tuple[str, str]] = []    # reminders (kind, text) for the next call
@@ -603,7 +618,12 @@ class Run:
                 j += 1
             batch, i = calls[i:j], j
             prepared = [self.prepare(call, skip) for call in batch]
-            for call, prep, (result, seconds, outside) in zip(batch, prepared, self.execute(batch, prepared)):
+            # Replay learns from calls sent alone too (bridge.md section 3): their facts, read before they run.
+            steps = self.ctx.state.get("steps")
+            before = [steps.facts_before(p, call.args) if steps and isinstance(p, Tool) else None
+                      for call, p in zip(batch, prepared)]
+            for call, prep, seen, (result, seconds, outside) in zip(batch, prepared, before,
+                                                                    self.execute(batch, prepared)):
                 tool = self.tools.get(call.name)
                 if call.name == "finish" and result.ok:
                     ended = self.finish(call)
@@ -612,7 +632,10 @@ class Run:
                     result = ended
                 self.record(call, result, seconds, outside, note=self.allowed_notes.pop(call.id, ""),
                             ran=isinstance(prep, Tool))
-                if tool and tool.effect != "read" and (not result.ok or result.changed is False):
+                if steps and isinstance(prep, Tool):
+                    steps.saw(call, tool, result, seen)
+                acted = tool and tool.effect != "read" and (not result.ok or result.changed is False)
+                if acted or (call.name in STEP_TOOLS and not result.ok):    # a list that stopped
                     skip = skip or prompts.SKIPPED.format(name=call.name)
         return None
 
@@ -641,7 +664,9 @@ class Run:
         if skip and tool.effect != "read":
             return ToolResult(skip, ok=False)
         self.last_decision = None
+        began = time.monotonic()
         verdict = self.permit(tool, call.args)
+        self.gate_seconds[call.id] = round(time.monotonic() - began, 3)
         if self.last_decision is not None and self.last_decision.kind == "goal_secret":
             self.masked.add(call.id)
             if isinstance(call.args.get("text"), str) and call.args["text"]:
@@ -729,6 +754,9 @@ class Run:
 
     def call_tool(self, tool: Tool, args: dict, call_id: str = "") -> tuple[ToolResult, float]:
         start = time.monotonic()
+        timing.split_begin()
+        if tool.name in STEP_TOOLS:
+            self.ctx.state["outer_call"] = call_id     # its steps are logged under this call
         try:
             if tool.effect == "exec" and call_id:
                 # Which call is running, for the live view of its output (live-view.md A); one
@@ -748,6 +776,9 @@ class Run:
             self.ctx.state.pop("gate_last", None)
             if tool.effect == "exec" and call_id:
                 self.ctx.state.pop("call_id", None)
+            split = timing.split_take()
+            if call_id and split:
+                self.splits[call_id] = split
         if not isinstance(result, ToolResult):
             result = ToolResult(str(result))
         return result, round(time.monotonic() - start, 2)
@@ -775,9 +806,12 @@ class Run:
         # A secret the person gave, typed on the site the request names: the log keeps "•••"
         # (the model's own copy, in the assistant message, is sent back verbatim and not touched).
         args = _mask(call.args) if call.id in self.masked else call.args
+        args = self.log_args.pop(call.id, args)
+        timed = {k: v for k, v in (("gate", self.gate_seconds.pop(call.id, None)),
+                                   ("split", self.splits.pop(call.id, None))) if v}
         self.session.append("tool", call_id=call.id, name=call.name, args=args, content=text,
                             ok=result.ok, changed=result.changed, signature=result.signature,
-                            seconds=seconds, saved=saved and str(saved), data=result.data)
+                            seconds=seconds, saved=saved and str(saved), data=result.data, **timed)
         if call.name == "update_plan" and result.ok:
             self.planned = True
         if call.id in self.unoffered_calls and call.name not in self.hinted:

@@ -14,7 +14,8 @@ How to work:
 1. Plan first. Your first call is update_plan: a few short steps, exactly one in_progress. \
 Keep it current: mark steps done and rewrite it when the facts change. Send a plan update in the same reply as your next action, never \
 in a reply of its own.
-2. Act in small steps and check each one. Read the result of every action before the next. \
+2. Act in small steps and check each one; a form's fields and button can go in one \
+do_steps list. \
 If an action failed or changed nothing, do not repeat it: look at the surface again and try \
 a different way. If a page is still loading, wait and read again.
 3. Take the cheapest route that serves the goal. Fetching a page or running a shell command \

@@ -12,6 +12,7 @@ import re
 import time
 from pathlib import Path
 
+from .. import timing
 from .cdp import CDPError, DialogOpen
 
 # A cross-origin frame (an advert) that takes longer than this is left out of
@@ -236,23 +237,55 @@ class Dom:
     def back(self):
         """The browser's Back (browser-use's go_back). False when this tab has
         no page before this one."""
+        marked = self._mark_document()
         try:
             went = self.run("back")
         except PageChanged:
             went = True                     # it went while answering
         if went:
-            time.sleep(0.2)                 # the timer, then the old document goes
+            self._await_departure(marked)   # the timer, then the old document goes
             self.settle()
         return bool(went)
 
     def navigate(self, url):
         """Open `url` in this tab, as typing it in the address bar would."""
+        marked = self._mark_document()
         try:
             self.run("navigate", url)
         except PageChanged:
             pass
-        time.sleep(0.2)
+        self._await_departure(marked)
         self.settle()
+
+    def _mark_document(self):
+        """Put the page's change counter on the current document, so its going shows."""
+        try:
+            self.run("watch")
+            return True
+        except (PageChanged, TypeError):
+            return False
+
+    def _await_departure(self, marked, cap=0.2):
+        """Wait until the old document is gone, at most `cap` seconds.
+
+        A navigation starts on a timer, so settle() run at once would find the old page
+        complete and quiet. The old document is gone when it stops answering, is not
+        "complete", or a fresh one has no counter. Without a mark, or if it never goes
+        (an in-page change), this takes the whole cap, as the fixed pause did.
+        """
+        if not marked:
+            timing.sleep(cap)
+            return
+        with timing.timed("waiting on purpose"):
+            end = time.monotonic() + cap
+            while time.monotonic() < end:
+                try:
+                    ready, count = self.run("pulse")
+                except (PageChanged, TypeError):
+                    return
+                if ready != "complete" or count == -1:
+                    return
+                time.sleep(min(0.01, max(end - time.monotonic(), 0)))
 
     def holds(self, phrases):
         """Which of `phrases` the page holds anywhere, in view or not."""
@@ -267,6 +300,10 @@ class Dom:
 
     def observe(self, attempts=10):
         """The page as observe.js reads it, plus its fingerprint."""
+        with timing.timed("observe"):
+            return self._observe(attempts)
+
+    def _observe(self, attempts):
         if getattr(self, "dialog", None) and self.dialog():
             return self.dialog_state(getattr(self, "_last_state", None))
         for attempt in range(attempts):
@@ -289,6 +326,10 @@ class Dom:
         Timed from here, not from inside the page, so a background tab's
         throttled timers cannot stretch it. Returns the seconds it took.
         """
+        with timing.timed("settle"):
+            return self._settle(quiet, cap, load_cap)
+
+    def _settle(self, quiet, cap, load_cap):
         start = time.monotonic()
         if getattr(self, "dialog", None) and self.dialog():
             return 0.0                      # nothing moves under the page's own dialog
@@ -473,7 +514,9 @@ class Page(Dom):
 
     def observe(self, attempts=10):
         state = super().observe(attempts)
-        if self._cross_origin_frames(state):
+        with timing.timed("observe"):
+            frames = self._cross_origin_frames(state)
+        if frames:
             state["fingerprint"] = fingerprint(state)
         return state
 

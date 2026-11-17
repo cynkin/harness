@@ -72,7 +72,7 @@ def ask_user(question: str) -> str:
         return ""
 
 
-SUBCOMMANDS = ("sessions", "search", "doctor", "schedule", "run-scheduled")
+SUBCOMMANDS = ("sessions", "search", "doctor", "schedule", "run-scheduled", "stats")
 
 
 def main(argv=None) -> int:
@@ -218,6 +218,8 @@ def subcommand(name: str, rest: list[str]) -> int:
     """`cuse sessions`, `cuse search "words"`, `cuse doctor`: the conversation's listings."""
     if name in ("schedule", "run-scheduled"):
         return schedule_command(name, rest)
+    if name == "stats":
+        return stats_command(rest)
     from rich.console import Console
     from rich.padding import Padding
     from .tui import commands, theme
@@ -248,6 +250,22 @@ def subcommand(name: str, rest: list[str]) -> int:
     rows = commands.doctor_rows(cfg)
     console.print(Padding(commands.doctor_table(rows, th.marks), (1, 0, 1, 2)))
     return 0 if all(ok is not False for _, ok, _ in rows) else 1
+
+
+def stats_command(rest: list[str], root: Path | None = None) -> int:
+    """`cuse stats <session>`: where that session's time went (bridge.md section 3)."""
+    from . import stats
+    if len(rest) != 1:
+        print("usage: cuse stats <session>")
+        return 2
+    root = Path(root or config_module.load().root / "runs" / "sessions")
+    try:
+        session = Session.load(rest[0], root=root)
+    except (OSError, ValueError) as e:
+        print(f"no such session: {rest[0]} ({e})")
+        return 1
+    print(stats.report(session.id, session.events()))
+    return 0
 
 
 def schedule_command(name: str, rest: list[str], root: Path | None = None) -> int:

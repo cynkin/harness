@@ -1,0 +1,395 @@
+"""Several actions per reply, and replay of repeated work (docs/designs/bridge.md, section 3).
+
+do_steps([...]) runs a list of ordinary tool calls one after another inside one reply. Each
+goes through the loop's own path, exactly as if the model had sent it alone, just before it
+runs: Run.prepare (the arguments, then Run.permit: the gate, the person when it asks, the
+before_tool hooks), then Run.call_tool, then the after_tool hooks. There is no second way to
+the gate here. The list stops at the first refusal, the first failure, the first action that
+changed nothing, and the first surprise (a tool's result.data["surprise"]: a dialog, a new
+tab, another site) or `expect` not met. A gate question is put to the person as usual; on a
+yes the list goes on, on a no it stops.
+
+Replay: when two do_steps lists in a row ran to the end with the same tools and the same
+arguments except some values, the harness offers a macro: the list with those values as
+parameters. replay(macro, rows) runs it once per row with no model call: each step is first
+checked against its signature (the tool's own facts that were the same in both recordings:
+the control's role and label, the page), then goes through the same path as a do_steps step.
+The first mismatch, refusal, failure or surprise hands back to the model with what happened.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import re
+import time
+from dataclasses import dataclass, field
+
+from . import prompts
+from .types import ToolCall, ToolResult
+
+STEP_TOOLS = ("do_steps", "replay")
+IN_A_LIST = ("wait",)               # the only core tool a list may hold
+MAX_STEPS = 25
+MAX_ROWS = 200
+LINE = 160                          # characters of a step's result kept in the summary line
+
+
+@dataclass
+class Macro:
+    name: str
+    steps: list[dict]               # {"tool", "args", "expect"}: args hold "{pN}" leaves where a row goes
+    params: dict[str, dict]         # pN -> {"step", "path", "type", "was": [a, b]}
+    signatures: list[dict]          # per step: the facts both recordings agreed on
+    expects: list[str] = field(default_factory=list)
+
+
+def _leaves(value, path=()):
+    """(path, leaf) for every leaf of nested dicts and lists, in order."""
+    if isinstance(value, dict):
+        for k in value:
+            yield from _leaves(value[k], path + (k,))
+    elif isinstance(value, list):
+        for n, v in enumerate(value):
+            yield from _leaves(v, path + (n,))
+    else:
+        yield path, value
+
+
+def _shape(value):
+    return [p for p, _ in _leaves(value)]
+
+
+def _put(value, path, leaf):
+    for k in path[:-1]:
+        value = value[k]
+    value[path[-1]] = leaf
+
+
+def _norm(text: str) -> str:
+    return " ".join(str(text).lower().split())
+
+
+def _kind(value) -> str:
+    return "boolean" if isinstance(value, bool) else "integer" if isinstance(value, int) else \
+        "number" if isinstance(value, float) else "string" if isinstance(value, str) else type(value).__name__
+
+
+def learn(name: str, a: dict, b: dict) -> Macro | None:
+    """A macro from two finished lists {"steps", "facts"}, or None when they are not the same
+    work with different data: other tools, other argument shapes, or nothing that changed."""
+    sa, sb = a["steps"], b["steps"]
+    if len(sa) != len(sb) or not sa:
+        return None
+    params: dict[str, dict] = {}
+    steps, signatures, expects = [], [], []
+    for n, (x, y) in enumerate(zip(sa, sb)):
+        if x["tool"] != y["tool"] or _shape(x["args"]) != _shape(y["args"]):
+            return None
+        args = copy.deepcopy(x["args"])
+        for (path, va), (_, vb) in zip(_leaves(x["args"]), _leaves(y["args"])):
+            if va != vb:
+                if type(va) is not type(vb):
+                    return None
+                p = f"p{len(params) + 1}"
+                params[p] = {"step": n + 1, "tool": x["tool"], "path": list(path), "type": _kind(va), "was": [va, vb]}
+                _put(args, path, {"$param": p})
+        ea, eb = x.get("expect", ""), y.get("expect", "")
+        if ea != eb:                    # the same words once each record's values are taken out
+            ta, tb = ea, eb
+            for p, info in sorted(params.items(), key=lambda kv: -len(str(kv[1]["was"][0]))):
+                va, vb = info["was"]
+                if isinstance(va, str) and va and isinstance(vb, str) and vb:
+                    ta, tb = ta.replace(va, "{" + p + "}"), tb.replace(vb, "{" + p + "}")
+            # Words that differ in more than the values (a running number, an expect given only
+            # once) are not checked in a replay; the signature and the stop rules still are.
+            ea = ta if ta == tb else ""
+        fa, fb = a["facts"][n] or {}, b["facts"][n] or {}
+        signatures.append({k: v for k, v in fa.items() if k in fb and fb[k] == v})
+        steps.append({"tool": x["tool"], "args": args, "expect": ea})
+        expects.append(ea)
+    if not params:
+        return None                     # the same list twice: nothing to fill in per row
+    return Macro(name, steps, params, signatures, expects)
+
+
+def _fill(value, row: dict):
+    if isinstance(value, dict):
+        if set(value) == {"$param"}:
+            return row[value["$param"]]
+        return {k: _fill(v, row) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_fill(v, row) for v in value]
+    return value
+
+
+def _expect(template: str, row: dict) -> str:
+    return re.sub(r"\{(p\d+)\}", lambda m: str(row.get(m.group(1), m.group(0))), template or "")
+
+
+class Steps:
+    """Lives in ctx.state["steps"]; the core tools do_steps and replay call it."""
+
+    def __init__(self, run):
+        self.run = run
+        # The calls that went as planned since the last one that did not (do_steps steps and
+        # single calls alike): {"tool", "args", "expect", "facts"}. A macro is two equal blocks at its end.
+        self.history: list[dict] = []
+        self.macros: dict[str, Macro] = {}
+        self.outer_args: dict = {}      # the do_steps or replay call under way, for masking its log
+
+    # ---- one list -------------------------------------------------------------------------
+
+    def do(self, args: dict, outer: str) -> ToolResult:
+        self.outer_args = args
+        steps = args.get("steps")
+        fault = self._check_list(steps)
+        if fault:
+            return ToolResult(fault, ok=False)
+        steps = [{"tool": s["tool"], "args": s.get("args") or {}, "expect": str(s.get("expect") or "")}
+                 for s in steps]
+        done, facts, out = self._run_list(outer, steps, f"{outer}.")
+        for step, seen in zip(steps[:done], facts):
+            self._add(dict(step, facts=seen))
+        if done < len(steps):
+            self.history.clear()        # the work went off its pattern here
+        else:
+            self._look()
+        return out
+
+    # ---- calls sent on their own (the loop reports them) ----------------------------------
+
+    def facts_before(self, tool, args: dict) -> dict | None:
+        """A single call's facts, read before it runs; None for what never joins a macro."""
+        if tool is None or tool.toolset == "core":
+            return None
+        return self._facts(tool, args)
+
+    def saw(self, call: ToolCall, tool, result: ToolResult, facts: dict | None) -> None:
+        if facts is None or tool is None or tool.toolset == "core":
+            return
+        if not result.ok or (tool.effect != "read" and result.changed is False) or (result.data or {}).get("surprise"):
+            self.history.clear()
+            return
+        self._add({"tool": call.name, "args": call.args, "expect": "", "facts": facts})
+        self._look()
+
+    def _add(self, entry: dict) -> None:
+        self.history.append(entry)
+        del self.history[:-4 * MAX_STEPS]
+
+    def _check_list(self, steps) -> str:
+        if not isinstance(steps, list) or not steps:
+            return "steps must be a list of at least one {tool, args, expect}."
+        if len(steps) > MAX_STEPS:
+            return f"At most {MAX_STEPS} steps in one list."
+        tools = self.run.tools
+        for n, s in enumerate(steps, 1):
+            if not isinstance(s, dict) or not isinstance(s.get("tool"), str) or not isinstance(s.get("args", {}), dict):
+                return f"step {n} must be {{tool, args, expect}} with args an object."
+            t = tools.get(s["tool"])
+            if t is not None and t.toolset == "core" and t.name not in IN_A_LIST:
+                return f"step {n}: {s['tool']} cannot be a step of a list; call it on its own."
+        return ""
+
+    def _run_list(self, outer: str, steps: list[dict], prefix: str,
+                  signatures: list[dict] | None = None) -> tuple[int, list, ToolResult]:
+        """Run `steps` in order through the loop's own path. Returns (steps that ran to the
+        end, the facts seen before each, the combined observation)."""
+        run, ctx = self.run, self.run.ctx
+        lines, facts, last_text, stop = [], [], "", ""
+        changed, done, n = False, 0, 0
+        ctx.state["fast_steps"] = True      # the pointer glides fast through a list
+        try:
+            for n, step in enumerate(steps, 1):
+                if ctx.cancel.is_set():
+                    stop = f"step {n} was not run: the run was stopped"
+                    break
+                call = ToolCall(f"{prefix}{n}", step["tool"], step["args"])
+                tool = run.tools.get(call.name)
+                seen = self._facts(tool, call.args)
+                if signatures is not None and tool is not None:
+                    wrong = {k: (v, seen.get(k)) for k, v in signatures[n - 1].items() if seen.get(k) != v}
+                    if wrong:
+                        k, (was, now) = next(iter(wrong.items()))
+                        stop = (f"step {n} ({call.name}) is not on the surface it was recorded on: its {k} "
+                                f"was {json.dumps(was, ensure_ascii=False)[:80]}, now "
+                                f"{json.dumps(now, ensure_ascii=False)[:80]}; it was not run")
+                        break
+                prep = run.prepare(call, "")
+                if not hasattr(prep, "run"):            # a ToolResult: refused, unknown, bad arguments
+                    self._log(outer, call, prep, 0.0, ran=False)
+                    lines.append(f"{n}. {call.name}: not run: {prep.text[:LINE]}")
+                    last_text = prep.text
+                    stop = f"step {n} ({call.name}) was not run"
+                    break
+                result, seconds = run.call_tool(prep, call.args, call.id)
+                note = run.allowed_notes.pop(call.id, "")
+                self._log(outer, call, result, seconds, ran=True)
+                run.watch(call, result)
+                run.hook("after_tool", tool=call.name, args=call.args, result=result)
+                facts.append(seen)
+                changed = changed or bool(result.changed)
+                text = result.text if prep.toolset == "core" else prompts.wrap(result.text)
+                last_text = f"{note}\n{text}" if note else text
+                first = " ".join(result.text.split())[:LINE]
+                lines.append(f"{n}. {call.name}: {'ok' if result.ok else 'failed'}: {first}")
+                if prep.effect == "read" and n < len(steps):
+                    lines.append(text)                  # a read in the middle is kept whole
+                if not result.ok:
+                    stop = f"step {n} ({call.name}) failed"
+                elif prep.effect != "read" and result.changed is False:
+                    stop = f"step {n} ({call.name}) changed nothing"
+                elif (result.data or {}).get("surprise"):
+                    stop = f"step {n} ({call.name}): {result.data['surprise']}"
+                elif step.get("expect") and not self._seen(step["expect"], result):
+                    stop = f"step {n} ({call.name}): {json.dumps(step['expect'], ensure_ascii=False)} was not seen after it"
+                if stop:
+                    break
+                done += 1
+        finally:
+            ctx.state.pop("fast_steps", None)
+        total = len(steps)
+        if not stop:
+            head = f"All {total} steps ran."
+        else:
+            head = f"Stopped: {stop}. {done} of {total} steps ran as planned"
+            head += f"; steps {n + 1}-{total} were not run." if n < total else "."
+        body = [head, *lines]
+        if last_text:
+            body += ["", "The last step's result:", last_text]
+        return done, facts, ToolResult("\n".join(body), ok=not stop, changed=changed,
+                                       data={"ran": done, "of": total, "stopped": stop})
+
+    def _facts(self, tool, args: dict) -> dict:
+        if tool is None or tool.facts is None:
+            return {}
+        try:
+            return dict(tool.facts(args, self.run.ctx) or {})
+        except Exception:
+            return {}
+
+    def _seen(self, expect: str, result: ToolResult) -> bool:
+        """`expect` in the step's result, else on the surface read now."""
+        want = _norm(expect)
+        if want in _norm(result.text):
+            return True
+        read = self.run.ctx.state.get("surface_read")
+        if read is None:
+            return False
+        try:
+            return want in _norm(read())
+        except Exception:
+            return False
+
+    def _log(self, outer: str, call: ToolCall, result: ToolResult, seconds: float, ran: bool) -> None:
+        run = self.run
+        masked = call.id in run.masked
+        if masked:
+            run.log_args[outer] = self._masked_outer(outer, call)
+        args = {k: ("•••" if k == "text" and v else v) for k, v in call.args.items()} if masked else call.args
+        extra = {k: v for k, v in (("gate", run.gate_seconds.pop(call.id, None)),
+                                   ("split", run.splits.pop(call.id, None))) if v}
+        run.session.append("substep", within=outer, call_id=call.id, name=call.name, args=args,
+                           ok=result.ok, changed=result.changed, ran=ran, seconds=seconds,
+                           content=result.text[:600], data=result.data, **extra)
+
+    def _masked_outer(self, outer: str, call: ToolCall) -> dict:
+        """The do_steps or replay call's arguments for the log, with this step's typed text hidden."""
+        base = self.run.log_args.get(outer) or copy.deepcopy(self.outer_args)
+        n = int(call.id.rsplit(".", 1)[-1]) - 1
+        steps = base.get("steps")
+        if isinstance(steps, list) and 0 <= n < len(steps) and isinstance(steps[n].get("args"), dict):
+            if steps[n]["args"].get("text"):
+                steps[n]["args"]["text"] = "•••"
+        for row in base.get("rows") or []:         # a replay: every row's values are hidden
+            if isinstance(row, dict):
+                for k in row:
+                    row[k] = "•••"
+        return base
+
+    # ---- macros ---------------------------------------------------------------------------
+
+    def _look(self) -> None:
+        """Offer a macro when the history ends in two blocks of the same calls in which only data
+        changed (at least one changed value is text: ids alone are not data). The shortest such
+        block wins; a block already offered, or a rotation of one, is not offered again."""
+        if "replay" not in self.run.tools:
+            return
+        h = self.history
+        for k in range(2, min(MAX_STEPS, len(h) // 2) + 1):
+            a, b = h[-2 * k:-k], h[-k:]
+            macro = learn(f"m{len(self.macros) + 1}", {"steps": a, "facts": [x["facts"] for x in a]},
+                          {"steps": b, "facts": [x["facts"] for x in b]})
+            if macro is None or not any(p["type"] == "string" for p in macro.params.values()):
+                continue
+            tools = [self.run.tools.get(s["tool"]) for s in macro.steps]
+            if not any(t is not None and t.effect != "read" for t in tools):
+                continue                # reads alone: nothing to repeat for the person
+            # Repeated work has a skeleton: more than one kind of call, and a call that was the
+            # same both times (the form's button). Two different commands in a row are not that.
+            fixed = [s for s in macro.steps if '"$param"' not in json.dumps(s["args"])]
+            if len(set(s["tool"] for s in macro.steps)) < 2 or not fixed:
+                continue
+            names = [s["tool"] for s in macro.steps]
+            for m in self.macros.values():
+                old = [s["tool"] for s in m.steps]
+                if m.steps == macro.steps or (len(old) == k and any(old[i:] + old[:i] == names for i in range(k))):
+                    return
+            self.macros[macro.name] = macro
+            self.run.remind("macro", offer_text(macro))
+            return
+
+    def replay(self, args: dict, outer: str) -> ToolResult:
+        self.outer_args = args
+        macro = self.macros.get(str(args.get("macro", "")))
+        if macro is None:
+            have = ", ".join(self.macros) or "none yet"
+            return ToolResult(f"There is no macro {args.get('macro')!r} (macros: {have}). A macro is offered "
+                              "after two do_steps lists that differ only in their values.", ok=False)
+        rows = args.get("rows")
+        if not isinstance(rows, list) or not rows:
+            return ToolResult("rows must be a list of at least one {p1: value, ...}.", ok=False)
+        if len(rows) > MAX_ROWS:
+            return ToolResult(f"At most {MAX_ROWS} rows in one replay.", ok=False)
+        for r, row in enumerate(rows, 1):
+            if not isinstance(row, dict) or set(row) != set(macro.params):
+                return ToolResult(f"row {r} must give exactly {', '.join(macro.params)}.", ok=False)
+            for p, value in row.items():
+                if _kind(value) != macro.params[p]["type"]:
+                    return ToolResult(f"row {r}: {p} must be a {macro.params[p]['type']}.", ok=False)
+        began = time.monotonic()
+        for r, row in enumerate(rows, 1):
+            spent = self.run.budget()
+            if spent:
+                return ToolResult(f"Replay of {macro.name}: {r - 1} of {len(rows)} rows done; stopped before row "
+                                  f"{r}: the {spent} budget is used up.", ok=False, data={"rows_done": r - 1})
+            steps = [{"tool": s["tool"], "args": _fill(copy.deepcopy(s["args"]), row),
+                      "expect": _expect(s["expect"], row)} for s in macro.steps]
+            done, _, out = self._run_list(outer, steps, f"{outer}.r{r}.", macro.signatures)
+            if not out.ok:
+                return ToolResult(f"Replay of {macro.name}: rows 1-{r - 1} done ({r - 1} of {len(rows)}); row {r} "
+                                  f"{json.dumps(row, ensure_ascii=False)[:200]} stopped, so the rest were not run. "
+                                  f"Carry on yourself from here.\n{out.text}", ok=False, changed=out.changed,
+                                  data={"rows_done": r - 1, "stopped_row": r, **out.data})
+            last = out
+        return ToolResult(f"Replay of {macro.name}: all {len(rows)} rows done, every step as recorded "
+                          f"({time.monotonic() - began:.1f}s). The last row:\n{last.text}", changed=True,
+                          data={"rows_done": len(rows)})
+
+
+def offer_text(macro: Macro) -> str:
+    lines = [f"[harness] Replay is available: your last calls did the same work twice with different "
+             f"values. Macro \"{macro.name}\" runs that list once per row with no reply from you between "
+             f"steps; each step is still checked as usual, and the first step that does not match comes "
+             f"back to you. Its steps:"]
+    for n, s in enumerate(macro.steps, 1):
+        shown = json.dumps(s["args"], ensure_ascii=False).replace('{"$param": "', "{").replace('"}', "}")
+        lines.append(f"  {n}. {s['tool']} {shown[:200]}" + (f" expect {s['expect']!r}" if s["expect"] else ""))
+    lines.append("Parameters:")
+    for p, info in macro.params.items():
+        a, b = (json.dumps(v, ensure_ascii=False)[:60] for v in info["was"])
+        lines.append(f"  {p}: step {info['step']} {info['tool']} {'.'.join(map(str, info['path']))} "
+                     f"({info['type']}; was {a}, then {b})")
+    lines.append(f'Call replay(macro="{macro.name}", rows=[{{{", ".join(f"{p!r}: ..." for p in macro.params)}}}, ...]) '
+                 "with one row per remaining record.")
+    return "\n".join(lines)

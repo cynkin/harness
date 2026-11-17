@@ -205,6 +205,14 @@ def terminal_tail(element):
     return "\n".join(line.rstrip() for line in lines[-TERMINAL_LINES:])
 
 
+def _await_value(combo, label, cap=0.2):
+    """Wait until the dropdown reads `label`, at most `cap` seconds (the pause it replaces)."""
+    def shows():
+        value = _pattern(combo, auto.PatternId.ValuePattern)
+        return value is not None and value.Value == label
+    return primitives.wait_for(shows, cap)
+
+
 def _text_of(element):
     """What a text area holds, from whichever pattern answers: its TextPattern,
     its value, or the old MSAA one.
@@ -1104,7 +1112,7 @@ class Window:
         else:
             if not self._shows(box):
                 self._front()
-                time.sleep(0.3)
+                primitives.wait_for(lambda: self._shows(box), 0.3, "bringing the window back")
                 if not self._shows(box):
                     return []
             try:
@@ -1385,7 +1393,7 @@ class Window:
         control_id = user32.GetDlgCtrlID(hwnd)
         user32.PostMessageW(user32.GetParent(hwnd), WM_COMMAND, (CBN_SELCHANGE << 16) | (control_id & 0xFFFF),
                             hwnd)
-        time.sleep(0.2)
+        _await_value(combo, label)
         value = _pattern(combo, auto.PatternId.ValuePattern)
         now = value.Value if value is not None else label
         return (True, {"value": now}) if now == label else None
@@ -1432,7 +1440,7 @@ class Window:
         # click on the item chose nothing: an open list follows the real cursor.
         item.GetSelectionItemPattern().Select()
         self._post_key(combo.NativeWindowHandle, "Enter")
-        time.sleep(0.2)
+        _await_value(combo, label)
         value = _pattern(combo, auto.PatternId.ValuePattern)
         now = value.Value if value is not None else label
         return now == label, {"value": now}

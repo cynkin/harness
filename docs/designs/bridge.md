@@ -193,7 +193,42 @@ halved. A fixture task of 40 records finishes at least five times faster with re
 without, with the same result. The gate's decisions on the same actions are identical with
 and without batching (a test compares them).
 
-## 4. Sign-ins, codes and administrator steps, when the owner ticks the box
+### As built (17 Nov 2026), by the Opus lead
+
+- **Measure.** `agent/timing.py` keeps a per-thread split (`split_begin`/`split_take`); the
+  loop opens it around every tool call, so each `tool` event (and `substep`) carries `gate`
+  (seconds in the permit path, the person's answer included) and `split` (`wait`: settling and
+  pauses; `observe`: reading the surface). `Dom.settle`, `Dom.observe` and the browser's text
+  read are timed. `cuse/stats.py` sums a session; `cuse stats <session>` prints it; the bench
+  row has `split` and the table a `speed:` line. Traces view: each event line (harness.js, the
+  "took" text) could show `gate`/`split`, and the header the `summarize` totals; not built.
+- **Wait for events.** Settling was already event-based (mutation counter, readyState, cap).
+  The fixed 0.2 s after navigate/back now ends when the old document goes (cap 0.2 s); the
+  native pauses after a click into a field, bringing a window back, and a dropdown choice end
+  on their UI Automation signal (cap = the old pause). Poll intervals are unchanged.
+- **do_steps** (`cuse/steps.py`, core tool): each step goes through `Run.prepare` (arguments,
+  then `Run.permit`: gate, the person, before_tool hooks) and `Run.call_tool`, then the
+  after_tool hooks and `watch`; there is no other path to the gate. Stops at a refusal or a
+  "no", a failure, an action that changed nothing, a surprise (`result.data["surprise"]`:
+  browser dialog, new tab, another site; app dialog or new window, window closed), or `expect`
+  not seen (in the result, else in `surface_read`). Core tools other than `wait` cannot be
+  steps. One result: a line per step, reads in the middle whole, the last result whole, page
+  text wrapped as data. Steps are logged as `substep` events under the outer call id; a goal
+  secret is masked in both. A stopped list skips the rest of the reply.
+- **Replay.** Every call that went as planned (single calls and list steps) joins a history
+  with the tool's facts read before it ran; a failure clears it. When the history ends in two
+  blocks of the same calls whose argument shapes match and only values differ, a macro is
+  offered as a `[harness]` reminder. Departure from the design: a block must have a text value
+  that changed, an action, more than one kind of call, and a call that did not change (a form's
+  button); otherwise repeated commands and reads were offered as macros. An `expect` that
+  differs in more than the changed values is dropped for the replay. `replay(macro, rows)`
+  checks each row's keys and types, then per step compares the facts both recordings agreed on
+  (the signature) and refuses the step when one differs, then runs it as a do_steps step.
+  `[limits] replay = 0` (bench `--no-replay`) turns macros off.
+- Not built: the cheaper helper model for mechanical steps (item 7), skills told about fast
+  routes. Read in parallel already existed (`parallel_safe`, `Run.execute`); nothing added.
+  Send less already held for browser and app actions (changes only, a whole read only on a new
+  page); do_steps adds the one-line-per-step result., codes and administrator steps, when the owner ticks the box
 
 Until now cuse handed every sign-in, code and administrator prompt to the person. The owner
 wants the agent to do these itself when he has said so. Two separate ticks, because their

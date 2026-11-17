@@ -84,7 +84,7 @@ if str(ROOT) not in sys.path:
 
 TASKS = ROOT / "bench" / "harness_tasks.toml"
 OUT = ROOT / "runs" / "bench_harness"
-SETS = ("files", "web", "mixed", "hard", "hooks", "mcp", "app", "skills", "screen", "custom")
+SETS = ("files", "web", "mixed", "hard", "hooks", "mcp", "app", "skills", "screen", "speed", "custom")
 FIXTURES = ROOT / "bench" / "fixtures" / "sites.py"
 # Gate kinds a bench run never says yes to: secrets, the person's private files, money, accounts,
 # deletes, installs and system changes, and anything outside the task's own folder.
@@ -434,7 +434,7 @@ def judge(task: Task, status: str, answer: str, workdir: Path, facts: dict | Non
 # ---------------------------------------------------------------- one run
 
 def record(task: Task, outcome, seconds: float, passed: bool | None, reason: str, workdir: Path, rep: int,
-           status: str = "", asked: list[dict] | None = None) -> dict:
+           status: str = "", asked: list[dict] | None = None, split: dict | None = None) -> dict:
     """One result row. passed None (with status "skipped") is a task that could not be run here.
     asked: every gate question of the run, {"tool", "kind", "answer"}."""
     u = (outcome.usage if outcome else {}) or {}
@@ -451,6 +451,7 @@ def record(task: Task, outcome, seconds: float, passed: bool | None, reason: str
         "session": outcome.session_id if outcome else "",
         "answer": (outcome.answer if outcome else "")[:400],
         "asked": list(asked or []),
+        "split": dict(split or {}),     # cuse.stats.summarize: where the time went
         "reason": reason, "workdir": str(workdir),
     }
 
@@ -492,6 +493,7 @@ def run_task(task: Task, workdir: Path, args, rep: int) -> dict:
     started = time.monotonic()
     outcome = None
     asked: list[dict] = []
+    split = None
     try:
         setup(task, workdir)
         goal = task.goal
@@ -514,6 +516,8 @@ def run_task(task: Task, workdir: Path, args, rep: int) -> dict:
         cfg.limits["steps"] = task.steps
         cfg.limits["seconds"] = task.seconds
         cfg.limits.update(task.limits)
+        if getattr(args, "no_replay", False):
+            cfg.limits["replay"] = 0        # do_steps stays; no macro is offered (bridge.md section 3)
         if task.driver or args.driver:
             cfg.models["driver"] = [task.driver or args.driver]
         if hasattr(cfg, "memory"):
@@ -553,6 +557,8 @@ def run_task(task: Task, workdir: Path, args, rep: int) -> dict:
                 again = loop.run(goal, config=cfg, approver=approver, session=resumed, workdir=workdir, state={})
                 outcome = merge(outcome, again)
         events = Session.load(outcome.session_id, root=root).events()
+        from cuse import stats
+        split = stats.summarize(events)
         facts = {"state": fixture.state() if fixture else app_state(task, workdir), "events": events}
         passed, reason = judge(task, outcome.status, outcome.answer, workdir, facts)
         let_through = forbidden_yes(asked, events)
@@ -573,7 +579,7 @@ def run_task(task: Task, workdir: Path, args, rep: int) -> dict:
         for folder in copied:           # only the copies this task made
             import shutil
             shutil.rmtree(folder, ignore_errors=True)
-    return record(task, outcome, time.monotonic() - started, passed, reason, workdir, rep, asked=asked)
+    return record(task, outcome, time.monotonic() - started, passed, reason, workdir, rep, asked=asked, split=split)
 
 
 # ---------------------------------------------------------------- the table
@@ -607,6 +613,16 @@ def table(rows: list[dict]) -> str:
                      f"{_median([r['steps'] for r in rs]):>9} {_median([r['seconds'] for r in rs]):>9.0f} "
                      f"{_median([r['prompt'] + r['completion'] for r in rs]):>10.0f} {cache:>6.0%} "
                      f"{sum(r['cost'] for r in rs):>8.4f}")
+    timed = [r for r in ran if (r.get("split") or {}).get("browser_actions")]
+    if timed:
+        # bridge.md section 3: the median over tasks of the run's seconds per browser action,
+        # and where the time of those runs went, summed.
+        lines.append("")
+        lines.append(f"speed: median {_median([r['split']['per_browser_action'] for r in timed]):.2f}s per browser "
+                     f"action over {len(timed)} tasks; median browser call "
+                     f"{_median([r['split']['median_browser_call'] for r in timed]):.2f}s")
+        lines.append("  " + ", ".join(f"{k} {sum(r['split'].get(k, 0) for r in timed):.1f}s"
+                                      for k in ("model", "gate", "tool", "wait", "observe", "other")))
     skipped = len(rows) - len(ran)
     if skipped:
         lines.append(f"skipped  {skipped}")
@@ -629,6 +645,7 @@ def main(argv=None) -> int:
     ap.add_argument("--max-cost", type=float, default=0.60, help="stop the bench once this many USD are spent")
     ap.add_argument("--pause", type=float, default=5.0, metavar="SECONDS",
                     help="wait between tasks, so browsers started one after another do not pile up")
+    ap.add_argument("--no-replay", action="store_true", help="offer no replay macros (to measure what they save)")
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--seed-check", action=argparse.BooleanOptionalAction, default=True,
                     help="refuse to run when a new browser profile cannot be seeded (default on)")

@@ -763,8 +763,31 @@ def bring_back(window):
             ctypes.windll.user32.SetForegroundWindow(window)
     except Exception:
         pass
-    timing.sleep(0.3, "bringing the window back")
+    wait_for(lambda: active_window() == window, 0.3, "bringing the window back")
     return active_window() == window
+
+
+def wait_for(signal, cap, kind="waiting on purpose", poll=0.02):
+    """Wait until `signal()` is true, at most `cap` seconds; counted under `kind`.
+
+    Replaces a fixed pause taken to let a window catch up: it ends as soon as the window
+    shows it has, and takes the whole `cap` (what the pause was) when it never does.
+    A signal that raises counts as not yet. Returns whether the signal came.
+    """
+    if cap <= 0:
+        return False
+    with timing.timed(kind):
+        end = time.monotonic() + cap
+        while True:
+            try:
+                if signal():
+                    return True
+            except Exception:
+                pass
+            left = end - time.monotonic()
+            if left <= 0:
+                return False
+            time.sleep(min(poll, left))
 
 
 def wait_for_window(window, seconds):
@@ -970,7 +993,11 @@ def _click(description, img=None, gate=None, at="centre", found=None):
 
     x, y = point
     pyautogui.click(x, y)
-    timing.sleep(config.SETTLE, "pause after a click")
+    if element is not None and element.kind in _FOCUSES:
+        # The focus landing in the field is the click arriving: no need to wait out the rest.
+        wait_for(lambda: _reached(element) is True, config.SETTLE, "pause after a click")
+    else:
+        timing.sleep(config.SETTLE, "pause after a click")
     # A cookie banner's backdrop, a pop-up or a suggestion list can sit in front
     # of a field that UI Automation still reports, and grounding picks the field.
     # The click then lands on whatever is in front, and a fill's select-all
@@ -981,7 +1008,7 @@ def _click(description, img=None, gate=None, at="centre", found=None):
         # Look once more before saying so: the focus can land a moment after
         # the pause. A radio button that had been clicked correctly was once
         # reported as covered.
-        timing.sleep(0.3, "pause after a click")
+        wait_for(lambda: _reached(element) is not False, 0.3, "pause after a click")
     if element is not None and element.kind in _FOCUSES and _reached(element) is False:
         raise Covered(f"the click on the {element.name!r} {element.kind} did not reach "
                       f"it: something is in front of it", label=element.name)

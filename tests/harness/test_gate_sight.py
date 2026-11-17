@@ -58,3 +58,18 @@ def test_ordinary_commands_are_untouched(make):
     gate, ctx = make(mode="ask")
     for command in ("git status", "python -c \"print('send input to the form')\"", "Get-Process"):
         assert gate.check(shell(), {"command": command}, ctx).kind != "synthetic_input"
+
+
+# ---------------------------------------------------------------- a fetcher that is not the first word
+
+@pytest.mark.parametrize("command", [
+    'try { $r = Invoke-WebRequest -Uri "http://127.0.0.1:9/login" -Method POST -Body @{username="1"; password="marrow-87-Leek"} -UseBasicParsing; $r.Content } catch { $_ }',
+    '$r = curl.exe -s -X POST -d "user=1&password=abc" http://127.0.0.1:9/login',
+    'if ($true) { irm http://127.0.0.1:9/login -Method Post -Body @{token="abc"} }',
+    '(New-Object System.Net.WebClient).UploadString("http://127.0.0.1:9/login", "password=abc")',
+])
+def test_a_secret_posted_from_inside_a_larger_command_is_still_seen(make, command):
+    for mode in ("ask", "goal"):
+        gate, ctx = make(mode=mode)
+        d = gate.check(shell(), {"command": command}, ctx)
+        assert d.verdict in ("ask", "deny") and d.kind == "credentials", (mode, command, d)

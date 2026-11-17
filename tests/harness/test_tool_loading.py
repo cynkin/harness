@@ -48,7 +48,7 @@ def names(tools):
     return [t["function"]["name"] for t in tools]
 
 
-CORE = ["ask_user", "finish", "note", "tool_search", "update_plan", "use_tools", "wait"]
+CORE = ["ask_user", "do_steps", "finish", "note", "replay", "tool_search", "update_plan", "use_tools", "wait"]
 
 
 def test_lazy_starts_with_core_and_the_set_list(tmp_path, monkeypatch):
@@ -92,6 +92,7 @@ def test_the_hint_does_not_feed_the_failed_call_count(tmp_path):
     run_.unoffered_calls, run_.hinted, run_.planned = {"c1", "c2"}, set(), True
     run_.session = type("S", (), {"append": lambda *a, **k: None})()
     run_.result_chars, run_.masked, run_.ctx = 10_000, set(), None
+    run_.log_args, run_.gate_seconds, run_.splits = {}, {}, {}
     run_.watch = lambda call, result: seen.append(call.id)
     run_.hook = lambda *a, **k: None
     from cuse.types import ToolCall
@@ -134,7 +135,7 @@ def test_off_is_todays_list_and_messages(tmp_path, monkeypatch):
     _, off, _ = go(tmp_path, reply(PLAN), reply(done()), loading="all")
     assert auto.seen[0]["wire"] == off.seen[0]["wire"]
     assert auto.seen[0]["messages"] == off.seen[0]["messages"]
-    assert names(off.seen[0]["tools"]) == ["ask_user", "finish", "note", "read_file", "update_plan",
+    assert names(off.seen[0]["tools"]) == ["ask_user", "do_steps", "finish", "note", "read_file", "replay", "update_plan",
                                            "wait", "web_search", "write_file"]
 
 

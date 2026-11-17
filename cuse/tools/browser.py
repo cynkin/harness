@@ -19,7 +19,7 @@ import json
 import re
 import urllib.parse
 
-from agent import effects
+from agent import effects, timing
 from agent.web.page import Page, PageChanged, cdp_key, fingerprint
 
 from ..types import Context, Tool, ToolResult
@@ -179,6 +179,8 @@ def _step_words(name: str, args: dict, ctx: Context) -> str:
 def _point_step(name: str, args: dict, ctx: Context) -> None:
     page = ctx.state.get("browser")
     if getattr(page, "pointer", None):
+        # Inside do_steps or replay the pointer glides fast (bridge.md section 3); after, as set.
+        page.pointer = "fast" if ctx.state.get("fast_steps") else (pointer_mode(ctx) or page.pointer)
         with contextlib.suppress(Exception):
             page.point_step(_step_words(name, args, ctx))
 
@@ -223,6 +225,11 @@ def _page_text(page: Page, limit: int, view_only: bool) -> dict:
 
 def _full(page: Page, state: dict, mode: str = "both") -> str:
     """The compact read of `state`, with the page's text read to go with it."""
+    with timing.timed("observe"):
+        return _full_read(page, state, mode)
+
+
+def _full_read(page: Page, state: dict, mode: str) -> str:
     text = total = None
     if mode in ("both", "text"):
         got = _page_text(page, render.TEXT_ONLY if mode == "text" else render.TEXT_BOTH + 2000,
@@ -354,7 +361,12 @@ def _report(ctx: Context, page: Page, before: dict, did: str, extra: list[str] =
         out.append(f"The page opened its own {dialog.get('type', 'dialog')} box: "
                    f"{render.quote(dialog.get('message', ''), 200)}. Answer it with "
                    "browser_dialog(accept, text) before anything else.")
-        return ToolResult("\n".join(out), changed=True, signature=_sign(after))
+        return ToolResult("\n".join(out), changed=True, signature=_sign(after),
+                          data={"surprise": "the page opened its own dialog box"})
+    # What a list of steps (do_steps, replay) stops at: the model planned it on another page.
+    surprise = ("it opened a new tab" if new_tab else
+                "the page moved to another site" if _leaves(after.get("url", ""), (before or {}).get("url", ""))
+                and (before or {}).get("url") else "")
     if new_tab:
         out.append(f"It opened a new tab, which is now the one worked in ({_tab_count(page)} tabs).")
     if new_tab or _base(after.get("url")) != _base((before or {}).get("url")):
@@ -368,7 +380,8 @@ def _report(ctx: Context, page: Page, before: dict, did: str, extra: list[str] =
                        "This is the bottom of the page.")
     if not changed and not scrolled:
         out.append("Try another control, or browser_read to see what the page wants first.")
-    return ToolResult("\n".join(out), changed=changed, signature=_sign(after))
+    return ToolResult("\n".join(out), changed=changed, signature=_sign(after),
+                      data={"surprise": surprise} if surprise else {})
 
 
 def _new_controls(before: dict | None, after: dict, scrolled: bool) -> list[str]:

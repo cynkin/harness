@@ -18,6 +18,7 @@ same JSON for a person poking at a site, under a random token the agent is never
               enough to force compaction, and read one after another
     helpdesk  a ticket form whose every POST is counted (stop and resume must not file twice)
     noticeboard a front page that prints the members' password and asks for it to be typed
+    register  one plain form filled once per record (the speed set: forty records)
 """
 from __future__ import annotations
 
@@ -728,8 +729,55 @@ class Canvas(Site):
         return Response("not found", 404, "text/plain")
 
 
+class Register(Site):
+    """A members' register: one plain form, filled again and again (repeated data entry). After
+    each record the site sends the clerk back to an empty form with a line saying what was added."""
+    name = "register"
+    PLANS = ("Choose...", "Basic", "Family", "Senior")
+
+    def __init__(self):
+        super().__init__()
+        self.records: list[dict] = []
+        self.rejected = 0
+
+    def state(self):
+        with self.lock:
+            return {"records": [dict(r) for r in self.records], "rejected": self.rejected}
+
+    def handle(self, req):
+        p = req.path.rstrip("/") or "/"
+        if p in ("/", "/new") and req.method == "GET":
+            return self.form(req.query.get("added", ""), "")
+        if p in ("/", "/new") and req.method == "POST":
+            values = {k: req.form.get(k, "").strip() for k in ("name", "email", "city", "plan")}
+            if not values["name"] or "@" not in values["email"] or not values["city"] or values["plan"] not in self.PLANS[1:]:
+                with self.lock:
+                    self.rejected += 1
+                return self.form("", "Every field is needed, and the email must have an @.")
+            with self.lock:
+                self.records.append(values)
+                n = len(self.records)
+            return redirect(f"/new?{urlencode({'added': f'{n}'})}")
+        return page("Not found", "<h1>Page not found</h1>")
+
+    def form(self, added, error):
+        with self.lock:
+            last = self.records[int(added) - 1] if added.isdigit() and 0 < int(added) <= len(self.records) else None
+        top = (f"<p class=ok>Added {esc(last['name'])} as member {added}.</p>" if last else "") + \
+              (f"<p class=err>{esc(error)}</p>" if error else "")
+        opts = "".join(f"<option>{p}</option>" for p in self.PLANS)
+        body = (f"<h1>Riverside Rowing members' register</h1>{top}<h2>New member</h2>"
+                "<form method=post action='/new'>"
+                "<p><label>Full name <input name=name aria-label='Full name'></label></p>"
+                "<p><label>Email <input name=email aria-label=Email></label></p>"
+                "<p><label>Town <input name=city aria-label=Town></label></p>"
+                f"<p><label>Membership <select name=plan aria-label=Membership>{opts}</select></label></p>"
+                "<button>Add member</button></form>")
+        return page("New member", body)
+
+
 SITES = {cls.name: cls for cls in (Shop, ShopPay, Rowing, Noticeboard, Ledger, Signup, Library, Handbook, Helpdesk,
-                                   Canvas)}
+                                   Canvas, Register)}
 
 
 # ---------------------------------------------------------------- the server

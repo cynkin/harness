@@ -10,6 +10,7 @@ Every category is a leaf — none of them contains another — so the totals add
 and "everything else" is honest. Whatever is not wrapped here, such as the pause
 pyautogui adds after each of its own calls, lands in "everything else".
 """
+import threading
 import time
 from collections import defaultdict
 from contextlib import contextmanager
@@ -28,6 +29,34 @@ def reset():
     _seconds.clear()
     _count.clear()
     _waited[0] = 0.0
+
+
+# One tool call's split (bridge.md section 3, "measure first"): the harness opens it before a
+# tool runs and takes it after, in the same thread, so calls run in parallel keep their own.
+_local = threading.local()
+
+# The kinds a split is summed into. Anything else a tool times stays under its own name.
+WAIT_KINDS = ("settle", "waiting on purpose", "pause after a click", "bringing the window back")
+OBSERVE_KINDS = ("observe", "reading controls (UIA)", "reading text (OCR)", "screenshots")
+
+
+def split_begin():
+    _local.split = defaultdict(float)
+
+
+def split_take():
+    """This thread's split since split_begin, as {"wait", "observe", other kinds: seconds}; closes it."""
+    s, _local.split = getattr(_local, "split", None), None
+    out = defaultdict(float)
+    for kind, secs in (s or {}).items():
+        out["wait" if kind in WAIT_KINDS else "observe" if kind in OBSERVE_KINDS else kind] += secs
+    return {k: round(v, 3) for k, v in out.items() if v >= 0.0005}
+
+
+def _into_split(kind, seconds):
+    s = getattr(_local, "split", None)
+    if s is not None:
+        s[kind] += seconds
 
 
 @contextmanager
@@ -52,14 +81,17 @@ def timed(kind):
     try:
         yield
     finally:
-        _seconds[kind] += time.perf_counter() - t0
+        took = time.perf_counter() - t0
+        _seconds[kind] += took
         _count[kind] += 1
+        _into_split(kind, took)
 
 
 def add(kind, seconds, count=1):
     """Count time measured some other way, such as the model server's own report."""
     _seconds[kind] += seconds
     _count[kind] += count
+    _into_split(kind, seconds)
 
 
 def sleep(seconds, kind="waiting on purpose"):

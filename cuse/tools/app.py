@@ -581,6 +581,8 @@ def _report(ctx: Context, hwnd: int, win, before: dict, before_windows: set, sta
             _claim(ctx, h, parent=hwnd)
         _touch(ctx, target)
         dialog = DESKTOP.root_owner(target) == hwnd or DESKTOP.owner(target) == hwnd
+        # A list of steps (do_steps, replay) stops here: it was planned on the other window.
+        data["surprise"] = f"it opened {'a dialog' if dialog else 'a new window'}"
         out.append(f"It opened {'a dialog' if dialog else 'a new window'} "
                    f"{quote(DESKTOP.title(target), 80)}, which is now the window worked in (app_read 0 "
                    "reads it; app_close 0 closes it).")
@@ -594,6 +596,7 @@ def _report(ctx: Context, hwnd: int, win, before: dict, before_windows: set, sta
         out += ["", _full(ctx, target, tstate)]
         return ToolResult("\n".join(out), changed=True, signature=tstate["fingerprint"], data=data)
     if closed:
+        data["surprise"] = "the window closed"
         back = _current(ctx)
         out.append("The window closed." + (f" The window worked in is now {quote(DESKTOP.title(back), 80)}."
                                            if back else ""))

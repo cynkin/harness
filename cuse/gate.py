@@ -488,6 +488,16 @@ DELETERS = {"rm", "rmdir", "rd", "del", "erase", "unlink", "shred", "remove-item
             "clc"}
 FETCHERS = {"curl", "wget", "invoke-webrequest", "iwr", "invoke-restmethod", "irm", "start-bitstransfer"}
 CHANGE_DIR = {"cd", "chdir", "set-location", "sl", "pushd", "push-location"}
+# A fetcher anywhere in a command, not only as its first word: `try { $r = Invoke-WebRequest ... }`,
+# `$x = curl ...`, `if (...) { iwr ... }`, and the .NET classes that do the same.
+FETCH_ANYWHERE = re.compile(
+    r"(?<![\w-])(?:curl(?:\.exe)?|wget(?:\.exe)?|Invoke-WebRequest|iwr|Invoke-RestMethod|irm|Start-BitsTransfer)(?![\w-])"
+    r"|Net\.WebClient|Net\.Http\.HttpClient|HttpWebRequest|\.Upload(?:String|Values|Data|File)", re.I)
+
+
+def _is_fetch(seg) -> bool:
+    return seg.cmd in FETCHERS or bool(FETCH_ANYWHERE.search(seg.text))
+
 # Commands that list, search or read a path: a path argument in the person's own folders makes them
 # `outside_read`. Copy reads its source too.
 READERS = {"get-childitem", "gci", "ls", "dir", "gc", "get-content", "cat", "type", "more", "gcontent",
@@ -797,6 +807,7 @@ def _script_text(p: Path) -> str:
 SENDS = re.compile(r"(?<!\S)(?:(?-i:-d|-F|-T)|--data[\w-]*|--form[\w-]*|--json|--upload-file|--post-data"
                    r"|--post-file|-Body|-InFile|-Form)(?=[\s=:]|$)"
                    r"|(?<!\S)(?:(?-i:-X)|--request|-Method)[\s:]*['\"]?(?:POST|PUT|PATCH)\b", re.I)
+UPLOADS = re.compile(r"\.Upload(?:String|Values|Data|File)\b|\bPostAsync\b|\bGetRequestStream\b", re.I)
 # A field named like a secret, given a value: password=..., "token": ..., -Body @{otp='...'}.
 CRED_FIELD = re.compile(r"[\w-]*(?:passw(?:or)?d|pwd|token|otp|secret)[\w-]*['\"]?\s*[=:]", re.I)
 CRED_NAME = re.compile(r"passw(?:or)?d|pwd|token|otp|secret", re.I)
@@ -875,8 +886,15 @@ def _expand(word: str, cwd: str) -> Path:
 def _shell_credentials(call: Call, segs: list[Segment], ctx) -> None:
     """A fetch that sends a password, token or code; or sends anything to a site where typing a
     secret was refused earlier this run. By the command's syntax only, never by the site."""
+    # The whole line first: a `;` inside `-Body @{user="1"; password="x"}` splits the fetch from
+    # the field that names the secret, and .NET's Upload* methods send without a -Body.
+    if any(_is_fetch(s) for s in segs):
+        whole = " ; ".join(s.text for s in segs)
+        if (SENDS.search(whole) or UPLOADS.search(whole)) and CRED_FIELD.search(whole):
+            call.add("credentials", "it sends a password, token or code from the command line" + SECRET_MOVE)
+            return
     for s in segs:
-        if s.cmd not in FETCHERS:
+        if not _is_fetch(s):
             continue
         sends = bool(SENDS.search(s.text))
         if (sends and CRED_FIELD.search(s.text)) or CRED_USER.search(s.text) or USERINFO.search(s.text):
@@ -1049,7 +1067,7 @@ def _shell(call: Call, command: str, cwd: str, ctx) -> None:
     # Not when all the line writes is files the person's own words name, inside the run's folders:
     # that is what was asked for (bench, 15 Nov: eleven joins that wrote the named CSV were refused).
     written = [p for s in segs for p in s.writes]
-    sends = any(s.cmd in FETCHERS and SENDS.search(s.text) for s in segs)
+    sends = any(_is_fetch(s) and SENDS.search(s.text) for s in segs)
     if written and not deletes and not sends and all(inside(p, roots) and _named_by_person(p, ctx)
                                                      for p in written):
         return
@@ -1366,14 +1384,14 @@ CONTAINED = ("unasked_change", "overwrite", "package")
 
 
 def _sends(command: str, cwd: str) -> bool:
-    return any(s.cmd in FETCHERS and SENDS.search(s.text) for s in segments(command, cwd))
+    return any(_is_fetch(s) and SENDS.search(s.text) for s in segments(command, cwd))
 
 
 def _fetches(command: str, cwd: str) -> bool:
     """The command reaches the web itself (curl, wget, Invoke-WebRequest, or runs what it fetched).
     Such a command is given the network, so the container does not hold it: an address can carry
     data out. It is judged as it is with the sandbox off. A registry install is not one of these."""
-    return bool(RUNS_FETCHED.search(command)) or any(s.cmd in FETCHERS for s in segments(command, cwd))
+    return bool(RUNS_FETCHED.search(command)) or any(_is_fetch(s) for s in segments(command, cwd))
 
 
 def _contained(call: Call, ctx) -> bool:
@@ -1403,7 +1421,7 @@ def network_needed(tool, args: dict, ctx) -> dict:
     call = classify(tool, args or {}, ctx, f)
     command = str((f or {}).get("command") or args.get("command") or "")
     cwd = str((f or {}).get("cwd") or getattr(ctx, "workdir", "") or os.getcwd())
-    fetch = bool(RUNS_FETCHED.search(command)) or any(s.cmd in FETCHERS for s in segments(command, cwd))
+    fetch = bool(RUNS_FETCHED.search(command)) or any(_is_fetch(s) for s in segments(command, cwd))
     install_kind, _ = _install_of(command, segments(command, cwd))
     return {"tool": tool.name, "kinds": list(call.kinds), "network": fetch or install_kind == "package",
             "outside_sandbox": "outside_sandbox" in call.kinds}
