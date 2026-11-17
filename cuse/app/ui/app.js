@@ -1,7 +1,7 @@
 // The app: boot, the event stream, panels, theme, keyboard. Views live in views/.
 import { h, clear, iconButton, isLive, count, duration, toMs, liveSeconds } from './dom.js';
 import { icon } from './icons.js';
-import { state, set, on, touch, save, run as runOf, currentSession } from './store.js';
+import { state, set, on, touch, save, load, run as runOf, currentSession } from './store.js';
 import { get, post, enc, hasToken, openStream } from './api.js';
 import { applyChunk, stripUnsafe } from './term.js';
 import { mountRun, stopCurrent, focusComposer, errorBox, answer } from './views/run.js';
@@ -201,7 +201,8 @@ function renderChrome() {
   $('strip').hidden = !!state.panels.left && window.innerWidth >= 760;
   $('right').hidden = !state.panels.right;
   const s = currentSession();
-  $('title').textContent = state.view === 'settings' ? 'Settings' : state.view === 'harness' ? 'Harness' : s ? s.goal : state.current ? '' : 'New task';
+  // The run shows its own name as the page title; the top bar repeats it only for other views.
+  $('title').textContent = state.view === 'settings' ? 'Settings' : state.view === 'harness' ? 'Harness' : s || state.current ? '' : 'New task';
   document.title = state.view === 'settings' ? 'Settings · cuse' : state.view === 'harness' ? 'Harness · cuse' : s ? `${s.goal.slice(0, 60)} · cuse` : 'cuse';
   $('run-view').hidden = state.view !== 'run';
 }
@@ -256,6 +257,39 @@ function showWindowControls() {
 }
 window.addEventListener('pywebviewready', showWindowControls);
 
+// The runs panel's width: dragged, or arrow keys on the handle; remembered; double-click resets.
+const LEFT_W = [220, 280, 440];   // min, default, max
+function mountResizer() {
+  const app = $('app'), grip = $('left-resize');
+  if (!grip) return;
+  const apply = (w) => { w = Math.round(Math.min(LEFT_W[2], Math.max(LEFT_W[0], w))); app.style.setProperty('--left-w', `${w}px`); grip.setAttribute('aria-valuenow', String(w)); return w; };
+  let width = apply(+load('cuse.leftW', LEFT_W[1]) || LEFT_W[1]);
+  grip.setAttribute('aria-valuemin', String(LEFT_W[0])); grip.setAttribute('aria-valuemax', String(LEFT_W[2]));
+  const keep = () => save('cuse.leftW', width);
+  grip.addEventListener('pointerdown', (ev) => {
+    if (ev.button !== 0) return;
+    ev.preventDefault();
+    grip.setPointerCapture(ev.pointerId);
+    const x0 = ev.clientX, w0 = width;
+    grip.classList.add('dragging'); app.classList.add('resizing');
+    const move = (m) => { width = apply(w0 + m.clientX - x0); };
+    const up = () => { grip.removeEventListener('pointermove', move); grip.classList.remove('dragging'); app.classList.remove('resizing'); keep(); };
+    grip.addEventListener('pointermove', move);
+    grip.addEventListener('pointerup', up, { once: true });
+    grip.addEventListener('pointercancel', up, { once: true });
+  });
+  grip.addEventListener('dblclick', () => { width = apply(LEFT_W[1]); keep(); });
+  grip.addEventListener('keydown', (ev) => {
+    const step = ev.shiftKey ? 48 : 16;
+    if (ev.key === 'ArrowLeft') width = apply(width - step);
+    else if (ev.key === 'ArrowRight') width = apply(width + step);
+    else if (ev.key === 'Home') width = apply(LEFT_W[0]);
+    else if (ev.key === 'End') width = apply(LEFT_W[2]);
+    else return;
+    ev.preventDefault(); keep();
+  });
+}
+
 // --- keyboard ---
 
 function typing() {
@@ -298,6 +332,7 @@ async function boot() {
     iconButton('gauge', 'Open Harness workspace (Ctrl+Shift+H)', () => openHarness(), { id: 'open-harness', 'aria-keyshortcuts': 'Control+Shift+H' }),
     iconButton('panelRight', 'Show or hide the inspector (Ctrl+I)', () => togglePanel('right'), { id: 'toggle-right', 'aria-pressed': 'false' }),
   );
+  mountResizer();
   mountRun($('run-view'));
   mountSessions($('left'), $('strip'));
   mountInspector($('right'));

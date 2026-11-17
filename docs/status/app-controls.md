@@ -61,3 +61,8 @@ Design: `docs/designs/app-controls.md`. Nothing committed.
   numbers. UI tests pass (282). Shots in `docs/status/shots/app-visual-*.png`.
 - Untested: the real server and the Tauri window; the band's paused line with a real
   `[desktop] handover_key`; Windows high-contrast mode.
+- **Calm desk redesign (17 Nov, `docs/designs/app-redesign.md`)**: built and checked in the mock
+  (dark and light, 1440, 1100x700, 800x600). Refined surfaces, one type and spacing scale,
+  resizable remembered sidebar, clearer status words, answer-first result card with a visible
+  verification chip, rebuilt composer (Esc leaves the field). UI tests pass (282). Shots in
+  `docs/status/shots/redesign-*.png`. Untested: Tauri window, display scaling above 150 %.

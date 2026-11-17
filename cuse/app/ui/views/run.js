@@ -122,6 +122,7 @@ function renderHome() {
       recent.map((s) => h('button', { class: 'home-row', type: 'button', onclick: () => set({ current: s.id }) },
         statusDot(s.status), h('span', { class: 'ell' }, s.goal), h('span', { class: 'muted small' }, STATUS[s.status] || '')))) : null));
   el.planLine.hidden = true;
+  el.scroller.scrollTop = 0;       // the start page opens at its top, not where the last run was scrolled
 }
 
 // --- header ---
@@ -135,8 +136,9 @@ function renderHeader() {
   const started = toMs(s?.started);
   const secs = isLive(status) && started ? liveSeconds(started, status, s?.paused) : s?.seconds;
   const t = totals(r);            // over every turn that has ended; the session's own figures until one has
+  const turn = turnOf(r, s);
   const facts = [
-    h('span', { class: 'status' }, statusDot(status), STATUS[status] || status || ''),
+    h('span', { class: `status st-${turn?.[0] || 'none'}` }, statusDot(status), statusWords(turn, status)),
     t.turns > 1 ? h('span', null, `${t.turns} turns`) : null,
     secs != null ? h('span', null, duration(secs)) : null,
     (t.turns ? t.steps : s?.steps) ? h('span', null, `${t.turns ? t.steps : s.steps} step${(t.turns ? t.steps : s.steps) === 1 ? '' : 's'}`) : null,
@@ -155,11 +157,24 @@ function renderHeader() {
   if (status && !isLive(status)) actions.push(removeButton());
   clear(el.header,
     h('h1', { class: 'goal' }, goal),
-    h('div', { class: 'facts' }, facts, h('span', { class: 'spacer' }), actions));
+    h('div', { class: 'facts' }, facts),
+    actions.length ? h('div', { class: 'head-actions', role: 'toolbar', 'aria-label': 'Run actions' }, actions) : null);
   renderBand();
 }
 
 // --- the turn band: whose turn it is, in words and colour (docs/designs/app-visual.md) ---
+
+// The status in the header says the same as the band, in a few words: never just "Done" for an
+// answer nobody checked.
+function statusWords(turn, status) {
+  const k = turn?.[0];
+  if (k === 'need') return 'Waiting for you';
+  if (k === 'work') return 'Running';
+  if (k === 'done') return 'Done, verified';
+  if (k === 'unsure') return 'Done, not verified';
+  if (k === 'doubt') return 'Doubted: check disagreed';
+  return STATUS[status] || status || '';
+}
 
 const firstLine = (t) => String(t || '').split('\n').map((x) => x.trim()).find(Boolean) || '';
 
@@ -187,10 +202,11 @@ function turnOf(r, s) {
   for (let i = r.events.length - 1; i >= 0; i--) if (r.events[i].type === 'end') { end = r.events[i]; break; }
   const verified = end?.verified ?? s?.verified;
   if (status === 'done') {
-    if (verified === 'yes') return ['done', 'Done', firstLine(end?.answer) || 'The run ended without an answer.'];
-    return ['unsure', 'Done, not confirmed', verified === 'no' ? 'The check did not agree with the answer.' : 'The answer was not checked.'];
+    // The answer itself sits in the result card below; the band only says it was checked.
+    if (verified === 'yes') return ['done', 'Done and verified', end?.answer ? '' : 'The run ended without an answer.'];
+    return ['unsure', 'Done, not verified', verified === 'no' ? 'The check did not agree with the answer.' : 'The answer was not checked.'];
   }
-  if (status === 'doubted') return ['doubt', 'Doubted', `Not confirmed: ${firstLine(String(verified || '').replace(/^doubted:\s*/, '')) || 'the check did not agree'}`];
+  if (status === 'doubted') return ['doubt', 'Doubted: needs your review', `Not confirmed: ${firstLine(String(verified || '').replace(/^doubted:\s*/, '')) || 'the check did not agree'}`];
   return ['stop', STATUS[status] || 'Stopped', firstLine(end?.error) || firstLine(end?.answer) || (status === 'stopped' ? 'Stopped before it finished.' : '')];
 }
 
@@ -655,20 +671,30 @@ function totals(r) {
 function endCard(e, verify, r) {
   const usage = e.usage || {};
   const tokens = (usage.prompt || 0) + (usage.completion || 0);
-  const check = e.verified === 'yes' || verify?.ok ? 'Agreed' : e.verified === 'no' || verify?.ok === false ? 'Did not agree' : 'Not checked';
+  const check = e.verified === 'yes' || verify?.ok ? 'Agreed' : e.verified === 'no' || e.status === 'doubted' || /^doubted/.test(String(e.verified || '')) || verify?.ok === false ? 'Did not agree' : 'Not checked';
   const ok = e.status === 'done';
+  const sure = ok && check === 'Agreed';
+  const title = !ok ? STATUS[e.status] || e.status : sure ? 'Done and verified' : 'Done, not verified';
+  const chip = { Agreed: ['yes', 'check', 'Verified by the check'], 'Did not agree': ['no', 'alert', 'The check did not agree'], 'Not checked': ['none', 'alert', 'Not verified'] }[check];
   const turn = r.events.filter((x) => x.type === 'end' && x.seq <= e.seq).length;
   const several = r.events.some((x) => x.type === 'end' && x.seq !== e.seq);
-  return h('section', { class: `end-card ${ok ? 'ok' : 'notok'}`, 'aria-label': several ? `Result of turn ${turn}` : 'Result', dataset: { say: `${several ? `Turn ${turn}` : 'Run'} ended: ${STATUS[e.status] || e.status}` } },
-    h('div', { class: 'end-head' }, statusDot(e.status), h('h2', null, ok ? 'Done' : STATUS[e.status] || e.status), several ? h('span', { class: 'small muted' }, `Turn ${turn}`) : null),
+  return h('section', { class: `end-card ${sure ? 'ok' : ok ? 'unsure' : 'notok'}`, 'aria-label': several ? `Result of turn ${turn}` : 'Result', dataset: { say: `${several ? `Turn ${turn}` : 'Run'} ended: ${STATUS[e.status] || e.status}` } },
+    h('div', { class: 'end-head' }, statusDot(e.status), h('h2', null, title), several ? h('span', { class: 'small muted' }, `Turn ${turn}`) : null),
     e.answer ? h('div', { class: 'answer' }, prose(e.answer)) : null,
     e.error ? h('p', { class: 'error-text' }, e.error) : null,
     e.status === 'doubted' && e.verified ? h('p', { class: 'error-text', style: 'white-space: pre-line' }, `Not confirmed by the check:\n${String(e.verified).replace(/^doubted:\s*/, '')}`) : null,
     !e.answer && !e.error ? h('p', { class: 'muted' }, 'The run ended without an answer.') : null,
-    h('dl', { class: 'end-facts' },
-      fact('Check', check, check === 'Did not agree' ? 'warn' : ''), fact('Steps', e.steps ?? '—'), fact('Time', duration(e.seconds) || '—'),
-      fact('Tokens', tokens ? count(tokens) : '—'), fact('Reasoning', usage.reasoning != null ? count(usage.reasoning) : '—'),
-      fact('Cached', usage.cache_hit != null ? pct(usage.cache_hit) : '—'), fact('Cost', usage.cost != null ? money(usage.cost) : '—')));
+    // What matters after the answer: was it checked. The figures sit beside it; the rest folds away.
+    h('div', { class: 'end-meta' },
+      h('span', { class: `check-chip ${chip[0]}` }, icon(chip[1]), chip[2]),
+      e.steps != null ? h('span', { class: 'num' }, `${e.steps} step${e.steps === 1 ? '' : 's'}`) : null,
+      duration(e.seconds) ? h('span', { class: 'num' }, duration(e.seconds)) : null,
+      usage.cost != null ? h('span', { class: 'num' }, money(usage.cost)) : null,
+      h('details', { class: 'end-more' }, h('summary', null, 'Details'),
+        h('dl', { class: 'end-facts' },
+          fact('Check', check, check === 'Agreed' ? '' : 'warn'), fact('Steps', e.steps ?? '—'), fact('Time', duration(e.seconds) || '—'),
+          fact('Tokens', tokens ? count(tokens) : '—'), fact('Reasoning', usage.reasoning != null ? count(usage.reasoning) : '—'),
+          fact('Cached', usage.cache_hit != null ? pct(usage.cache_hit) : '—'), fact('Cost', usage.cost != null ? money(usage.cost) : '—')))));
 }
 
 const fact = (k, v, cls = '') => h('div', { class: `fact ${cls}` }, h('dt', null, k), h('dd', null, String(v)));
@@ -843,10 +869,13 @@ function composer() {
   const options = button('Options', () => openNewTask(ta.value), { kind: 'quiet' });
   const newTask = button('New task', () => openNewTask(), { kind: 'quiet', hidden: true, title: 'Start a separate task' });
   const send = button('Start task', () => submit(), { kind: 'primary', 'aria-keyshortcuts': 'Control+Enter' });
-  const root = h('div', { class: 'composer' }, ta, h('div', { class: 'composer-bar' }, hint, meter, context, h('span', { class: 'spacer' }), effort, options, newTask, stop, send));
+  const root = h('div', { class: 'composer' }, ta, h('div', { class: 'composer-bar' }, effort, context, meter, h('span', { class: 'spacer' }), hint, options, newTask, stop, send));
   const grow = () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 200) + 'px'; };
   ta.addEventListener('input', grow);
-  ta.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); submit(); } });
+  ta.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); submit(); }
+    else if (ev.key === 'Escape' && !ev.isComposing) { ev.preventDefault(); ta.blur(); }   // Esc leaves the field; the text stays
+  });
   let busy = false;
 
   function live() {
@@ -909,7 +938,8 @@ function composer() {
     ta.setAttribute('aria-label', l ? 'Note for the agent' : has ? 'Next request' : 'New task');
     send.lastChild.textContent = l ? 'Send note' : has ? 'Continue' : 'Start task';
     stop.hidden = !l; options.hidden = has; newTask.hidden = !has;
-    hint.textContent = l ? 'Sends a note to the running task' : has ? 'Adds to this task' : 'Ctrl+Enter to start';
+    hint.textContent = l ? 'Ctrl+Enter sends' : has ? 'Ctrl+Enter continues' : 'Ctrl+Enter starts';
+    hint.title = l ? 'Sends a note to the running task' : has ? 'Adds a request to this task' : 'Starts a new task';
     context.hidden = has;
     syncEffort(l, has);
     syncMeter();

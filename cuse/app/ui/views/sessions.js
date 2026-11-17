@@ -86,10 +86,15 @@ function sessionRow(s) {
   return h('div', { class: `srow-wrap st-${s.status || 'none'}${selected ? ' selected' : ''}` },
     h('button', {
       class: 'srow', type: 'button', 'aria-current': selected ? 'page' : null,
-      title: s.goal, onclick: () => set({ current: s.id, view: 'run' }),
+      title: `${s.goal}
+${STATUS[s.status] || s.status || ''}, ${shortDate(s.started)}`, onclick: () => set({ current: s.id, view: 'run' }),
     }, statusDot(s.status), h('span', { class: 'sgoal' }, s.goal),
     s.scheduled ? h('span', { class: 'sched', title: 'Scheduled run', 'aria-label': 'Scheduled run' }, icon('clock')) : null,
-    s.status === 'waiting' ? h('span', { class: 'sneeds', 'aria-hidden': 'true' }, 'Needs you') : h('span', { class: 'stime' }, shortDate(s.started)),
+    // The name gets the width; the time is in the tooltip and the day heading. Only a run that
+    // wants something from the person says so in words.
+    s.status === 'waiting' ? h('span', { class: 'sneeds', 'aria-hidden': 'true' }, 'Needs you')
+      : s.status === 'doubted' ? h('span', { class: 'sflag', 'aria-hidden': 'true' }, 'Doubted')
+      : s.status === 'error' ? h('span', { class: 'sflag', 'aria-hidden': 'true' }, 'Failed') : null,
     h('span', { class: 'sr-only' }, `, ${STATUS[s.status] || s.status}`)),
     state.query && s.snippets?.length ? h('div', { class: 'ssnips' }, s.snippets.filter(Boolean).slice(0, 2).map(snippet)) : null,
     h('button', { class: `pin-run${pinned ? ' on' : ''}`, type: 'button', 'aria-label': `${pinned ? 'Unpin' : 'Pin'} ${s.goal}`, title: pinned ? 'Unpin run' : 'Pin run', 'aria-pressed': String(pinned), onclick: () => togglePinnedSession(s.id) }, icon('pin')));
