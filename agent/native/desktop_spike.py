@@ -221,6 +221,24 @@ def main() -> int:
                 time.sleep(0.6)
                 result["bm_click"] = json.loads(state.read_text())["clicks"] - n1
                 result["posted_click"] = json.loads(state.read_text())["clicks"] - n0
+            # S4d: UI Automation's Invoke pattern from this thread: no input at all.
+            try:
+                import comtypes
+                comtypes.CoInitialize()
+                import uiautomation as auto
+                n2 = json.loads(state.read_text())["clicks"]
+                names = []
+                for h, cls, box in kids:
+                    c = auto.ControlFromHandle(h)
+                    names.append((cls, c.ControlTypeName, c.Name))
+                    if cls == "Button":
+                        pat = c.GetInvokePattern()
+                        if pat:
+                            pat.Invoke()
+                time.sleep(0.8)
+                result["uia"] = (json.loads(state.read_text())["clicks"] - n2, names)
+            except Exception as e:
+                result["uia"] = (0, f"{type(e).__name__}: {str(e)[:120]}")
             entry = [k for k in kids if k is not button]
             if entry:
                 for ch in "ok7":
@@ -243,6 +261,8 @@ def main() -> int:
             rows.append(("S4b a posted click reaches it", "yes" if result.get("posted_click") else "NO", f"clicks counted {result.get('posted_click', 0)}; {result.get('tried')}"))
             rows.append(("S4b a control's own click message reaches it", "yes" if result.get("bm_click") else "NO",
                          f"clicks counted {result.get('bm_click', 0)}"))
+            u = result.get("uia", (0, "not run"))
+            rows.append(("S4d UI Automation Invoke clicks it", "yes" if u[0] else "NO", f"clicks counted {u[0]}; {u[1]}"))
             rows.append(("S4b posted keys reach it", "yes" if result.get("posted_keys") == "ok7" else "NO", f"field holds {result.get('posted_keys', '')!r}"))
         user32.GetCursorPos(ctypes.byref(cursor))
         moved = (cursor.x, cursor.y) != start

@@ -12,6 +12,7 @@ thread attached to that desktop. It moved nothing on the real desktop.
 | S4a real input (`SendInput`) reaches it | **no** | 0 events accepted: real input goes to the desktop the person is on |
 | S4b a click posted as mouse messages reaches it | **no** | tried on each child (frame, entry, native Button): 0 clicks |
 | S4b the button's own click message (`BM_CLICK`) | **no** | 0 clicks |
+| S4d UI Automation `Invoke` on the button, from that thread | **no** | the button is found as a ButtonControl, but Invoke counted 0 clicks |
 | S4b keys posted as `WM_CHAR` reach it | yes | the field held `ok7` |
 | S4c the person's pointer stayed where it was | yes | same position before and after |
 | S7 nothing appeared on the person's desktop | yes | no new window there |
@@ -35,3 +36,8 @@ thread attached to that desktop. It moved nothing on the real desktop.
      person's screen for every app.
 - Until one of these holds, sharing the PC is C1: the pause when the person touches the mouse
   or keyboard and the one key that hands the PC back (`agent/presence.py`).
+
+Later the same day: route 1 (UI Automation Invoke) was tried on the same tkinter fixture and did not
+click it either, though the control was found. tkinter draws and handles its own buttons, so it may
+simply be a poor stand-in: before the idea is dropped, repeat S4b and S4d on a WinForms or WPF window
+(a fixture started by the spike itself, never one of the owner's apps).
