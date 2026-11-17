@@ -17,6 +17,7 @@ let firstShown = 0;                // index into events of the first rendered ev
 let rendered = 0;                  // events consumed so far (index into events)
 let atBottom = true, unseen = 0;
 let seenCtx = 0;                   // events looked at for an end or a compaction (index into events)
+let nextNo = 0;                    // tool steps numbered so far, up to `rendered`: the rail's numbers are real
 const EFFORTS = [['', 'default'], ['off', 'off'], ['low', 'low'], ['medium', 'medium'], ['high', 'high']];
 
 export function mountRun(main) {
@@ -28,8 +29,12 @@ export function mountRun(main) {
   el.live = h('div', { class: 'sr-only', 'aria-live': 'polite', 'aria-atomic': 'true' });
   el.planLine = h('div', { class: 'plan-line', hidden: true });
   el.composer = composer();
+  // The band sits above the scroller, so it stays in sight however far the run is scrolled.
+  el.bandWords = h('p', { class: 'band-words' });
+  el.bandLine = h('p', { class: 'band-line' });
+  el.band = h('section', { class: 'band', 'aria-label': 'Whose turn', hidden: true }, h('div', { class: 'column' }, el.bandWords, el.bandLine));
   el.bottom = h('div', { class: 'bottom' }, h('div', { class: 'column' }, el.planLine, el.composer.root));
-  main.append(el.scroller, el.jump, el.bottom, el.live);
+  main.append(el.band, el.scroller, el.jump, el.bottom, el.live);
   // Pinned to the bottom while the person is there, whatever changes the height
   // (new rows, rows measured late by content-visibility, a card appearing).
   new ResizeObserver(() => { if (atBottom) el.scroller.scrollTop = el.scroller.scrollHeight; }).observe(el.column);
@@ -38,12 +43,12 @@ export function mountRun(main) {
   on(['events'], () => appendNew());
   on(['events'], watchContext);
   on(['ctx'], () => { el.composer.update(); });
-  on(['pending'], () => renderPending());
+  on(['pending'], () => { renderPending(); renderBand(); });
   on(['delta'], () => renderStream());
   on(['shell'], () => { updateBlocks(); renderShells(); });
   on(['events'], () => renderShells());
   setInterval(tickBlocks, 1000);
-  on(['sessions', 'runstatus'], () => { renderHeader(); el.composer.update(); renderPlanLine(); syncRewind(); });
+  on(['sessions', 'runstatus'], () => { renderHeader(); el.composer.update(); renderPlanLine(); renderAhead(); syncRewind(); });
   on(['panels'], renderPlanLine);
   setInterval(() => { const s = currentSession(); if (s && isLive(s.status)) renderHeader(); }, 1000);
 }
@@ -61,8 +66,12 @@ function render() {
   el.pending = h('div', { class: 'pending' });
   el.stream = h('div', { class: 'say streaming', hidden: true, 'aria-hidden': 'true' });   // the logged reply is announced, not each piece
   el.shells = h('div', { class: 'live-shells' });
+  el.ahead = h('ol', { class: 'ahead', 'aria-label': 'Steps still to come' });
+  el.rail = h('div', { class: 'rail' }, el.more, el.log, el.shells, el.stream, el.pending, el.ahead);
   liveRows.clear();
-  clear(el.column, el.header, el.more, el.log, el.shells, el.stream, el.pending);
+  el.bandKind = null;               // a run just opened does not animate its band
+  nextNo = 0;
+  clear(el.column, el.header, el.rail);
   renderHeader();
   if (r.load === 'idle' || r.load === 'loading') {
     el.log.append(skeleton());
@@ -75,6 +84,7 @@ function render() {
   }
   firstShown = Math.max(0, r.events.length - PAGE);
   rendered = firstShown;
+  nextNo = countSteps(r, firstShown);
   seenCtx = r.events.length;
   refreshContext(shown);          // once when the view opens; again after an end or a compaction
   renderMore();
@@ -87,6 +97,7 @@ function render() {
 
 function renderHome() {
   el.header = null;
+  renderBand();
   const recent = state.sessions.slice(0, 5);
   const starters = [
     ['globe', 'Research something', 'Gather facts from the web and save a concise answer.', 'Research a topic on the web and write the key findings to a file in my working folder.'],
@@ -94,7 +105,6 @@ function renderHome() {
     ['app', 'Work in an app', 'Use a desktop app with approvals before anything risky.', 'Open the relevant desktop app and help me complete this task: '],
   ];
   clear(el.column, h('div', { class: 'home' },
-    h('div', { class: 'home-kicker' }, 'Ready when you are'),
     h('h1', { class: 'home-title' },
       h('span', { class: 'title-line title-line-one' }, 'What will you set'),
       h('span', { class: 'title-line title-line-two' }, 'in motion?')),
@@ -106,7 +116,7 @@ function renderHome() {
     h('div', { class: 'starter-grid', role: 'group', 'aria-label': 'Task ideas' }, starters.map(([name, title, detail, goal]) =>
       h('button', { class: 'starter-card', type: 'button', onclick: () => openNewTask(goal) },
         h('span', { class: 'starter-icon', 'aria-hidden': 'true' }, icon(name)),
-        h('span', { class: 'starter-copy' }, h('strong', null, title), h('span', null, detail)), icon('chevronRight')))),
+        h('span', { class: 'starter-copy' }, h('strong', null, title), h('span', null, detail))))),
     recent.length ? h('div', { class: 'home-recent' },
       h('div', { class: 'home-recent-head' }, h('h2', { class: 'label' }, 'Recent activity'), h('span', { class: 'small muted' }, `${recent.length} shown`)),
       recent.map((s) => h('button', { class: 'home-row', type: 'button', onclick: () => set({ current: s.id }) },
@@ -129,7 +139,7 @@ function renderHeader() {
     h('span', { class: 'status' }, statusDot(status), STATUS[status] || status || ''),
     t.turns > 1 ? h('span', null, `${t.turns} turns`) : null,
     secs != null ? h('span', null, duration(secs)) : null,
-    (t.turns ? t.steps : s?.steps) ? h('span', null, `${t.turns ? t.steps : s.steps} steps`) : null,
+    (t.turns ? t.steps : s?.steps) ? h('span', null, `${t.turns ? t.steps : s.steps} step${(t.turns ? t.steps : s.steps) === 1 ? '' : 's'}`) : null,
     (t.turns ? t.cost : s?.cost) != null ? h('span', null, money(t.turns ? t.cost : s.cost)) : null,
     t.cache != null ? h('span', { title: 'Share of all input read from the provider\'s cache' }, `${pct(t.cache)} cached`) : null,
     started ? h('span', null, `Started ${clockTime(started)}`) : null,
@@ -145,8 +155,61 @@ function renderHeader() {
   if (status && !isLive(status)) actions.push(removeButton());
   clear(el.header,
     h('h1', { class: 'goal' }, goal),
-    h('div', { class: 'facts' }, facts.flatMap((f, i) => (i ? [h('span', { class: 'sep', 'aria-hidden': 'true' }, '·'), f] : [f])),
-      h('span', { class: 'spacer' }), actions));
+    h('div', { class: 'facts' }, facts, h('span', { class: 'spacer' }), actions));
+  renderBand();
+}
+
+// --- the turn band: whose turn it is, in words and colour (docs/designs/app-visual.md) ---
+
+const firstLine = (t) => String(t || '').split('\n').map((x) => x.trim()).find(Boolean) || '';
+
+// The state a run is in, as the band says it. Filled only when it is working or needs the person.
+function turnOf(r, s) {
+  const status = r.status || s?.status;
+  const q = r.pending[0];
+  if (q || status === 'waiting') {
+    const line = !q ? 'The agent is waiting for you.' : q.kind === 'question' ? firstLine(q.question) : q.what || summarize(q.tool, q.args, '').text;
+    return ['need', 'Your answer is needed', line];
+  }
+  if (status === 'running') {
+    const steps = planOf(shown);
+    const i = steps ? steps.findIndex((x) => x.status === 'in_progress') : -1;
+    return ['work', 'cuse is working', i >= 0
+      ? [h('span', { class: 'num' }, `Step ${i + 1} of ${steps.length}`), `: ${steps[i].text}`]
+      : [h('span', { class: 'num' }, `Step ${nextNo + 1}`)]];
+  }
+  if (status === 'paused') {
+    const key = state.info?.config?.desktop?.handover_key;
+    return ['paused', 'Paused for you', key ? `${key} hands it back.` : 'Resume hands it back.'];
+  }
+  if (!status) return null;
+  let end = null;
+  for (let i = r.events.length - 1; i >= 0; i--) if (r.events[i].type === 'end') { end = r.events[i]; break; }
+  const verified = end?.verified ?? s?.verified;
+  if (status === 'done') {
+    if (verified === 'yes') return ['done', 'Done', firstLine(end?.answer) || 'The run ended without an answer.'];
+    return ['unsure', 'Done, not confirmed', verified === 'no' ? 'The check did not agree with the answer.' : 'The answer was not checked.'];
+  }
+  if (status === 'doubted') return ['doubt', 'Doubted', `Not confirmed: ${firstLine(String(verified || '').replace(/^doubted:\s*/, '')) || 'the check did not agree'}`];
+  return ['stop', STATUS[status] || 'Stopped', firstLine(end?.error) || firstLine(end?.answer) || (status === 'stopped' ? 'Stopped before it finished.' : '')];
+}
+
+function renderBand() {
+  if (!el.band) return;
+  const t = state.view === 'run' && shown && el.header ? turnOf(runOf(shown), currentSession()) : null;
+  el.band.hidden = !t;
+  if (!t) { el.bandKind = null; return; }
+  const [kind, words, line] = t;
+  if (el.band.dataset.turn !== kind) {
+    el.band.dataset.turn = kind;
+    el.band.className = `band ${kind === 'work' || kind === 'need' ? 'filled ' : ''}${kind}`;
+    // The one moment that moves: the band fills from the left when the run turns to the person.
+    if (kind === 'need' && el.bandKind && el.bandKind !== 'need') { void el.band.offsetWidth; el.band.classList.add('fill-in'); }
+  }
+  el.bandKind = kind;
+  if (el.bandWords.textContent !== words) el.bandWords.textContent = words;
+  clear(el.bandLine, line);
+  el.bandLine.hidden = !line || (Array.isArray(line) && !line.length);
 }
 
 function removeButton() {
@@ -257,12 +320,20 @@ function showEarlier() {
   const from = Math.max(0, firstShown - PAGE);
   const frag = document.createDocumentFragment();
   const ctx = context(r, from);
+  ctx.n = countSteps(r, from);
   for (let i = from; i < firstShown; i++) { const row = rowFor(r.events[i], ctx, r); if (row) frag.append(row); }
   const before = el.scroller.scrollHeight;
   el.log.prepend(frag);
   el.scroller.scrollTop += el.scroller.scrollHeight - before;
   firstShown = from;
   renderMore();
+}
+
+// Tool steps before index `upto`: the next one on the rail carries this number plus one.
+function countSteps(r, upto) {
+  let n = 0;
+  for (let i = 0; i < upto; i++) if (r.events[i].type === 'tool' && r.events[i].name !== 'finish') n++;
+  return n;
 }
 
 function context(r, upto) {
@@ -279,16 +350,20 @@ function appendNew(initial = false) {
   if (rendered >= r.events.length) return;
   const frag = document.createDocumentFragment();
   const ctx = context(r, rendered);
+  ctx.n = nextNo;
   let last = null, added = 0;
   for (; rendered < r.events.length; rendered++) {
     const row = rowFor(r.events[rendered], ctx, r);
     if (row) { frag.append(row); last = row; added++; }
   }
+  nextNo = ctx.n;
   el.log.append(frag);
+  renderAhead();
+  if (!initial) renderBand();
   if (initial) return;
   if (last) el.live.textContent = last.dataset.say || '';
   if (atBottom) requestAnimationFrame(() => scrollToEnd(false));
-  else if (added) { unseen += added; el.jump.hidden = false; el.jump.lastChild.textContent = `${unseen} new · Jump to latest`; }
+  else if (added) { unseen += added; el.jump.hidden = false; el.jump.lastChild.textContent = `Jump to latest (${unseen} new)`; }
   renderPlanLine();
   touch('plan');
 }
@@ -320,7 +395,7 @@ function scrollToEnd() {
 
 function rowFor(e, ctx, r) {
   switch (e.type) {
-    case 'tool': return e.name === 'finish' ? null : toolRow(e);
+    case 'tool': return e.name === 'finish' ? null : toolRow(e, ++ctx.n);
     case 'assistant': {
       const text = (e.message?.content || '').trim();
       return text ? h('div', { class: 'say', dataset: { say: clip(text, 200) } }, prose(text)) : null;
@@ -346,17 +421,17 @@ function rowFor(e, ctx, r) {
   }
 }
 
-function toolRow(e) {
+function toolRow(e, n) {
   const s = summarize(e.name, e.args, e.content, e.data);
   const failed = e.ok === false, nochange = e.changed === false;
   const body = h('div', { class: 'step-body', hidden: true });
   const line = h('button', { class: 'step-line', type: 'button', 'aria-expanded': 'false' },
-    h('span', { class: 'chev' }, icon('chevronRight')),
     h('span', { class: `kind${failed ? ' bad' : ''}` }, icon(s.icon)),
     h('span', { class: 'step-text' }, h('span', { class: 'what' }, s.text), s.detail ? h('span', { class: 'detail mono' }, s.detail) : null),
     failed ? h('span', { class: 'tag bad' }, icon('alert'), 'Failed') : null,
     !failed && nochange ? h('span', { class: 'tag' }, 'No change') : null,
-    e.seconds >= 0.05 ? h('span', { class: 'secs' }, duration(e.seconds)) : h('span', { class: 'secs' }));
+    e.seconds >= 0.05 ? h('span', { class: 'secs' }, duration(e.seconds)) : h('span', { class: 'secs' }),
+    h('span', { class: 'chev' }, icon('chevronRight')));
   line.addEventListener('click', () => {
     const open = line.getAttribute('aria-expanded') !== 'true';
     line.setAttribute('aria-expanded', String(open));
@@ -366,7 +441,13 @@ function toolRow(e) {
   // A command that streamed in this window keeps its terminal under the step; shell_output reads one, so it gets none.
   const streamed = e.name === 'shell_run' && e.call_id ? runOf(shown).shells.get(e.call_id) : null;
   const term = streamed ? termBlock({ sid: shown, call: e.call_id, shell: streamed, e }).root : null;
-  return h('div', { class: `step${failed ? ' failed' : ''}`, dataset: { say: `${s.text}${failed ? ', failed' : ''}` } }, line, term, body);
+  return h('div', { class: `step${failed ? ' failed' : ''}`, dataset: { say: `${s.text}${failed ? ', failed' : ''}` } },
+    railMark(n, failed ? 'bad' : 'done'), line, term, body);
+}
+
+// A step's number and its node on the rail; for sight only, the row itself says the rest.
+function railMark(n, kind) {
+  return [n ? h('span', { class: 'step-n', 'aria-hidden': 'true' }, String(n)) : null, h('span', { class: `node ${kind}`, 'aria-hidden': 'true' })];
 }
 
 function fillBody(body, e) {
@@ -599,6 +680,7 @@ function renderPending() {
   const r = runOf(shown);
   clear(el.pending, r.pending.map((q) => (q.kind === 'question' ? questionCard(q) : approvalCard(q))));
   if (r.pending.length && atBottom) requestAnimationFrame(() => scrollToEnd(false));
+  renderAhead();
   if (r.pending.length) el.live.textContent = r.pending[0].kind === 'question' ? 'The agent asked you a question.' : 'The agent is waiting for your permission.';
 }
 
@@ -636,6 +718,7 @@ function approvalCard(q) {
     h('button', { class: `btn ${i === 0 ? 'primary' : ''} ${a === 'no' ? 'deny' : ''}`, type: 'button', onclick: () => pick(a), 'aria-keyshortcuts': String(i + 1) },
       h('kbd', null, String(i + 1)), h('span', null, label))));
   return h('section', { class: 'card ask', role: 'group', 'aria-label': 'Permission needed', dataset: { rid: q.id, shown: String(firstSeen(q.id)) } },
+    railMark(nextNo + 1, 'now'),
     h('div', { class: 'card-head' }, icon('shield'), h('h2', null, 'Allow this action?')),
     h('p', { class: 'what' }, q.what || s.text),
     q.why ? h('p', { class: 'muted' }, q.why) : null,
@@ -650,6 +733,7 @@ function questionCard(q) {
   const send = () => { const text = ta.value.trim(); if (text) answer(q.id, { text }); else ta.focus(); };
   ta.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); send(); } });
   const card = h('section', { class: 'card ask', role: 'group', 'aria-label': 'Question from the agent', dataset: { rid: q.id } },
+    railMark(0, 'now'),
     h('div', { class: 'card-head' }, icon('question'), h('h2', null, 'The agent asks')),
     h('p', { class: 'what' }, q.question || ''),
     ta,
@@ -675,11 +759,25 @@ function renderPlanLine() {
   const s = currentSession();
   const steps = shown && state.view === 'run' ? planOf(shown) : null;
   const live = s && isLive(runOf(shown).status || s.status);
-  if (!steps || !live || state.panels.right) { el.planLine.hidden = true; return; }
+  if (!steps || !live || state.panels.right || (runOf(shown).status || s.status) === 'running') { el.planLine.hidden = true; return; }   // working: the band says the step
   const i = steps.findIndex((x) => x.status === 'in_progress');
   if (i < 0) { el.planLine.hidden = true; return; }
   el.planLine.hidden = false;
   clear(el.planLine, icon('list'), h('span', { class: 'muted' }, `Step ${i + 1} of ${steps.length}`), h('span', { class: 'ell' }, steps[i].text));
+}
+
+// Plan steps not started yet hang off the end of the rail as rings, without numbers: one plan
+// step may take several tool steps, so a number there would be a guess.
+function renderAhead() {
+  if (!el.ahead || !shown) return;
+  const s = currentSession();
+  const r = runOf(shown);
+  const steps = isLive(r.status || s?.status) ? planOf(shown) : null;
+  const todo = (steps || []).filter((x) => x.status === 'pending').map((x) => x.text);
+  const key = todo.join('\n');
+  if (el.ahead.dataset.key === key) return;
+  el.ahead.dataset.key = key;
+  clear(el.ahead, todo.map((text) => h('li', { class: 'ahead-step' }, h('span', { class: 'node next', 'aria-hidden': 'true' }), h('span', null, text))));
 }
 
 // --- composer ---

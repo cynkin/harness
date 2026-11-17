@@ -82,13 +82,14 @@ function matchesFilter(s) {
 function sessionRow(s) {
   const selected = s.id === state.current && state.view === 'run';
   const pinned = (state.pinnedSessions || []).includes(s.id);
-  return h('div', { class: `srow-wrap${selected ? ' selected' : ''}` },
+  // The notch on the row's left edge says the run's state; a run waiting on the person says so in words.
+  return h('div', { class: `srow-wrap st-${s.status || 'none'}${selected ? ' selected' : ''}` },
     h('button', {
       class: 'srow', type: 'button', 'aria-current': selected ? 'page' : null,
       title: s.goal, onclick: () => set({ current: s.id, view: 'run' }),
     }, statusDot(s.status), h('span', { class: 'sgoal' }, s.goal),
     s.scheduled ? h('span', { class: 'sched', title: 'Scheduled run', 'aria-label': 'Scheduled run' }, icon('clock')) : null,
-    h('span', { class: 'stime' }, shortDate(s.started)),
+    s.status === 'waiting' ? h('span', { class: 'sneeds', 'aria-hidden': 'true' }, 'Needs you') : h('span', { class: 'stime' }, shortDate(s.started)),
     h('span', { class: 'sr-only' }, `, ${STATUS[s.status] || s.status}`)),
     state.query && s.snippets?.length ? h('div', { class: 'ssnips' }, s.snippets.filter(Boolean).slice(0, 2).map(snippet)) : null,
     h('button', { class: `pin-run${pinned ? ' on' : ''}`, type: 'button', 'aria-label': `${pinned ? 'Unpin' : 'Pin'} ${s.goal}`, title: pinned ? 'Unpin run' : 'Pin run', 'aria-pressed': String(pinned), onclick: () => togglePinnedSession(s.id) }, icon('pin')));

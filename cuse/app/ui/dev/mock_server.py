@@ -510,6 +510,13 @@ def seed():
     st.update(status="stopped", verified=None)
     ob = build_short("20261020-180000-aa09", now - 25 * day, "Summarise every PDF in Reports into one page.", "out_of_budget", "Stopped at the step limit after 60 steps.")
     ob["status"] = "out_of_budget"
+    # The quieter ends the turn band must still say plainly: doubted, and done but not checked.
+    db = build_short("20261114-110000-aa0b", now - 7 * 3600, "Add every invoice in Inbox to the totals sheet.", "doubted", "The totals sheet now lists 12 invoices.")
+    db["events"][-1]["verified"] = "doubted: the sheet holds 11 rows, not 12\nthe March invoice is missing"
+    db.update(status="doubted", verified=db["events"][-1]["verified"])
+    nc = build_short("20261113-090000-aa0c", now - day - 10 * 3600, "Rename the holiday photos by date taken.", "done", "Renamed 48 photos.")
+    nc["events"][-1]["verified"] = ""
+    nc["verified"] = ""
     # The running one: a real log replayed, or a made-up one.
     script = real_log()
     goal = script[0]["goal"] if script else "Compare the price of the Kindle Paperwhite on three shops."

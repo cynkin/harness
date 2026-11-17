@@ -52,3 +52,12 @@ Design: `docs/designs/app-controls.md`. Nothing committed.
   after first sight), buttons lock after one answer, runs panel floats under 760 px, wrapping
   approval buttons and composer bar.
 - Untested: the real server with a live approval; the Tauri window at narrow widths.
+
+## Visual overhaul "Whose turn", 17 Nov (docs/designs/app-visual.md, "As built")
+
+- Built and checked in the mock server, light and dark, 1280 and 375 px: the turn band (working,
+  needs you with the 240 ms fill, paused, done, done not confirmed, doubted, failed), the rail with
+  numbered nodes and the approval card on it, runs-list notches with "Needs you", Bahnschrift
+  numbers. UI tests pass (282). Shots in `docs/status/shots/app-visual-*.png`.
+- Untested: the real server and the Tauri window; the band's paused line with a real
+  `[desktop] handover_key`; Windows high-contrast mode.
