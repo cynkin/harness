@@ -356,3 +356,14 @@ frame address and field type from the browser itself (never from the model) and 
 the input channel; setting `security_auto`, `visible`, `scheduled`, `remote` in the run's
 state; masking the typed value in screenshots and the live view; the Settings page; codes from
 a mail tab; the header badge; the administrator helper (reviewed by the lead before it runs).
+
+## As built (17 Nov 2026): the gate part of section 1, by the lead
+
+- Kind `by_sight`: the first action in an app operated by looking at it asks in `ask` mode;
+  the person's yes agrees that app for the session (`Gate.approved`); allowed in `edits` and
+  `goal`; a rule may deny or ask it. The tools' facts carry `by_sight` and `app`.
+- Kind `synthetic_input`: a shell command, or a script it runs, that makes pointer or keyboard
+  input itself (SendInput, SendKeys, a pointer-automation library, and the like) is asked in
+  every mode, because it skips the screen tools' window check. Found by the bench: a run drew
+  by sending input from PowerShell.
+- `tests/harness/test_gate_sight.py`: 12 tests.

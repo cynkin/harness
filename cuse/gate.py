@@ -54,14 +54,18 @@ DEFAULT = {
     "goal_secret": "ask",       # a secret the person gave in the request, typed on the site it names:
                                 # allowed in `goal` mode, asked otherwise (by code, not the checker)
     "outside_sandbox": "ask",   # sandbox on: this one command must run without it (docs/designs/sandbox.md)
+    "by_sight": "ask",          # the first action in an app operated by looking at it (bridge.md, 1):
+                                # asked once per app and session in `ask` mode, allowed in edits and goal
+    "synthetic_input": "ask",   # a script that moves the pointer or presses keys itself, past the
+                                # screen tools' window checks
 }
 KINDS = ("purchase", "message", "delete", "overwrite", "account", "install", "system", "leave_site",
          "download", "local_file", "outside_workdir", "outside_read", "private_read", "credentials",
          "package")
 # Which kind names the decision when a call is several (a shell line that deletes and copies).
 SEVERITY = ["secret", "goal_secret", "outside_sandbox", "system", "install", "credentials", "delete", "purchase", "account",
-            "private_read", "unasked_change", "message", "outside_workdir", "outside_read", "overwrite",
-            "local_file", "leave_site", "download", "package", "create", "read", ""]
+            "private_read", "unasked_change", "synthetic_input", "message", "outside_workdir", "outside_read",
+            "overwrite", "local_file", "by_sight", "leave_site", "download", "package", "create", "read", ""]
 RANK = {"allow": 0, "ask": 1, "deny": 2}
 # Kinds a rule this conversation adds (/allow) never allows; they stay asked or refused.
 NEVER_RULED = {"purchase", "credentials", "secret", "account", "system", "outside_sandbox"}
@@ -1265,6 +1269,29 @@ def _open(call: Call, url: str, workdir: str, ctx=None) -> None:
                  f"{scheme or 'schemeless'}: address")
 
 
+# A script that makes pointer or keyboard input itself: it skips the check the screen tools make
+# (is the window under the point still the one that was looked at?).
+SYNTHETIC_INPUT = re.compile(
+    r"\bSendInput\b|\bmouse_event\b|\bkeybd_event\b|\bSetCursorPos\b|\bSendKeys\b|\bSendWait\b"
+    r"|\bpyautogui\b|\bpynput\b|\bpydirectinput\b|\bxdotool\b|\bydotool\b|\bAutoHotkey\b|\bnircmd\b"
+    r"|\bPostMessage[AW]?\b|\[System\.Windows\.Forms\.Cursor\]::Position\s*=", re.I)
+
+
+def _synthetic_input(call: "Call", command: str, cwd: str) -> None:
+    text = command
+    for seg in segments(command, cwd):              # and the scripts the command runs
+        for path in _script_paths(seg, cwd):
+            text += "\n" + _script_text(path)
+    if SYNTHETIC_INPUT.search(text) and not call.hard:
+        call.add("synthetic_input", "it sends pointer or keyboard input from a script, which skips the "
+                                    "window check; use the screen tools instead")
+
+
+def _sight_apps(ctx) -> set:
+    """Apps the person has agreed, in this session, to have operated by sight."""
+    return ctx.state.setdefault("gate_sight_apps", set()) if ctx is not None else set()
+
+
 def classify(tool, args: dict, ctx, facts: dict | None = None) -> Call:
     """The call's kinds and facts, by rule. Pure apart from looking at files."""
     call = Call()
@@ -1282,6 +1309,7 @@ def classify(tool, args: dict, ctx, facts: dict | None = None) -> Call:
         call.subject = strings[0] if strings else ""
         if tool.effect == "exec":
             _shell(call, str(args.get("command") or ""), workdir, ctx)
+            _synthetic_input(call, str(args.get("command") or ""), workdir)
         elif tool.effect == "write":
             call.add("overwrite", "it writes, and the tool does not say where")
         elif tool.effect == "external":
@@ -1300,6 +1328,7 @@ def classify(tool, args: dict, ctx, facts: dict | None = None) -> Call:
                              f"it; read it with read_file" + OWN_SETTINGS)
     elif "command" in f:
         _shell(call, str(f.get("command") or ""), str(f.get("cwd") or workdir), ctx)
+        _synthetic_input(call, str(f.get("command") or ""), str(f.get("cwd") or workdir))
         if sandbox_on(ctx) and not call.hard:
             _sandboxed_shell(call, f, ctx)
     elif "role" in f or "label" in f:
@@ -1317,6 +1346,11 @@ def classify(tool, args: dict, ctx, facts: dict | None = None) -> Call:
             _url_credentials(call, str(f["url"]), ctx)
             if tool.effect == "external":
                 call.add("download", f"it downloads {f['url']}")
+    if f.get("by_sight") and not call.hard:
+        app = str(f.get("app") or f.get("title") or "an app").strip().lower()
+        call.sight_app = app
+        if app not in _sight_apps(ctx):
+            call.add("by_sight", f"it operates {app} by looking at it, the first time in this session")
     # A tool whose whole job is one kind says so itself (a send_email tool: "message").
     if f.get("kind") in DEFAULT and not call.hard:
         call.add(f["kind"], str(f.get("why") or f"it is a {f['kind']} action"))
@@ -1481,6 +1515,8 @@ PLAIN = {
     "download": "Downloads a file ({name}).",
     "secret": "Types a secret into a password field.",
     "goal_secret": "Types the password your request gave, on the site it names ({name}).",
+    "by_sight": "Operates {name} by looking at its window and using the pointer and keyboard.",
+    "synthetic_input": "Runs a script that moves the pointer or presses keys by itself.",
 }
 _PATH = re.compile(r"[A-Za-z]:[\\/][^\s,;()'\"]*|~?/[^\s,;()'\"]*/[^\s,;()'\"]+")
 
@@ -1528,6 +1564,8 @@ def plain(decision: Decision, call, mode: str = "ask") -> str:
     if kind in ("overwrite", "delete") and call is not None and call.subject and not _PATH.fullmatch(call.subject.strip()):
         verb = "deletes" if kind == "delete" else "changes"      # a command, not one file
         return f"Runs a command that {verb} existing files: {_name(call)}. Copies are kept."
+    if kind == "by_sight":
+        return PLAIN[kind].format(name=getattr(call, "sight_app", "") or "an app")
     if kind in PLAIN:
         text = PLAIN[kind].format(name=_name(call))
         if decision.verdict == "ask" and DEFAULT.get(kind) == "goal":
@@ -1587,8 +1625,12 @@ class Gate:
                                         for k in call.kinds)
 
     def approved(self, tool, args: dict, ctx) -> None:
-        """The person said yes to an asked call: the files it creates become the run's own."""
-        _keep_created(classify(tool, args or {}, ctx), ctx)
+        """The person said yes to an asked call: the files it creates become the run's own, and an
+        app first operated by sight is agreed for the session."""
+        call = classify(tool, args or {}, ctx)
+        _keep_created(call, ctx)
+        if getattr(call, "sight_app", "") and ctx is not None:
+            _sight_apps(ctx).add(call.sight_app)
 
     def _check(self, tool, call, ctx):
         kinds = _kinds(call)
@@ -1677,6 +1719,8 @@ class Gate:
         default = DEFAULT.get(kind, "ask")
         if kind == "goal_secret":                    # the value and the site were checked by code
             return ("allow" if self.config.mode == "goal" else "ask"), None
+        if kind == "by_sight":                       # asked in `ask` mode only; then once per app
+            return ("ask" if self.config.mode == "ask" else "allow"), None
         if self.config.mode == "edits" and kind in ("overwrite", "delete") and _edits_inside(call, ctx):
             return "allow", None
         if default != "goal":

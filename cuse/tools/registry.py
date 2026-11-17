@@ -10,7 +10,7 @@ from typing import Iterable
 
 from ..types import Tool
 
-MODULES = ("core", "browser", "app", "shell", "files", "web", "system", "agents", "memory")
+MODULES = ("core", "browser", "app", "shell", "files", "web", "system", "agents", "memory", "screen")
 _tools: dict[str, Tool] = {}
 _loaded = False
 failed: dict[str, str] = {}   # module -> why it could not load (cuse doctor prints it)
@@ -71,6 +71,7 @@ SET_LINES = {
     "agents": "delegate",
     "memory": "notes and skills",
     "mcp": "tools from connected servers",
+    "screen": "work a window by looking at it",
 }
 LOADERS = ("use_tools", "tool_search")     # offered only while loading is lazy
 LAZY_TOKENS = 12000      # the shipped list is ~6000: well above it, so a few added words or one MCP server never flips hosted runs to lazy by accident

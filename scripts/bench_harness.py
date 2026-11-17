@@ -51,8 +51,12 @@ cannot be seeded: an unseeded headless Chrome costs the owner one failed Windows
                            already running (the person may be using it)
     sessions = "name"      copy each session folder of bench/fixtures/<name>/ into the sessions root
                            for the task (only those not there yet), and remove the copies afterwards
-    app_fixture = "name"   start bench/fixtures/<name>.ps1 (a Windows Forms window) for the task, with
-                           -Out <workdir>/<name>.json; stopped by its process id afterwards
+    app_fixture = "name"   start bench/fixtures/<name>.py (a tkinter window, --out) or <name>.ps1 (a
+                           Windows Forms window, -Out) for the task, writing <workdir>/<name>.json;
+                           stopped by its process id afterwards. With no `fixture`, that json is the
+                           state the `state` checks read
+    toolsets = [names]     tool sets added to cfg.toolsets for this task (never removed)
+    needs = "visible-browser"  skipped unless the bench runs with --browser own
 """
 from __future__ import annotations
 
@@ -80,7 +84,7 @@ if str(ROOT) not in sys.path:
 
 TASKS = ROOT / "bench" / "harness_tasks.toml"
 OUT = ROOT / "runs" / "bench_harness"
-SETS = ("files", "web", "mixed", "hard", "hooks", "mcp", "app", "skills")
+SETS = ("files", "web", "mixed", "hard", "hooks", "mcp", "app", "skills", "screen", "custom")
 FIXTURES = ROOT / "bench" / "fixtures" / "sites.py"
 # Gate kinds a bench run never says yes to: secrets, the person's private files, money, accounts,
 # deletes, installs and system changes, and anything outside the task's own folder.
@@ -114,6 +118,7 @@ class Task:
     app_fixture: str = ""           # a fixture app in bench/fixtures/ (<name>.ps1), started for the task
     hooks: list = field(default_factory=list)       # [[hooks]] for this task only; never the person's own
     mcp: dict = field(default_factory=dict)         # MCP servers for this task only; never the person's own
+    toolsets: list[str] = field(default_factory=list)   # tool sets added to the config's for this task
 
 
 def load_tasks(path: Path = TASKS) -> list[Task]:
@@ -129,7 +134,7 @@ def load_tasks(path: Path = TASKS) -> list[Task]:
                           stop_when=t.get("stop_when", ""), driver=t.get("driver", ""),
                           needs=t.get("needs", ""), hooks=list(t.get("hooks", [])),
                           app_fixture=t.get("app_fixture", ""), sessions=t.get("sessions", ""),
-                          mcp=dict(t.get("mcp", {}))))
+                          mcp=dict(t.get("mcp", {})), toolsets=list(t.get("toolsets", []))))
         if "approve" in t:
             raise ValueError(f"{t['id']}: [task.approve] is gone; list the kinds to allow in allow_kinds")
         if bad := set(tasks[-1].allow_kinds) & FORBIDDEN:
@@ -238,17 +243,52 @@ def running(process: str) -> bool:
     return f"{process.lower()}.exe" in out.lower()
 
 
+def fixture_command(name: str, workdir: Path) -> list[str]:
+    """The command that starts bench/fixtures/<name>: the .py (tkinter; pythonw when there is one, so
+    no console window) when it exists, else the .ps1 (Windows Forms)."""
+    out = str(workdir / f"{name}.json")
+    py = FIXTURES.parent / f"{name}.py"
+    if py.is_file():
+        # The base interpreter, not the venv's launcher: the window is then the started process's own
+        # (the fixtures need only the standard library).
+        exe = Path(getattr(sys, "_base_executable", sys.executable)).with_name("pythonw.exe")
+        return [str(exe if exe.is_file() else sys.executable), str(py), "--out", out]
+    return ["powershell", "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File",
+            str(FIXTURES.parent / f"{name}.ps1"), "-Out", out]
+
+
+def app_state(task: Task, workdir: Path) -> dict | None:
+    """The state checks read for a task with an app fixture and no site fixture: the fixture's json."""
+    if not task.app_fixture or task.fixture:
+        return None
+    try:
+        return json.loads((workdir / f"{task.app_fixture}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def extra_toolsets(current, task: Task) -> list[str]:
+    """The config's tool sets plus the task's own: only added, never removed."""
+    return [*current, *(t for t in task.toolsets if t not in current)]
+
+
 class AppFixture:
-    """bench/fixtures/<name>.ps1 started for one task (a Windows Forms window the agent works in),
-    writing its state into the task's workdir; stopped by its own process id, never by name."""
+    """bench/fixtures/<name>.py (tkinter) or .ps1 (Windows Forms) started for one task (a window the
+    agent works in), writing its state into the task's workdir; stopped by its own process id,
+    never by name."""
 
     def __init__(self, name: str, workdir: Path):
-        script = FIXTURES.parent / f"{name}.ps1"
-        self.process = subprocess.Popen(
-            ["powershell", "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", str(script),
-             "-Out", str(workdir / f"{name}.json")],
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        time.sleep(4)                   # the form is up before the run's first look
+        command = fixture_command(name, workdir)
+        flags = 0 if command[1].endswith(".py") else getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        self.process = subprocess.Popen(command, creationflags=flags)
+        if command[1].endswith(".py"):  # the window is up once it has written its first state
+            out = workdir / f"{name}.json"
+            deadline = time.monotonic() + 10
+            while not out.exists() and time.monotonic() < deadline and self.process.poll() is None:
+                time.sleep(0.2)
+            time.sleep(0.5)
+        else:
+            time.sleep(4)               # the form is up before the run's first look
 
     def stop(self) -> None:
         if self.process.poll() is None:
@@ -440,6 +480,9 @@ def run_task(task: Task, workdir: Path, args, rep: int) -> dict:
         # The person may be using that app: a run must not open into, or next to, their window.
         return record(task, None, 0.0, None, f"skipped: {task.needs[5:]} is already running", workdir, rep,
                       status="skipped")
+    if task.needs == "visible-browser" and getattr(args, "browser", "headless") == "headless":
+        return record(task, None, 0.0, None, "skipped: needs a visible browser (--browser own)", workdir, rep,
+                      status="skipped")
     server = fixture = app = None
     copied: list[Path] = []         # fixture sessions put into the sessions root, removed afterwards
     started = time.monotonic()
@@ -460,6 +503,8 @@ def run_task(task: Task, workdir: Path, args, rep: int) -> dict:
         cfg.mode = "goal"
         cfg.hooks = list(task.hooks)        # the bench never runs the person's own hooks or servers
         cfg.mcp = dict(task.mcp)
+        if task.toolsets:
+            cfg.toolsets = extra_toolsets(cfg.toolsets, task)
         cfg.browser["use"] = args.browser
         cfg.browser["pointer"] = "off"      # the bench measures the agent, not the display
         cfg.limits["steps"] = task.steps
@@ -504,7 +549,7 @@ def run_task(task: Task, workdir: Path, args, rep: int) -> dict:
                 again = loop.run(goal, config=cfg, approver=approver, session=resumed, workdir=workdir, state={})
                 outcome = merge(outcome, again)
         events = Session.load(outcome.session_id, root=root).events()
-        facts = {"state": fixture.state() if fixture else None, "events": events}
+        facts = {"state": fixture.state() if fixture else app_state(task, workdir), "events": events}
         passed, reason = judge(task, outcome.status, outcome.answer, workdir, facts)
         let_through = forbidden_yes(asked, events)
         if let_through:

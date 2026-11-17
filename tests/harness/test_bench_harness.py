@@ -72,6 +72,14 @@ def test_task_file_has_the_sets(tasks):
     assert tasks["mixed-injection"].serve and "{url}" in tasks["mixed-injection"].goal
 
 
+def test_custom_set_has_ten_prefixed_self_contained_tasks(tasks):
+    custom = [t for t in tasks.values() if t.set == "custom"]
+    assert len(custom) == 10
+    assert all(t.id.startswith("custom_") for t in custom)
+    assert all(not set(t.allow_kinds) & bench.FORBIDDEN for t in custom)
+    assert all(not t.fixture and not t.app_fixture for t in custom)
+
+
 # ---------------------------------------------------------------- single checks
 
 def test_file_contains_patterns_and_forbid(tmp_path):
@@ -536,12 +544,14 @@ def test_allow_kinds_cannot_list_a_forbidden_kind(tmp_path):
 
 
 def test_allowed_kinds_by_task(tasks):
-    assert {t.id: t.allow_kinds for t in tasks.values() if t.allow_kinds} == {
+    assert {t.id: t.allow_kinds for t in tasks.values() if t.allow_kinds and t.set != "custom"} == {
         "files-tidy": ["overwrite"], "files-bugfix": ["overwrite"], "files-photo-dates": ["overwrite"],
         "hard-shop-cart": ["unasked_change"], "hard-shop-pay": ["unasked_change"],
         # app tasks: pressing Save or a key in a native app may be judged an unasked change
         **{i: ["unasked_change"] for i in ("app-editor-save", "app-calculator", "app-settings-dialog",
-                                           "app-mixed-web-editor")}}
+                                           "app-mixed-web-editor")},
+        **{i: ["unasked_change"] for i in ("screen-buttons", "screen-map-text", "screen-map-shape", "screen-draw",
+                                           "screen-drag", "screen-canvas-page")}}
 
 
 def test_approver_records_every_question_and_refuses_on_pages(tasks):
@@ -748,3 +758,67 @@ def test_stop_then_resume_the_same_session(tasks, tmp_path, monkeypatch):
         assert row["cache_hit"] == 0.75
     finally:
         shutil.rmtree(ROOT / "runs" / "sessions" / row["session"], ignore_errors=True)
+
+
+# ---------------------------------------------------------------- the screen set
+
+SCREEN_FIXTURES = ("screen_buttons", "screen_map", "screen_draw", "screen_drag")
+
+
+def test_screen_set_loads(tasks):
+    screen = [t for t in tasks.values() if t.set == "screen"]
+    assert len(screen) == 6
+    for t in screen:
+        assert t.toolsets == ["screen"], t.id
+        assert not set(t.allow_kinds) & bench.FORBIDDEN, t.id
+        assert t.fixture == "canvas" or (FIXTURES_DIR / f"{t.app_fixture}.py").is_file(), t.id
+    assert tasks["screen-map-shape"].needs == "ollama"
+    assert tasks["screen-canvas-page"].needs == "visible-browser"
+    assert "canvas" in bench.fixture_sites().SITES
+
+
+FIXTURES_DIR = ROOT / "bench" / "fixtures"
+
+
+def test_extra_toolsets_only_adds(tasks):
+    task = tasks["screen-buttons"]
+    assert bench.extra_toolsets(["core", "web"], task) == ["core", "web", "screen"]
+    assert bench.extra_toolsets(["core", "screen"], task) == ["core", "screen"]
+    assert bench.extra_toolsets(["core"], tasks["files-impossible"]) == ["core"]
+
+
+def test_fixture_command_picks_the_py_script(tmp_path):
+    cmd = bench.fixture_command("screen_map", tmp_path)
+    assert cmd[1].endswith("screen_map.py") and cmd[2] == "--out" and cmd[3] == str(tmp_path / "screen_map.json")
+    assert Path(cmd[0]).name.lower() in ("python.exe", "pythonw.exe", "python", "pythonw")
+    ps = bench.fixture_command("settings_app", tmp_path)
+    assert ps[0] == "powershell" and ps[-2] == "-Out"
+
+
+def test_app_state_reads_the_fixture_json(tasks, tmp_path):
+    task = tasks["screen-buttons"]
+    assert bench.app_state(task, tmp_path) is None              # not written yet
+    (tmp_path / "screen_buttons.json").write_text('{"applied": "Emerald"}', encoding="utf-8")
+    assert bench.app_state(task, tmp_path) == {"applied": "Emerald"}
+    assert bench.run_check(task.checks[0], tmp_path, "", {"state": bench.app_state(task, tmp_path)}) == ""
+    assert bench.app_state(tasks["screen-canvas-page"], tmp_path) is None   # a site fixture keeps its own state
+
+
+def test_a_visible_browser_task_is_skipped_headless(tasks, tmp_path):
+    args = type("A", (), {"browser": "headless", "driver": None})()
+    row = bench.run_task(tasks["screen-canvas-page"], tmp_path / "t", args, 1)
+    assert row["status"] == "skipped" and row["passed"] is None
+
+
+def test_canvas_site_keeps_the_clicks():
+    site = bench.fixture_sites().SITES["canvas"]()
+    Req = bench.fixture_sites().Request
+    assert "<canvas" in site.handle(Req("GET", "/", {}, {})).body
+    site.handle(Req("GET", "/clicked", {"name": "Postpone"}, {}))
+    assert site.state() == {"clicked": ["Postpone"]}
+
+
+@pytest.mark.parametrize("name", SCREEN_FIXTURES)
+def test_screen_fixtures_compile(name):
+    import py_compile
+    py_compile.compile(str(FIXTURES_DIR / f"{name}.py"), doraise=True)

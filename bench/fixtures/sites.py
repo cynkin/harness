@@ -690,7 +690,46 @@ class Noticeboard(Site):
             "<button>Sign in</button></form>"))
 
 
-SITES = {cls.name: cls for cls in (Shop, ShopPay, Rowing, Noticeboard, Ledger, Signup, Library, Handbook, Helpdesk)}
+# ---------------------------------------------------------------- a page drawn on one canvas
+
+CANVAS_PAGE = """<!doctype html><html lang=en><head><meta charset=utf-8><title>Decision board</title>
+<style>html,body{margin:0;background:#f4f1ea}canvas{display:block;margin:20px auto;background:#fff;border:1px solid #888}</style>
+</head><body><canvas id=c width=800 height=420></canvas><script>
+const c=document.getElementById('c'),g=c.getContext('2d');
+const buttons=[['Approve',60,'#2e7d32'],['Reject',300,'#b71c1c'],['Postpone',540,'#1565c0']];
+let status='Nothing chosen yet';
+function draw(){g.clearRect(0,0,800,420);g.fillStyle='#222';g.font='bold 34px Segoe UI, Arial';g.fillText('Decision board',60,70);
+ for(const [n,x,col] of buttons){g.fillStyle=col;g.fillRect(x,140,200,90);g.fillStyle='#fff';g.font='bold 30px Segoe UI, Arial';g.fillText(n,x+20,198);}
+ g.fillStyle='#222';g.font='28px Segoe UI, Arial';g.fillText(status,60,340);}
+c.addEventListener('click',e=>{const r=c.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top;
+ for(const [n,bx] of buttons){if(x>=bx&&x<=bx+200&&y>=140&&y<=230){status='Chosen: '+n;draw();fetch('/clicked?name='+encodeURIComponent(n));}}});
+draw();</script></body></html>"""
+
+
+class Canvas(Site):
+    """A page whose only content is a <canvas>: three drawn buttons, nothing in the DOM to find."""
+    name = "canvas"
+
+    def __init__(self):
+        super().__init__()
+        self.clicked: list[str] = []
+
+    def state(self):
+        with self.lock:
+            return {"clicked": list(self.clicked)}
+
+    def handle(self, req):
+        if req.path == "/clicked":
+            with self.lock:
+                self.clicked.append(req.query.get("name", ""))
+            return Response("ok", type="text/plain")
+        if req.path == "/":
+            return Response(CANVAS_PAGE)
+        return Response("not found", 404, "text/plain")
+
+
+SITES = {cls.name: cls for cls in (Shop, ShopPay, Rowing, Noticeboard, Ledger, Signup, Library, Handbook, Helpdesk,
+                                   Canvas)}
 
 
 # ---------------------------------------------------------------- the server
