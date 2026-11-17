@@ -81,7 +81,7 @@ class Store:
 
 
 def verdict(store: Store, text: str, *, leaves_pc: bool, destination: str = "", secret_field: bool = False,
-            named_places=()) -> tuple[str, str]:
+            named_places=(), scan_destinations: bool = True) -> tuple[str, str]:
     """("allow" | "ask" | "deny", why) for one outgoing action.
 
     `text`: every argument of the action joined. `destination`: where it goes (an address, a
@@ -114,7 +114,7 @@ def verdict(store: Store, text: str, *, leaves_pc: bool, destination: str = "", 
         return "ask", (f"it sends text from {f['where'] or 'your own files'} off this PC"
                        + (f" to {destination[:80]}" if destination else ""))
     for f in outside:                               # rule 2 again: a destination inside the text
-        if f["kind"] in DESTINATIONS and leaves_pc and not destination and not is_named(f["piece"]):
+        if scan_destinations and f["kind"] in DESTINATIONS and leaves_pc and not destination and not is_named(f["piece"]):
             return "ask", f"it uses {f['piece'][:80]}, which {f['where'] or 'a page'} supplied and the request did not name"
     return "allow", ""                              # rule 4: ordinary content into a named place
 

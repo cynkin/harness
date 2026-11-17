@@ -192,3 +192,15 @@ C2's spike whenever a builder is free; it changes nothing until its answers are 
   uses in `cuse/steps.py` (it must set `data["refused"]` when the gate or the person said no);
   the "yes for the remaining rows" rule in the approver; journal skip of rows already done;
   the step discount; replay offering a plan; tests; the 40-record measurement.
+
+## As built (17 Nov 2026): B and C1 cores, by the designer
+
+- `cuse/provenance.py`: the store and the rules. `cuse/gate.py`: kind `from_content` (always
+  asked: no rule, `/allow` or remembered answer allows it), checked in `classify` for actions
+  that leave the PC; a page's text in a secret field is a hard deny. **It does nothing until the
+  loop keeps a store in `ctx.state["provenance"]`**: left for Opus, with the labelling of each
+  result's source in `Run.record` (see the end of `provenance.py`). When that is switched on,
+  watch the bench's ask counts; if they rise on honest tasks, narrow the token kinds, not the rules.
+- `agent/presence.py`: `hands()`, `Handover` (the key, `wait_turn`, `handed_back_since`), `label`.
+  Left for Opus: call it from every real input path, the pill, Settings, the look-again rule.
+- `tests/harness/test_gate_provenance.py`: 4 light tests.

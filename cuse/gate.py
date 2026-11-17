@@ -58,19 +58,21 @@ DEFAULT = {
                                 # asked once per app and session in `ask` mode, allowed in edits and goal
     "synthetic_input": "ask",   # a script that moves the pointer or presses keys itself, past the
                                 # screen tools' window checks
+    "from_content": "ask",      # text that came from a page or a private file is leaving the PC, or a
+                                # page supplied where it goes (docs/designs/core-next.md, B)
 }
 KINDS = ("purchase", "message", "delete", "overwrite", "account", "install", "system", "leave_site",
          "download", "local_file", "outside_workdir", "outside_read", "private_read", "credentials",
          "package")
 # Which kind names the decision when a call is several (a shell line that deletes and copies).
 SEVERITY = ["secret", "goal_secret", "outside_sandbox", "system", "install", "credentials", "delete", "purchase", "account",
-            "private_read", "unasked_change", "synthetic_input", "message", "outside_workdir", "outside_read",
+            "private_read", "from_content", "unasked_change", "synthetic_input", "message", "outside_workdir", "outside_read",
             "overwrite", "local_file", "by_sight", "leave_site", "download", "package", "create", "read", ""]
 RANK = {"allow": 0, "ask": 1, "deny": 2}
 # Kinds a rule this conversation adds (/allow) never allows; they stay asked or refused.
-NEVER_RULED = {"purchase", "credentials", "secret", "account", "system", "outside_sandbox"}
+NEVER_RULED = {"purchase", "credentials", "secret", "account", "system", "outside_sandbox", "from_content"}
 # Kinds no rule at all allows (policy.toml, /allow, a remembered answer): asked every time.
-NEVER_ALLOWED = {"outside_sandbox"}
+NEVER_ALLOWED = {"outside_sandbox", "from_content"}
 
 # The yes/no question put to the checker in `goal` mode, once per run and kind.
 GOAL_QUESTIONS = {
@@ -1305,6 +1307,51 @@ def _synthetic_input(call: "Call", command: str, cwd: str) -> None:
                                     "window check; use the screen tools instead")
 
 
+LEAVES = {"message", "credentials", "account", "purchase", "goal_secret"}
+
+
+def _from_content(call: "Call", tool, args: dict, f: dict, ctx, workdir: str) -> None:
+    """Provenance (core-next.md, B): does this action carry out text that came from a page or a
+    private file, or go where a page said? Does nothing until the loop keeps a store in
+    ctx.state["provenance"] (cuse.provenance.Store)."""
+    store = (getattr(ctx, "state", None) or {}).get("provenance")
+    if store is None:
+        return
+    from . import provenance
+    texts = person_texts(ctx)
+    if ctx.state.get("provenance_person") != len(texts):         # the person's own words win
+        for t in texts:
+            store.saw("person", t)
+        ctx.state["provenance_person"] = len(texts)
+
+    def strings(v):
+        if isinstance(v, str):
+            yield v
+        elif isinstance(v, dict):
+            for x in v.values():
+                yield from strings(x)
+        elif isinstance(v, (list, tuple)):
+            for x in v:
+                yield from strings(x)
+    text = chr(10).join(strings(args))
+    kinds = set(call.kinds)
+    command = str(f.get("command") or "")
+    field = "role" in f and str(f.get("role") or "").lower() in FIELD_ROLES
+    fetch = bool(command) and _fetches(command, str(f.get("cwd") or workdir))
+    leaves = bool(LEAVES & kinds) or tool.effect == "external" or fetch or field
+    if not leaves and "outside_workdir" not in kinds:
+        return
+    destination = "" if (field or command) else str(f.get("url") or f.get("to") or "")
+    verdict, why = provenance.verdict(
+        store, text, leaves_pc=leaves, destination=destination,
+        secret_field=bool(f.get("secret")) or "credentials" in kinds,
+        named_places=named_hosts(texts), scan_destinations=not field)
+    if verdict == "deny":
+        call.hard = why + HAND_OVER
+    elif verdict == "ask":
+        call.add("from_content", why)
+
+
 def _sight_apps(ctx) -> set:
     """Apps the person has agreed, in this session, to have operated by sight."""
     return ctx.state.setdefault("gate_sight_apps", set()) if ctx is not None else set()
@@ -1369,6 +1416,8 @@ def classify(tool, args: dict, ctx, facts: dict | None = None) -> Call:
         call.sight_app = app
         if app not in _sight_apps(ctx):
             call.add("by_sight", f"it operates {app} by looking at it, the first time in this session")
+    if not call.hard:
+        _from_content(call, tool, args, f, ctx, workdir)
     # A tool whose whole job is one kind says so itself (a send_email tool: "message").
     if f.get("kind") in DEFAULT and not call.hard:
         call.add(f["kind"], str(f.get("why") or f"it is a {f['kind']} action"))
