@@ -81,3 +81,13 @@ in `bench/harness_tasks.toml`. Not committed.
 - Bench: a task that needs a vision model has `needs = "vision"` (any model in the role), not
   `"ollama"`.
 - Not run: the grounding route (no grounding model in the chain), the canvas page in a browser.
+
+## 17 Nov, by the designer before handing over (lightly checked)
+
+- **Confidence on a mark choice.** The vision model is asked for `sure` (0 to 100) and a `second`
+  choice. Below 60 with a rival named, nothing is clicked: both marks are shown as "2 places
+  match" and the model picks by number. A reply without `sure` behaves as before.
+- **The grid of a grounding model** is a setting, `[screen] grid = 1000` (set it when the local
+  MAI-UI model is put back in the `vision` chain); without it the old guess stands.
+- Still to do: a constrained reply format, `app_survey`, file-dialog and new-window routines, the
+  visual claim check, the native pointer, calling `agent/presence.py` before every real input.

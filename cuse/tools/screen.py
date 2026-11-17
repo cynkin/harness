@@ -157,6 +157,9 @@ def _small(image):
     return image.resize((MODEL_WIDTH, round(image.height / k))), k
 
 
+UNSURE = 60                 # a mark chosen with less than this, and a rival named, is not acted on
+
+
 def _pick_mark(ctx: Context, shot, regions, target: str):
     """Route 3: which numbered region is `target`? The Region, or None."""
     from agent.native import sight
@@ -166,10 +169,20 @@ def _pick_mark(ctx: Context, shot, regions, target: str):
     raw = ask_vision(ctx, marked, (
         "Each numbered box marks a region of this window.\n" + sight.listing(regions)[:3000] +
         f"\n\nWhich number is: {target}?\nAnswer 0 unless one box is clearly it. "
-        'Reply with only {"index": <number>}.'))
+        'Reply with only {"index": <number>, "sure": <0 to 100>, "second": <the next most likely number, or 0>}.'))
     m = re.search(r'"index"\s*:\s*(\d+)', raw) or re.search(r"\d+", raw)
     n = int(m.group(1) if m and m.groups() else m.group(0)) if m else 0
-    return next((r for r in regions if r.n == n), None) if n else None
+    picked = next((r for r in regions if r.n == n), None) if n else None
+    # Confidence (docs/designs/bridge.md, 5): an unsure choice with a rival is not acted on; the
+    # two are shown and the model, or the person, picks. A reply without "sure" counts as sure,
+    # so a model that cannot give a score behaves as before.
+    sure = re.search(r'"sure"\s*:\s*(\d+)', raw)
+    second = re.search(r'"second"\s*:\s*(\d+)', raw)
+    rival = next((r for r in regions if second and r.n == int(second.group(1)) and r.n != n), None)
+    _st(ctx)["last_pick"] = {"sure": int(sure.group(1)) if sure else None, "second": rival.n if rival else 0}
+    if picked is not None and rival is not None and sure and int(sure.group(1)) < UNSURE:
+        return picked, rival
+    return picked, None
 
 
 def _ground(ctx: Context, shot, target: str):
@@ -186,7 +199,15 @@ def _ground(ctx: Context, shot, target: str):
         return None
     if x < 0 or y < 0:
         return None
-    if x <= 1000 and y <= 1000 and (small.width > 1000 or small.height > 1000):
+    # A grounding model that answers on a fixed grid (MAI-UI: 0..1000) says so in settings:
+    # `[screen] grid = 1000`. Then every answer is on that grid, whatever the picture's size.
+    # Without the setting the old guess stands: a grid only when the picture is larger than it.
+    grid = (getattr(ctx.config, "screen", None) or {}).get("grid")
+    if isinstance(grid, int) and grid > 0:
+        if x > grid or y > grid:
+            return None
+        x, y = x / grid * small.width, y / grid * small.height
+    elif x <= 1000 and y <= 1000 and (small.width > 1000 or small.height > 1000):
         x, y = x / 1000 * small.width, y / 1000 * small.height
     x, y = round(x * k), round(y * k)
     if not (0 <= x < shot.image.width and 0 <= y < shot.image.height):
@@ -291,8 +312,10 @@ def _find(ctx: Context, hwnd: int, target: str, avoid=()) -> dict:
         out.update(many=hits, route=route)
     elif how == "words" and sending(ctx, shot):
         try:
-            picked = _pick_mark(ctx, shot, usable, want)
-            if picked is not None:
+            picked, rival = _pick_mark(ctx, shot, usable, want)
+            if picked is not None and rival is not None:        # unsure: show both, click neither
+                out.update(many=[picked, rival], route="marks", unsure=True)
+            elif picked is not None:
                 out.update(found=picked, route="marks")
             else:
                 box = _ground(ctx, shot, want)
