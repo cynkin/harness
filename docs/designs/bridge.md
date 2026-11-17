@@ -103,6 +103,13 @@ and blind-repeat tests pass. Time per action by route is recorded.
   (`button` for a click). `screen_click` therefore already gets the existing click question
   (role "" and the label: the OCR text inside the target, else the target's words). The
   once-per-session ask per app (`by_sight` and `app`) is the gate's to add.
+- Learned from the bench: the driver went round the tools (pixel analysis, and input through
+  the shell, which skips every check here) when it could not tell what a drag had done, or when a
+  target was a shape next to a word. Hence: every listing says what a mark number is for; a
+  target naming a shape by its label ("the dot labelled Start") resolves to the unlabelled region
+  that word labels; a vision failure in `screen_read` falls back to the text; and every action's
+  report gives the changed area and the text that appeared, went or moved
+  (`change_summary`). The bench checks require `screen_click`/`screen_drag` themselves.
 - Not built: the native pointer twin.
 
 ## 2. Reliable over long work
@@ -329,3 +336,23 @@ faster"):
 - A command allowlist for the administrator helper: an allowlist of command names is easy to
   get around (`powershell -c ...`); the gate's kinds and the request's own words are the
   control. Kept as designed.
+
+## As built (17 Nov 2026): the core of section 4, tick A, by the lead
+
+- `cuse/vault.py`: the store (`vault.dat`, protected as the keys file is; `add`, `remove`,
+  `listing`, `find`, `choices`), the site comparison (`site`, `same_site`: https only, the name
+  in its ASCII form so look-alike letters differ, exact host and port, subdomains only when the
+  entry says so, http for this PC only), `may_use` (the tick, the main agent, a visible browser,
+  not scheduled, not remote, not locked), `check_form` (top page, frame, field type),
+  `secret_for` (the only way a secret leaves, and only after every check), `code` (RFC 6238).
+  `Refused` messages never hold a secret. `for_model` is all a tool result may say.
+- The gate lists `vault.dat` among the files no run may read or change. Locks `security_auto`
+  and `admin_helper` are known to `policy.py`.
+- `tests/harness/test_vault.py`: look-alike hosts, user-name tricks, ports, frames, field
+  types, every reason the tick does not apply, the code generator against the standard's vectors.
+
+Left for the Opus lead (W26): the `sign_in` browser tool that reads the page's top address,
+frame address and field type from the browser itself (never from the model) and types through
+the input channel; setting `security_auto`, `visible`, `scheduled`, `remote` in the run's
+state; masking the typed value in screenshots and the live view; the Settings page; codes from
+a mail tab; the header badge; the administrator helper (reviewed by the lead before it runs).

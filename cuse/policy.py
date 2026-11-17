@@ -37,6 +37,8 @@ LOCKS = {                                           # key -> (type check, what i
     "plugins_allowed": (lambda v: _strings(v), "a list of plugin names"),
     "project_trust": (lambda v: isinstance(v, bool), "true or false"),
     "remote": (lambda v: isinstance(v, bool), "true or false"),
+    "security_auto": (lambda v: isinstance(v, bool), "true or false"),
+    "admin_helper": (lambda v: isinstance(v, bool), "true or false"),
 }
 
 
