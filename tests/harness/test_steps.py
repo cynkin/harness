@@ -54,7 +54,7 @@ class Gate:
         self.verdicts, self.kinds, self.seen = verdicts or {}, kinds or {}, []
 
     def check(self, tool, args, ctx):
-        d = Decision(self.verdicts.get(tool.name, "allow"), self.kinds.get(tool.name, "message"), "it acts")
+        d = Decision(self.verdicts.get(tool.name, "allow"), self.kinds.get(tool.name, ""), "it acts")
         self.seen.append((tool.name, dict(args), d.verdict))
         return d
 

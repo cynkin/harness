@@ -181,7 +181,10 @@ class Progress:
         m.spent += 1
         self.save()
         if m.spent >= m.budget:
-            return self.stuck(f"its {m.budget} steps are used up")
+            said = self.stuck(f"its {m.budget} steps are used up")
+            m.budget = max(m.budget, m.spent + MIN_SHARE)   # one rung per spent share, not one per step
+            self.save()
+            return said
         if m.spent == m.budget - 2:
             return f"Milestone {m.id} has 2 steps left of its {m.budget}. Close it or say what blocks it."
         return ""

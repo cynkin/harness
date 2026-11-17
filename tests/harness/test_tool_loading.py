@@ -92,7 +92,7 @@ def test_the_hint_does_not_feed_the_failed_call_count(tmp_path):
     run_.unoffered_calls, run_.hinted, run_.planned = {"c1", "c2"}, set(), True
     run_.session = type("S", (), {"append": lambda *a, **k: None})()
     run_.result_chars, run_.masked, run_.ctx = 10_000, set(), None
-    run_.log_args, run_.gate_seconds, run_.splits = {}, {}, {}
+    run_.log_args, run_.gate_seconds, run_.splits, run_.journal_keys = {}, {}, {}, {}
     run_.watch = lambda call, result: seen.append(call.id)
     run_.hook = lambda *a, **k: None
     from cuse.types import ToolCall

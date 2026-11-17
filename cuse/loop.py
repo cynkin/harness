@@ -362,6 +362,12 @@ class Run:
         self.stall = ""                 # what was seen in this reply, if anything
         self.stalls = 0
         self.last_steps: deque = deque(maxlen=10)   # one line per call, for the strong model
+        # Long work (bridge.md, 2): actions that cannot be repeated are journalled before they
+        # run; the plan's steps are milestones with a share of the step budget and a ladder.
+        from . import journal, milestones
+        self.journal = journal.Journal(self.session.dir)
+        self.journal_keys: dict[str, str] = {}      # call id -> its journal key
+        self.progress = milestones.Progress.load(self.session.dir, int(ctx.config.limit("steps") or 60))
 
     # ---- the loop ---------------------------------------------------------------------------
 
@@ -459,6 +465,11 @@ class Run:
             self.accept(self.follow_up.strip(), turn, background=self.ctx.goal)
             return
         self.remind("resumed", prompts.RESUMED)
+        unsettled = self.journal.unsettled()
+        if unsettled:
+            self.remind("journal", "Before the run stopped, these were started and never marked done, so they "
+                        "may have happened. Check each before doing it again; ask the person if you cannot tell:\n"
+                        + "\n".join(f"- {e.get('what')}" for e in unsettled))
 
     def accept(self, request: str, turn: int, background: str = "") -> None:
         """The acceptance list (verification.md, 1): one helper call before the first step, kept
@@ -711,9 +722,31 @@ class Run:
                 self.ctx.state.setdefault("secrets", []).append(call.args["text"])
         if isinstance(verdict, ToolResult):
             return verdict
+        held = self.journalled(tool, call)
+        if held is not None:
+            return held
         if verdict:                     # allowed, with a note for the model (a backup was made)
             self.allowed_notes[call.id] = verdict
         return tool
+
+    def journalled(self, tool: Tool, call: ToolCall) -> ToolResult | None:
+        """An action with an effect outside this PC: refused when the journal says it was done
+        (or may have been), else written down as begun before it runs."""
+        from . import journal
+        d = self.last_decision
+        if tool.effect == "read" or tool.toolset == "core":
+            return None                 # reading, planning and notes reach nothing outside
+        if not journal.needs([d.kind] if d is not None and d.kind else [], tool.effect):
+            return None
+        k = journal.key(tool.name, call.args)
+        state, said = self.journal.guard(k)
+        if state != "run":
+            return ToolResult(said, ok=False)
+        args = _mask(call.args) if call.id in self.masked else call.args
+        self.journal.begin(k, tool.name, f"{tool.name} {json.dumps(args, ensure_ascii=False, default=str)[:160]}",
+                           step=self.steps)
+        self.journal_keys[call.id] = k
+        return None
 
     def permit(self, tool: Tool, args: dict) -> ToolResult | str | None:
         """The gate's verdict, the person's answer when it asks, then the before_tool hooks
@@ -849,8 +882,16 @@ class Run:
         self.session.append("tool", call_id=call.id, name=call.name, args=args, content=text,
                             ok=result.ok, changed=result.changed, signature=result.signature,
                             seconds=seconds, saved=saved and str(saved), data=result.data, **timed)
+        k = self.journal_keys.pop(call.id, None)
+        if k:
+            self.journal.done(k) if result.ok else self.journal.failed(k)
         if call.name == "update_plan" and result.ok:
             self.planned = True
+            self.sync_milestones()
+        elif ran and call.name != "finish":
+            said = self.progress.step()
+            if said:
+                self.remind("milestone", said)
         if call.id in self.unoffered_calls and call.name not in self.hinted:
             self.unoffered_calls.discard(call.id)
             self.hinted.add(call.name)  # the first "open its set first" is no stall or failure
@@ -858,6 +899,21 @@ class Run:
             self.watch(call, result)
         if ran and call.name != "finish":
             self.hook("after_tool", tool=call.name, args=call.args, result=result)
+
+    def sync_milestones(self) -> None:
+        """The plan's steps are the milestones. A step the plan marks done closes its milestone
+        (the review at the finish is the real check; a check per step would cost a model call)."""
+        plan = self.ctx.state.get("plan") or []
+        texts = [m.text for m in self.progress.items]
+        if [s.get("text") for s in plan] != texts:
+            self.progress.set([{"text": s.get("text")} for s in plan if s.get("text")])
+        changed = False
+        for s, m in zip(plan, self.progress.items):
+            if s.get("status") == "done" and m.state in ("open", "doing"):
+                m.state, m.evidence, changed = "closed", "the plan marks it done", True
+        if changed:
+            self.progress._share()
+            self.progress.save()
 
     # ---- finishing ----------------------------------------------------------------------------
 
@@ -997,7 +1053,9 @@ class Run:
         if self.stall:
             self.stalls += 1
             self.think_next = True
-            self.remind("stall", prompts.STALL.format(fact=self.stall) + "\n" + prompts.PLAN_NOW.format(plan=plan))
+            ladder = self.progress.stuck(self.stall.rstrip("."))
+            self.remind("stall", prompts.STALL.format(fact=self.stall) + "\n" + prompts.PLAN_NOW.format(plan=plan)
+                        + (f"\n{ladder}" if ladder else ""))
             self.stall, self.unchanged = "", 0
             self.tried.clear()
             self.views.clear()

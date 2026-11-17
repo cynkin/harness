@@ -72,7 +72,9 @@ class Gate:
         self.verdicts = verdicts or {}
 
     def check(self, tool, args, ctx):
-        return Decision(self.verdicts.get(tool.name, "allow"), "message", "it sends something")
+        verdict = self.verdicts.get(tool.name, "allow")
+        kind = "message" if verdict != "allow" or tool.effect == "external" else ""
+        return Decision(verdict, kind, "it sends something")
 
 
 class Approver:
@@ -570,3 +572,25 @@ def test_an_unknown_argument_close_to_a_real_one_is_named():
     fault = loop.schema_fault(schema, {"path": "a", "old": "b", "new": "c", "odl": "d"})
     assert "'odl' is not a parameter" in fault and "probably" not in fault      # old is already there
     assert "probably" not in loop.schema_fault(schema, {"path": "a", "old": "b", "new": "c", "zzz": 1})
+
+
+def test_an_outside_action_is_journalled_and_never_repeated(tmp_path):
+    sent = []
+    add("post", run=lambda a, c: (sent.append(a["text"]), ToolResult("posted"))[1], effect="external")
+    post = ("post", {"text": "hello"})
+    _, _, s = go(tmp_path, reply(PLAN), reply(post), reply(post), reply(done()))
+    assert sent == ["hello"]
+    results = [e for e in s.events() if e["type"] == "tool" and e["name"] == "post"]
+    assert results[1]["ok"] is False and "already done" in results[1]["content"]
+    assert (s.dir / "journal.jsonl").exists()
+
+
+def test_the_plan_becomes_milestones_and_a_stall_climbs_the_ladder(tmp_path):
+    add("look", run=lambda a, c: ToolResult("the page", signature="s1"))
+    look = ("look", {"text": "a"})
+    _, _, s = go(tmp_path, reply(PLAN), reply(look), reply(look), reply(look), reply(done()))
+    import json as _json
+    progress = _json.loads((s.dir / "progress.json").read_text(encoding="utf-8"))
+    assert progress["milestones"]
+    stall = [r for r in reminders(s) if "stall" in r["kinds"]]
+    assert "Milestone 1 is stuck" in stall[0]["content"]
