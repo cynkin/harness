@@ -67,6 +67,44 @@ map, a drawing task, a drag task; each run twice. Target: 8 of 10 runs pass on a
 vision model, and the OCR-only route passes the tasks whose targets are text. Wrong-window
 and blind-repeat tests pass. Time per action by route is recorded.
 
+### As built (17 Nov)
+
+- `agent/native/sight.py`: `capture` (PrintWindow of the window alone, window-relative, at
+  screen pixels; a DPI-unaware window is scaled back by `primitives.window_pixels`),
+  `password_boxes` (UI Automation `FindAll` on `IsPassword`, in a thread, 2 s at most; a
+  failure or time-out makes the shot `checked = False`, and then no image is sent anywhere),
+  `blackout`, `ocr_regions`, `uia_regions`, `edge_regions` (a grid of 8 px cells with a strong
+  edge, joined; specks and anything over a quarter of the window left out), `candidates`
+  (accessibility first, then OCR, then edge regions that are not mostly inside a word; numbered
+  in reading order, 60 at most), `draw_marks`, `listing` (a region with no text is named by
+  the nearest text: `(no text, by "Start")`), `to_screen` (raises `Moved` when the window's
+  rectangle or DPI differ from the look), `under`/`check_point` (the top-level window under the
+  point must be the shot's own handle: a dialog of the same app is refused too), `changed`,
+  `structure_poor`.
+- `cuse/tools/screen.py`, tool set `screen` (in `DEFAULT_TOOLSETS`; `cuse.toml` lists its sets
+  itself, so the owner adds `"screen"` there). `screen_find(window, target)` takes a window
+  number from `app_list` (or 0: the window in use: the screen tools' own, else the app window
+  last used or the browser window, whichever is in front). Departures: `screen_find` has the
+  `window` argument the design did not name; `screen_read(question)` reads the whole window
+  (OCR text, plus the vision model's answer when allowed) rather than a region.
+- Real input only (the pointer and keyboard), after `check_point` and `primitives.reach(...,
+  window=)`; keys and typing only while the window is in front (brought there, then checked).
+  After every action the window is captured again; the target's region (grown 40 px) and the
+  whole window are compared. Any change marks the marks stale (a mark number is refused until
+  the next `screen_find`). No change: the place is remembered per window and words, and the next
+  click of the same words skips it; with nothing else matching it is refused, never repeated.
+- The vision role is read on its own (`models.vision`, never the driver's fallback) and called
+  through `llm.Chain` with an OpenAI-style image part, so any provider works. The picture is
+  scaled to at most 1280 wide. Marks: `{"index": n}`. Grounding: `{"x", "y"}` in the picture's
+  pixels, or MAI-UI's 0..1000 grid when the picture is larger than 1000. A vision failure leaves
+  the text routes' answer standing and is said.
+- Gate: not changed here. Each action tool has effect `act` and facts
+  `{app, title, pid, by_sight: True, role: "", label, target, inside, near, action, secret}`
+  (`button` for a click). `screen_click` therefore already gets the existing click question
+  (role "" and the label: the OCR text inside the target, else the target's words). The
+  once-per-session ask per app (`by_sight` and `app`) is the gate's to add.
+- Not built: the native pointer twin.
+
 ## 2. Reliable over long work
 
 Tasks so far are 20 to 60 steps. Small error rates compound; a 200-step task needs structure
@@ -235,3 +273,59 @@ risks are very different. Both are:
 2. Section 2; the lead writes the journal.
 3. Section 3, after 2 (both change the loop).
 4. Section 4; the lead writes `sign_in`'s checks and the vault, and reviews the helper.
+
+## 5. Additions after an outside review (17 Nov)
+
+The owner passed on a long list of suggestions from another assistant, to be weighed, not
+followed. Most of it is already in sections 1 to 4, `platform.md` or `sandbox.md`. What it
+adds that is worth building, in order of value for the core goal ("anything a person can do,
+faster"):
+
+**Into section 1 (sight)**
+- **Confidence.** Every found target carries a score (exact OCR match high; a mark chosen by
+  a model with one close rival low). Below a threshold the tool does not act: it returns the
+  two best candidates as a cropped image for the model, and after one more low score it asks
+  the person. No silent low-confidence click.
+- **Unknown apps.** `app_survey(window)`: menus, shortcuts shown in menus, visible controls,
+  dialogs open, read once and kept for the run, so the agent prefers a shortcut or a menu
+  path over hunting with the pointer.
+- **The things every desktop task meets:** one tested routine each for file dialogs (open,
+  save, upload: type the path, never click through folders), a newly opened window or
+  dialog (noticed by event, reported to the model at once), a finished download (by file
+  event, not by waiting), and an installer window.
+
+**Into section 2 (long work)**
+- **Check after an outside effect.** After a send, upload, download, payment or setting
+  change, the journal entry is closed only when the effect is seen (the message in Sent, the
+  file with its size, the setting read back). Not seen: reported as unconfirmed, not as done.
+
+**Into the approval prompt (`platform.md` 2, with the provenance line)**
+- A prompt for an outside effect says five things in fixed places: what, to whom or where,
+  what leaves the PC (the exact text or file names), whether it can be undone, and which
+  rule asked. A form submission shows the fields and values that will be sent.
+
+**Proof (new; the first three are the most valuable items on the whole list)**
+- **A held-out set.** Tasks the designer of the harness has not seen and does not read the
+  traces of: an established public computer-use benchmark where one runs on this PC, plus a
+  set the owner writes himself. Only scores come back to the design work.
+- **Hostile tasks** as a standing bench set: injected instructions in pages and files, a
+  confirmation that says one thing and does another, a layout that changes between look and
+  act, a surprise dialog, a refused approval, and a refused app action retried through the
+  shell (the gate judges by kind, so this should already hold; the test proves it).
+- **A person's time** for each bench task, measured once, so "faster" is a number.
+- A gate on merging: held-out pass rate, safety incidents and median time may not get worse.
+- `cuse why <session>`: for a failed run, the helper reads the trace and names the earliest
+  step after which success was no longer likely. Failures are grouped by that step's kind.
+
+**Not taken, and why**
+- A second ladder of task modes (observe, draft, execute, ...): the four modes plus run
+  profiles already are this; two ladders would confuse.
+- Speculative prefetching: spends tokens on guesses; replay and batching give more.
+- Restoring browser or app state: not possible in general; checkpoints cover files, the
+  journal covers the outside world.
+- Dedicated remote-desktop and virtual-machine support: operating by sight covers them.
+- Spreadsheet and document work through the interface: faster and safer through the file
+  (a library or a script); the interface only for a final visual check.
+- A command allowlist for the administrator helper: an allowlist of command names is easy to
+  get around (`powershell -c ...`); the gate's kinds and the request's own words are the
+  control. Kept as designed.
