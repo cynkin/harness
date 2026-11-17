@@ -178,3 +178,15 @@ def label(handover: Handover) -> str:
     """The pill's words."""
     key = "+".join(p.capitalize() for p in handover.key.split("+"))
     return f"Paused for you - {key} to hand back" if handover.paused else f"cuse is working - {key} to take over"
+
+
+_shared: Handover | None = None
+
+
+def shared(key: str = "ctrl+alt+pause") -> Handover:
+    """The one Handover of this process, its key registered on first use."""
+    global _shared
+    if _shared is None:
+        _shared = Handover(key)
+        _shared.start()
+    return _shared

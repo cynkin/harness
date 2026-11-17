@@ -51,6 +51,27 @@ def _st(ctx: Context) -> dict:
     return s
 
 
+def _turn(ctx: Context) -> ToolResult | None:
+    """Whose turn is it at the mouse and keyboard (docs/designs/core-next.md, C1)? Called just
+    before real input. Waits while the person has the PC; when they hand it back (the key), the
+    action is not sent: what was looked at may have moved, so the model must look again.
+    Off unless `[desktop] handover = "on"` (the loader does not read that table yet: Opus)."""
+    desk = getattr(ctx.config, "desktop", None) or {}
+    if desk.get("handover") != "on":
+        return None
+    from agent import presence
+    h = presence.shared(str(desk.get("handover_key") or "ctrl+alt+pause"))
+    began = time.monotonic()
+    waited = h.paused or presence.hands()
+    if not h.wait_turn(cancelled=ctx.cancel.is_set):
+        return _refuse("nothing was sent: the run was stopped while the person had the PC.")
+    if waited or h.handed_back_since(began):
+        return _refuse("nothing was sent: the person was using the PC and has handed it back, so things may "
+                       "have moved. Call screen_find again, then act.")
+    presence.sent()
+    return None
+
+
 def _refuse(text: str) -> ToolResult:
     return ToolResult(text, ok=False, changed=False)
 
@@ -592,6 +613,8 @@ def _click_one(ctx: Context, target: str, button: str, count: int) -> ToolResult
             return r
         if (r := _covered(shot, point)):
             return r
+        if (r := _turn(ctx)):
+            return r
         missed = primitives.reach(*point, window=shot.hwnd)
         if missed:
             return _refuse(f"nothing was sent: {missed.get('why')}"
@@ -650,6 +673,8 @@ def screen_type(args: dict, ctx: Context) -> ToolResult:
     if not _front(shot.hwnd):
         return _refuse(f"nothing was typed: {_where(shot)} is not in front and could not be brought there. "
                        "screen_click inside it first.")
+    if (r := _turn(ctx)):
+        return r
     primitives.type_text(text)
     after, _, whole = _after(ctx, shot)
     return ToolResult(f"Typed {len(text)} characters into {_where(shot)}."
@@ -719,6 +744,8 @@ def screen_drag(args: dict, ctx: Context) -> ToolResult:
     for p in (p0, p1):
         if (r := _covered(shot, p)):
             return r
+    if (r := _turn(ctx)):
+        return r
     missed = primitives.reach(*p0, window=shot.hwnd)
     if missed:
         return _refuse(f"nothing was sent: {missed.get('why')}")
@@ -755,6 +782,8 @@ def screen_scroll(args: dict, ctx: Context) -> ToolResult:
         if r:
             return r
         if (r := _covered(shot, point)):
+            return r
+        if (r := _turn(ctx)):
             return r
         missed = primitives.reach(*point, window=shot.hwnd)
         if missed:
