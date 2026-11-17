@@ -1047,6 +1047,11 @@ def app_click_at(args: dict, ctx: Context) -> ToolResult:
     hwnd, win, r = _here(ctx)
     if r:
         return r
+    if (ctx.state.get("screen") or {}).get("by_sight", {}).get(hwnd):
+        # A window worked by sight (docs/designs/bridge.md, 1): a click at bare coordinates skips
+        # the check of what is under the pointer and the look after it.
+        return _refuse("this window is worked by sight: click with screen_click (a mark number from "
+                       "screen_find, or words), which checks the window first and looks again after")
     try:
         x, y = int(args.get("x")), int(args.get("y"))
     except (TypeError, ValueError):

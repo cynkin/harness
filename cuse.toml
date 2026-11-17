@@ -18,7 +18,7 @@ chain = ["deepseek:deepseek-flash", "ollama:qwen3:14b"]
 chain = ["jev:jev-latest", "deepseek:deepseek-flash"]
 
 [models.vision]
-chain = ["ollama:hf.co/mradermacher/MAI-UI-8B-GGUF:Q8_0"]
+chain = ["deepseek:deepseek-flash"]   # flash reads images (checked 17 Nov); v4-pro does not. Local: "ollama:hf.co/mradermacher/MAI-UI-8B-GGUF:Q8_0" (on legion, when the owner says)
 
 [providers.deepseek]
 kind = "openai"

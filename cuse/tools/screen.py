@@ -541,6 +541,9 @@ def screen_find(args: dict, ctx: Context) -> ToolResult:
             reg.n = (max((x.n for x in regions), default=0) + 1)
             n = f"mark {reg.n}"
         return ToolResult(f"{head}.\nFound {target!r} {how}: {n}, {_what(reg, regions)} at {reg.centre[0]},{reg.centre[1]}.\n"
+                          f"To act on it: screen_click(target=\"{reg.n}\") (or screen_drag / screen_scroll with that "
+                          f"number). The click checks the window first and looks again after, so there is no need "
+                          f"to confirm the place by other means.\n"
                           f"Marks ({HOW}):\n{_listing(regions)}", data=data)
     if found["many"]:
         return ToolResult(f"{head}.\n{len(found['many'])} places match {target!r}; pick one by number:\n"

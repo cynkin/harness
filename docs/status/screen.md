@@ -63,3 +63,21 @@ in `bench/harness_tasks.toml`. Not committed.
   input relies on Chrome exposing it to UI Automation; that was not checked live.
 - Real input moves the person's own pointer. Nothing checks for the person using the mouse at the
   same moment.
+
+## 17 Nov, later: the vision routes with a real model (DeepSeek flash)
+
+- `deepseek-flash` reads images (a test image: colour and a number, both right). `deepseek-v4-pro`
+  ignores the image and makes up an answer: never put it in the `vision` role. With thinking on and
+  a small answer limit flash returns an empty reply.
+- `[models.vision] chain = ["deepseek:deepseek-flash"]` by the owner's choice, for now. The local
+  MAI-UI model is downloaded on the laptop `legion` (reached by an SSH tunnel, nothing opened on
+  its network) and is not in the chain until the owner says.
+- Screen set, each task twice: text tasks 7 of 8 (`screen-drag` ran out of steps once);
+  `screen-map-shape` (needs the vision model to pick a mark) 0 of 2, then 2 of 2 after two changes:
+  `screen_find` says how to act on what it found, and `app_click_at` is refused in a window worked
+  by sight (it skips the window check and the look after). In the failed runs the vision model had
+  picked the right mark at once; the driver then re-derived the place by pixel analysis in the shell
+  and clicked by bare coordinates. One of the two passing runs still took 21 steps.
+- Bench: a task that needs a vision model has `needs = "vision"` (any model in the role), not
+  `"ollama"`.
+- Not run: the grounding route (no grounding model in the chain), the canvas page in a browser.

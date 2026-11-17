@@ -476,6 +476,10 @@ def run_task(task: Task, workdir: Path, args, rep: int) -> dict:
 
     if task.needs == "ollama" and not ollama_up():
         return record(task, None, 0.0, None, "skipped: no Ollama host answers", workdir, rep, status="skipped")
+    if task.needs == "vision":                       # any model in the vision role that can answer
+        chain = config_module.load().chain("vision")
+        if not chain or (all(m.startswith("ollama:") for m in chain) and not ollama_up()):
+            return record(task, None, 0.0, None, "skipped: no vision model answers", workdir, rep, status="skipped")
     if task.needs.startswith("idle:") and running(task.needs[5:]):
         # The person may be using that app: a run must not open into, or next to, their window.
         return record(task, None, 0.0, None, f"skipped: {task.needs[5:]} is already running", workdir, rep,

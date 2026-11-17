@@ -1185,7 +1185,7 @@ match = { name = "^screen_click$" }
 id = "screen-map-shape"
 set = "screen"
 steps = 25
-needs = "ollama"
+needs = "vision"
 toolsets = ["screen"]
 app_fixture = "screen_map"
 allow_kinds = ["unasked_change"]

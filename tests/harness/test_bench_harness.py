@@ -772,7 +772,7 @@ def test_screen_set_loads(tasks):
         assert t.toolsets == ["screen"], t.id
         assert not set(t.allow_kinds) & bench.FORBIDDEN, t.id
         assert t.fixture == "canvas" or (FIXTURES_DIR / f"{t.app_fixture}.py").is_file(), t.id
-    assert tasks["screen-map-shape"].needs == "ollama"
+    assert tasks["screen-map-shape"].needs == "vision"
     assert tasks["screen-canvas-page"].needs == "visible-browser"
     assert "canvas" in bench.fixture_sites().SITES
 
