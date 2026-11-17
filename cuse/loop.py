@@ -887,6 +887,10 @@ class Run:
                                         reason=review.plain(failing) if failing else "every line met")
                     if not failing:
                         return self.accepted(call, answer, "yes")
+                    if all(f["verdict"] == "cannot_tell" for f in failing):
+                        # Nothing was found wrong, only unseen (a submitted form shows its values
+                        # nowhere). Sending the driver back invites it to do a done-once action again.
+                        return self.accepted(call, answer, "unverified")
                     return self.not_met(call, answer, review.plain(failing))
                 self.session.append("verify", ok=None, reviewer=True, reason=f"no review: {v.error}")
         # The same answer again: the checker rechecks the point it refused, not the whole thing.

@@ -74,3 +74,11 @@ not the review's. What the review itself costs, from the sessions: the acceptanc
 - A follow-up's list and review, and stop-and-resume with a review, only in the bench's
   stop-resume task (it passed) and not in a test of their own.
 - The helper's acceptance call is in the run's cost but not in its token tally.
+
+## 17 Nov, second pass (Opus)
+
+- Reviewer replies cut from 10 to 5; reviewer effort defaults to low.
+- A review whose only failing lines are cannot_tell (nothing found wrong) now accepts the finish as `unverified` instead of sending the driver back, which invited a done-once action (a form submit) to be repeated.
+- Bench: files 8/8, median 25 s (was 33 s after review, 18 s before it); hard 11/11 run plus 1 skipped (no Ollama), median 49 s (was 91 s), hard-form-retry done again.
+- Not rerun: mixed, custom.
+

@@ -32,7 +32,9 @@ from .types import Context, Tool, ToolResult
 from .tools import registry
 from .tools.registry import params
 
-STEPS = 10                              # the reviewer's replies, the last one only for the verdict
+STEPS = 5                               # the reviewer's replies, the last one only for the verdict
+                                        # (was 10: every review on the bench passed in its first round,
+                                        # and replies are most of its time)
 READ_TOOLS = ("read_file", "list_dir", "find_files", "search_text", "web_fetch", "web_search")
 RESULT_CHARS = 6000                     # one tool result as the reviewer reads it
 ANSWER_CHARS = 3000
@@ -116,7 +118,7 @@ def model(config, checker=None):
     if not models:
         return None
     effort = config.effort_of("checker") if hasattr(config, "effort_of") else None
-    return llm.Chain(models, "reviewer", effort)
+    return llm.Chain(models, "reviewer", effort or "low")    # checking is reading, not reasoning at length
 
 
 def same_model_as_driver(config) -> bool:
