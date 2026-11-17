@@ -168,3 +168,25 @@ The shell starts the server with `--no-window --parent-pid <its own pid>`. The s
 JSON line on stdout when it is ready, `{"port": n, "token": "..."}`, and the shell opens its window
 at `http://127.0.0.1:<port>/?token=<token>`. The server exits when that parent process is gone, so
 a crashed shell never leaves a server running. A second launch brings the first window forward.
+
+## UI pass, 17 Nov
+
+A look over the app in the mock server (`cuse/app/ui/dev/mock_server.py`), dark and light, wide
+and 375 px wide. Most of it held up; three real faults were fixed.
+
+- **Approval keys 1-4 are harder to press by accident.** A held (auto-repeating) key no longer
+  answers, nor does a key typed while focus is in a field, an editable area or the terminal, nor
+  any key in the first 0.8 s after the card first appeared (measured from first sight, so a
+  redraw does not restart it). The digit now clicks the card's own button.
+- **One answer per approval card.** The four buttons lock on the first click or key, so a double
+  click cannot send two answers; they unlock if the answer did not reach the server.
+- **Narrow windows (under 760 px).** The runs panel used to stay docked and squeeze the run to a
+  sliver, which made an approval card unreadable. It now floats over the run with a scrim (like
+  the inspector under 1100 px), the strip stays beside it, a click outside or picking a run closes
+  it, and a narrow window opens with it closed. The run column padding drops to 16 px, the
+  approval buttons and the composer bar wrap, and the composer hint is hidden.
+
+Nothing about what an approval says, shows or defaults to was changed.
+
+Done when: at 375 px the approval card shows all four answers and the exact-action toggle with
+no sideways scroll; a held "3" answers nothing; a double click on "Allow once" sends one answer.

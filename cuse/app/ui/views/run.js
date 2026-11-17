@@ -611,20 +611,37 @@ export function answer(rid, body) {
 
 const CHOICES = [['once', 'Allow once'], ['session', 'Allow for this run'], ['always', 'Always allow'], ['no', "Don't allow"]];
 
+// When each request first appeared; a re-render keeps the time, so the key guard in app.js
+// measures from the first sight, not the last redraw.
+const SEEN = new Map();
+function firstSeen(id) {
+  if (!SEEN.has(id)) { SEEN.set(id, performance.now()); if (SEEN.size > 200) SEEN.delete(SEEN.keys().next().value); }
+  return SEEN.get(id);
+}
+
 function approvalCard(q) {
   const s = summarize(q.tool, q.args, '');
   const secs = state.info?.config?.limits?.approval_seconds;
   const details = h('pre', { class: 'mono code', hidden: true }, JSON.stringify(q.args ?? {}, null, 2));
   const toggle = h('button', { class: 'link', type: 'button', 'aria-expanded': 'false', onclick: () => { details.hidden = !details.hidden; toggle.setAttribute('aria-expanded', String(!details.hidden)); } }, 'Show the exact action');
-  return h('section', { class: 'card ask', role: 'group', 'aria-label': 'Permission needed', dataset: { rid: q.id } },
+  // One answer per card: the buttons lock on the first click (a double click cannot send two),
+  // and unlock if the answer fails to reach the server.
+  const pick = (a) => {
+    const btns = [...actions.querySelectorAll('button')];
+    if (btns.some((b) => b.disabled)) return;
+    btns.forEach((b) => { b.disabled = true; });
+    answer(q.id, { answer: a }).then(() => { if (state.runs.get(state.current)?.pending.some((p) => p.id === q.id)) btns.forEach((b) => { b.disabled = false; }); });
+  };
+  const actions = h('div', { class: 'card-actions' }, CHOICES.map(([a, label], i) =>
+    h('button', { class: `btn ${i === 0 ? 'primary' : ''} ${a === 'no' ? 'deny' : ''}`, type: 'button', onclick: () => pick(a), 'aria-keyshortcuts': String(i + 1) },
+      h('kbd', null, String(i + 1)), h('span', null, label))));
+  return h('section', { class: 'card ask', role: 'group', 'aria-label': 'Permission needed', dataset: { rid: q.id, shown: String(firstSeen(q.id)) } },
     h('div', { class: 'card-head' }, icon('shield'), h('h2', null, 'Allow this action?')),
     h('p', { class: 'what' }, q.what || s.text),
     q.why ? h('p', { class: 'muted' }, q.why) : null,
     h('div', { class: 'card-tool' }, icon(s.icon), h('span', { class: 'mono' }, q.tool || ''), s.detail ? h('span', { class: 'mono muted ell' }, s.detail) : null, h('span', { class: 'spacer' }), toggle),
     details,
-    h('div', { class: 'card-actions' }, CHOICES.map(([a, label], i) =>
-      h('button', { class: `btn ${i === 0 ? 'primary' : ''} ${a === 'no' ? 'deny' : ''}`, type: 'button', onclick: () => answer(q.id, { answer: a }), 'aria-keyshortcuts': String(i + 1) },
-        h('kbd', null, String(i + 1)), h('span', null, label)))),
+    actions,
     secs ? h('p', { class: 'small muted' }, `No answer in ${duration(secs)} counts as don't allow.`) : null);
 }
 

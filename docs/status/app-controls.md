@@ -45,3 +45,10 @@ Design: `docs/designs/app-controls.md`. Nothing committed.
 - Export uses a browser download; there is no Tauri save dialog.
 - The run header's clock counts paused time. Only the end record leaves it out.
 - Diagnostics checks for keys but does not call the models (the same as `cuse doctor`).
+
+## UI pass, 17 Nov (docs/designs/app.md, "UI pass, 17 Nov")
+
+- Built and checked in the mock server: approval key guard (no repeat, not while typing, 0.8 s
+  after first sight), buttons lock after one answer, runs panel floats under 760 px, wrapping
+  approval buttons and composer bar.
+- Untested: the real server with a live approval; the Tauri window at narrow widths.

@@ -887,6 +887,19 @@ code.inline { font-family: var(--mono); font-size: 12px; padding: 0 4px; border-
   .composer-context { display: none; }
   .app-brand > span:last-child { display: none; }
 }
+/* UI pass, 17 Nov: a narrow window. The runs panel floats over the run (like the inspector
+   under 1100 px) instead of squeezing it to a sliver; the run column and the approval card fit. */
+@media (max-width: 759px) {
+  .side.left { position: absolute; left: var(--strip-w); top: 0; bottom: 0; z-index: 20; width: min(var(--left-w), calc(100vw - var(--strip-w) - 24px)); box-shadow: var(--shadow); }
+  .app.left-open .frame::after { content: ''; position: absolute; inset: 0; z-index: 19; background: var(--scrim); cursor: default; }
+  .app.left-open .topbar { grid-template-columns: var(--strip-w) minmax(0, 1fr) var(--topbar-tools-w); }
+  .app.left-open .topbar-left { background: none; border-right: 0; }
+  .column { padding: 0 16px; }
+  .card-actions { flex-wrap: wrap; }
+  .card-tool { flex-wrap: wrap; }
+  .composer-bar { flex-wrap: wrap; row-gap: 4px; }
+  .composer-bar .hint { display: none; }
+}
 @media (max-width: 680px) {
   .telemetry-item { padding: 0 6px; }
   .telemetry-item:nth-child(2) b { display: none; }

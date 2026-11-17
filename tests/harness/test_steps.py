@@ -339,3 +339,23 @@ def test_a_goal_secret_step_is_masked_in_the_log(tmp_path):
     assert sub["args"]["text"] == "•••"
     outer = next(e for e in of(s, "tool") if e["name"] == "do_steps")
     assert "hunter2" not in str(outer["args"])
+
+
+
+def test_run_plan_goes_over_rows_through_the_loop_and_stops_where_told(tmp_path):
+    plan = {"rows": [{"n": "Ada", "e": "a@x"}, {"n": "Bob", "e": "b@x"}, {"n": "stop", "e": ""}],
+            "steps": [{"if": {"equals": ["{row.n}", "stop"]}, "then": "stop"},
+                      {"call": "fill", "args": {"field": "name", "text": "{row.n}"}},
+                      {"call": "fill", "args": {"field": "email", "text": "{row.e}"}},
+                      {"call": "save", "args": {}, "expect": "Saved {row.n}"}]}
+    _, _, s = go(tmp_path, reply(PLAN), reply(("run_plan", {"plan": plan})), reply(done()))
+    r = [e for e in of(s, "tool") if e["name"] == "run_plan"][0]
+    assert "Stopped at row 3 of 3" in r["content"] and "2 rows were done" in r["content"]
+    assert len(of(s, "substep")) == 6
+
+
+def test_run_plan_refuses_core_tools_and_unknown_keys(tmp_path):
+    bad = {"steps": [{"call": "finish", "args": {}}]}
+    _, _, s = go(tmp_path, reply(PLAN), reply(("run_plan", {"plan": bad})), reply(done()))
+    r = [e for e in of(s, "tool") if e["name"] == "run_plan"][0]
+    assert not r["ok"] and "not a tool this run is offered" in r["content"] and not of(s, "substep")

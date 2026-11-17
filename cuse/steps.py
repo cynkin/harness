@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from . import prompts
 from .types import ToolCall, ToolResult
 
-STEP_TOOLS = ("do_steps", "replay")
+STEP_TOOLS = ("do_steps", "replay", "run_plan")
 IN_A_LIST = ("wait",)               # the only core tool a list may hold
 MAX_STEPS = 25
 MAX_ROWS = 200
@@ -155,6 +155,60 @@ class Steps:
         else:
             self._look()
         return out
+
+    # ---- a plan (cuse/plan.py): rows and steps, run by the harness --------------------------
+
+    def plan(self, args: dict, outer: str) -> ToolResult:
+        """run_plan: the interpreter, with every call going through the loop's own path (gate,
+        person, hooks, journal) exactly as a single call would. The first refusal, failure or
+        surprise stops the plan and comes back to the model."""
+        from . import plan as plans
+        run, ctx = self.run, self.run.ctx
+        self.outer_args = args
+        lines: list[str] = []
+        n = 0
+
+        def call(name: str, a: dict):
+            nonlocal n
+            n += 1
+            tc = ToolCall(f"{outer}.{n}", name, a)
+            prep = run.prepare(tc, "")
+            if not hasattr(prep, "run"):
+                self._log(outer, tc, prep, 0.0, ran=False)
+                return ToolResult(prep.text, ok=False, data={"refused": True})
+            result, seconds = run.call_tool(prep, a, tc.id)
+            run.allowed_notes.pop(tc.id, None)
+            self._log(outer, tc, result, seconds, ran=True)
+            run.watch(tc, result)
+            run.hook("after_tool", tool=name, args=a, result=result)
+            if len(lines) < 40:
+                lines.append(f"{n}. {name}: {'ok' if result.ok else 'failed'}: {' '.join(result.text.split())[:LINE]}")
+            return result
+
+        offered = [t for t in run.offered if t in run.tools
+                   and (run.tools[t].toolset != "core" or t in IN_A_LIST)]   # no plan, finish or note from a plan
+        ctx.state["fast_steps"] = True
+        try:
+            report = plans.run(args.get("plan"), call, ctx.workdir, offered, check=bool(args.get("check")),
+                               cancelled=ctx.cancel.is_set)
+        except plans.PlanError as e:
+            return ToolResult(f"The plan was not run: {e}", ok=False)
+        finally:
+            ctx.state.pop("fast_steps", None)
+        if args.get("check"):
+            return ToolResult("Nothing was run. The first rows would make these calls:\n"
+                              + json.dumps(report.get("would"), ensure_ascii=False, indent=1)[:4000],
+                              data=report)
+        head = (f"The plan ran over all {report['rows']} rows ({report['calls']} calls)." if not report["stopped"]
+                else f"Stopped at row {report['at']} of {report['rows']}: {report['stopped']}. "
+                     f"{report['done']} rows were done before it; rows from {report['at']} on were not finished.")
+        body = [head]
+        if report["vars"]:
+            body.append("Values set: " + json.dumps(report["vars"], ensure_ascii=False)[:600])
+        body += ["", "Calls (first 40):", *lines]
+        if report["last"]:
+            body += ["", "The last call's result:", prompts.wrap(report["last"])]
+        return ToolResult("\n".join(body), ok=not report["stopped"], changed=report["calls"] > 0, data=report)
 
     # ---- calls sent on their own (the loop reports them) ----------------------------------
 

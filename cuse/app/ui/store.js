@@ -13,7 +13,8 @@ export const state = {
   view: 'run',              // run | settings | harness
   section: 'models',
   harnessTab: 'overview',   // overview | suites | runs | traces | datasets | baselines | schedules
-  panels: load('cuse.panels', { left: true, right: false }),
+  // A narrow window opens on the run: the runs panel would float over it (UI pass, 17 Nov).
+  panels: { ...load('cuse.panels', { left: true, right: false }), ...(innerWidth < 760 ? { left: false } : {}) },
   inspectorTab: 'plan',
   runs: new Map(),          // id -> { events, status, pending, status: loading|ready|error, error }
   connection: 'connecting', // connecting | open | lost

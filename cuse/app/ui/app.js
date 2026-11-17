@@ -197,7 +197,8 @@ function renderChrome() {
   $('toggle-left').setAttribute('aria-pressed', String(!!state.panels.left));
   $('toggle-right').setAttribute('aria-pressed', String(!!state.panels.right));
   $('left').hidden = !state.panels.left;
-  $('strip').hidden = !!state.panels.left;
+  // Under 760 px the runs panel floats over the run, so the strip stays beside it.
+  $('strip').hidden = !!state.panels.left && window.innerWidth >= 760;
   $('right').hidden = !state.panels.right;
   const s = currentSession();
   $('title').textContent = state.view === 'settings' ? 'Settings' : state.view === 'harness' ? 'Harness' : s ? s.goal : state.current ? '' : 'New task';
@@ -257,6 +258,11 @@ window.addEventListener('pywebviewready', showWindowControls);
 
 // --- keyboard ---
 
+function typing() {
+  const a = document.activeElement;
+  return !!a && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable || !!a.closest?.('.xterm'));
+}
+
 function onKey(ev) {
   const ctrl = ev.ctrlKey || ev.metaKey;
   const k = ev.key.toLowerCase();
@@ -272,10 +278,14 @@ function onKey(ev) {
   else if (k === 'escape') {
     if (state.view === 'settings' || state.view === 'harness') { ev.preventDefault(); closeSettings(); }
     else if (window.innerWidth < 1100 && state.panels.right) togglePanel('right');
-  } else if (!ctrl && !ev.altKey && /^[1-4]$/.test(ev.key) && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '')) {
+  } else if (!ctrl && !ev.altKey && !ev.repeat && /^[1-4]$/.test(ev.key) && !typing()) {
+    // A digit answers the approval on screen, but never a held key, never while typing, and
+    // never in the first moment after the card appears (a keystroke meant for something else).
     const r = state.current && state.runs.get(state.current);
     const q = r?.pending.find((p) => p.kind === 'approval');
-    if (q && state.view === 'run') { ev.preventDefault(); answer(q.id, { answer: ['once', 'session', 'always', 'no'][+ev.key - 1] }); }
+    const card = q && document.querySelector(`.card.ask[data-rid="${CSS.escape(q.id)}"]`);
+    const age = card ? performance.now() - (+card.dataset.shown || 0) : 0;
+    if (q && state.view === 'run' && card && age > 800) { ev.preventDefault(); card.querySelectorAll('.card-actions button')[+ev.key - 1]?.click(); }
   }
 }
 
@@ -303,6 +313,7 @@ async function boot() {
   showWindowControls();
   document.addEventListener('keydown', onKey);
   matchMedia('(max-width: 1099px)').addEventListener('change', renderChrome);
+  matchMedia('(max-width: 759px)').addEventListener('change', renderChrome);
 
   if (!hasToken()) return fatal('This window was opened without its access token. Close it and start the app again.');
   try { await refreshInfo(); }
@@ -328,6 +339,8 @@ function fatal(text) {
 // Under 1100 px the inspector floats over the run: a click on the dimmed run closes it.
 document.addEventListener('click', (ev) => {
   if (window.innerWidth < 1100 && state.panels.right && ev.target.classList?.contains('frame')) togglePanel('right');
+  // Under 760 px the runs panel floats too: a click outside it, or picking a run, closes it.
+  else if (window.innerWidth < 760 && state.panels.left && (ev.target.classList?.contains('frame') || ev.target.closest?.('.srow'))) togglePanel('left');
 });
 
 boot();

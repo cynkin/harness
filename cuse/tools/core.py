@@ -141,6 +141,32 @@ register(Tool(
                        "rows": {"type": "array", "items": {"type": "object"}}}),
     run=replay, toolset="core"))
 
+def run_plan(args: dict, ctx: Context) -> ToolResult:
+    steps = ctx.state.get("steps")
+    if steps is None:
+        return ToolResult("run_plan is not available in this run.", ok=False)
+    return steps.plan(args, str(ctx.state.get("outer_call") or "plan"))
+
+
+register(Tool(
+    name="run_plan",
+    description=(
+        "Do the same work for many records with one call: the harness runs your plan, each call "
+        "checked as if sent alone, and stops at the first refusal, failure, surprise or missing "
+        "expect. plan = {rows, steps, max_rows?}. rows: a list (at most 20), {\"file\": \"x.csv\"} "
+        "(csv or json in the working folder, read by the harness: never retype data) or "
+        "{\"from_call\": {\"call\", \"args\"}}. steps: [{\"call\": tool, \"args\": {...}, "
+        "\"expect\"?: words, \"retry\"?: 0-2}, {\"set\": name, \"from\": \"last\", \"match\": regex} "
+        "or with \"path\": \"a.b.0\", {\"if\": {\"missing\": name} | {\"equals\": [a, b]} | "
+        "{\"contains\": [a, b]}, \"then\": \"stop\" | \"skip_row\" | [steps]}]. In text, {row.col}, "
+        "{name} and {index} are filled in. check=true runs nothing and shows the first two rows' "
+        "calls. Prefer this over many single calls or do_steps lists when records are more than 3."),
+    parameters={"type": "object", "properties": {
+        "plan": {"type": "object", "description": "{rows, steps, max_rows?}"},
+        "check": {"type": "boolean", "description": "true: run nothing, show the calls of the first two rows"}},
+        "required": ["plan"]},
+    run=run_plan, toolset="core"))
+
 register(Tool(
     name="use_tools",
     description=("Open a tool set: its tools are offered from your next reply for the rest of the "
