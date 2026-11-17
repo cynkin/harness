@@ -64,6 +64,9 @@ class Config:
     effort: dict[str, str] = field(default_factory=dict)          # role -> off|low|medium|high (conversation.md 3)
     # [screen] send = "window" | "never" (bridge.md 1): with "never" no screen image goes to a model
     screen: dict = field(default_factory=lambda: {"send": "window"})
+    # [desktop] handover = "on" | "off", handover_key (core-next.md, C1): pause while the person
+    # uses the PC; one key hands it back. A project file may only turn it on, never off.
+    desktop: dict = field(default_factory=lambda: {"handover": "off", "handover_key": "ctrl+alt+pause"})
     # What the working folder's .cuse/cuse.toml would run (docs/designs/platform.md, section 0).
     # Trusted content only, and kept apart from `hooks` and `mcp`: whoever runs it must run it
     # inside the sandbox. `untrusted` is what waits for the person: {kind, status, commands, value}.
@@ -166,6 +169,8 @@ def narrow(cfg: Config, data: dict) -> None:
                     cfg.ignored.append(f"limits.{name} = {n!r}")
         elif key == "memory" and value is False:
             cfg.memory = False
+        elif key == "desktop" and isinstance(value, dict) and set(value) == {"handover"} and value["handover"] == "on":
+            cfg.desktop = {**(getattr(cfg, "desktop", None) or {}), "handover": "on"}      # only ever safer
         elif key == "screen" and isinstance(value, dict) and set(value) == {"send"} and value["send"] == "never":
             cfg.screen = {**(getattr(cfg, "screen", None) or {}), "send": "never"}   # only ever narrower
         elif key == "harness" and isinstance(value, dict):
@@ -213,4 +218,7 @@ def _load_home(path: Path | None = None) -> Config:
     cfg.sandbox = {"shell": "off", **(dict(sandbox) if isinstance(sandbox, dict) else {})}
     screen = data.get("screen") or {}
     cfg.screen = {"send": "window", **(dict(screen) if isinstance(screen, dict) else {})}
+    desktop = data.get("desktop") or {}
+    cfg.desktop = {"handover": "off", "handover_key": "ctrl+alt+pause",
+                   **(dict(desktop) if isinstance(desktop, dict) else {})}
     return cfg
