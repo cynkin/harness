@@ -7,15 +7,16 @@ export const state = {
   sessionsStatus: 'loading', // loading | ready | error
   sessionsError: '',
   query: '',
-  sessionFilter: 'all',       // all | live | needs_attention | finished
+  sessionFilter: 'all',       // the palette's task filter: all | live | needs_attention | finished
   pinnedSessions: load('cuse.pinned-sessions', []),
   current: null,            // the session shown
   view: 'run',              // run | settings | harness
   section: 'models',
   harnessTab: 'overview',   // overview | suites | runs | traces | datasets | baselines | schedules
   // A narrow window opens on the run: the runs panel would float over it (UI pass, 17 Nov).
-  panels: { ...load('cuse.panels', { left: true, right: false }), ...(innerWidth < 760 ? { left: false } : {}) },
-  inspectorTab: 'plan',
+  panels: { ...load('cuse.panels', { left: true }), ...(innerWidth < 760 ? { left: false } : {}) },
+  tab: 'overview',          // the task's view: overview | activity | technical | files (app-v3)
+  techTab: 'steps',         // Technical: steps | terminal | context | usage
   runs: new Map(),          // id -> { events, status, pending, status: loading|ready|error, error }
   connection: 'connecting', // connecting | open | lost
   theme: load('cuse.theme', 'system'),

@@ -66,7 +66,7 @@ def test_the_ui_names_the_modes_from_one_list():
     for key, label in [("plan", "Plan only"), ("ask", "Ask before risky actions"),
                        ("edits", "Edit files freely, ask for the rest"), ("goal", "Follow the goal")]:
         assert f"['{key}', '{label}'" in js
-    for name in ("inspector.js", "run.js", "sheets.js", "settings.js"):
+    for name in ("technical.js", "run.js", "task.js", "home.js", "sheets.js", "settings.js"):
         text = (UI / "views" / name).read_text(encoding="utf-8")
         assert "'Ask before risky actions'" not in text, name
 
@@ -112,7 +112,7 @@ def test_no_project_file_no_note(tmp_path):
 
 
 def test_the_ui_renders_the_project_settings_event():
-    assert "case 'project_settings'" in (UI / "views" / "run.js").read_text(encoding="utf-8")
+    assert "case 'project_settings'" in (UI / "views" / "activity.js").read_text(encoding="utf-8")
 
 
 # ---- 3. connections: MCP and hooks -------------------------------------------------------------
@@ -180,7 +180,7 @@ def test_compact_a_finished_session_and_not_a_going_one(make, monkeypatch):
 # ---- 5. search snippets ------------------------------------------------------------------------
 
 def test_snippets_are_drawn_as_text_nodes():
-    js = (UI / "views" / "sessions.js").read_text(encoding="utf-8")
+    js = (UI / "views" / "palette.js").read_text(encoding="utf-8")     # search moved to the palette (app-v3)
     assert "snippets" in js and "innerHTML" not in js
 
 

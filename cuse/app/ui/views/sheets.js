@@ -1,11 +1,9 @@
-// Centred sheets: New task, first run, the command palette. One at a time.
-import { h, clear, button, iconButton, statusDot, STATUS, shortDate } from '../dom.js';
+// Centred sheets: preview, confirm, diagnostics, first run, and the palette's frame. One at a time.
+import { h, clear, button, iconButton } from '../dom.js';
 import { icon } from '../icons.js';
-import { state, set, MODES } from '../store.js';
+import { state } from '../store.js';
 import { get, post, put, enc } from '../api.js';
-import { startTask, openSettings, openHarness, togglePanel, setTheme, toast, refreshInfo } from '../app.js';
-import { stopCurrent, exportRun } from './run.js';
-import { focusSearch } from './sessions.js';
+import { toast, refreshInfo } from '../app.js';
 
 let open = null;   // { root, close }
 
@@ -13,7 +11,7 @@ export const sheetOpen = () => !!open;
 
 export function closeSheet() { open?.close(); }
 
-function sheet({ title, label, cls = '', body, wide = false, onClose }) {
+export function sheet({ title, label, cls = '', body, wide = false, onClose }) {
   closeSheet();
   const before = document.activeElement;
   const box = h('div', { class: `sheet ${cls}${wide ? ' wide' : ''}`, role: 'dialog', 'aria-modal': 'true', 'aria-label': label || title },
@@ -51,71 +49,8 @@ function trap(ev, box) {
   else if (!ev.shiftKey && document.activeElement === last) { ev.preventDefault(); first.focus(); }
 }
 
-// --- New task ---
-
-const TOOLSETS = { core: 'Core', browser: 'Browser', app: 'Apps', shell: 'Shell', files: 'Files', web: 'Web', system: 'System', agents: 'Sub-agents', memory: 'Memory' };
-
-// The unsent goal is kept on this device; storage may be off, so neither call may throw.
-function readDraft() { try { return localStorage.getItem('cuse.task-draft') || ''; } catch { return ''; } }
-function writeDraft(text) {
-  try { text ? localStorage.setItem('cuse.task-draft', text) : localStorage.removeItem('cuse.task-draft'); } catch { /* storage is off */ }
-}
-
-export function openNewTask(goal = '') {
-  const cfg = state.info?.config || {};
-  const models = [...new Set(Object.values(cfg.models || {}).flat())];
-  const draft = goal || readDraft();
-  const goalEl = h('textarea', { class: 'input goal-input', rows: 4, placeholder: 'For example: find the cheapest flight from Leeds to Lisbon next Friday and write the options to flights.txt', 'aria-label': 'Goal', autofocus: true }, draft);
-  goalEl.value = draft;
-  const mode = select('Mode', MODES.map(([k, t]) => [k, t]), cfg.mode || 'ask');
-  const folder = h('input', { class: 'input', type: 'text', value: state.info?.workdir || '', 'aria-label': 'Working folder', spellcheck: 'false' });
-  const model = select('Model', [['', `Default${cfg.models?.driver?.[0] ? ` (${cfg.models.driver[0]})` : ''}`], ...models.map((m) => [m, m])], '');
-  const effort = select('Effort', [['', 'Default'], ['off', 'Off'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High']], '');
-  const browserUse = cfg.browser?.use || 'own';
-  const browser = select('Browser', [['headless', 'Hidden browser'], ['own', 'Separate visible browser'], ['everyday', 'Your current browser (experimental)']], browserUse);
-  const on = new Set(cfg.toolsets || Object.keys(TOOLSETS));
-  const chips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Tool sets' }, Object.entries(TOOLSETS).map(([k, label]) =>
-    h('label', { class: 'chip' }, h('input', { type: 'checkbox', checked: on.has(k), value: k, disabled: k === 'core' }), h('span', null, label))));
-  const err = h('p', { class: 'error-text', role: 'alert', hidden: true });
-  const startBtn = button('Start task', () => go(), { kind: 'primary' });
-  const go = async () => {
-    const text = goalEl.value.trim();
-    if (!text) { err.textContent = 'Write what the PC should do first.'; err.hidden = false; goalEl.focus(); return; }
-    startBtn.disabled = true;
-    try {
-      await startTask({
-        goal: text, mode: mode.value, workdir: folder.value.trim() || undefined, driver: model.value || undefined,
-        effort: effort.value || undefined,
-        browser: browser.value, toolsets: [...chips.querySelectorAll('input:checked')].map((x) => x.value),
-      });
-      writeDraft(null);
-      s.close();
-    } catch (e) { err.textContent = e.message; err.hidden = false; startBtn.disabled = false; }
-  };
-  goalEl.addEventListener('input', () => writeDraft(goalEl.value));
-  goalEl.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); go(); } });
-  const folderField = h('label', { class: 'field grow' },
-    h('span', { class: 'field-label' }, 'Working folder'),
-    h('span', { class: 'field-inline' }, folder, button('Browse', (ev) => pickFolder(folder, ev.currentTarget), { kind: 'quiet small', icon: 'folder' })));
-  const browserHint = h('p', { class: 'small muted browser-note' },
-    browserUse === 'everyday'
-      ? 'Your current browser is selected. It is experimental: use a separate browser for safer task isolation.'
-      : 'A separate visible browser keeps the task easy to supervise; hidden mode is best for unattended evaluation.');
-  const s = sheet({
-    title: 'New task', wide: true, body: h('div', { class: 'sheet-body' },
-      goalEl,
-      h('div', { class: 'choices' },
-        field('Mode', mode), field('Model', model), field('Effort', effort), field('Browser', browser),
-        folderField, browserHint),
-      h('div', { class: 'field' }, h('span', { class: 'field-label' }, 'Tool sets'), chips),
-      err,
-      h('div', { class: 'sheet-foot' }, h('span', { class: 'small muted' }, 'Ctrl+Enter to start'), h('span', { class: 'spacer' }),
-        button('Cancel', () => s.close(), { kind: 'quiet' }), startBtn)),
-  });
-}
-
 // The native folder dialog opens from the server process (POST /api/pick-folder).
-async function pickFolder(input, btn) {
+export async function pickFolder(input, btn) {
   btn.disabled = true;
   try {
     const { path } = await post('/api/pick-folder', { start: input.value.trim() });
@@ -168,10 +103,10 @@ export async function openDiagnostics() {
   } catch (e) { clear(body, h('p', { class: 'error-text', role: 'alert' }, e.message)); }
 }
 
-function select(label, options, value) {
+export function select(label, options, value) {
   return h('select', { class: 'input', 'aria-label': label }, options.map(([v, t]) => h('option', { value: v, selected: v === value }, t)));
 }
-const field = (label, control) => h('label', { class: 'field' }, h('span', { class: 'field-label' }, label), control);
+export const field = (label, control) => h('label', { class: 'field' }, h('span', { class: 'field-label' }, label), control);
 
 // --- First run ---
 
@@ -236,61 +171,4 @@ export function showResult(el, r) {
   clear(el, h('span', { class: r.ok ? 'ok-text' : 'error-text' }, icon(r.ok ? 'check' : 'alert'),
     h('span', null, r.ok ? `Works. ${r.detail || ''}` : `Did not work. ${r.detail || ''}`)),
   r.seconds ? h('span', { class: 'muted small' }, ` ${r.seconds.toFixed(1)} s`) : null);
-}
-
-// --- Command palette ---
-
-export function openPalette() {
-  const actions = [
-    ['New task', 'Ctrl N', () => openNewTask()],
-    ['Open Harness', 'Ctrl Shift H', () => openHarness()],
-    ['Search runs', 'Ctrl F', () => { if (!state.panels.left) togglePanel('left'); focusSearch(); }],
-    ['Show or hide runs', 'Ctrl B', () => togglePanel('left')],
-    ['Show or hide the inspector', 'Ctrl I', () => togglePanel('right')],
-    ['Stop the run', 'Ctrl .', () => stopCurrent()],
-    ['Duplicate current task', '', () => openNewTask(state.sessions.find((s) => s.id === state.current)?.goal || '')],
-    ['Export current run (Markdown)', '', () => exportRun(state.current, 'md')],
-    ['Run diagnostics', '', () => openDiagnostics()],
-    ['Settings', '', () => openSettings()],
-    ['Settings: models and keys', '', () => openSettings('models')],
-    ['Settings: permissions', '', () => openSettings('permissions')],
-    ['Theme: follow the system', '', () => setTheme('system')],
-    ['Theme: light', '', () => setTheme('light')],
-    ['Theme: dark', '', () => setTheme('dark')],
-    ['Theme: rose light', '', () => setTheme('rose-light')],
-    ['Theme: rose dark', '', () => setTheme('rose-dark')],
-    ['Theme: pink dark', '', () => setTheme('pink-dark')],
-    ['Theme: green dark', '', () => setTheme('green-dark')],
-    ['Theme: green light', '', () => setTheme('green-light')],
-    ['Theme: violet dark', '', () => setTheme('violet-dark')],
-    ['Theme: amber dark', '', () => setTheme('amber-dark')],
-    ['Theme: ocean light', '', () => setTheme('ocean-light')],
-  ];
-  const input = h('input', { class: 'palette-input', type: 'text', placeholder: 'Type a command or a run', 'aria-label': 'Command', role: 'combobox', 'aria-expanded': 'true', 'aria-controls': 'palette-list', autofocus: true });
-  const list = h('ul', { class: 'palette-list', id: 'palette-list', role: 'listbox', 'aria-label': 'Results' });
-  let items = [], sel = 0;
-  const draw = () => {
-    const q = input.value.trim().toLowerCase();
-    const acts = actions.filter(([t]) => !q || t.toLowerCase().includes(q)).map(([t, k, fn]) => ({ t, k, fn, kind: 'action' }));
-    const runs = state.sessions.filter((s) => !q || s.goal.toLowerCase().includes(q)).slice(0, q ? 20 : 6)
-      .map((s) => ({ t: s.goal, k: shortDate(s.started), s, fn: () => set({ current: s.id, view: 'run' }), kind: 'run' }));
-    items = [...acts, ...runs];
-    sel = Math.min(sel, Math.max(0, items.length - 1));
-    clear(list, items.length ? items.map((it, i) => h('li', {
-      id: `pal-${i}`, role: 'option', 'aria-selected': String(i === sel), class: `pal-item${i === sel ? ' on' : ''}`,
-      onmousemove: () => { if (sel !== i) { sel = i; mark(); } }, onclick: () => choose(i),
-    }, it.kind === 'run' ? statusDot(it.s.status) : icon('chevronRight'), h('span', { class: 'ell' }, it.t), it.k ? h('span', { class: 'pal-key' }, it.k) : null))
-      : h('li', { class: 'empty' }, 'Nothing matches.'));
-    input.setAttribute('aria-activedescendant', items.length ? `pal-${sel}` : '');
-  };
-  const mark = () => list.querySelectorAll('.pal-item').forEach((li, i) => { li.classList.toggle('on', i === sel); li.setAttribute('aria-selected', String(i === sel)); if (i === sel) li.scrollIntoView({ block: 'nearest' }); });
-  const choose = (i) => { const it = items[i]; if (!it) return; s.close(); it.fn(); };
-  input.addEventListener('input', () => { sel = 0; draw(); });
-  input.addEventListener('keydown', (ev) => {
-    if (ev.key === 'ArrowDown') { ev.preventDefault(); sel = Math.min(items.length - 1, sel + 1); mark(); input.setAttribute('aria-activedescendant', `pal-${sel}`); }
-    if (ev.key === 'ArrowUp') { ev.preventDefault(); sel = Math.max(0, sel - 1); mark(); input.setAttribute('aria-activedescendant', `pal-${sel}`); }
-    if (ev.key === 'Enter') { ev.preventDefault(); choose(sel); }
-  });
-  draw();
-  const s = sheet({ label: 'Command palette', cls: 'palette', body: h('div', null, h('div', { class: 'palette-top' }, icon('search'), input), list) });
 }

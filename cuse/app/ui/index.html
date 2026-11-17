@@ -10,36 +10,24 @@
 <script type="module" src="app.js"></script>
 </head>
 <body>
-<a class="skip" href="#composer">Skip to the task field</a>
+<a class="skip" href="#main">Skip to the task</a>
 <div id="app" class="app left-open">
-  <header class="topbar pywebview-drag-region" data-tauri-drag-region>
-    <div class="topbar-left pywebview-drag-region" id="topbar-left">
-      <div class="app-brand pywebview-drag-region" aria-label="cuse">
-        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><span>cuse</span>
-      </div>
-      <div id="topbar-left-actions"></div>
-    </div>
-    <div class="topbar-title pywebview-drag-region" data-tauri-drag-region><span id="title" class="ell pywebview-drag-region" data-tauri-drag-region></span></div>
-    <div class="topbar-right" id="topbar-right">
-      <div id="topbar-actions"></div>
-      <div class="window-controls" role="group" aria-label="Window controls" hidden>
-        <button class="window-control minimize" type="button" aria-label="Minimize window" title="Minimize" onclick="window.cuseWindow('minimize')"></button>
-        <button class="window-control maximize" type="button" aria-label="Maximize or restore window" title="Maximize or restore" onclick="window.cuseWindow('toggle_maximize')"></button>
-        <button class="window-control close" type="button" aria-label="Close window" title="Close" onclick="window.cuseWindow('close')"></button>
-      </div>
-    </div>
-  </header>
   <div class="frame">
-    <aside id="left" class="side left" aria-label="Runs"></aside>
-    <div id="left-resize" class="resizer" role="separator" aria-orientation="vertical" aria-label="Resize the runs panel" tabindex="0" title="Drag to resize, double-click to reset"></div>
-    <div id="strip" class="strip" hidden></div>
-    <main id="main" class="main">
+    <nav id="rail" class="rail pywebview-drag-region" aria-label="App"></nav>
+    <aside id="left" class="tcol" aria-label="Tasks"></aside>
+    <main id="main" class="main" tabindex="-1">
+      <header class="topbar pywebview-drag-region" data-tauri-drag-region>
+        <span id="title" class="topbar-title ell pywebview-drag-region" data-tauri-drag-region></span>
+        <div class="window-controls" role="group" aria-label="Window controls" hidden>
+          <button class="window-control minimize" type="button" aria-label="Minimize window" title="Minimize" onclick="window.cuseWindow('minimize')"></button>
+          <button class="window-control maximize" type="button" aria-label="Maximize or restore window" title="Maximize or restore" onclick="window.cuseWindow('toggle_maximize')"></button>
+          <button class="window-control close" type="button" aria-label="Close window" title="Close" onclick="window.cuseWindow('close')"></button>
+        </div>
+      </header>
       <div id="conn" class="conn"></div>
       <div id="run-view" class="run-view"></div>
     </main>
-    <aside id="right" class="side right" aria-label="Inspector" hidden></aside>
   </div>
-  <footer id="telemetry" class="telemetry" aria-label="Live session metrics"></footer>
 </div>
 <div id="layer"></div>
 <div id="toasts" class="toasts" aria-live="polite"></div>

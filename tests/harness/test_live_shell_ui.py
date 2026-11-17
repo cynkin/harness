@@ -96,7 +96,8 @@ def test_term_apply_chunk(js):
 # ---- no HTML from message text
 
 def test_no_inner_html_in_the_terminal_code():
-    for name in ("term.js", "app.js", "store.js", "views/run.js", "views/inspector.js"):
+    for name in ("term.js", "app.js", "store.js", "views/run.js", "views/technical.js", "views/task.js",
+                 "views/activity.js", "views/files.js", "views/nav.js", "views/palette.js", "views/home.js"):
         src = (UI / name).read_text(encoding="utf-8")
         assert not re.search(r"innerHTML|outerHTML|insertAdjacentHTML|document\.write", src), name
 
@@ -113,7 +114,7 @@ def test_terminal_text_goes_in_as_text_nodes():
 def test_the_app_handles_shell_messages_and_the_tab_exists():
     app = (UI / "app.js").read_text(encoding="utf-8")
     assert "m.type === 'shell'" in app and "touch('shell')" in app
-    assert "['terminal', 'Terminal']" in (UI / "views" / "inspector.js").read_text(encoding="utf-8")
+    assert "['terminal', 'Commands']" in (UI / "views" / "technical.js").read_text(encoding="utf-8")   # the inspector's tab, now in Technical
     run = (UI / "views" / "run.js").read_text(encoding="utf-8")
     assert "/calls/${enc(call)}/stop" in run
 

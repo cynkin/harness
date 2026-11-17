@@ -1,0 +1,131 @@
+// Activity (level 2, docs/designs/app-v3.md): what the agent did, in plain words, grouped by turn.
+// Raw arguments, results and timings are one click away in Technical ("Inspect").
+import { h, button, clip, prose, isLive, STATUS } from '../dom.js';
+import { icon } from '../icons.js';
+import { set, run as runOf, currentSession } from '../store.js';
+import { summarize, noteText, ANSWER } from '../summary.js';
+import { rewindTo, timeOf, firstLine } from './run.js';
+
+const PAGE = 300;                  // rows drawn at once; earlier ones on request
+
+/** The activity list of one run. sync() draws what arrived since; onInspect(seq) opens Technical. */
+export function createActivity(sid, { onInspect }) {
+  const r = runOf(sid);
+  const root = h('div', { class: 'act' });
+  const more = h('div', { class: 'more-slot' });
+  const list = h('ol', { class: 'act-list', role: 'log', 'aria-label': 'What the agent did' });
+  root.append(more, list);
+  let first = Math.max(0, r.events.length - PAGE);
+  let done = first;
+  let turn = 0;
+  for (let i = 0; i < first; i++) if (isTurnStart(r.events[i])) turn++;
+
+  function drawMore() {
+    more.replaceChildren();
+    if (first > 0) more.append(h('button', { class: 'more', type: 'button', onclick: earlier }, `Show ${Math.min(PAGE, first)} earlier entries (${first} hidden)`));
+  }
+  function earlier() {
+    const from = Math.max(0, first - PAGE);
+    let t = 0;
+    for (let i = 0; i < from; i++) if (isTurnStart(r.events[i])) t++;
+    const frag = document.createDocumentFragment();
+    const ctx = { turn: t };
+    for (let i = from; i < first; i++) { const row = rowFor(r.events[i], ctx); if (row) frag.append(row); }
+    list.prepend(frag);
+    first = from;
+    drawMore();
+  }
+  function rowFor(e, ctx) {
+    if (isTurnStart(e)) ctx.turn++;
+    return entry(e, ctx, sid, onInspect);
+  }
+  const handle = {
+    root,
+    /** Appends rows for new events; returns the number added. */
+    sync() {
+      if (r.load !== 'ready') return 0;
+      const frag = document.createDocumentFragment();
+      const ctx = { turn };
+      let n = 0;
+      for (; done < r.events.length; done++) { const row = rowFor(r.events[done], ctx); if (row) { frag.append(row); n++; } }
+      turn = ctx.turn;
+      list.append(frag);
+      handle.syncRewind();
+      return n;
+    },
+    syncRewind() {
+      const live = isLive(r.status || currentSession()?.status);
+      list.querySelectorAll('.rewind').forEach((b) => { b.hidden = live; });
+    },
+  };
+  drawMore();
+  handle.sync();
+  return handle;
+}
+
+const isTurnStart = (e) => e.type === 'start' || (e.type === 'user' && e.follow_up);
+
+function entry(e, ctx, sid, onInspect) {
+  switch (e.type) {
+    case 'start':
+      return turnHead(1, e.goal || '', null, e);
+    case 'user':
+      if (e.seq <= 3 && /^Goal: /.test(e.content || '')) return null;   // the goal itself, shown as turn 1
+      if (e.follow_up) return turnHead(e.turn || ctx.turn, e.request || e.content || '', e.effort, e);
+      return h('li', { class: 'act-you' }, h('span', { class: 'act-who' }, 'You'), h('div', { class: 'act-you-text' }, e.content || ''), h('span', { class: 'act-time' }, timeOf(e)));
+    case 'assistant': {
+      const text = (e.message?.content || '').trim();
+      return text ? h('li', { class: 'act-say' }, h('span', { class: 'act-who' }, 'cuse'), h('div', { class: 'act-say-text' }, prose(text))) : null;
+    }
+    case 'tool': {
+      if (e.name === 'finish') return null;
+      const s = summarize(e.name, e.args, e.content, e.data);
+      const failed = e.ok === false;
+      return h('li', { class: `act-do${failed ? ' failed' : ''}${e.name === 'update_plan' ? ' quiet' : ''}` },
+        h('span', { class: 'act-icon' }, icon(failed ? 'alert' : s.icon)),
+        h('span', { class: 'act-text' }, h('span', null, s.text), s.detail ? h('span', { class: 'act-detail mono' }, s.detail) : null),
+        failed ? h('span', { class: 'act-flag bad' }, 'Failed') : e.changed === false ? h('span', { class: 'act-flag' }, 'No change') : null,
+        h('span', { class: 'act-time' }, timeOf(e)),
+        h('button', { class: 'act-inspect', type: 'button', 'aria-label': `Inspect: ${s.text}`, title: 'Inspect in Technical', onclick: () => onInspect(e.seq) }, icon('chevronRight')));
+    }
+    case 'approval': {
+      if (e.verdict === 'allow') return null;
+      if (e.verdict === 'deny') return h('li', { class: 'act-gate deny' }, icon('shield'), h('span', null, h('strong', null, 'Blocked: '), e.reason || 'the rules do not allow this'));
+      if (!e.answer) return null;
+      return h('li', { class: `act-gate${e.answer === 'no' ? ' deny' : ''}` }, icon('shield'), h('span', null, h('strong', null, `${ANSWER[e.answer] || e.answer}: `), e.reason || e.tool || ''));
+    }
+    case 'verify':
+      return e.ok ? null : note(noteText(e));
+    case 'end': {
+      const ok = e.status === 'done' && e.verified === 'yes';
+      const words = e.status === 'done' ? (ok ? 'Done and verified' : 'Done, not verified') : STATUS[e.status] || e.status;
+      return h('li', { class: `act-end ${ok ? 'ok' : e.status === 'done' ? 'unsure' : 'bad'}` },
+        h('span', { class: 'act-end-word' }, `Turn ${ctx.turn || 1} ended: ${words}`),
+        e.answer || e.error ? h('span', { class: 'act-end-line' }, clip(firstLine(e.answer || e.error), 220)) : null);
+    }
+    case 'checkpoint':
+      return h('li', { class: 'act-checkpoint' }, icon('bookmark'), h('span', { class: 'act-text' }, h('strong', null, e.label || 'Checkpoint')),
+        h('span', { class: 'act-time' }, timeOf(e)),
+        button('Rewind here', () => rewindTo(sid, e), { kind: 'quiet small rewind', icon: 'undo' }));
+    case 'pause':
+      return note(e.on ? 'Paused by you' : 'Resumed', e.on ? 'pause' : 'play');
+    case 'fork':
+      return h('li', { class: 'act-note' }, icon('undo'), h('span', null, 'Rewound to here from an earlier task.'), button('Open the original', () => set({ current: e.source }), { kind: 'link' }));
+    case 'project_settings':       // logged at run start: the project file's widening keys, ignored
+      return note(noteText({ type: e.type, note: e.note }), 'alert');
+    case 'retry': case 'compaction': case 'compaction_short':
+      return note(noteText(e));
+    default:
+      return null;                 // reminders, system text, changes: Technical shows them
+  }
+}
+
+function turnHead(n, text, effort, e) {
+  return h('li', { class: 'act-turn' },
+    h('div', { class: 'act-turn-top' }, h('span', { class: 'act-turn-n' }, `Turn ${n}`), effort ? h('span', { class: 'act-flag' }, `Effort ${effort}`) : null, h('span', { class: 'act-time' }, timeOf(e))),
+    h('p', { class: 'act-turn-text' }, text));
+}
+
+function note(text, ic = 'dot') {
+  return h('li', { class: 'act-note' }, icon(ic), h('span', null, text));
+}

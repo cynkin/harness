@@ -66,3 +66,10 @@ Design: `docs/designs/app-controls.md`. Nothing committed.
   resizable remembered sidebar, clearer status words, answer-first result card with a visible
   verification chip, rebuilt composer (Esc leaves the field). UI tests pass (282). Shots in
   `docs/status/shots/redesign-*.png`. Untested: Tauri window, display scaling above 150 %.
+- **App v3 "Desk and ledger" (17 Nov, `docs/designs/app-v3.md`)**: frontend rebuilt (replaces Calm
+  desk; old version tagged `ui-calm-desk`): app rail, task column grouped by Needs you / Running /
+  Pinned / day with two-line previews and hover actions, search palette with snippets and filters,
+  a New task screen, a task workspace with header, attention area, Overview / Activity / Technical
+  / Files tabs and a "Continue this task" dock. Approval guards and locking carried over. Checked
+  in the mock (dark and light, 1440, 1100x700, 900x600); UI tests pass. Shots in
+  `docs/status/shots/v3-*.png`. Untested: real server, Tauri window, dev window controls, scaling.

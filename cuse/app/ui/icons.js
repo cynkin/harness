@@ -47,6 +47,8 @@ const P = {
   sun: '<circle cx="8" cy="8" r="3"/><path d="M8 1.8v1.4M8 12.8v1.4M14.2 8h-1.4M3.2 8H1.8M12.4 3.6l-1 1M4.6 11.4l-1 1M12.4 12.4l-1-1M4.6 4.6l-1-1"/>',
   cpu: '<rect x="4" y="4" width="8" height="8" rx="1"/><path d="M6.5 2v2M9.5 2v2M6.5 12v2M9.5 12v2M2 6.5h2M2 9.5h2M12 6.5h2M12 9.5h2"/>',
   dot: '<circle cx="8" cy="8" r="1.5"/>',
+  dots: '<circle cx="3.5" cy="8" r=".9" fill="currentColor"/><circle cx="8" cy="8" r=".9" fill="currentColor"/><circle cx="12.5" cy="8" r=".9" fill="currentColor"/>',
+  tasks: '<path d="M2.5 4h11M2.5 8h11M2.5 12h7"/>',
   send: '<path d="M8 13V3.5M4 7.5l4-4 4 4"/>',
   external: '<path d="M9 2.5h4.5V7M13.5 2.5L8 8M11.5 9.5v3c0 .6-.4 1-1 1h-7c-.6 0-1-.4-1-1v-7c0-.6.4-1 1-1h3"/>',
   command: '<path d="M6 6h4v4H6zM6 6V4.5A1.5 1.5 0 104.5 6zM10 6V4.5A1.5 1.5 0 1111.5 6zM6 10v1.5A1.5 1.5 0 114.5 10zM10 10v1.5a1.5 1.5 0 101.5-1.5z"/>',
