@@ -331,7 +331,8 @@ def test_finish_refused_goes_back_to_the_model_then_accepted(tmp_path):
 def test_finish_refused_twice_then_the_run_ends_with_the_doubt_recorded(tmp_path):
     out, _, s = go(tmp_path, reply(PLAN), reply(done()), reply(done()), reply(done()),
                    checker=Checker(False, False, False))
-    assert out.status == "done" and out.verified.startswith("doubted: ")
+    # verification.md, 6: a doubted result is never reported as done
+    assert out.status == "doubted" and out.verified.startswith("doubted: ")
     assert sum("Not finished" in r["content"] for r in results(s)) == 2
 
 

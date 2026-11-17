@@ -63,12 +63,23 @@ function models() {
   el.page.append(section('Model for each role',
     h('p', { class: 'small muted' }, 'As provider:model. List more than one, separated by commas, to fall back in order.'),
     h('div', { class: 'roles' }, rows),
+    reviewerNote(cfg),
     h('div', { class: 'row' }, button('Save models', () => {
       const m = {};
       for (const [r, i] of Object.entries(inputs)) m[r] = i.value.split(',').map((x) => x.trim()).filter(Boolean);
       saveSettings({ models: m }, 'Models');
     }, { kind: 'primary' }))));
   effortBlock();
+}
+
+// The reviewer of a finish runs on the checker's first chat model (docs/designs/verification.md, 5):
+// a different model from the driver's catches more of the driver's own mistakes.
+function reviewerNote(cfg) {
+  const driver = (cfg.driver || [])[0];
+  const chat = (cfg.checker || []).find((s) => !s.startsWith('jev:')) || driver;
+  return h('p', { class: 'small muted' }, chat && chat === driver
+    ? `The reviewer that checks a finished result runs on ${chat}, the same model as the main model. A different chat model in "Checks the result" is a better second pair of eyes.`
+    : `The reviewer that checks a finished result runs on ${chat || 'the checker'}, a different model from the main model.`);
 }
 
 // How hard each role thinks. "Default" writes nothing, so the provider's own default applies.

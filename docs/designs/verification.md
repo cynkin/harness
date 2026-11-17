@@ -64,3 +64,45 @@ second pair of eyes.
 - The owner's `custom` set, run once for the score only: reported as it is. The traces stay
   unread unless he says otherwise.
 - `docs/status/verification.md` says what was run and what was not.
+
+## As built (17 Nov 2026, Opus)
+
+- `cuse/acceptance.py`: `make` (one helper call, JSON: `lines`, `unchanged`, `exists`, `outputs`
+  with a format of csv, json, number or text), `add` (appends the turn to `<session>/acceptance.json`
+  with a sha256 checkpoint of every `unchanged` file, taken before the first step), `render` (the
+  driver's reminder before its first step), `code_checks` (changed or deleted `unchanged` file,
+  missing output, an output that does not parse in its format). The loop keeps only paths with a
+  file suffix, so a phrase the helper took for a path cannot refuse every finish.
+- `cuse/review.py`: the reviewer. Its first message is `first_message(request, lines, files,
+  answer)` and nothing else; a test holds it free of the transcript, plan, notes and evidence.
+  Tools: an explicit list of the registry's reading tools (`read_file`, `list_dir`, `find_files`,
+  `search_text`, and `web_fetch`/`web_search` only when the run had the web set), each asserted
+  `effect == "read"`; `read_surface` when the run has a surface reader; `run_check` only when
+  `[sandbox] shell = "on"`. Every call goes to the run's gate and anything but "allow" is refused
+  (the reviewer never asks the person). Ten replies, the last one offered only `verdict`. Its log
+  is `<session>/review/<n>/`.
+- `run_check`: one PowerShell command through `cuse.sandbox.run`, with the working folder granted
+  RX (never M) for the command's length and the session's own temp folder M, no network. A grant
+  of M the driver holds is revoked first and put back after; if any other grant on the working
+  folder is still recorded, the command does not run (fails closed).
+- The reviewer's model is the checker role's chat models (Jev left out) as one chain, role
+  "reviewer". The settings page says whether that is the driver's model.
+- `Run.finish`: code checks, then the reviewer when `review.needed` (a file tool wrote, a
+  `shell_run` ran, or the answer holds a digit), else the old cheap check. A failed code check or
+  review sends the driver exactly the failing lines (`prompts.REVIEW_REFUSED`); the second ends
+  the run with status `doubted` and `verified = "doubted: <lines>"`. The old cheap check's third
+  refusal now also ends `doubted` instead of `done`.
+- When it is on: a main run on cuse.toml's models (`reviewer` left None and no driver handed in),
+  unless `[limits] review = 0`. A sub-agent has neither list nor review (its parent's finish is
+  reviewed). Tests hand in a reviewer or go without.
+- Status `doubted`: the app's session list (an amber ring, in "Needs attention"), the end card
+  (the lines not confirmed), the terminal's labels; the bench counts it a failure because it is
+  not the task's expected status.
+
+Departures: the "checkpoint" of a do-not-change file is the acceptance list's own hash taken at
+the start, not `cuse/undo.py`'s backups (those exist only for files the gate backed up). "Cannot
+tell" goes back to the driver like "not met" in the first round, since the driver may be able to
+make the result checkable; two rounds in all, as the design's "Done when" reads. A reviewer that
+cannot be reached falls back to the cheap check (the run is not held hostage by an outage, as
+verify.py already does). The helper's acceptance call is not added to the outcome's token tally
+(it is in the cost, which is the process-wide report).

@@ -134,7 +134,7 @@ export function clip(s, n) {
 }
 
 export const STATUS = {
-  running: 'Running', waiting: 'Waiting for you', done: 'Done', gave_up: 'Gave up',
+  running: 'Running', waiting: 'Waiting for you', done: 'Done', doubted: 'Doubted', gave_up: 'Gave up',
   stopped: 'Stopped', error: 'Failed', out_of_budget: 'Out of budget', paused: 'Paused',
 };
 

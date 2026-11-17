@@ -177,6 +177,7 @@ select.input { padding-right: 4px; }
 .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--grey-dot); display: inline-block; }
 .dot-done { background: var(--ok); }
 .dot-waiting { background: var(--warn-dot); }
+.dot-doubted { background: transparent; box-shadow: inset 0 0 0 2px var(--warn-dot); }  /* never a green dot for a doubted run */
 .dot-error, .dot-gave_up { background: var(--bad); }
 .dot-running { background: transparent; box-shadow: inset 0 0 0 1.5px var(--accent); }
 :root[data-theme="dark"] .dot-running { box-shadow: inset 0 0 0 1.5px var(--focus); }

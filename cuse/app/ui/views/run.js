@@ -582,6 +582,7 @@ function endCard(e, verify, r) {
     h('div', { class: 'end-head' }, statusDot(e.status), h('h2', null, ok ? 'Done' : STATUS[e.status] || e.status), several ? h('span', { class: 'small muted' }, `Turn ${turn}`) : null),
     e.answer ? h('div', { class: 'answer' }, prose(e.answer)) : null,
     e.error ? h('p', { class: 'error-text' }, e.error) : null,
+    e.status === 'doubted' && e.verified ? h('p', { class: 'error-text', style: 'white-space: pre-line' }, `Not confirmed by the check:\n${String(e.verified).replace(/^doubted:\s*/, '')}`) : null,
     !e.answer && !e.error ? h('p', { class: 'muted' }, 'The run ended without an answer.') : null,
     h('dl', { class: 'end-facts' },
       fact('Check', check, check === 'Did not agree' ? 'warn' : ''), fact('Steps', e.steps ?? '—'), fact('Time', duration(e.seconds) || '—'),

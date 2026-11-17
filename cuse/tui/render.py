@@ -23,7 +23,7 @@ from rich.text import Text
 from .. import summary
 from .theme import Theme
 
-STATUS = {"done": "Done", "gave_up": "Gave up", "out_of_budget": "Out of budget",
+STATUS = {"done": "Done", "doubted": "Doubted", "gave_up": "Gave up", "out_of_budget": "Out of budget",
           "stopped": "Stopped", "error": "Error"}
 SHOWN_REMINDERS = {"budget", "stall", "resumed"}     # other reminders only with /verbose
 TAIL_LINES = 6                                       # lines of a running command shown under the spinner

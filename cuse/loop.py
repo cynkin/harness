@@ -29,7 +29,7 @@ from typing import Iterable
 
 from agent import timing
 
-from . import context, hooks, prompts, verify
+from . import acceptance, context, hooks, prompts, review, verify
 from .config import Config, load as load_config
 from .session import Session
 from .steps import STEP_TOOLS, Steps
@@ -41,6 +41,7 @@ from .verify import ProviderError
 PLAN_EVERY = 8          # steps between plan reminders
 MAX_SILENT = 3          # replies in a row without a tool call before the run gives up
 MAX_REFUSALS = 2        # finish refusals sent back to the model; the next finish ends the run
+MAX_ROUNDS = 2          # finishes the review or the code checks turn down; the second ends it doubted
 SAME_VIEW = 4           # the same surface this many times in the recent window is a stall
 UNCHANGED = 3           # this many actions in a row that changed nothing is a stall
 ADVICE_WORDS = 120
@@ -54,7 +55,7 @@ PERSON_NOTE = "A note from the person, sent while you work (it may change or add
 
 @dataclass
 class Outcome:
-    status: str             # done | gave_up | out_of_budget | stopped | error
+    status: str             # done | doubted | gave_up | out_of_budget | stopped | error
     answer: str
     steps: int
     seconds: float
@@ -68,13 +69,19 @@ def run(goal: str, *, config: Config | None = None, approver=None, session: Sess
         gate=None, checker=None, strong=None, helper=None,
         state: dict | None = None, cancel: threading.Event | None = None,
         workdir: Path | None = None, extra: str | None = None, memory: bool | None = None,
-        depth: int = 0, follow_up: str | None = None, effort: str | None = None) -> Outcome:
+        depth: int = 0, follow_up: str | None = None, effort: str | None = None,
+        reviewer=None) -> Outcome:
     """Run `goal` to an Outcome. Pass `session` (from Session.load) to resume a stopped run.
 
     `follow_up`, with `session`: the person's next request in the same conversation. It is
     appended as a user message and the loop runs again on the whole history; every budget
     (steps, seconds, tokens) is the turn's own, and the finish is judged against this request
     with the first goal as background. `goal` is then not used.
+
+    `reviewer`: the model that reviews a finish (docs/designs/verification.md). Left None it is
+    the checker role's chat models for a main run on cuse.toml's models (no driver handed in),
+    unless [limits] review = 0; a test hands in its own or goes without, and then the finish has
+    the one cheap check, as before.
 
     `effort` ("off" | "low" | "medium" | "high"): the driver's effort for this turn, over
     [models.driver] effort; recorded in the turn's user event (docs/designs/conversation.md).
@@ -101,6 +108,7 @@ def run(goal: str, *, config: Config | None = None, approver=None, session: Sess
         chain = config.chain("driver")
         toolsets = ((_from_llm("profile", chain[0], config) if chain else None) or {}).get("toolsets") \
             or config.driver_provider().get("toolsets") or None
+    own_models = driver is None
     if driver is None:
         from . import llm
         if depth == 0:
@@ -109,6 +117,11 @@ def run(goal: str, *, config: Config | None = None, approver=None, session: Sess
         strong = strong or llm.provider("strong", config)
     if checker is None:
         checker = _from_llm("checker", config)
+    if reviewer is None and own_models and depth == 0 and int(config.limits.get("review", 1) or 0):
+        try:
+            reviewer = review.model(config, checker)
+        except Exception:
+            reviewer = None
     if gate is None:
         gate = _default_gate(config, checker)
     tools = {t.name: t for t in registry.tools_for(set(toolsets or config.toolsets) | {"core"})
@@ -140,7 +153,7 @@ def run(goal: str, *, config: Config | None = None, approver=None, session: Sess
     if follow_up is not None:
         ctx.state["request"] = follow_up.strip()
     run_ = Run(ctx, tools, driver=driver, checker=checker, strong=strong, helper=helper,
-               follow_up=follow_up)
+               follow_up=follow_up, reviewer=reviewer if depth == 0 else None)
     if depth == 0:
         word = str(effort or "").lower()
         run_.effort = word if word in ("off", "low", "medium", "high") else \
@@ -266,7 +279,7 @@ class Run:
     """One run's moving parts. Everything the model sees goes through self.session first."""
 
     def __init__(self, ctx: Context, tools: dict[str, Tool], *, driver, checker, strong, helper,
-                 follow_up: str | None = None):
+                 follow_up: str | None = None, reviewer=None):
         self.ctx, self.session, self.tools = ctx, ctx.session, tools
         self.follow_up = follow_up
         self.hooks: list[hooks.Hook] = []   # read at the start of go()
@@ -286,6 +299,9 @@ class Run:
         self.failed = (None, 0)         # (call and arguments, times in a row it failed)
         self.prior_tokens = 0           # tokens the session spent before this follow-up
         self.driver, self.checker, self.strong, self.helper = driver, checker, strong, helper
+        self.reviewer = reviewer        # None: no acceptance list and no review, the cheap check only
+        self.rounds = 0                 # finishes the review or the code checks turned down
+        self.turn_started = time.time() # files modified since then were written by this request's work
         # Lazy tool loading (local-harness.md section 3): the run may start with only the core
         # tools; use_tools and tool_search append schemas, never re-sort, so the cached prefix
         # holds. Off: use_tools and tool_search are not offered and the list is today's.
@@ -423,6 +439,7 @@ class Run:
             self.session.append("user", content=prompts.goal_message(self.ctx.goal, extra, str(self.ctx.workdir)),
                                 turn=1, **({"effort": self.effort} if self.effort else {}))
             self.hook("run_start")
+            self.accept(self.ctx.goal, 1)
             return
         for e in events:
             if e["type"] == "tool" and e.get("ok") and e.get("name") == "update_plan":
@@ -439,8 +456,28 @@ class Run:
                                 **({"effort": self.effort} if self.effort else {}))
             self.planned = False        # a new request gets its own plan
             self.hook("run_start")
+            self.accept(self.follow_up.strip(), turn, background=self.ctx.goal)
             return
         self.remind("resumed", prompts.RESUMED)
+
+    def accept(self, request: str, turn: int, background: str = "") -> None:
+        """The acceptance list (verification.md, 1): one helper call before the first step, kept
+        in the session's acceptance.json with the checkpoint of the files it says must not change,
+        and shown to the driver. Only when a reviewer will judge the finish."""
+        if self.reviewer is None:
+            return
+        helper = self.helper or _from_llm("provider", "helper", self.ctx.config)
+        entry = acceptance.make(request, helper, background=background)
+        if entry is None:
+            self.session.append("acceptance", turn=turn, lines=[], note="the helper gave no acceptance list")
+            return
+        # Only names that look like files: a "path" made of a phrase would refuse every finish.
+        for key in ("unchanged", "exists"):
+            entry[key] = [p for p in entry[key] if Path(p).suffix]
+        entry["outputs"] = [o for o in entry["outputs"] if Path(o["path"]).suffix]
+        doc = acceptance.add(self.session.dir, entry, turn=turn, request=request, workdir=self.ctx.workdir)
+        self.session.append("acceptance", turn=turn, **entry)
+        self.remind("acceptance", acceptance.render(doc))
 
     # ---- before each model call --------------------------------------------------------------
 
@@ -825,31 +862,91 @@ class Run:
     # ---- finishing ----------------------------------------------------------------------------
 
     def finish(self, call: ToolCall) -> Outcome | ToolResult:
-        """finish goes to the verifier; "cannot" is taken at its word."""
+        """finish is checked (verification.md); "cannot" is taken at its word. With an acceptance
+        list for this request: the code checks first (no model), then, when the run wrote or ran
+        something or the answer states a value, the reviewer. Otherwise, or when the reviewer
+        could not be reached, the one cheap check of verify.py. A finish turned down MAX_ROUNDS
+        times by the review, or MAX_REFUSALS + 1 times by the cheap check, ends `doubted`."""
         status, answer, evidence = call.args["status"], call.args["answer"], call.args["evidence"]
         if status == "cannot":
             self.record(call, ToolResult(prompts.FINISH_ACCEPTED))
             return self.end("gave_up", answer)
+        request = self.ctx.state.get("request")     # a follow-up: judged on it, the goal as background
+        turn = self.acceptance_turn(request or self.ctx.goal)
+        if turn is not None:
+            problems = acceptance.code_checks({"turns": [turn]}, self.ctx.workdir)
+            if problems:
+                self.session.append("verify", ok=False, reason=" ".join(problems), code=True)
+                return self.not_met(call, answer, "\n".join(f"- {p}" for p in problems))
+            if review.needed(self.session.events(), answer):
+                v = self.review_finish(turn, answer, background=self.ctx.goal if request else "")
+                if v.ran:
+                    failing = v.failing()
+                    self.session.append("verify", ok=not failing, reviewer=True, lines=v.lines,
+                                        steps=v.steps, seconds=v.seconds, shell=v.shell,
+                                        reason=review.plain(failing) if failing else "every line met")
+                    if not failing:
+                        return self.accepted(call, answer, "yes")
+                    return self.not_met(call, answer, review.plain(failing))
+                self.session.append("verify", ok=None, reviewer=True, reason=f"no review: {v.error}")
         # The same answer again: the checker rechecks the point it refused, not the whole thing.
         same = " ".join(answer.split()) == self.refused[0]
-        request = self.ctx.state.get("request")     # a follow-up: judged on it, the goal as background
         ok, reason = verify.check(request or self.ctx.goal, answer, evidence, self.ctx, self.checker,
                                   earlier=self.refused[1] if same else "",
                                   background=self.ctx.goal if request else "")
         self.session.append("verify", ok=ok, reason=reason, recheck=same,
                             models=self.ctx.state.pop("last_check", None))
-        if ok or self.refusals >= MAX_REFUSALS:
-            said = self.hook("finish", answer=answer)
-            if said.blocked:            # the person's own check: the run carries on
-                self.session.append("verify", ok=False, reason=said.reason, hook=True)
-                return ToolResult(prompts.HOOK_FINISH.format(reason=said.reason), ok=False)
-            self.verified = ("unverified" if reason == verify.UNVERIFIED else "yes") if ok else f"doubted: {reason}"
-            self.record(call, ToolResult(prompts.FINISH_ACCEPTED))
-            return self.end("done", answer)
+        if ok:
+            return self.accepted(call, answer, "unverified" if reason == verify.UNVERIFIED else "yes")
+        if self.refusals >= MAX_REFUSALS:
+            self.verified = f"doubted: {reason}"
+            self.record(call, ToolResult(prompts.FINISH_DOUBTED))
+            return self.end("doubted", answer)
         self.refusals += 1
         self.think_next = True
         self.refused = (" ".join(answer.split()), reason)
         return ToolResult(prompts.FINISH_REFUSED.format(reason=reason), ok=False)
+
+    def accepted(self, call: ToolCall, answer: str, verified: str) -> Outcome | ToolResult:
+        """A finish that passed its check, unless one of the person's finish hooks says no."""
+        said = self.hook("finish", answer=answer)
+        if said.blocked:                # the person's own check: the run carries on
+            self.session.append("verify", ok=False, reason=said.reason, hook=True)
+            return ToolResult(prompts.HOOK_FINISH.format(reason=said.reason), ok=False)
+        self.verified = verified
+        self.record(call, ToolResult(prompts.FINISH_ACCEPTED))
+        return self.end("done", answer)
+
+    def not_met(self, call: ToolCall, answer: str, lines: str) -> Outcome | ToolResult:
+        """The driver gets exactly the failing lines and goes on; the second time the run ends
+        `doubted` and the person is told which lines (verification.md, 4)."""
+        self.rounds += 1
+        if self.rounds >= MAX_ROUNDS:
+            self.verified = f"doubted: {lines}"
+            self.record(call, ToolResult(prompts.FINISH_DOUBTED))
+            return self.end("doubted", answer)
+        self.think_next = True
+        return ToolResult(prompts.REVIEW_REFUSED.format(lines=lines), ok=False)
+
+    def acceptance_turn(self, request: str) -> dict | None:
+        """This request's acceptance entry, or None (no reviewer, or the helper gave no list)."""
+        if self.reviewer is None:
+            return None
+        turn = acceptance.current(acceptance.load(self.session.dir))
+        if not turn or " ".join(str(turn.get("request") or "").split()) != " ".join(request.split()):
+            return None
+        return turn
+
+    def review_finish(self, turn: dict, answer: str, background: str = "") -> "review.Verdict":
+        """The reviewer, with its own log in <session>/review/<n>/."""
+        folder = self.session.dir / "review"
+        n = 1 + (sum(1 for d in folder.iterdir() if d.name.isdigit()) if folder.is_dir() else 0)
+        (folder / str(n)).mkdir(parents=True, exist_ok=True)
+        log = Session(f"{self.session.id}/review/{n}", folder / str(n))
+        files = review.written(self.session.events(), self.ctx.workdir, self.turn_started)
+        return review.review(turn["request"], list(turn.get("lines") or []), files, answer,
+                             reviewer=self.reviewer, ctx=self.ctx, parent_tools=self.tools,
+                             background=background, count=self.count, log=log)
 
     # ---- after each reply: stalls and the plan ------------------------------------------------
 

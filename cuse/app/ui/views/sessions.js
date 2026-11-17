@@ -74,7 +74,7 @@ function render() {
 
 function matchesFilter(s) {
   if (state.sessionFilter === 'live') return s.status === 'running' || s.status === 'waiting';
-  if (state.sessionFilter === 'needs_attention') return s.status === 'waiting' || s.status === 'error' || s.status === 'out_of_budget';
+  if (state.sessionFilter === 'needs_attention') return s.status === 'waiting' || s.status === 'doubted' || s.status === 'error' || s.status === 'out_of_budget';
   if (state.sessionFilter === 'finished') return !['running', 'waiting'].includes(s.status);
   return true;
 }

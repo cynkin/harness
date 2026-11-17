@@ -138,6 +138,13 @@ FINISH_REFUSED = ("Not finished: the check says the goal is not met yet: {reason
 FINISH_NOW = ("[harness] Every step of your plan is done. If the goal is met, call finish now; if "
               "not, add the missing steps to the plan in the same reply as your next action.")
 FINISH_ACCEPTED = "Finished."
+FINISH_DOUBTED = ("Ended as doubted: the check still finds parts of the request not met or not "
+                  "confirmed. The person is told which.")
+REVIEW_REFUSED = ("Not finished: a reviewer who did not see your work checked the result against the "
+                  "acceptance list and found these lines not met or not confirmed:\n{lines}\nFix what "
+                  "they name. Then check the result as a stranger would: read the output back and "
+                  "recompute any value from its source. Call finish again when it holds, or finish with "
+                  "\"cannot\" if it cannot be done. The next refusal ends the run as doubted.")
 
 # The strong model's advice when the driver is stuck.
 ADVISOR = ("You advise an agent that controls a Windows PC through tools and is stuck. From the "

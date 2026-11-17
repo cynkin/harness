@@ -24,7 +24,7 @@ from .approver import AppApprover, Requests
 
 MAX_RUNNING = 3
 STOP_WAIT = 5.0             # seconds a stopping run gets to close its browsers and write its end
-FINAL = ("done", "gave_up", "stopped", "error", "out_of_budget")
+FINAL = ("done", "doubted", "gave_up", "stopped", "error", "out_of_budget")
 OPTIONS = ("mode", "driver", "workdir", "toolsets", "browser", "effort")
 
 
