@@ -158,3 +158,37 @@ C1 with the screen second pass (small, and needed before anyone uses sight for r
 A after verification and the long-work wiring (it uses the journal).
 B before the sign-in tool and the administrator helper are ever switched on.
 C2's spike whenever a builder is free; it changes nothing until its answers are in.
+
+## C1, added by the owner (17 Nov): one key hands the PC back to the agent
+
+- One key is the whole control. Default `Ctrl+Alt+Pause`, changeable in Settings
+  (`[desktop] handover_key`). It is a toggle:
+  - while the agent works: pressing it **takes** the PC (every run using real input pauses at
+    once, in the middle of a plan or a list if need be);
+  - while paused, whether by that key or because the person touched the mouse or keyboard:
+    pressing it **hands the PC back** and the runs carry on from where they stopped. The
+    person does not go to the app, click Resume or wait for a timeout.
+- After the hand-back the agent does not trust what it knew: it looks again (the window
+  under the pointer, the focus, the surface) before its next input, because the person may
+  have moved things. A plan re-checks its current step's expected state and stops with
+  "things changed while you had the PC" if it is not met.
+- The pointer's pill always shows the state and the key: "cuse is working - Ctrl+Alt+Pause
+  to take over" / "Paused for you - Ctrl+Alt+Pause to hand back".
+- The key is registered by the harness process only while a run uses real input, and is
+  released when none does. If another program already owns the key, Settings says so and
+  offers another; the run does not start by sight without a working key.
+- The automatic pause (the person touched the mouse) ends only by the key or the app's
+  Resume, never by itself: the agent does not guess that the person has finished.
+
+## As built (17 Nov 2026): the core of A, by the designer
+
+- `cuse/plan.py`: `validate` (the whole language, offered tools only, no plan inside a plan, no
+  sub-agents, caps), `load_rows` (CSV or JSON inside the working folder by realpath, inline up
+  to 20, or from a read-only call), `fill` (text slots only; a filled value is never read as a
+  slot again), `run` (stops on refusal, failure, unmet `expect`, surprise; `check=True` lists the
+  first two rows' calls and runs nothing). Lightly checked by hand: a hostile row filled a
+  field and did nothing else; a surprise stopped the plan at its row.
+- Left for Opus: the core tool `run_plan` with `call` bound to the same closure `do_steps`
+  uses in `cuse/steps.py` (it must set `data["refused"]` when the gate or the person said no);
+  the "yes for the remaining rows" rule in the approver; journal skip of rows already done;
+  the step discount; replay offering a plan; tests; the 40-record measurement.
