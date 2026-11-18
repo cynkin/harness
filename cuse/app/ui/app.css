@@ -743,8 +743,8 @@ kbd { font: 11px/1 var(--font); padding: 3px 5px; border-radius: 4px; }
 
 /* --- frame --- */
 .app { height: 100%; display: flex; flex-direction: column; }
-.frame { flex: 1; min-width: 0; min-height: 0; display: grid; grid-template-columns: var(--rail-w) var(--left-w) minmax(0, 1fr); position: relative; }
-.app:not(.left-open) .frame { grid-template-columns: var(--rail-w) minmax(0, 1fr); }
+.frame { flex: 1; min-width: 0; min-height: 0; display: grid; grid-template-columns: var(--left-w) minmax(0, 1fr); position: relative; }
+.app:not(.left-open) .frame { grid-template-columns: minmax(0, 1fr); }
 .main { position: relative; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--bg); }
 .main:focus { outline: none; }
 .conn:empty { display: none; }
@@ -758,32 +758,12 @@ kbd { font: 11px/1 var(--font); padding: 3px 5px; border-radius: 4px; }
 .sk-row { height: 12px; border-radius: 6px; background: var(--bg-hover); }
 .skip:focus { top: 8px; }
 
-/* --- the rail: the app's own places --- */
-.rail { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 14px 0 12px; background: var(--rail-bg); border-right: 1px solid var(--line); min-height: 0; }
-.rail-brand { height: 40px; display: grid; place-items: center; margin-bottom: 10px; }
 .brand-mark { display: inline-flex; gap: 3px; align-items: flex-end; height: 18px; }
 .brand-mark i { display: block; width: 5px; border-radius: 2px; background: var(--text); }
 .brand-mark i:nth-child(1) { height: 8px; } .brand-mark i:nth-child(2) { height: 18px; background: var(--accent); } .brand-mark i:nth-child(3) { height: 12px; }
-.rail-btn { width: 56px; padding: 7px 0 5px; display: flex; flex-direction: column; align-items: center; gap: 3px; border-radius: 10px; color: var(--text-2); }
-.rail-btn .icon { width: 20px; height: 20px; }
-.rail-word { font: 500 10.5px/1.2 var(--display); letter-spacing: .02em; }
-.rail-btn:hover { background: var(--bg-hover); color: var(--text); }
-.rail-btn.on { background: var(--bg-raised); color: var(--text); box-shadow: 0 1px 2px rgba(0, 0, 0, .08); }
-.rail-new { color: var(--accent); }
-.rail-new .icon { width: 22px; height: 22px; }
-.rail-conn { width: 24px; height: 24px; display: grid; place-items: center; margin-top: 8px; }
-.rail-conn i { width: 8px; height: 8px; border-radius: 50%; background: var(--grey-dot); }
-.rail-conn.online i { background: var(--ok); }
-.rail-conn.connecting i { background: var(--warn-dot); }
-.rail-conn.lost i { background: var(--bad); box-shadow: 0 0 0 3px color-mix(in srgb, var(--bad) 25%, transparent); }
 
 /* --- the task column --- */
 .tcol { display: flex; flex-direction: column; min-height: 0; background: var(--bg-side); border-right: 1px solid var(--line); }
-.tcol-head { padding: 18px 16px 8px; display: flex; flex-direction: column; gap: 12px; }
-.tcol-title { font: 600 22px/1.1 var(--display); letter-spacing: -.005em; }
-.tcol-search { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 8px 0 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg-raised); color: var(--text-2); text-align: left; }
-.tcol-search span { flex: 1; }
-.tcol-search:hover { border-color: var(--line-strong); color: var(--text); }
 .tlist { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 8px 20px; }
 .tgroup + .tgroup { margin-top: 10px; }
 .tgroup-head { display: flex; align-items: center; gap: 8px; padding: 10px 8px 6px; font: 600 11.5px/1 var(--display); letter-spacing: .1em; text-transform: uppercase; color: var(--text-3); }
@@ -1139,11 +1119,9 @@ pre.code { margin: 0; padding: 10px 12px; border-radius: 10px; background: var(-
   .ws-actions { justify-content: flex-start; }
 }
 @media (max-width: 759px) {
-  :root { --rail-w: 56px; }
-  .frame, .app:not(.left-open) .frame { grid-template-columns: var(--rail-w) minmax(0, 1fr); }
-  .tcol { position: absolute; left: var(--rail-w); top: 0; bottom: 0; z-index: 20; width: min(300px, calc(100vw - var(--rail-w) - 24px)); box-shadow: var(--shadow); }
-  .app.left-open .frame::after { content: ''; position: absolute; inset: 0 0 0 var(--rail-w); z-index: 19; background: var(--scrim); }
-  .rail-btn { width: 48px; }
+  .frame, .app:not(.left-open) .frame { grid-template-columns: minmax(0, 1fr); }
+  .tcol { position: absolute; left: 0; top: 0; bottom: 0; z-index: 20; width: min(300px, calc(100vw - 24px)); box-shadow: var(--shadow); }
+  .app.left-open .frame::after { content: ''; position: absolute; inset: 0; z-index: 19; background: var(--scrim); }
   .card.ask .card-actions { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-height: 760px) {
@@ -1280,17 +1258,6 @@ input.switch:focus-visible { outline: 2px solid var(--focus); outline-offset: 2p
 .toast-x:hover { background: var(--bg-hover); color: var(--text); }
 .toast .toast-x .icon { width: 14px; height: 14px; color: currentColor; }
 
-/* where am I: a breadcrumb in the top bar; and the jump to whatever waits on the person */
-.crumbs { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.crumbs ol { display: flex; align-items: center; min-width: 0; margin: 0; padding: 0; list-style: none; }
-.crumbs li { flex: none; display: flex; align-items: center; color: var(--text-3); white-space: nowrap; }
-.crumbs li + li::before { content: "/"; margin: 0 8px; color: var(--line-strong); }
-.crumbs li.crumb-goal { flex: 0 1 auto; min-width: 0; }
-.crumbs li.crumb-goal span { overflow: hidden; text-overflow: ellipsis; max-width: 46ch; display: block; }
-.crumbs [aria-current] { color: var(--text); font-weight: 600; }
-.crumb-back { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px 0 4px; border-radius: 5px; color: var(--link); font-weight: 600; }
-.crumb-back:hover { background: var(--bg-hover); }
-.crumb-back .icon { width: 14px; height: 14px; }
 .need-jump { flex: none; display: inline-flex; align-items: center; gap: 8px; height: 26px; padding: 0 6px 0 10px; border-radius: 6px; background: var(--need-bg); border: 1px solid var(--need-line); color: var(--text); font-size: 12.5px; font-weight: 600; }
 .need-jump:hover { border-color: var(--need); }
 .need-mark { width: 8px; height: 8px; border-radius: 50%; background: var(--need); }
@@ -1311,7 +1278,6 @@ input.switch:focus-visible { outline: 2px solid var(--focus); outline-offset: 2p
 .keys-to { margin: 0 3px; color: var(--text-3); font-size: 11px; }
 
 @media (max-width: 760px) {
-  .crumbs li:not(:last-child):not(.crumb-goal) { display: none; }
   .need-jump kbd { display: none; }
 }
 .sheet.keys { width: min(860px, calc(100vw - 32px)); max-width: none; }
@@ -1366,12 +1332,8 @@ input.switch:focus-visible { outline: 2px solid var(--focus); outline-offset: 2p
 .pal-cmd-icon { flex: none; width: 22px; height: 22px; display: grid; place-items: center; border-radius: 6px; border: 1px solid var(--line); color: var(--text-2); }
 .pal-cmd-icon .icon { width: 13px; height: 13px; }
 
-/* rail: Help joins the places at the bottom; a pressed state */
-.rail-btn:active { background: var(--bg-sel); }
-.rail-btn.on .rail-word { font-weight: 650; }
 
 /* Settings and Harness without the task column: their own section list leads */
-.app[data-view="settings"] .set-nav, .app[data-view="harness"] .harness-nav { background: var(--bg-side); }
 
 /* glance: links look like links, the model name fits */
 .gl-model { font-size: 12px; overflow-wrap: anywhere; }
@@ -1415,8 +1377,8 @@ button.help-row:active { background: var(--bg-sel); }
 .titlebar { flex: none; height: var(--tb-h); display: flex; align-items: center; gap: var(--s3); padding-left: var(--s4); background: var(--rail-bg); border-bottom: 1px solid var(--line); user-select: none; -webkit-user-select: none; }
 /* a real frameless window drags by the bar (WebView2 honours app-region); never in a browser or the preview */
 html.desktop-chrome:not(.chrome-preview) .titlebar { -webkit-app-region: drag; app-region: drag; }
-.titlebar button, .titlebar a, .titlebar .crumbs { -webkit-app-region: no-drag; app-region: no-drag; }
-.tb-brand { flex: none; display: flex; align-items: center; gap: var(--s2); width: calc(var(--rail-w) - var(--s4)); }
+.titlebar button, .titlebar a { -webkit-app-region: no-drag; app-region: no-drag; }
+.tb-brand { flex: none; display: flex; align-items: center; gap: var(--s2); padding-right: var(--s2); }
 .tb-brand .brand-mark { height: 14px; gap: 2px; }
 .tb-brand .brand-mark i { width: 4px; }
 .tb-brand .brand-mark i:nth-child(1) { height: 6px; } .tb-brand .brand-mark i:nth-child(2) { height: 14px; } .tb-brand .brand-mark i:nth-child(3) { height: 9px; }
@@ -1447,7 +1409,6 @@ html.chrome-preview.win-max body { padding: 0; }
 html.chrome-preview.win-max .app { border-radius: 0; border: 0; box-shadow: none; }
 
 /* --- first load: a still shell in final positions, then the content fades in once --- */
-.sk-rail { display: block; width: 36px; height: 36px; margin: 10px auto 0; border-radius: 10px; background: var(--bg-hover); }
 .sk-col { display: flex; flex-direction: column; gap: 14px; padding: 18px 16px; }
 .sk-col i, .sk-main i { display: block; height: 34px; border-radius: 8px; background: color-mix(in srgb, var(--bg-hover) 70%, transparent); }
 .sk-col .sk-title { width: 40%; height: 22px; } .sk-col .sk-search { height: 36px; }
@@ -1462,11 +1423,70 @@ html.booting .run-view, html.booting .tlist { animation: none; }
 /* --- uniform rhythm: icon sizes in three steps (14, 16, 20) --- */
 .btn .icon, .btn-icon .icon, .menu-item .icon, .pal-item .icon { width: 16px; height: 16px; }
 .btn.small .icon, .chip .icon, .trow-actions .icon { width: 14px; height: 14px; }
-.rail-btn .icon, .rail-new .icon { width: 20px; height: 20px; }
-.rail { padding-top: var(--s3); gap: var(--s1); }
 .sheet.help .keys-sheet { max-height: none; overflow: visible; }
 .sheet.help { overflow: hidden; }
 .ws-state-word { white-space: nowrap; }
 .ws-facts { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .harness-nav > .back { align-self: flex-start; margin-bottom: var(--s3); }
 @media (max-height: 780px) { .dock:not(:focus-within) .dock-input:placeholder-shown { overflow: hidden; } }
+
+/* ==== Less, and a new way around (18 Nov, docs/designs/app-v3.md) ====
+   The title bar is the navigation: arrows, the place switch, search, needs-you, New task, Help,
+   Settings. Settings floats over the place. A task's extra views open from a small toolbar. */
+
+.titlebar { gap: var(--s2); padding-left: var(--s2); }
+.places { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
+.tb-arrows { display: inline-flex; gap: 2px; }
+.tb-btn { width: 32px; height: 30px; display: grid; place-items: center; border-radius: 6px; color: var(--text-2); }
+.tb-btn:hover:not(:disabled) { background: var(--bg-hover); color: var(--text); }
+.tb-btn:active:not(:disabled) { background: var(--bg-sel); }
+.tb-btn:disabled { opacity: .35; }
+.tb-btn[aria-pressed="true"] { color: var(--text); }
+.titlebar .tb-brand { order: -1; padding: 0 var(--s2) 0 var(--s2); }
+
+/* the place switch: two places, the one you are in is inked */
+.switch { display: inline-flex; padding: 2px; gap: 2px; border-radius: 8px; background: color-mix(in srgb, var(--text) 7%, transparent); }
+.place { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px; border-radius: 6px; color: var(--text-2); font-weight: 500; font-size: 13px; }
+.place:hover:not(.on) { color: var(--text); background: color-mix(in srgb, var(--text) 6%, transparent); }
+.place.on { background: var(--bg-raised); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, .12); }
+.place .icon { width: 16px; height: 16px; }
+
+.tb-end { display: flex; align-items: center; gap: var(--s2); padding-right: var(--s2); }
+.tb-search { display: inline-flex; align-items: center; gap: 8px; height: 30px; width: 220px; padding: 0 6px 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text-3); font-size: 13px; text-align: left; }
+.tb-search span { flex: 1; }
+.tb-search:hover { border-color: var(--line-strong); color: var(--text); }
+.tb-new { height: 30px; padding: 0 12px; font-size: 13px; }
+.titlebar .need-jump { margin: 0; height: 30px; }
+.tb-conn { width: 14px; height: 14px; display: grid; place-items: center; }
+.tb-conn i { width: 7px; height: 7px; border-radius: 50%; background: var(--grey-dot); }
+.tb-conn.online i { background: var(--ok); }
+.tb-conn.connecting i { background: var(--warn-dot); }
+.tb-conn.lost i { background: var(--bad); box-shadow: 0 0 0 3px color-mix(in srgb, var(--bad) 25%, transparent); }
+@media (max-width: 1180px) { .tb-search { width: auto; } .tb-search span, .tb-search kbd { display: none; } }
+@media (max-width: 960px) { .tb-name { display: none; } .place span { display: none; } .place { padding: 0 9px; } .tb-new span { display: none; } .tb-new { padding: 0 9px; } }
+
+/* the task column: no head; the list starts at the top */
+.tlist { padding-top: var(--s2); }
+
+/* Settings: a panel from the right over the place you were in */
+.set-shade { position: fixed; inset: var(--tb-h) 0 0 0; z-index: 60; background: color-mix(in srgb, var(--scrim) 70%, transparent); display: flex; justify-content: flex-end; animation: m-fade var(--m) var(--ease-out) both; }
+.settings { position: relative; width: min(980px, calc(100vw - 56px)); height: 100%; display: flex; background: var(--bg); border-left: 1px solid var(--line-strong); box-shadow: var(--shadow); animation: m-drawer-r var(--m) var(--ease-out) both; }
+.set-nav { background: var(--bg-side); }
+.set-head { display: flex; align-items: center; justify-content: space-between; padding: 2px 4px 12px 10px; }
+.set-name { margin: 0; font: 600 17px var(--display); }
+
+/* a task's extra views: Steps, Technical, Files; the open one carries its close mark */
+.ws-tabs { gap: var(--s2); border-bottom: 0; }
+.ws-tab { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border: 1px solid var(--line); border-radius: 15px; color: var(--text-2); font-size: 13px; }
+.ws-tab:hover { border-color: var(--line-strong); color: var(--text); }
+.ws-tab.on { background: var(--text); border-color: var(--text); color: var(--bg); }
+.ws-tab.on::after { display: none; }
+.ws-tab .icon { width: 13px; height: 13px; }
+.nt-hint.warn { display: flex; gap: 6px; align-items: center; color: var(--warn); }
+.nt-hint.warn .icon { width: 14px; height: 14px; }
+.scrim { z-index: 75; }
+.ws-tabs { padding: 10px 0; box-shadow: none; }
+.ws-tab { font: 500 13px var(--font); }
+.ws-panel { padding-top: 12px; }
+.set-shade .settings { flex: none; }
+html.chrome-preview:not(.win-max) .set-shade { inset: calc(29px + var(--tb-h)) 29px 29px 29px; border-radius: 0 0 8px 8px; overflow: hidden; }

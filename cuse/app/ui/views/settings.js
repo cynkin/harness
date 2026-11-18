@@ -22,20 +22,30 @@ const ROLES = { driver: 'Main model', strong: 'For hard steps', helper: 'Sub-age
 
 let el = {};
 
-export function mountSettings(main) {
-  el.root = h('div', { class: 'settings', hidden: true });
-  main.append(el.root);
+// Settings floats over the place it was opened from (docs/designs/app-v3.md, "Less, and a new way
+// around"): a panel from the right with its own sections; the task or Harness stays beneath.
+// Esc, the close button or a press on the shade closes it, and focus goes back to where it was.
+export function mountSettings() {
+  el.root = h('div', { class: 'settings', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Settings' });
+  el.shade = h('div', { class: 'set-shade', hidden: true, onmousedown: (ev) => { if (ev.target === el.shade) closeSettings(); } }, el.root);
+  el.root.addEventListener('keydown', (ev) => { if (ev.key === 'Tab') trapIn(ev, el.root); });
+  document.getElementById('layer').append(el.shade);
   on(['view', 'section'], render);
   on(['info'], () => { if (state.view === 'settings' && ['models', 'permissions', 'limits', 'workspace', 'about'].includes(state.section)) render(); });
 }
 
+let before = null;
 function render() {
-  el.root.hidden = state.view !== 'settings';
-  if (state.view !== 'settings') return;
+  const open = state.view === 'settings';
+  const was = !el.shade.hidden;
+  el.shade.hidden = !open;
+  document.getElementById('app').toggleAttribute('inert', open);
+  if (!open) { if (was && before && document.contains(before)) before.focus({ preventScroll: true }); before = null; return; }
+  if (!was) { before = document.activeElement; requestAnimationFrame(() => el.root.querySelector('.set-link.on')?.focus({ preventScroll: true })); }
   // The page is rebuilt: a section link that had focus gets it back (it was lost to <body>).
   const had = document.activeElement?.closest?.('.set-nav') ? document.activeElement.dataset.k || 'back' : null;
   const nav = h('nav', { class: 'set-nav', 'aria-label': 'Settings sections' },
-    h('button', { class: 'btn quiet back', type: 'button', onclick: closeSettings }, icon('chevronRight', 'flip'), h('span', null, 'Back to tasks')),
+    h('div', { class: 'set-head' }, h('h2', { class: 'set-name' }, 'Settings'), iconButton('x', 'Close settings (Esc)', closeSettings)),
     SECTIONS.map(([k, label, ic]) => h('button', {
       class: `set-link${state.section === k ? ' on' : ''}`, type: 'button', 'aria-current': state.section === k ? 'true' : null,
       onclick: () => set({ section: k }), dataset: { k },
@@ -45,7 +55,15 @@ function render() {
   const title = SECTIONS.find(([k]) => k === state.section)?.[1] || '';
   el.page.append(h('h1', { class: 'set-title' }, title));
   ({ models, permissions, limits, workspace, memory, skills, connections, appearance, about })[state.section]?.();
-  if (had) (nav.querySelector(`[data-k="${had}"]`) || nav.querySelector('.back'))?.focus();
+  if (had) (nav.querySelector(`[data-k="${had}"]`) || nav.querySelector('.set-link.on'))?.focus();
+}
+
+function trapIn(ev, box) {
+  const f = [...box.querySelectorAll('button,input,textarea,select,a[href],[tabindex]:not([tabindex="-1"])')].filter((x) => !x.disabled && x.offsetParent);
+  if (!f.length) return;
+  const first = f[0], last = f[f.length - 1];
+  if (ev.shiftKey && document.activeElement === first) { ev.preventDefault(); last.focus(); }
+  else if (!ev.shiftKey && document.activeElement === last) { ev.preventDefault(); first.focus(); }
 }
 
 const section = (title, ...kids) => h('section', { class: 'set-section' }, title ? h('h2', null, title) : null, kids);

@@ -10,7 +10,8 @@ export const state = {
   sessionFilter: 'all',       // the palette's task filter: all | live | needs_attention | finished
   pinnedSessions: load('cuse.pinned-sessions', []),
   current: null,            // the session shown
-  view: 'run',              // run | settings | harness
+  view: 'run',              // run | settings | harness. Settings is an overlay: `under` is the place beneath it
+  under: 'run',
   section: 'models',
   harnessTab: 'overview',   // overview | suites | runs | traces | datasets | baselines | schedules
   // A narrow window opens on the run: the runs panel would float over it (UI pass, 17 Nov).
@@ -88,5 +89,8 @@ export const modeLabel = (m) => (MODES.find(([k]) => k === m) || [])[1] || m || 
 
 // Per task: the tab and scroll a person left it on, so coming back lands in the same place.
 export const memo = new Map();   // id -> { tab, scroll }
+
+/** The place on screen: Settings floats over `under`, so beneath it the task or Harness stays. */
+export const base = () => (state.view === 'settings' ? state.under || 'run' : state.view);
 
 export const currentSession = () => state.sessions.find((s) => s.id === state.current) || null;

@@ -1,7 +1,7 @@
 // The app: boot, the event stream, panels, theme, keyboard. Views live in views/ (docs/designs/app-v3.md).
 import { h, clear, isLive } from './dom.js';
 import { icon } from './icons.js';
-import { state, set, on, touch, save, load, run as runOf, currentSession, memo } from './store.js';
+import { state, set, on, touch, save, load, run as runOf, currentSession, memo, base } from './store.js';
 import { get, post, enc, hasToken, openStream } from './api.js';
 import { applyChunk, stripUnsafe } from './term.js';
 import { mountTask, showHome, focusComposer } from './views/task.js';
@@ -33,7 +33,7 @@ export function openTask(id, { tab = null, focus = false } = {}) {
 /** After a jump, focus goes to the heading of what is now on screen, never to a button. */
 export function landFocus() {
   requestAnimationFrame(() => requestAnimationFrame(() => {
-    const t = state.view === 'settings' ? document.querySelector('.settings:not([hidden]) .set-title')
+    const t = state.view === 'settings' ? document.querySelector('.settings .set-link.on')
       : state.view === 'harness' ? document.querySelector('.harness:not([hidden]) h1')
       : state.current ? document.querySelector('.ws .ws-title') : document.querySelector('.nt-scroll textarea');
     if (!t) return;
@@ -62,14 +62,17 @@ const here = () => ({ view: state.view, current: state.current, tab: state.tab, 
 const same = (a, b) => !!a && !!b && a.view === b.view && a.current === b.current
   && (a.view !== 'run' || a.tab === b.tab) && (a.view !== 'settings' || a.section === b.section) && (a.view !== 'harness' || a.harnessTab === b.harnessTab);
 function recordPlace() {
-  if (hist.moving || state.boot !== 'ready') return;
+  if (hist.moving || state.boot !== 'ready' || state.view === 'settings') return;   // Settings is an overlay, not a place
   const p = here();
   if (same(p, hist.list[hist.at])) { hist.list[hist.at] = p; return; }
   hist.list = hist.list.slice(0, hist.at + 1);
   hist.list.push(p);
   if (hist.list.length > 60) hist.list.shift();
   hist.at = hist.list.length - 1;
+  touch('history');
 }
+/** Whether Back (-1) or Forward (+1) has somewhere to go: the title bar's arrows follow it. */
+export const canGo = (step) => hist.at + step >= 0 && hist.at + step < hist.list.length;
 export function goHistory(step) {
   let i = hist.at + step;
   // Skip places whose task was removed.
@@ -79,6 +82,7 @@ export function goHistory(step) {
   hist.moving = true;
   closeSheet(); closeDrawer();
   set({ ...hist.list[i] });
+  touch('history');
   // The store notifies on a microtask; history stops ignoring changes after that pass.
   queueMicrotask(() => queueMicrotask(() => { hist.moving = false; }));
   landFocus();
@@ -154,11 +158,16 @@ function addEvents(r, events) {
   return added;
 }
 
+/** Settings opens over the place you are in; closing it leaves you there. */
 export function openSettings(section) {
-  closeSheet();
-  set({ view: 'settings', ...(typeof section === 'string' ? { section } : {}) });
+  closeSheet(); closeDrawer();
+  set({ under: state.view === 'settings' ? state.under : state.view, view: 'settings', ...(typeof section === 'string' ? { section } : {}) });
 }
-export const closeSettings = () => set({ view: 'run' });
+export const closeSettings = () => { if (state.view === 'settings') set({ view: state.under || 'run' }); };
+/** The Tasks place: the task you were on (or New task), with the list. */
+export function openTasks() {
+  set({ view: 'run', panels: { ...state.panels, left: true } });
+}
 /** Close the open sheet, then go somewhere (a link inside a sheet). */
 export function closeSheetAnd(fn) { closeSheet(); fn(); landFocus(); }
 // A click handler passes its event: only a string names a tab.
@@ -174,6 +183,7 @@ export function setReduceMotion(on) {
 export function togglePanel(side) {
   // The inspector became the Technical tab (app-v3): "right" opens or leaves it.
   if (side === 'right') { set({ view: 'run', tab: state.tab === 'technical' && state.view === 'run' ? 'overview' : 'technical' }); return; }
+  if (side === 'left' && base() !== 'run') { openTasks(); return; }
   set({ panels: { ...state.panels, [side]: !state.panels[side] } });
   save('cuse.panels', state.panels);
 }
@@ -272,44 +282,15 @@ function onStreamState(s, recovered) {
 
 function renderChrome() {
   const app = $('app');
-  // The task column belongs to task views; Settings and Harness bring their own section list.
-  const left = !!state.panels.left && state.view === 'run';
+  // The task column belongs to the Tasks place; Harness brings its own section list.
+  const place = base();
+  const left = !!state.panels.left && place === 'run';
   app.classList.toggle('left-open', left);
-  app.dataset.view = state.view;
+  app.dataset.view = place;
   $('left').hidden = !left;
   const s = currentSession();
-  renderCrumbs(s);
-  renderNeed();
-  document.title = state.view === 'settings' ? 'Settings · cuse' : state.view === 'harness' ? 'Harness · cuse' : s ? `${s.goal.slice(0, 60)} · cuse` : 'New task · cuse';
-  $('run-view').hidden = state.view !== 'run';
-}
-
-// Where am I: a short trail in the top bar. Outside a task, its first part goes back to the task.
-const TAB_WORDS = { overview: 'Overview', activity: 'Activity', technical: 'Technical', files: 'Files' };
-const H_WORDS = { overview: 'Overview', suites: 'Suites', runs: 'Runs', traces: 'Traces', datasets: 'Datasets', baselines: 'Baselines', schedules: 'Schedules' };
-const S_WORDS = { models: 'Models and keys', permissions: 'Permissions', limits: 'Limits', workspace: 'Workspace', memory: 'Memory', skills: 'Skills', connections: 'Connections', appearance: 'Appearance', about: 'About' };
-function renderCrumbs(s) {
-    const parts = state.view === 'settings' ? ['Settings', S_WORDS[state.section]]
-    : state.view === 'harness' ? ['Harness', H_WORDS[state.harnessTab]]
-    : s ? [s.status === 'waiting' ? 'Needs you' : isLive(s.status) ? 'Running' : 'Tasks', s.goal, TAB_WORDS[state.tab]] : ['New task'];
-  const shown = parts.filter(Boolean);
-  clear($('title'), h('nav', { class: 'crumbs', 'aria-label': 'You are here' },
-    h('ol', null, shown.map((p, i) => h('li', { class: i === 1 && shown.length === 3 ? 'crumb-goal' : '' },
-      h('span', { 'aria-current': i === shown.length - 1 ? 'location' : null }, p))))));
-}
-
-// Others waiting on the person: always in sight, one key away. It only moves; it never answers.
-function renderNeed() {
-  const others = needsYou().filter((x) => !(x.id === state.current && state.view === 'run'));
-  let b = $('need-jump');
-  if (!b) {
-    b = h('button', { id: 'need-jump', class: 'need-jump', type: 'button', onclick: nextNeedsYou, 'aria-keyshortcuts': 'Control+J' });
-    document.querySelector('.titlebar').insertBefore(b, document.querySelector('.window-controls'));
-  }
-  b.hidden = !others.length;
-  if (!others.length) return;
-  b.title = 'Go to the next task that needs you (Ctrl+J)';
-  clear(b, h('span', { class: 'need-mark', 'aria-hidden': 'true' }), h('span', null, others.length === 1 ? '1 task needs you' : `${others.length} tasks need you`), h('kbd', null, 'Ctrl J'));
+  document.title = state.view === 'settings' ? 'Settings · cuse' : place === 'harness' ? 'Harness · cuse' : s ? `${s.goal.slice(0, 60)} · cuse` : 'New task · cuse';
+  $('run-view').hidden = place !== 'run';
 }
 
 function renderConnection() {
@@ -436,10 +417,11 @@ function onKey(ev) {
   if (ctrl && ev.shiftKey && k === 'h') { ev.preventDefault(); openHarness(); return; }
   if (ctrl && k === 'n') { ev.preventDefault(); openNewTask(); }
   else if (ctrl && k === 'f') { ev.preventDefault(); openPalette(); }
-  else if (ev.altKey && !ctrl && /^[1-4]$/.test(ev.key) && state.view === 'run' && state.current) {
+  else if (ev.altKey && !ctrl && /^[1-4]$/.test(ev.key) && base() === 'run' && state.current) {
     ev.preventDefault();
-    const tabs = [...document.querySelectorAll('.ws-tabs [role=tab]')].map((b) => b.dataset.tab);
-    if (tabs[+ev.key - 1]) openTab(tabs[+ev.key - 1]);
+    // Alt+1 is the task itself; Alt+2..4 open Steps, Technical, Files (where there are files).
+    const tab = ['overview', 'activity', 'technical', 'files'][+ev.key - 1];
+    if (tab === 'overview' || document.querySelector(`.ws-tabs [data-tab="${tab}"]`)) openTab(tab);
   }
   else if (ctrl && k === 'l') { ev.preventDefault(); focusComposer(); }
   else if (ctrl && k === 'b') { ev.preventDefault(); togglePanel('left'); }
@@ -447,7 +429,7 @@ function onKey(ev) {
   else if (ctrl && k === '.') { ev.preventDefault(); stopCurrent(); }
   else if (ctrl && k === ',') { ev.preventDefault(); openSettings(); }
   else if (k === 'escape') {
-    if (state.view === 'settings' || state.view === 'harness') { ev.preventDefault(); closeSettings(); }
+    if (state.view === 'settings') { ev.preventDefault(); closeSettings(); }
     else if (window.innerWidth < 760 && state.panels.left) togglePanel('left');
   } else if (!ctrl && !ev.altKey && !ev.repeat && /^[1-4]$/.test(ev.key) && !typing()) {
     // A digit answers the approval on screen, but never a held key, never while typing, and
@@ -463,11 +445,11 @@ function onKey(ev) {
 // --- boot ---
 
 async function boot() {
-  mountNav($('rail'), $('left'));
+  mountNav($('places'), $('tb-end'), $('left'));
   mountTask($('run-view'));
-  mountSettings($('main'));
+  mountSettings();
   mountHarness($('main'));
-  on(['panels', 'current', 'view', 'sessions', 'tab', 'section', 'harnessTab', 'runstatus'], renderChrome);
+  on(['panels', 'current', 'view', 'sessions'], renderChrome);
   on(['view', 'current', 'tab', 'section', 'harnessTab', 'boot'], recordPlace);
   mountTooltips();
   // The mouse's back and forward buttons walk the same history.

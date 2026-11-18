@@ -332,3 +332,83 @@ tokens `--s1..--s6`.
 - The real frameless window is not built (it needs the shell changes above).
 - A selected row's hover actions overlap its time.
 - Not checked: themes other than light and dark, and a screen reader.
+
+## Less, and a new way around (18 Nov)
+
+**The places a person goes:** start a task; the tasks (what needs me, what is running, the
+past); one task; Settings; Harness.
+
+**Alternatives considered:**
+- *Keep rail + column + breadcrumb + tabs + history.* There were five overlapping ways to move,
+  and the rail, the column title and the breadcrumb all said "Tasks". Rejected.
+- *A home that is the task list, with each task as a full page and a Back button.* Every switch
+  between tasks costs two clicks, and the most frequent move is task to task. Rejected.
+- *One scrolling task page with an outline instead of tabs.* Steps and Technical are long and
+  heavy (thousands of rows); folding them into one page buries the result and costs rendering.
+  Rejected.
+- *A single top switcher with Settings as an overlay.* Chosen, together with the master-detail
+  task column and the task page as the default view of a task.
+
+**The system:**
+- **The title bar is the navigation.** Back and Forward arrows. A two-place switch, **Tasks |
+  Harness**. Search. An amber "N need you" jump. **New task**. Help. Settings. A connection dot.
+  - Mouse first: every place is one click from anywhere.
+  - Keys: Alt+Left/Right, Ctrl+K, Ctrl+J, Ctrl+N, Ctrl+Shift+H, Ctrl+, and `?`.
+- **Tasks** is the column plus the open task (or New task). The list toggle sits next to the
+  switch. **Harness** keeps its own section list; the task column is not shown there.
+- **Settings is an overlay**, a panel from the right over wherever you were. Esc, X or the shade
+  closes it, and you are back where you were. It is not a place in history, and the place beneath
+  it does not redraw.
+- **A task is one page**: its result or what it is doing now, progress, and the facts. Under the
+  title, three buttons open **Steps**, **Technical** and **Files** over it. The open one is inked
+  and carries an x; pressing it again (or Alt+1) closes it. "Overview" no longer exists as a word.
+- **Removed:** the rail, the breadcrumb, the column's "Tasks" heading and search box, Harness's
+  "Back to tasks" and title block, and Settings' "Back to tasks" (now a close button).
+
+**Cuts, and why nobody will miss them:**
+1. "Run again" in the header of a verified task. It worked; re-running is in More.
+2. "Run again" in the outcome of a verified task. Same reason.
+3. "Run again" on hover in the list for verified tasks. Same reason. Failed, stopped and doubted
+   tasks keep it.
+4. The "Overview" tab. It was the default view, so it needed no name.
+5. "Overview" in the breadcrumb and the window title. The breadcrumb is gone.
+6. The breadcrumb itself. The switch says the place and the header says the task.
+7. The rail. Its seven buttons moved into the title bar.
+8. "Tasks" twice (rail word, column heading). The switch says it once.
+9. The column's search box. The title-bar search does the same.
+10. The "Outcome" heading. It sat over the only thing in that column.
+11. The big "Done and verified" word on verified tasks. The header already says it. Doubted and
+    unverified keep the big verdict and reasons.
+12. "An independent check agreed that the goal is met." It restated "verified".
+13. The "Result" label over a verified answer. Unconfirmed answers keep their label.
+14. The "What you can do" heading. The buttons speak for themselves.
+15. "Continue this task" and "Continue with a note" buttons. They only focused the box right
+    below.
+16. "Review the files" and "Review what it did". They repeated Files and Steps, which sit under
+    the title.
+17. The "Now" heading over the live section.
+18. The "At a glance" heading.
+19. Time and Steps in the facts. The header shows both.
+20. The "Usage and context" link. Cost now links there.
+21. The dock title ("Continue this task" or "Note to the agent") and subtitle. The placeholder says
+    what the box is for and which turn comes next.
+22. "Ctrl+Enter continues" under the box. It is now in the button's tooltip.
+23. The New task subtitle. It said what the screen is.
+24. "Going on now" on New task. The task column beside it shows the same tasks.
+25. The Ctrl+Enter keycaps beside Start. They are in the tooltip.
+26. The default browser explanation on New task. The select's own second line says it. The
+    experimental warning for "Your current browser" stays.
+27. Harness eyebrows ("Every run, measured"). They restated the title.
+28. Harness's brand block ("Harness, runs, bench results and traces"). The switch names the place.
+29. "Back to tasks" in Harness and Settings. The switch and the close button do it.
+30. Esc leaving Harness. Harness is a place now, not a sheet; Esc no longer throws you out.
+
+**Never cut:** approvals, questions, "Don't allow", the 5-minute line, doubted and unverified
+verdicts and reasons, Undo, the experimental-browser warning. The approval guards and the button
+locking are unchanged. With Settings open the view is "settings", so digits do not answer
+anything.
+
+**Left:**
+- With Settings open, the title bar is inert (the shade closes it).
+- The column toggle is a small icon button.
+- Not checked: themes other than light and dark, and a screen reader.

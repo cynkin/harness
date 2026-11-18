@@ -3,9 +3,9 @@
 import { createSelect } from '../ui/select.js';
 import { h, clear, button, statusDot, STATUS, duration, money, count, clockTime, shortDate, toMs, copyText } from '../dom.js';
 import { icon } from '../icons.js';
-import { state, set, on } from '../store.js';
+import { state, set, on, base } from '../store.js';
 import { get, post, enc } from '../api.js';
-import { closeSettings, toast, refreshSessions, openTask } from '../app.js';
+import { toast, refreshSessions, openTask } from '../app.js';
 import { confirmSheet, openPreview } from './sheets.js';
 import { skeleton, errorBox } from './run.js';
 
@@ -20,12 +20,17 @@ export function mountHarness(main) {
   on(['view', 'harnessTab', 'trace'], render);
 }
 
-function render() {
-  const active = state.view === 'harness';
+let drawn = '';
+function render(st, keys) {
+  const active = base() === 'harness';
   el.root.hidden = !active;
-  if (!active) return;
+  if (!active) { drawn = ''; return; }
   let tab = state.harnessTab || 'overview';
   if (!TABS.some(([k]) => k === tab)) tab = 'overview';
+  // Settings opening or closing over Harness changes nothing here.
+  const key = `${tab}|${JSON.stringify(state.trace)}`;
+  if (keys && [...keys].every((k) => k === 'view') && drawn === key) return;
+  drawn = key;
   const navLinks = h('nav', { class: 'harness-links', 'aria-label': 'Harness sections' }, TABS.map(([key, label, name]) =>
     h('button', { class: `harness-link${tab === key ? ' on' : ''}`, type: 'button', onclick: () => set({ harnessTab: key }), 'aria-current': tab === key ? 'page' : null }, icon(name), label)));
   navLinks.addEventListener('keydown', (ev) => {
@@ -38,13 +43,10 @@ function render() {
   el.page = h('div', { class: 'harness-page' }, skeleton(6));
   clear(el.root,
     h('aside', { class: 'harness-nav' },
-      h('button', { class: 'btn quiet back', type: 'button', onclick: closeSettings }, icon('chevronRight', 'flip'), h('span', null, 'Back to tasks')),
-      h('div', { class: 'harness-brand' }, h('span', { class: 'harness-mark' }, icon('gauge')), h('span', null, 'Harness')),
-      h('p', { class: 'small muted' }, 'Runs, bench results and traces'),
       navLinks),
     h('div', { class: 'harness-scroll' }, el.page));
   const mine = ++token;
-  const fill = (...parts) => { if (mine === token && state.view === 'harness') clear(el.page, ...parts); };
+  const fill = (...parts) => { if (mine === token && base() === 'harness') clear(el.page, ...parts); };
   ({ overview: overviewPage, suites: suitesPage, runs: runsPage, traces: tracesPage })[tab](fill).catch((e) => fill(errorBox(e.message, render)));
 }
 
@@ -54,7 +56,8 @@ const meta = (text) => h('span', { class: 'harness-meta' }, text);
 const tag = (text, cls = '') => h('span', { class: `harness-tag ${cls}`.trim() }, text);
 const pct = (x) => (x == null ? '—' : `${(x * 100).toFixed(x === 1 || x === 0 ? 0 : 1)}%`);
 const panelHead = (title, detail, action) => h('div', { class: 'panel-head' }, h('div', null, h('h2', null, title), detail ? h('span', null, detail) : null), action || null);
-const pageHead = (eyebrow, title, copy, action) => h('header', { class: 'harness-head' }, h('div', null, h('p', { class: 'harness-eyebrow' }, eyebrow), h('h1', null, title), h('p', { class: 'muted' }, copy)), action ? h('div', { class: 'harness-head-action' }, action) : null);
+const pageHead = (eyebrow, title, copy, action) => h('header', { class: 'harness-head' }, // The eyebrow line restated the title; the section name and one line of copy are enough.
+  h('div', null, h('h1', null, title), h('p', { class: 'muted' }, copy)), action ? h('div', { class: 'harness-head-action' }, action) : null);
 const metric = (label, value, detail) => h('article', { class: 'harness-metric' }, h('span', null, label), h('strong', null, value), h('small', null, detail));
 // One span per cell: bare adjacent strings would merge into a single grid cell.
 const headRow = (...cells) => h('div', { class: 'harness-tr table-head', role: 'row' }, cells.map((c) => h('span', { role: 'columnheader' }, c)));

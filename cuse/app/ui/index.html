@@ -12,11 +12,13 @@
 <body>
 <a class="skip" href="#main">Skip to the task</a>
 <div id="app" class="app left-open">
-  <!-- The title bar: the window's own top edge. Drag anywhere on it; double-click maximizes. -->
+  <!-- The title bar is the way around: back and forward, the places (Tasks, Harness), search, New task,
+       Help and Settings. Drag its empty parts; double-click maximizes. -->
   <header class="titlebar pywebview-drag-region" data-tauri-drag-region>
     <div class="tb-brand" data-tauri-drag-region><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><span class="tb-name" data-tauri-drag-region>cuse</span></div>
-    <span id="title" class="topbar-title" data-tauri-drag-region></span>
+    <nav id="places" class="places" aria-label="Places"></nav>
     <span class="tb-drag" data-tauri-drag-region></span>
+    <div id="tb-end" class="tb-end"></div>
     <div class="window-controls" role="group" aria-label="Window" hidden>
       <button class="window-control minimize" type="button" aria-label="Minimize" title="Minimize" onclick="window.cuseWindow('minimize')"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M0 5h10"/></svg></button>
       <button class="window-control maximize" type="button" aria-label="Maximize" title="Maximize" onclick="window.cuseWindow('toggle_maximize')"><svg class="g-max" viewBox="0 0 10 10" aria-hidden="true"><rect x=".5" y=".5" width="9" height="9" rx="1"/></svg><svg class="g-restore" viewBox="0 0 10 10" aria-hidden="true"><rect x=".5" y="2.5" width="7" height="7" rx="1"/><path d="M2.5 2.5v-.5a1.5 1.5 0 0 1 1.5-1.5h4a1.5 1.5 0 0 1 1.5 1.5v4A1.5 1.5 0 0 1 8 7.5h-.5"/></svg></button>
@@ -25,7 +27,6 @@
   </header>
   <div class="frame">
     <!-- A fixed shell in final positions, drawn before any script: the views replace it. -->
-    <nav id="rail" class="rail" aria-label="App"><span class="sk-rail"></span><span class="sk-rail"></span><span class="sk-rail"></span></nav>
     <aside id="left" class="tcol" aria-label="Tasks"><div class="sk-col"><i class="sk-title"></i><i class="sk-search"></i><i></i><i></i><i></i><i></i><i></i><i></i></div></aside>
     <main id="main" class="main" tabindex="-1">
       <div id="conn" class="conn"></div>

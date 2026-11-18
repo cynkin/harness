@@ -1,67 +1,73 @@
-// The left side (docs/designs/app-v3.md): an app rail (New task, Search, Harness, Settings,
-// connection), then the task column: Needs you, Running, Pinned, then history by day. Each task
-// is two lines: its goal, and what it is doing now or how it ended.
+// The way around (docs/designs/app-v3.md, "Less, and a new way around"). The title bar carries
+// it, mouse first: Back and Forward; two places, Tasks and Harness, as a switch; search; the
+// "needs you" jump; New task; Help; Settings (an overlay over wherever you are). The task column
+// lives in the Tasks place only: Needs you, Running, Pinned, then history by day.
 import { h, clear, iconButton, shortDate, dayGroup, STATUS, isLive } from '../dom.js';
 import { icon } from '../icons.js';
-import { state, set, on } from '../store.js';
-import { openNewTask, openSettings, openHarness, refreshSessions, togglePinnedSession, togglePanel, openTask } from '../app.js';
+import { state, set, on, base } from '../store.js';
+import { openNewTask, openSettings, openHarness, refreshSessions, togglePinnedSession, togglePanel, openTask, openTasks, goHistory, canGo, needsYou, nextNeedsYou } from '../app.js';
 import { skeleton, errorBox, previewOf, armedButton, removeRun, kindOf, kindGlyph } from './run.js';
 import { openPalette } from './palette.js';
 import { openHelp } from '../ui/shortcuts.js';
 
 let el = {};
 
-export function mountNav(rail, column) {
-  const railBtn = (name, label, fn, extra = {}) => h('button', { class: 'rail-btn', type: 'button', 'aria-label': label, title: label, onclick: fn, ...extra }, icon(name), h('span', { class: 'rail-word', 'aria-hidden': 'true' }, extra.word || ''));
-  el.conn = h('span', { class: 'rail-conn', role: 'status' });
-  el.railNew = railBtn('plus', 'New task (Ctrl+N)', () => openNewTask(), { word: 'New', 'aria-keyshortcuts': 'Control+N', class: 'rail-btn rail-new' });
-  el.railTasks = railBtn('tasks', 'Tasks: show or hide the task list (Ctrl+B)', () => {
-    // From Settings or Harness, Tasks goes back to the tasks with the list open.
-    if (state.view !== 'run') { set({ view: 'run', panels: { ...state.panels, left: true } }); return; }
-    togglePanel('left');
-  }, { word: 'Tasks', id: 'toggle-left', 'aria-pressed': 'true' });
-  el.railHelp = railBtn('question', 'Help: where things are, and keyboard shortcuts (?)', () => openHelp(), { word: 'Help', 'aria-keyshortcuts': '?' });
-  el.railHarness = railBtn('gauge', 'Harness workspace (Ctrl+Shift+H)', () => openHarness(), { word: 'Harness', id: 'open-harness', 'aria-keyshortcuts': 'Control+Shift+H' });
-  el.railSettings = railBtn('settings', 'Settings (Ctrl+,)', () => openSettings(), { word: 'Settings' });
-  clear(rail,
-    el.railNew,
-    railBtn('search', 'Search tasks and commands (Ctrl+K)', () => openPalette(), { word: 'Search', 'aria-keyshortcuts': 'Control+K' }),
-    el.railTasks,
-    h('span', { class: 'spacer' }),
-    el.railHelp, el.railHarness, el.railSettings, el.conn);
+export function mountNav(places, end, column) {
+  const tb = (name, label, fn, extra = {}) => h('button', { class: 'tb-btn', type: 'button', 'aria-label': label.replace(/\s*\([^)]*\)$/, ''), title: label, onclick: fn, ...extra }, icon(name));
+  el.back = tb('arrowLeft', 'Back (Alt+Left)', () => goHistory(-1), { 'aria-keyshortcuts': 'Alt+ArrowLeft' });
+  el.fwd = tb('arrowRight', 'Forward (Alt+Right)', () => goHistory(1), { 'aria-keyshortcuts': 'Alt+ArrowRight' });
+  el.list = null;
+  el.toggle = tb('panelLeft', 'Show or hide the task list (Ctrl+B)', () => togglePanel('left'), { class: 'tb-btn tb-toggle', 'aria-keyshortcuts': 'Control+B' });
+  const place = (key, label, ic, fn, extra = {}) => h('button', { class: 'place', type: 'button', dataset: { place: key }, onclick: fn, ...extra }, icon(ic), h('span', null, label));
+  el.tasks = place('run', 'Tasks', 'tasks', () => openTasks());
+  el.harness = place('harness', 'Harness', 'gauge', () => openHarness(), { title: 'Harness: runs, bench results and traces (Ctrl+Shift+H)', 'aria-keyshortcuts': 'Control+Shift+H' });
+  clear(places, h('span', { class: 'tb-arrows' }, el.back, el.fwd),
+    h('div', { class: 'switch', role: 'group', 'aria-label': 'Places' }, el.tasks, el.harness), el.toggle);
+
+  el.need = h('button', { class: 'need-jump', type: 'button', onclick: nextNeedsYou, 'aria-keyshortcuts': 'Control+J', title: 'Go to the next task that needs you (Ctrl+J)', hidden: true });
+  el.conn = h('span', { class: 'tb-conn', role: 'status' });
+  clear(end,
+    h('button', { class: 'tb-search', type: 'button', onclick: () => openPalette(), 'aria-keyshortcuts': 'Control+K', title: 'Search tasks and commands (Ctrl+K)' },
+      icon('search'), h('span', null, 'Search'), h('kbd', null, 'Ctrl K')),
+    el.need,
+    h('button', { class: 'btn primary tb-new', type: 'button', onclick: () => openNewTask(), 'aria-keyshortcuts': 'Control+N', title: 'New task (Ctrl+N)' }, icon('plus'), h('span', null, 'New task')),
+    tb('question', 'Help: where things are, and keyboard shortcuts (?)', () => openHelp(), { 'aria-keyshortcuts': '?' }),
+    tb('settings', 'Settings (Ctrl+,)', () => openSettings(), { 'aria-keyshortcuts': 'Control+,' }),
+    el.conn);
 
   el.list = h('nav', { class: 'tlist', 'aria-label': 'Tasks' });
   el.list.addEventListener('keydown', listKeys);
-  clear(column,
-    h('div', { class: 'tcol-head' },
-      h('h2', { class: 'tcol-title' }, 'Tasks'),
-      h('button', { class: 'tcol-search', type: 'button', onclick: () => openPalette(), 'aria-keyshortcuts': 'Control+K Control+F' },
-        icon('search'), h('span', null, 'Search tasks'), h('kbd', null, 'Ctrl K'))),
-    el.list);
+  clear(column, el.list);
   on(['sessions', 'sessionsStatus', 'current', 'view', 'pinnedSessions', 'pending', 'events', 'runstatus'], schedule);
   on(['connection'], renderConn);
-  on(['view', 'current', 'panels'], renderRail);
-  renderConn(); renderRail();
+  on(['view', 'current', 'panels', 'history', 'sessions', 'runstatus'], renderBar);
+  renderConn(); renderBar();
+}
+
+// The bar says where you are: the place is pressed; the arrows are live only when they lead somewhere.
+function renderBar() {
+  const p = base();
+  el.tasks.classList.toggle('on', p === 'run'); el.tasks.setAttribute('aria-current', p === 'run' ? 'page' : 'false');
+  el.harness.classList.toggle('on', p === 'harness'); el.harness.setAttribute('aria-current', p === 'harness' ? 'page' : 'false');
+  el.tasks.title = p === 'run' ? 'Tasks' : 'Back to your tasks';
+  el.toggle.hidden = p !== 'run';
+  el.toggle.setAttribute('aria-pressed', String(!!state.panels.left));
+  el.back.disabled = !canGo(-1); el.fwd.disabled = !canGo(1);
+  // Others waiting on the person: always in sight, one click away. It only moves; it never answers.
+  const others = needsYou().filter((x) => !(x.id === state.current && p === 'run'));
+  el.need.hidden = !others.length;
+  if (others.length) clear(el.need, h('span', { class: 'need-mark', 'aria-hidden': 'true' }), h('span', null, others.length === 1 ? '1 needs you' : `${others.length} need you`));
+}
+
+function renderConn() {
+  const [k, words] = state.connection === 'open' ? ['online', 'Connected to the app\'s server'] : state.connection === 'lost' ? ['lost', 'Reconnecting'] : ['connecting', 'Connecting'];
+  el.conn.className = `tb-conn ${k}`;
+  el.conn.title = words;
+  clear(el.conn, h('i', { 'aria-hidden': 'true' }), h('span', { class: 'sr-only' }, words));
 }
 
 let queued = false;
 function schedule() { if (queued) return; queued = true; requestAnimationFrame(() => { queued = false; render(); }); }
-
-function renderRail() {
-  el.railNew.classList.toggle('on', state.view === 'run' && !state.current);
-  el.railHarness.classList.toggle('on', state.view === 'harness');
-  el.railSettings.classList.toggle('on', state.view === 'settings');
-  const listShown = !!state.panels.left && state.view === 'run';
-  el.railTasks.classList.toggle('on', state.view === 'run' && !!state.current);
-  el.railTasks.setAttribute('aria-pressed', String(listShown));
-}
-
-function renderConn() {
-  const [k, words] = state.connection === 'open' ? ['online', 'Connected'] : state.connection === 'lost' ? ['lost', 'Reconnecting'] : ['connecting', 'Connecting'];
-  el.conn.className = `rail-conn ${k}`;
-  el.conn.title = words;
-  clear(el.conn, h('i', { 'aria-hidden': 'true' }), h('span', { class: 'sr-only' }, words));
-}
 
 function render() {
   const { sessions, sessionsStatus } = state;
@@ -87,13 +93,14 @@ function render() {
 }
 
 function row(s) {
-  const selected = s.id === state.current && state.view === 'run';
+  const selected = s.id === state.current && base() === 'run';
   const pinned = (state.pinnedSessions || []).includes(s.id);
   const kind = kindOf(s);
   const preview = previewOf(s);
   const actions = h('div', { class: 'trow-actions' },
     iconButton('pin', `${pinned ? 'Unpin' : 'Pin'} ${s.goal}`, (ev) => { ev.stopPropagation(); togglePinnedSession(s.id); }, { class: `btn-icon${pinned ? ' on' : ''}`, 'aria-pressed': String(pinned) }),
-    !isLive(s.status) ? iconButton('play', `Run again: ${s.goal}`, (ev) => { ev.stopPropagation(); openNewTask(s.goal); }) : null,
+    // Running a task again helps only when it did not work.
+    !isLive(s.status) && kind !== 'done' ? iconButton('play', `Run again: ${s.goal}`, (ev) => { ev.stopPropagation(); openNewTask(s.goal); }) : null,
     !isLive(s.status) ? armedButton('', 'Remove?', () => removeRun(s.id), { icon: 'trash', kind: 'icon-armed', 'aria-label': `Remove ${s.goal}`, title: 'Remove (click twice)' }) : null);
   return h('div', { class: `trow k-${kind}${selected ? ' selected' : ''}${pinned ? ' pinned' : ''}`, dataset: { id: s.id } },
     h('button', {

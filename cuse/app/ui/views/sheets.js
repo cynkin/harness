@@ -34,7 +34,7 @@ export function sheet({ title, label, cls = '', body, wide = false, onClose }) {
     const still = document.documentElement.classList.contains('reduce-motion') || matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (still) scrim.remove();
     else { scrim.classList.add('closing'); scrim.style.pointerEvents = 'none'; setTimeout(() => scrim.remove(), 150); }
-    document.getElementById('app').removeAttribute('inert');
+    if (!document.querySelector('.set-shade:not([hidden])')) document.getElementById('app').removeAttribute('inert');
     onClose?.();
     if (before && document.contains(before)) before.focus();
   }

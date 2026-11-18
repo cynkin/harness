@@ -13,7 +13,7 @@ export const SHORTCUTS = [
     ['Ctrl+J', 'Next task that needs you'],
     ['Alt+Left', 'Back to the previous view (or the mouse back button)'],
     ['Alt+Right', 'Forward again'],
-    ['Alt+1 … Alt+4', 'Overview, Activity, Technical, Files'],
+    ['Alt+1 … Alt+4', 'The task, Steps, Technical, Files'],
     ['Up Down', 'Move through the task list'],
     ['Ctrl+B', 'Show or hide the task list'],
   ]],
@@ -28,7 +28,7 @@ export const SHORTCUTS = [
     ['Ctrl+,', 'Settings'],
     ['Ctrl+Shift+H', 'Harness'],
     ['?', 'Help: where things are, and these keys'],
-    ['Esc', 'Close a menu, a panel, Settings or Harness'],
+    ['Esc', 'Close a menu, a panel or Settings'],
   ]],
   ['Answering', [
     ['1 … 4', 'The buttons of a permission card, in order. Not while you type, not a held key, and not in the first moment after the card appears.'],
@@ -42,19 +42,19 @@ function places() {
   const cur = !!state.current;
   const task = (tab, techTab) => () => set({ view: 'run', tab, ...(techTab ? { techTab } : {}) });
   return [
-    ['plus', 'Start a task', 'New, at the top of the left bar', () => openNewTask()],
-    ['search', 'Find a task from before', 'Search, or scroll the task list', () => openPalette()],
-    ['list', 'What a task did, step by step', 'The task’s Activity tab', cur ? task('activity') : null],
-    ['gauge', 'Cost, tokens and context', 'The task’s Technical tab, Usage', cur ? task('technical', 'usage') : null],
-    ['file', 'Files it changed, and undo', 'The task’s Files tab', cur ? task('files') : null],
-    ['folder', 'The working folder', 'At a glance on the Overview, or the task’s More menu', cur ? task('overview') : null],
-    ['play', 'Run a task again', 'Run again in the task’s header, or the play button on a row in the list', null],
-    ['bookmark', 'Checkpoints and rewind', 'The task’s More menu marks one; Activity rewinds to one', cur ? task('activity') : null],
+    ['plus', 'Start a task', 'New task, at the right of the title bar', () => openNewTask()],
+    ['search', 'Find a task from before', 'Search in the title bar, or the task list under Tasks', () => openPalette()],
+    ['list', 'What a task did, step by step', 'Steps, under the task’s title', cur ? task('activity') : null],
+    ['gauge', 'Cost, tokens and context', 'Cost on the task page; Technical, Usage for the detail', cur ? task('technical', 'usage') : null],
+    ['file', 'Files it changed, and undo', 'Files, under the task’s title', cur ? task('files') : null],
+    ['folder', 'The working folder', 'Folder on the task page, or the task’s More menu', cur ? task('overview') : null],
+    ['play', 'Run a task again', 'The task’s More menu; failed or stopped tasks also show Run again', null],
+    ['bookmark', 'Checkpoints and rewind', 'The task’s More menu marks one; Steps rewinds to one', cur ? task('activity') : null],
     ['cpu', 'Models and effort', 'Settings, Models and keys. For one task: New task, Model, browser and tools', () => openSettings('models')],
     ['shield', 'What it may do without asking', 'Settings, Permissions', () => openSettings('permissions')],
     ['clock', 'Limits on steps, time and money', 'Settings, Limits', () => openSettings('limits')],
     ['sun', 'Theme and motion', 'Settings, Appearance', () => openSettings('appearance')],
-    ['branch', 'Bench runs and traces', 'Harness, in the left bar', () => openHarness()],
+    ['branch', 'Bench runs and traces', 'Harness, in the title bar', () => openHarness()],
   ];
 }
 

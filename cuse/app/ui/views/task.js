@@ -3,7 +3,7 @@
 // Technical and Files as tabs, and a dock that continues this task. No new task starts here.
 import { h, clear, button, duration, money, count, prose, isLive, toMs, liveSeconds, clockTime, clip } from '../dom.js';
 import { icon } from '../icons.js';
-import { state, set, on, run as runOf, currentSession, touch, modeLabel, memo } from '../store.js';
+import { state, set, on, run as runOf, currentSession, touch, modeLabel, memo, base } from '../store.js';
 import { createSelect } from '../ui/select.js';
 import { openShortcuts } from '../ui/shortcuts.js';
 import { post, enc } from '../api.js';
@@ -19,7 +19,7 @@ import { createTechnical } from './technical.js';
 import { drawFiles, hasFiles } from './files.js';
 import { renderHome } from './home.js';
 
-const TABS = [['overview', 'Overview'], ['activity', 'Activity'], ['technical', 'Technical'], ['files', 'Files']];
+const TABS = [['overview', ''], ['activity', 'Steps'], ['technical', 'Technical'], ['files', 'Files']];
 const EFFORTS = [
   ['', 'Default', 'What Settings says for this model'],
   ['off', 'Off', 'No extra thinking. Fastest and cheapest'],
@@ -42,8 +42,8 @@ export function mountTask(root) {
   el.home = h('div', { class: 'nt-scroll' });
   el.head = h('header', { class: 'ws-head' });
   el.attn = h('div', { class: 'ws-attn', 'aria-live': 'polite' });
-  el.tabs = h('div', { class: 'ws-tabs', role: 'tablist', 'aria-label': 'Views of this task' });
-  el.panel = h('div', { class: 'ws-panel', role: 'tabpanel' });
+  el.tabs = h('div', { class: 'ws-tabs', role: 'toolbar', 'aria-label': 'More about this task' });
+  el.panel = h('div', { class: 'ws-panel', role: 'region' });
   el.scroll = h('div', { class: 'ws-scroll', onscroll: onScroll }, el.attn, el.tabs, el.panel);
   el.jump = h('button', { class: 'jump', type: 'button', hidden: true, onclick: () => { el.scroll.scrollTop = el.scroll.scrollHeight; } }, icon('arrowDown'), h('span', null, 'Jump to latest'));
   el.dock = dock();
@@ -52,7 +52,8 @@ export function mountTask(root) {
   root.append(el.home, el.ws, el.live);
   el.tabs.addEventListener('keydown', tabKeys);
 
-  on(['current', 'view'], render);
+  let lastPlace = null;
+  on(['current', 'view'], (st, keys) => { if (!keys.has('current') && base() === lastPlace) return; lastPlace = base(); render(); });
   on(['tab'], () => {
     const m = shown && memo.get(shown);
     if (shown && m?.tab !== state.tab) memo.set(shown, { tab: state.tab, scroll: 0 });
@@ -66,7 +67,7 @@ export function mountTask(root) {
   on(['sessions', 'runstatus'], () => { renderHead(); el.dock.update(); schedule(); views.activity?.syncRewind(); });
   on(['ctx'], () => { el.dock.update(); views.technical?.ctx(); });
   on(['changes'], () => { if (state.tab === 'files' && shown) drawFiles(shown, el.panel); renderTabs(); });
-  on(['info'], () => { if (state.view === 'run' && !state.current) drawHome(); });
+  on(['info'], () => { if (base() === 'run' && !state.current) drawHome(); });
   setInterval(tickBlocks, 1000);
   setInterval(() => { const s = currentSession(); if (s && shown && isLive(runOf(shown).status || s.status)) { renderHead(); if (state.tab === 'overview') renderNowAge(); } }, 1000);
 }
@@ -74,7 +75,7 @@ export function mountTask(root) {
 /** The New task screen, with a goal (Run again, an idea) or the saved draft. */
 export function showHome(goal = '') {
   homeGoal = goal || null;
-  if (state.view === 'run' && !state.current) drawHome();
+  if (base() === 'run' && !state.current) drawHome();
   else set({ current: null, view: 'run' });
 }
 
@@ -84,7 +85,7 @@ function drawHome() {
 }
 
 function render() {
-  if (state.view !== 'run') return;
+  if (base() !== 'run') return;
   el.home.hidden = !!state.current;
   el.ws.hidden = !state.current;
   if (!state.current) { shown = null; el.dock.update(); return drawHome(); }
@@ -120,7 +121,7 @@ function render() {
 // --- header: name and state together ---
 
 function renderHead() {
-  if (!shown || state.view !== 'run') return;
+  if (!shown || base() !== 'run') return;
   const s = currentSession();
   const r = runOf(shown);
   const goal = s?.goal || r.events.find((e) => e.type === 'start')?.goal || 'Untitled task';
@@ -150,10 +151,11 @@ function renderHead() {
     actions.push(button('Stop', () => stopCurrent(), { icon: 'stop', kind: 'quiet stop', 'aria-keyshortcuts': 'Control+.' }));
   }
   if (status === 'stopped') actions.push(button('Resume', () => act(shown, 'resume'), { icon: 'play', kind: 'primary' }));
-  if (status && !isLive(status)) actions.push(button('Run again', () => openNewTask(goal), { icon: 'play', kind: 'quiet' }));
+  if (status && !isLive(status) && v?.[0] !== 'done') actions.push(button('Run again', () => openNewTask(goal), { icon: 'play', kind: 'quiet' }));
   const id = shown;
   const folder = s?.folder || s?.workdir;
   actions.push(menuButton('More', [
+    status && !isLive(status) ? ['Run again as a new task', () => openNewTask(goal)] : null,
     status ? ['Mark a checkpoint', () => addCheckpoint(id)] : null,
     folder ? ['Show the folder', () => post('/api/reveal', { path: folder }).catch(fail)] : null,
     status && !isLive(status) ? ['Export as Markdown', () => exportRun(id, 'md')] : null,
@@ -205,26 +207,30 @@ function renderTabs() {
   const r = runOf(shown);
   const files = hasFiles(r);
   if (state.tab === 'files' && !files && r.load === 'ready' && r.artifacts && !r.artifacts.length) state.tab = 'overview';
-  const tabs = TABS.filter(([k]) => k !== 'files' || files || state.tab === 'files');
-  clear(el.tabs, tabs.map(([k, label], i) => h('button', {
-    class: `ws-tab${state.tab === k ? ' on' : ''}`, type: 'button', role: 'tab', id: `tab-${k}`, dataset: { tab: k },
-    'aria-selected': String(state.tab === k), tabindex: state.tab === k ? '0' : '-1', 'aria-keyshortcuts': `Alt+${i + 1}`,
-    onclick: () => set({ tab: k }),
-  }, label, k === 'files' && r.changes?.length ? h('span', { class: 'ws-tab-n num' }, String(r.changes.length)) : null)));
-  el.panel.setAttribute('aria-labelledby', `tab-${state.tab}`);
+  // The task page is the default; Steps, Technical and Files open over it and close back to it.
+  const tabs = TABS.filter(([k]) => k !== 'overview' && (k !== 'files' || files || state.tab === 'files'));
+  clear(el.tabs, tabs.map(([k, label]) => {
+    const on = state.tab === k;
+    return h('button', {
+      class: `ws-tab${on ? ' on' : ''}`, type: 'button', id: `tab-${k}`, dataset: { tab: k }, 'aria-pressed': String(on),
+      'aria-keyshortcuts': `Alt+${TABS.findIndex(([x]) => x === k) + 1}`, title: on ? `Close ${label} (Alt+1)` : null,
+      onclick: () => set({ tab: on ? 'overview' : k }),
+    }, label, k === 'files' && r.changes?.length ? h('span', { class: 'ws-tab-n num' }, String(r.changes.length)) : null, on ? icon('x') : null);
+  }));
+  el.panel.setAttribute('aria-label', state.tab === 'overview' ? 'The task' : TABS.find(([k]) => k === state.tab)?.[1] || '');
 }
 
 function tabKeys(ev) {
   if (ev.key !== 'ArrowRight' && ev.key !== 'ArrowLeft') return;
-  const keys = [...el.tabs.querySelectorAll('[role=tab]')].map((b) => b.dataset.tab);
-  const i = keys.indexOf(state.tab);
-  const n = keys[(i + (ev.key === 'ArrowRight' ? 1 : keys.length - 1)) % keys.length];
-  set({ tab: n });
-  requestAnimationFrame(() => el.tabs.querySelector(`[data-tab="${n}"]`)?.focus());
+  // Arrows move between the view buttons; Enter or Space opens one.
+  const all = [...el.tabs.querySelectorAll('button')];
+  const i = all.indexOf(document.activeElement);
+  all[(i + (ev.key === 'ArrowRight' ? 1 : all.length - 1)) % all.length]?.focus();
+  ev.preventDefault();
 }
 
 function showTab() {
-  if (!shown || state.view !== 'run') return;
+  if (!shown || base() !== 'run') return;
   const r = runOf(shown);
   if (r.load !== 'ready') return;
   renderTabs();
@@ -264,7 +270,7 @@ function onScroll() {
 }
 
 function onEvents() {
-  if (!shown || state.view !== 'run' || state.current !== shown) return;
+  if (!shown || base() !== 'run' || state.current !== shown) return;
   const r = runOf(shown);
   if (r.load !== 'ready') { render(); return; }
   let again = false;
@@ -329,7 +335,6 @@ function nowSection(r, s, v) {
   });
   const lead = v[0] === 'need' ? 'Waiting for your answer above' : v[0] === 'paused' ? 'Paused' : 'Working on';
   const out = h('section', { class: `now k-${v[0]}`, 'aria-label': 'What it is doing now' },
-    h('h2', { class: 'sec-h' }, 'Now'),
     h('p', { class: 'now-lead' }, lead),
     i >= 0
       ? h('p', { class: 'now-step' }, h('span', { class: 'now-n num' }, `${i + 1}/${plan.length}`), h('span', null, plan[i].text))
@@ -373,10 +378,10 @@ function outcomeSection(r, s, v) {
   const goal = s?.goal || '';
   const reason = kind === 'doubt' ? v[2] : '';
   const next = [];
-  const toFiles = hasChanges ? button('Review the files', () => set({ tab: 'files' }), { icon: 'file', kind: 'quiet' }) : null;
-  const toActivity = button('Review what it did', () => set({ tab: 'activity' }), { icon: 'list', kind: 'quiet' });
+  // Steps, Technical and Files sit right under the title, so no button here repeats them.
+  const toFiles = null, toActivity = null;
   if (kind === 'done') {
-    next.push(button('Continue this task', () => el.dock.focus(), { icon: 'send', kind: 'primary' }), toFiles, button('Run again', () => openNewTask(goal), { icon: 'play', kind: 'quiet' }));
+    next.push(toFiles);
   } else if (kind === 'unsure') {
     next.push(button('Ask it to verify', () => el.dock.draft('Check your answer against the goal, step by step, and show the evidence for each part.'), { icon: 'check', kind: 'primary' }), toFiles, toActivity);
   } else if (kind === 'doubt') {
@@ -389,20 +394,20 @@ function outcomeSection(r, s, v) {
       button('Change the limits', () => openSettings('limits'), { icon: 'settings', kind: 'quiet' }), toActivity);
   } else {
     next.push(button('Run again', () => openNewTask(goal), { icon: 'play', kind: 'primary' }),
-      button('Continue with a note', () => el.dock.focus(), { icon: 'send', kind: 'quiet' }),
       button('See the technical log', () => set({ tab: 'technical', techTab: 'steps' }), { icon: 'terminal', kind: 'quiet' }));
   }
   const answerLabel = kind === 'done' ? 'Result' : kind === 'stop' ? 'Last thing it said' : 'The answer it gave (not confirmed)';
   return h('section', { class: `outcome k-${kind}`, 'aria-label': 'Outcome' },
-    h('h2', { class: 'sec-h' }, turns > 1 ? `Outcome of turn ${turns}` : 'Outcome'),
-    h('div', { class: 'verdict' }, h('span', { class: 'verdict-glyph', 'aria-hidden': 'true' }, glyph(kind)), h('p', { class: 'verdict-word' }, v?.[1] || 'Ended')),
-    h('p', { class: 'verdict-why' }, kind === 'doubt' ? 'Not confirmed by the check:' : v?.[2] || ''),
+    // The header already names the state; a confirmed result goes straight to the answer. Anything
+    // not confirmed keeps its large verdict and reasons.
+    kind !== 'done' ? h('div', { class: 'verdict' }, h('span', { class: 'verdict-glyph', 'aria-hidden': 'true' }, glyph(kind)), h('p', { class: 'verdict-word' }, v?.[1] || 'Ended')) : null,
+    kind !== 'done' ? h('p', { class: 'verdict-why' }, kind === 'doubt' ? 'Not confirmed by the check:' : v?.[2] || '') : null,
     kind === 'doubt' ? h('ul', { class: 'verdict-reasons' }, reason.split('\n').map((x) => x.trim()).filter(Boolean).map((x) => h('li', null, x))) : null,
-    end?.answer ? h('div', { class: `answer${kind === 'done' ? '' : ' unconfirmed'}` }, h('h3', { class: 'answer-k' }, answerLabel), h('div', { class: 'answer-text' }, prose(end.answer))) : null,
+    end?.answer ? h('div', { class: `answer${kind === 'done' ? '' : ' unconfirmed'}` }, kind === 'done' ? null : h('h3', { class: 'answer-k' }, answerLabel), h('div', { class: 'answer-text' }, prose(end.answer))) : null,
     end?.error && kind === 'stop' && end.error.trim().includes('\n') ? h('pre', { class: 'answer-error mono' }, end.error) : null,
     !end?.answer && !end?.error ? h('p', { class: 'muted' }, 'The run ended without an answer.') : null,
-    h('div', { class: 'next' }, h('h3', { class: 'next-k' }, 'What you can do'), h('div', { class: 'next-row' }, next.filter(Boolean))),
-    turns > 1 ? h('p', { class: 'ov-note' }, `This task has ${turns} turns. `, button('Earlier turns are in Activity', () => set({ tab: 'activity' }), { kind: 'link' })) : null);
+    next.some(Boolean) ? h('div', { class: 'next' }, h('div', { class: 'next-row' }, next.filter(Boolean))) : null,
+    turns > 1 ? h('p', { class: 'ov-note' }, `This task has ${turns} turns. `, button('Earlier turns are in Steps', () => set({ tab: 'activity' }), { kind: 'link' })) : null);
 }
 
 function progressSection(r, s) {
@@ -431,31 +436,25 @@ function progressSection(r, s) {
 function glanceSection(r, s) {
   const t = totals(r);
   const status = r.status || s?.status;
-  const secs = isLive(status) && s?.started ? liveSeconds(s.started, status, s.paused) : s?.seconds;
   const cost = t.turns ? t.cost : s?.cost;
   const changed = new Set(r.events.filter((e) => e.type === 'change').flatMap((e) => e.paths || [])).size;
   const folder = s?.workdir || s?.folder;
   const model = s?.model || [...r.events].reverse().find((e) => e.type === 'assistant' && e.model)?.model || '';
   const row = (k, v) => h('div', { class: 'gl-row' }, h('dt', null, k), h('dd', null, v));
   return h('section', { class: 'glance', 'aria-label': 'At a glance' },
-    h('h2', { class: 'sec-h' }, 'At a glance'),
     h('dl', null,
-      row('Time', h('span', { class: 'num' }, duration(secs) || '—')),
-      row('Steps', h('span', { class: 'num' }, String((t.turns ? t.steps : s?.steps) ?? '—'))),
       cost != null ? row('Cost', button(money(cost), () => set({ tab: 'technical', techTab: 'usage' }), { kind: 'link num', title: 'Tokens and cost, turn by turn' })) : null,
       model ? row('Model', h('span', { class: 'mono gl-model', title: model }, model)) : null,
       row('Mode', button(modeLabel(s?.mode || state.info?.config?.mode), () => openSettings('permissions'), { kind: 'link', title: 'What each mode allows, in Settings' })),
       changed ? row('Files changed', button(`${changed} file${changed === 1 ? '' : 's'}`, () => set({ tab: 'files' }), { kind: 'link' })) : null,
       folder ? row('Folder', button(clip(folder.split(/[\\/]/).filter(Boolean).pop() || folder, 28), () => post('/api/reveal', { path: s.folder || folder }).catch(fail), { kind: 'link', title: folder })) : null),
-    button('Usage and context', () => set({ tab: 'technical', techTab: 'usage' }), { kind: 'link', icon: 'gauge' }));
+  );
 }
 
 // --- the dock: a note to a running task, or the next request in this task ---
 
 function dock() {
   const ta = h('textarea', { class: 'dock-input', rows: 2, id: 'composer-continue' });
-  const title = h('p', { class: 'dock-title' });
-  const sub = h('span', { class: 'dock-sub' });
   const meterFill = h('span', { class: 'ctx-meter-fill' });
   const meterText = h('span', { class: 'ctx-meter-text' });
   // An instrument, not a progress bar: a scale with quarter ticks, the 70 and 90 per cent marks
@@ -469,12 +468,10 @@ function dock() {
   const effort = createSelect('Effort for the next request', EFFORTS, '', { cls: 'effort-pick', prefix: 'Effort' });
   let effortSession = null, effortTouched = false;
   effort.addEventListener('change', () => { effortTouched = true; });
-  const hint = h('span', { class: 'dock-hint' });
   const send = button('Continue', () => submit(), { kind: 'primary', icon: 'send', 'aria-keyshortcuts': 'Control+Enter' });
   const root = h('div', { class: 'dock', role: 'region', 'aria-label': 'Continue this task' },
-    h('div', { class: 'dock-top' }, title, sub),
     h('div', { class: 'dock-field' }, ta),
-    h('div', { class: 'dock-bar' }, effort, meter, h('span', { class: 'spacer' }), hint, send));
+    h('div', { class: 'dock-bar' }, effort, meter, h('span', { class: 'spacer' }), send));
   const grow = () => { ta.style.height = 'auto'; ta.style.height = `${Math.min(ta.scrollHeight + 2, 220)}px`; };
   ta.addEventListener('input', grow);
   ta.addEventListener('keydown', (ev) => {
@@ -527,20 +524,18 @@ function dock() {
   }
 
   function update() {
-    root.hidden = !state.current || state.view !== 'run';
+    root.hidden = !state.current || base() !== 'run';
     if (root.hidden) return;
     const l = live();
     const turns = runOf(state.current).events.filter((e) => e.type === 'end').length;
     root.classList.toggle('is-live', l);
-    title.textContent = l ? 'Note to the agent' : 'Continue this task';
-    sub.textContent = l ? 'It reads your note before its next step.' : `Turn ${turns + 1} · same folder, same history`;
-    ta.placeholder = l ? 'Add a note: a correction, a detail, a preference' : 'Ask for the next thing in this task';
+    ta.placeholder = l ? 'A note for the agent: it reads it before its next step' : `Ask for the next thing in this task (turn ${turns + 1}, same folder)`;
     ta.setAttribute('aria-label', l ? 'Note for the agent' : 'Next request in this task');
     ta.rows = l ? 2 : 3;
     send.lastChild.textContent = l ? 'Send note' : 'Continue';
     // While the run waits on the person, the answer above is the one primary action.
     send.classList.toggle('primary', !runOf(state.current).pending.length);
-    hint.textContent = l ? 'Ctrl+Enter sends' : 'Ctrl+Enter continues';
+    send.title = l ? 'Send the note (Ctrl+Enter)' : 'Continue this task (Ctrl+Enter)';
     syncEffort(l);
     syncMeter();
   }

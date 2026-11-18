@@ -43,7 +43,7 @@ export function renderHome(root, goal = null) {
   const chips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Tool sets' }, Object.entries(TOOLSETS).map(([k, label]) =>
     h('label', { class: 'chip' }, h('input', { type: 'checkbox', checked: on.has(k), value: k, disabled: k === 'core' }), h('span', null, label))));
   const err = h('p', { class: 'error-text', role: 'alert', hidden: true });
-  const start = button('Start task', () => go(), { kind: 'primary big', icon: 'play', 'aria-keyshortcuts': 'Control+Enter' });
+  const start = button('Start task', () => go(), { kind: 'primary big', icon: 'play', 'aria-keyshortcuts': 'Control+Enter', title: 'Start task (Ctrl+Enter)' });
   const go = async () => {
     const text = goalEl.value.trim();
     if (!text) { err.textContent = 'Write what the PC should do first.'; err.hidden = false; goalEl.focus(); return; }
@@ -67,16 +67,12 @@ export function renderHome(root, goal = null) {
     h('summary', null, icon('chevronRight'), h('span', null, 'Model, browser and tools')),
     h('div', { class: 'nt-more-body' },
       h('div', { class: 'nt-row' }, setting('Model', model), setting('Browser', browser)),
-      h('p', { class: 'nt-hint' }, browserUse === 'everyday'
-        ? 'Your current browser is selected. It is experimental: use a separate browser for safer task isolation.'
-        : 'A separate visible browser keeps the task easy to supervise; hidden mode is best for unattended evaluation.'),
+      browserUse === 'everyday' ? h('p', { class: 'nt-hint warn' }, icon('alert'), 'Your current browser is selected. It is experimental: use a separate browser for safer task isolation.') : null,
       h('div', { class: 'nt-setting' }, h('span', { class: 'nt-label' }, 'Tool sets'), chips)));
-  const waiting = state.sessions.filter((s) => s.status === 'waiting' || s.status === 'running').slice(0, 4);
   el = { goal: goalEl };
   clear(root, h('div', { class: 'nt' },
     h('header', { class: 'nt-head' },
-      h('h1', { class: 'nt-title' }, 'New task'),
-      h('p', { class: 'nt-sub' }, 'Say what you want done on this PC. You stay in control: anything risky waits for your yes.')),
+      h('h1', { class: 'nt-title' }, 'New task')),
     h('div', { class: 'nt-sheet' },
       goalEl,
       h('div', { class: 'nt-settings', role: 'group', 'aria-label': 'Settings for this task' },
@@ -86,15 +82,12 @@ export function renderHome(root, goal = null) {
       h('div', { class: 'nt-modeline' }, icon('shield'), modeHint),
       more,
       err,
-      h('div', { class: 'nt-go' }, h('span', { class: 'nt-keys' }, h('kbd', null, 'Ctrl'), h('kbd', null, 'Enter')), start)),
+      h('div', { class: 'nt-go' }, start)),
     h('section', { class: 'nt-ideas', 'aria-label': 'Ideas' },
       h('h2', { class: 'nt-h2' }, 'Ideas to start from'),
       h('div', { class: 'nt-idea-row' }, IDEAS.map(([ic, title, text]) => h('button', { class: 'nt-idea', type: 'button', onclick: () => { goalEl.value = text; writeDraft(text); goalEl.focus(); goalEl.setSelectionRange(text.length, text.length); } },
         icon(ic), h('span', null, title))))),
-    waiting.length ? h('section', { class: 'nt-ongoing', 'aria-label': 'Going on now' },
-      h('h2', { class: 'nt-h2' }, 'Going on now'),
-      waiting.map((s) => h('button', { class: `nt-task${s.status === 'waiting' ? ' need' : ''}`, type: 'button', onclick: () => openTask(s.id, { focus: true }) },
-        statusDot(s.status), h('span', { class: 'nt-task-text' }, h('span', { class: 'ell nt-task-goal' }, s.goal), h('span', { class: 'ell nt-task-sub' }, previewOf(s)))))) : null));
+  ));
   root.scrollTop = 0;
   requestAnimationFrame(() => { if (!document.querySelector('.scrim')) goalEl.focus(); });
 }

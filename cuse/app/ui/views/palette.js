@@ -19,7 +19,7 @@ function previewRest(s) {
 // Each command gets the icon of where it leads.
 function cmdIcon(t) {
   const m = [[/^New task|Duplicate/, 'plus'], [/needs you/, 'shield'], [/shortcuts/i, 'command'], [/Harness/, 'gauge'], [/task list/, 'tasks'],
-    [/overview/, 'list'], [/activity/, 'clock'], [/technical/, 'terminal'], [/files/, 'file'], [/^Stop/, 'stop'], [/^Export/, 'download'],
+    [/the task$/, 'list'], [/steps/, 'clock'], [/technical/, 'terminal'], [/files/, 'file'], [/^Stop/, 'stop'], [/^Export/, 'download'],
     [/diagnostics/, 'spark'], [/^Theme/, 'sun'], [/^Settings/, 'settings']].find(([re]) => re.test(t));
   return m ? m[1] : 'chevronRight';
 }
@@ -41,8 +41,8 @@ function commands() {
     ['Keyboard shortcuts', '?', () => openShortcuts()],
     ['Open Harness', 'Ctrl Shift H', () => openHarness()],
     ['Show or hide the task list', 'Ctrl B', () => togglePanel('left')],
-    cur ? ['Show the overview', 'Alt 1', () => openTab('overview')] : null,
-    cur ? ['Show the activity', 'Alt 2', () => openTab('activity')] : null,
+    cur ? ['Show the task', 'Alt 1', () => openTab('overview')] : null,
+    cur ? ['Show the steps', 'Alt 2', () => openTab('activity')] : null,
     cur ? ['Show the technical view', 'Ctrl I', () => openTab('technical')] : null,
     cur ? ['Show the files', 'Alt 4', () => openTab('files')] : null,
     cur ? ['Stop the run', 'Ctrl .', () => stopCurrent()] : null,
