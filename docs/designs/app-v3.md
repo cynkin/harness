@@ -248,3 +248,87 @@ Left, and why:
 **Left.** Screenshots are crops from the browser pane, which captures only part of an emulated
 viewport. Not checked: a screen reader pass, the Tauri window, mouse back buttons on real hardware
 (the mock has no mouse with side buttons), the other colour themes with the new primitives.
+
+## Arrangement and polish (18 Nov)
+
+**Where things are (for a mouse user).**
+- **Rail:** New, Search, Tasks; then Help, Harness and Settings at the bottom. Every rail button
+  has a word under its icon.
+  - Tasks always leads back to the tasks. From Settings or Harness it returns with the list open.
+  - Help (`ui/shortcuts.js` `openHelp`) opens "Where things are": one row per thing a first-time
+    user looks for (cost, files, folder, re-run, checkpoints and rewind, models, permissions,
+    limits, theme, bench). Each row says where it lives and is a link there. The keyboard
+    shortcuts sit beside it.
+- **Task column:** it belongs to task views only. Settings and Harness show their own section
+  list in its place. Both have "Back to tasks" at the top with a left chevron.
+- **Task header:** a labelled "More" menu (checkpoint, folder, export, remove, help) replaces the
+  bare "...".
+- **At a glance:** Cost links to Usage, Model is shown, and Mode links to Permissions.
+- **Breadcrumb:** in the title bar. It no longer carries its own back button; the pages have one.
+
+**Window chrome.** Both shells keep the native Windows frame today: Tauri's
+`decorations(true)`, and window.py's normal pywebview window. So `index.html` now has one title
+bar across the window: the brand, the breadcrumb, the "needs you" jump, and window controls.
+- The controls are 46 x 40, with 10 px glyphs at 1 px. Hover tints; Close turns #c42b1c.
+  Maximize swaps to Restore. Double-click on the bar maximizes.
+- The controls show when the UI can act on the window: pywebview's js_api, Tauri's global window
+  API, or `?chrome=1`. `?chrome=preview` draws the window on a desk in a browser, with Windows 11
+  corners, for checking normal and maximised states.
+- `app-region: drag` is set only in a real desktop window. In a browser it swallowed clicks.
+- **What the shells would need** (not changed here, Python and Rust are out of scope):
+  - Tauri: `.decorations(false)`, `withGlobalTauri: true` (or an IPC for minimize, maximize,
+    close), the window permissions for start-dragging, and `&chrome=1` on the URL.
+  - window.py: a js_api with minimize, toggle_maximize and close. Its frameless mode lacks edge
+    hit-testing (see its docstring), so it should stay framed.
+
+**First load.** The page ships a still shell in final positions: the title bar, rail blocks, a
+column skeleton and a task skeleton. `theme.js` sets the theme before first paint. The first task
+is loaded before it is shown. Then `html.booting` is removed and the content fades in once.
+The mock gained `/dev/latency?s=` and `--latency` to watch this.
+
+**Visual differentiation.**
+- One kind glyph (`run.js` `kindGlyph`): a small square whose shape and colour say Needs you,
+  Running, Paused, Verified, Not verified, Doubted or Ended. It is used in the task column and the
+  palette.
+- Palette:
+  - Results are grouped Needs you, Running, then Recent, with rule-headed groups.
+  - Titles are semibold. The second line starts with the coloured state word and drops the
+    duplicate ("Done · Verified" before).
+  - Hairline separators sit between results, and the active row has a cobalt bar.
+  - Commands have an icon tile and key chips.
+- Task column: a selected row has an accent ring and a bolder goal, and finished rows have a green
+  bar.
+
+**Icons.** New set (`icons.js`) on a 20-unit grid with round caps and joins. The stroke is
+non-scaling: 1.5 px at every size, and 2 px only inside small filled glyphs. Icons come in three
+sizes: 14 (small buttons, row actions), 16 (buttons, menus) and 20 (rail). There are spacing
+tokens `--s1..--s6`.
+
+**Leftovers fixed.**
+- On short windows (under 780 px high) the Continue box stays one line until focused, so the tab
+  content has room.
+- The question card's "Don't answer" is a full outlined button.
+
+**Friction list from a mouse-only walk, fixed:**
+1. The palette rows all looked alike, and the state was said twice.
+2. Settings and Harness showed the task list.
+3. Rail Tasks did nothing useful from Settings or Harness.
+4. Help and shortcuts were reachable by key only.
+5. Harness had "Back" at the bottom with a right chevron, while Settings had it at the top
+   pointing left.
+6. "Back" appeared twice in Settings (crumb and page).
+7. "WAITING FOR YOU" wrapped onto two lines in the header.
+8. The header facts overflowed.
+9. The Help sheet had two scrollbars.
+10. The bare "..." gave no hint of its contents.
+11. Cost, model and mode were plain text with no way to the detail.
+12. Finished tasks had no colour mark in the list.
+13. A scrollbar showed in the one-line Continue box.
+14. The title bar dragged in a browser and ate clicks on the rail.
+15. The first load jumped from blank to skeleton to content.
+16. Icons had stroke widths from 1.5 to 2.4 and sizes from 11 to 22.
+
+**Left.**
+- The real frameless window is not built (it needs the shell changes above).
+- A selected row's hover actions overlap its time.
+- Not checked: themes other than light and dark, and a screen reader.

@@ -159,6 +159,8 @@ export function openSettings(section) {
   set({ view: 'settings', ...(typeof section === 'string' ? { section } : {}) });
 }
 export const closeSettings = () => set({ view: 'run' });
+/** Close the open sheet, then go somewhere (a link inside a sheet). */
+export function closeSheetAnd(fn) { closeSheet(); fn(); landFocus(); }
 // A click handler passes its event: only a string names a tab.
 export const openHarness = (tab) => set({ view: 'harness', harnessTab: typeof tab === 'string' ? tab : 'overview' });
 // Open trace: the Traces view on one session, and one event of it when seq is given.
@@ -270,8 +272,11 @@ function onStreamState(s, recovered) {
 
 function renderChrome() {
   const app = $('app');
-  app.classList.toggle('left-open', !!state.panels.left);
-  $('left').hidden = !state.panels.left;
+  // The task column belongs to task views; Settings and Harness bring their own section list.
+  const left = !!state.panels.left && state.view === 'run';
+  app.classList.toggle('left-open', left);
+  app.dataset.view = state.view;
+  $('left').hidden = !left;
   const s = currentSession();
   renderCrumbs(s);
   renderNeed();
@@ -284,13 +289,11 @@ const TAB_WORDS = { overview: 'Overview', activity: 'Activity', technical: 'Tech
 const H_WORDS = { overview: 'Overview', suites: 'Suites', runs: 'Runs', traces: 'Traces', datasets: 'Datasets', baselines: 'Baselines', schedules: 'Schedules' };
 const S_WORDS = { models: 'Models and keys', permissions: 'Permissions', limits: 'Limits', workspace: 'Workspace', memory: 'Memory', skills: 'Skills', connections: 'Connections', appearance: 'Appearance', about: 'About' };
 function renderCrumbs(s) {
-  const away = state.view !== 'run';
-  const parts = state.view === 'settings' ? ['Settings', S_WORDS[state.section]]
+    const parts = state.view === 'settings' ? ['Settings', S_WORDS[state.section]]
     : state.view === 'harness' ? ['Harness', H_WORDS[state.harnessTab]]
     : s ? [s.status === 'waiting' ? 'Needs you' : isLive(s.status) ? 'Running' : 'Tasks', s.goal, TAB_WORDS[state.tab]] : ['New task'];
   const shown = parts.filter(Boolean);
   clear($('title'), h('nav', { class: 'crumbs', 'aria-label': 'You are here' },
-    away ? h('button', { class: 'crumb-back', type: 'button', onclick: closeSettings, title: 'Back to the task (Esc)' }, icon('chevronRight', 'flip'), h('span', null, state.current ? 'Task' : 'New task')) : null,
     h('ol', null, shown.map((p, i) => h('li', { class: i === 1 && shown.length === 3 ? 'crumb-goal' : '' },
       h('span', { 'aria-current': i === shown.length - 1 ? 'location' : null }, p))))));
 }
@@ -301,7 +304,7 @@ function renderNeed() {
   let b = $('need-jump');
   if (!b) {
     b = h('button', { id: 'need-jump', class: 'need-jump', type: 'button', onclick: nextNeedsYou, 'aria-keyshortcuts': 'Control+J' });
-    document.querySelector('.topbar').insertBefore(b, document.querySelector('.window-controls'));
+    document.querySelector('.titlebar').insertBefore(b, document.querySelector('.window-controls'));
   }
   b.hidden = !others.length;
   if (!others.length) return;
@@ -326,15 +329,44 @@ function applyTheme() {
 }
 export const THEMES = ['light', 'dark', 'rose-light', 'rose-dark', 'pink-dark', 'green-dark', 'green-light', 'violet-dark', 'amber-dark', 'ocean-light'];
 
-// The frameless development window (window.py) exposes minimize, toggle_maximize and close.
-// Anywhere else (a browser, the Tauri shell with its own frame) the controls stay hidden.
-window.cuseWindow = (action) => window.pywebview?.api?.[action]?.();
+// The window's own title bar (docs/designs/app-v3.md, "Arrangement and polish").
+// Desktop chrome is on when the shell can act on the window: pywebview's js_api (minimize,
+// toggle_maximize, close), Tauri's global window API, or ?chrome=1 from a frameless shell.
+// ?chrome=preview draws the same chrome in a browser, as a window on a desk, to check it.
+const CHROME = new URLSearchParams(location.search).get('chrome') || '';
+function tauriWindow() { try { return window.__TAURI__?.window?.getCurrentWindow?.() || null; } catch { return null; } }
+window.cuseWindow = (action) => {
+  if (CHROME === 'preview') {
+    if (action === 'toggle_maximize') { const m = !document.documentElement.classList.contains('win-max'); document.documentElement.classList.toggle('win-max', m); syncMax(m); }
+    else toast(action === 'close' ? 'Preview: the desktop window would close.' : 'Preview: the desktop window would minimize.');
+    return;
+  }
+  const t = tauriWindow();
+  if (t) { ({ minimize: () => t.minimize(), toggle_maximize: () => t.toggleMaximize(), close: () => t.close() })[action]?.(); return; }
+  window.pywebview?.api?.[action]?.();
+};
+function syncMax(max) {
+  const b = document.querySelector('.window-control.maximize');
+  if (!b) return;
+  b.classList.toggle('is-max', !!max);
+  b.setAttribute('aria-label', max ? 'Restore' : 'Maximize');
+  b.dataset.tip = max ? 'Restore down' : 'Maximize';
+}
 function showWindowControls() {
-  const ok = typeof window.pywebview?.api?.minimize === 'function';
-  $('app').classList.toggle('has-window-controls', ok);
+  const ok = CHROME === 'preview' || CHROME === '1' || !!tauriWindow() || typeof window.pywebview?.api?.minimize === 'function';
+  document.documentElement.classList.toggle('desktop-chrome', ok);
+  document.documentElement.classList.toggle('chrome-preview', CHROME === 'preview');
   document.querySelector('.window-controls').hidden = !ok;
+  syncMax(false);
+  const t = tauriWindow();
+  if (t?.isMaximized) { const upd = () => t.isMaximized().then((m) => { document.documentElement.classList.toggle('win-max', m); syncMax(m); }).catch(() => {}); upd(); t.onResized?.(upd); }
 }
 window.addEventListener('pywebviewready', showWindowControls);
+// Double-click on the bar maximizes or restores, as a Windows title bar does.
+document.addEventListener('dblclick', (ev) => {
+  if (!document.documentElement.classList.contains('desktop-chrome')) return;
+  if (ev.target.closest?.('.titlebar') && !ev.target.closest('button, a, input')) window.cuseWindow('toggle_maximize');
+});
 
 // The runs panel's width: dragged, or arrow keys on the handle; remembered; double-click resets.
 const LEFT_W = [220, 280, 440];   // min, default, max
@@ -446,12 +478,17 @@ async function boot() {
   if (firstRun) openFirstRun();
   // Open the run that is waiting on the person, else the latest.
   const pick = state.sessions.find((s) => s.status === 'waiting') || state.sessions.find((s) => s.status === 'running');
-  if (pick) openTask(pick.id);
+  // The first view arrives whole: its events are fetched before it shows, then the shell fades out.
+  if (pick) { await loadRun(pick.id).catch(() => {}); openTask(pick.id); }
   else touch('current');
+  requestAnimationFrame(() => requestAnimationFrame(ready));
   setInterval(() => { if (state.sessions.some((s) => isLive(s.status))) refreshSessions(); }, 15000);
 }
 
+function ready() { document.documentElement.classList.remove('booting'); }
+
 function fatal(text) {
+  ready();
   set({ boot: 'error', bootError: text });
   clear($('run-view'), h('div', { class: 'fatal' }, errorBox(text, () => location.reload())));
 }

@@ -2,6 +2,10 @@
 import { h } from '../dom.js';
 import { sheet } from '../views/sheets.js';
 import { keyChips } from './pop.js';
+import { icon } from '../icons.js';
+import { state, set } from '../store.js';
+import { openNewTask, openSettings, openHarness, closeSheetAnd } from '../app.js';
+import { openPalette } from '../views/palette.js';
 
 export const SHORTCUTS = [
   ['Move around', [
@@ -23,7 +27,7 @@ export const SHORTCUTS = [
   ['Places', [
     ['Ctrl+,', 'Settings'],
     ['Ctrl+Shift+H', 'Harness'],
-    ['?', 'This sheet'],
+    ['?', 'Help: where things are, and these keys'],
     ['Esc', 'Close a menu, a panel, Settings or Harness'],
   ]],
   ['Answering', [
@@ -31,12 +35,48 @@ export const SHORTCUTS = [
   ]],
 ];
 
-export function openShortcuts() {
-  const body = h('div', { class: 'sheet-body keys-sheet' },
-    SHORTCUTS.map(([group, rows]) => h('section', { class: 'keys-group' },
-      h('h3', { class: 'keys-h' }, group),
-      h('dl', { class: 'keys-list' }, rows.map(([k, what]) => h('div', { class: 'keys-row' },
-        h('dt', null, k.includes('…') ? k.split(' … ').flatMap((x, i) => [i ? h('span', { class: 'keys-to' }, 'to') : null, keyChips(x)]) : keyChips(k)),
-        h('dd', null, what)))))));
-  return sheet({ title: 'Keyboard shortcuts', wide: true, cls: 'keys', body });
+export const openShortcuts = () => openHelp();
+
+// Where things are: the map a first-time user asks for, each line a way there.
+function places() {
+  const cur = !!state.current;
+  const task = (tab, techTab) => () => set({ view: 'run', tab, ...(techTab ? { techTab } : {}) });
+  return [
+    ['plus', 'Start a task', 'New, at the top of the left bar', () => openNewTask()],
+    ['search', 'Find a task from before', 'Search, or scroll the task list', () => openPalette()],
+    ['list', 'What a task did, step by step', 'The task’s Activity tab', cur ? task('activity') : null],
+    ['gauge', 'Cost, tokens and context', 'The task’s Technical tab, Usage', cur ? task('technical', 'usage') : null],
+    ['file', 'Files it changed, and undo', 'The task’s Files tab', cur ? task('files') : null],
+    ['folder', 'The working folder', 'At a glance on the Overview, or the task’s More menu', cur ? task('overview') : null],
+    ['play', 'Run a task again', 'Run again in the task’s header, or the play button on a row in the list', null],
+    ['bookmark', 'Checkpoints and rewind', 'The task’s More menu marks one; Activity rewinds to one', cur ? task('activity') : null],
+    ['cpu', 'Models and effort', 'Settings, Models and keys. For one task: New task, Model, browser and tools', () => openSettings('models')],
+    ['shield', 'What it may do without asking', 'Settings, Permissions', () => openSettings('permissions')],
+    ['clock', 'Limits on steps, time and money', 'Settings, Limits', () => openSettings('limits')],
+    ['sun', 'Theme and motion', 'Settings, Appearance', () => openSettings('appearance')],
+    ['branch', 'Bench runs and traces', 'Harness, in the left bar', () => openHarness()],
+  ];
+}
+
+/** Help: where things are (each a link there) and the keyboard shortcuts. */
+export function openHelp() {
+  const go = (fn) => () => closeSheetAnd(fn);
+  const body = h('div', { class: 'sheet-body help-sheet' },
+    h('section', { class: 'help-places' },
+      h('h3', { class: 'keys-h' }, 'Where things are'),
+      h('ul', { class: 'help-list' }, places().map(([ic, what, where, fn]) => h('li', null,
+        fn ? h('button', { class: 'help-row', type: 'button', onclick: go(fn) }, h('span', { class: 'help-ic', 'aria-hidden': 'true' }, icon(ic)),
+          h('span', { class: 'help-text' }, h('strong', null, what), h('span', null, where)), icon('chevronRight'))
+          : h('div', { class: 'help-row static' }, h('span', { class: 'help-ic', 'aria-hidden': 'true' }, icon(ic)),
+            h('span', { class: 'help-text' }, h('strong', null, what), h('span', null, where))))))),
+    h('section', { class: 'help-keys' }, h('h3', { class: 'keys-h' }, 'Keyboard shortcuts'), shortcutGroups()));
+  return sheet({ title: 'Help', wide: true, cls: 'keys help', body });
+}
+
+function shortcutGroups() {
+  return h('div', { class: 'keys-sheet' }, SHORTCUTS.map(([group, rows]) => h('section', { class: 'keys-group' },
+    h('h4', { class: 'keys-sub' }, group),
+    h('dl', { class: 'keys-list' }, rows.map(([k, what]) => h('div', { class: 'keys-row' },
+      h('dt', null, k.includes('…') ? k.split(' … ').flatMap((x, i) => [i ? h('span', { class: 'keys-to' }, 'to') : null, keyChips(x)]) : keyChips(k)),
+      h('dd', null, what)))))));
 }

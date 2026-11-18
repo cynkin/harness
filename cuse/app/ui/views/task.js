@@ -153,7 +153,7 @@ function renderHead() {
   if (status && !isLive(status)) actions.push(button('Run again', () => openNewTask(goal), { icon: 'play', kind: 'quiet' }));
   const id = shown;
   const folder = s?.folder || s?.workdir;
-  actions.push(menuButton('More actions', [
+  actions.push(menuButton('More', [
     status ? ['Mark a checkpoint', () => addCheckpoint(id)] : null,
     folder ? ['Show the folder', () => post('/api/reveal', { path: folder }).catch(fail)] : null,
     status && !isLive(status) ? ['Export as Markdown', () => exportRun(id, 'md')] : null,
@@ -164,7 +164,7 @@ function renderHead() {
     }), 'danger'] : null,
     '-',
     ['Keyboard shortcuts', () => openShortcuts(), '', { kbd: '?' }],
-  ], { iconOnly: true, icon: 'dots' }));
+  ], { icon: 'dots', kind: 'quiet', title: 'Checkpoint, folder, export, remove, help' }));
   const kind = v?.[0] || 'none';
   clear(el.head,
     h('div', { class: 'ws-head-text' },
@@ -435,14 +435,16 @@ function glanceSection(r, s) {
   const cost = t.turns ? t.cost : s?.cost;
   const changed = new Set(r.events.filter((e) => e.type === 'change').flatMap((e) => e.paths || [])).size;
   const folder = s?.workdir || s?.folder;
+  const model = s?.model || [...r.events].reverse().find((e) => e.type === 'assistant' && e.model)?.model || '';
   const row = (k, v) => h('div', { class: 'gl-row' }, h('dt', null, k), h('dd', null, v));
   return h('section', { class: 'glance', 'aria-label': 'At a glance' },
     h('h2', { class: 'sec-h' }, 'At a glance'),
     h('dl', null,
       row('Time', h('span', { class: 'num' }, duration(secs) || '—')),
       row('Steps', h('span', { class: 'num' }, String((t.turns ? t.steps : s?.steps) ?? '—'))),
-      cost != null ? row('Cost', h('span', { class: 'num' }, money(cost))) : null,
-      row('Mode', modeLabel(s?.mode || state.info?.config?.mode)),
+      cost != null ? row('Cost', button(money(cost), () => set({ tab: 'technical', techTab: 'usage' }), { kind: 'link num', title: 'Tokens and cost, turn by turn' })) : null,
+      model ? row('Model', h('span', { class: 'mono gl-model', title: model }, model)) : null,
+      row('Mode', button(modeLabel(s?.mode || state.info?.config?.mode), () => openSettings('permissions'), { kind: 'link', title: 'What each mode allows, in Settings' })),
       changed ? row('Files changed', button(`${changed} file${changed === 1 ? '' : 's'}`, () => set({ tab: 'files' }), { kind: 'link' })) : null,
       folder ? row('Folder', button(clip(folder.split(/[\\/]/).filter(Boolean).pop() || folder, 28), () => post('/api/reveal', { path: s.folder || folder }).catch(fail), { kind: 'link', title: folder })) : null),
     button('Usage and context', () => set({ tab: 'technical', techTab: 'usage' }), { kind: 'link', icon: 'gauge' }));

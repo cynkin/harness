@@ -35,7 +35,7 @@ function render() {
   // The page is rebuilt: a section link that had focus gets it back (it was lost to <body>).
   const had = document.activeElement?.closest?.('.set-nav') ? document.activeElement.dataset.k || 'back' : null;
   const nav = h('nav', { class: 'set-nav', 'aria-label': 'Settings sections' },
-    h('button', { class: 'btn quiet back', type: 'button', onclick: closeSettings }, icon('chevronRight', 'flip'), h('span', null, 'Back to runs')),
+    h('button', { class: 'btn quiet back', type: 'button', onclick: closeSettings }, icon('chevronRight', 'flip'), h('span', null, 'Back to tasks')),
     SECTIONS.map(([k, label, ic]) => h('button', {
       class: `set-link${state.section === k ? ' on' : ''}`, type: 'button', 'aria-current': state.section === k ? 'true' : null,
       onclick: () => set({ section: k }), dataset: { k },

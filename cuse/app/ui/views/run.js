@@ -68,6 +68,16 @@ export function verdictOf(r, s) {
   return ['stop', STATUS[status] || status, firstLine(end?.error) || firstLine(end?.answer)];
 }
 
+/** A task's kind for lists: need | work | paused | done | unsure | doubt | stop. */
+export function kindOf(s) {
+  return s.status === 'waiting' ? 'need' : s.status === 'running' ? 'work' : s.status === 'paused' ? 'paused'
+    : s.status === 'done' ? (s.verified === 'yes' ? 'done' : 'unsure') : s.status === 'doubted' ? 'doubt' : 'stop';
+}
+export const KIND_ICON = { need: 'shield', work: 'spark', paused: 'pause', done: 'check', unsure: 'alert', doubt: 'alert', stop: 'x' };
+export const KIND_WORD = { need: 'Needs you', work: 'Running', paused: 'Paused', done: 'Verified', unsure: 'Not verified', doubt: 'Doubted', stop: 'Ended' };
+/** A small square glyph that says the kind by shape and colour, never by colour alone. */
+export const kindGlyph = (kind, label = KIND_WORD[kind]) => h('span', { class: `kglyph k-${kind}`, role: 'img', 'aria-label': label }, icon(KIND_ICON[kind] || 'dot'));
+
 /** One line for a task in lists: what it is doing now, or how it ended. */
 export function previewOf(s) {
   const r = state.runs.get(s.id);

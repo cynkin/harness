@@ -20,6 +20,7 @@ export function createMenu(label, items, opts = {}) {
     b.append(icon(opts.icon || 'dots'));
   } else {
     b.className = `btn ${opts.kind || 'quiet'} menu-trigger`;
+    if (opts.title) b.title = opts.title;
     if (opts.icon) b.append(icon(opts.icon));
     const s = document.createElement('span'); s.textContent = label; b.append(s);
   }

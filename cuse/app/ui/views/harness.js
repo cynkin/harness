@@ -38,10 +38,10 @@ function render() {
   el.page = h('div', { class: 'harness-page' }, skeleton(6));
   clear(el.root,
     h('aside', { class: 'harness-nav' },
+      h('button', { class: 'btn quiet back', type: 'button', onclick: closeSettings }, icon('chevronRight', 'flip'), h('span', null, 'Back to tasks')),
       h('div', { class: 'harness-brand' }, h('span', { class: 'harness-mark' }, icon('gauge')), h('span', null, 'Harness')),
       h('p', { class: 'small muted' }, 'Runs, bench results and traces'),
-      navLinks,
-      h('div', { class: 'harness-nav-foot' }, button('Back to runs', closeSettings, { kind: 'quiet', icon: 'chevronRight' }))),
+      navLinks),
     h('div', { class: 'harness-scroll' }, el.page));
   const mine = ++token;
   const fill = (...parts) => { if (mine === token && state.view === 'harness') clear(el.page, ...parts); };

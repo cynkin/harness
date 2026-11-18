@@ -1,13 +1,28 @@
 // The command palette (Ctrl+K, Ctrl+F): tasks first, searched on the server with snippets, then
 // commands. Up and Down move, Enter opens, ">" lists commands only. One sheet at a time.
-import { h, clear, statusDot, shortDate, STATUS } from '../dom.js';
+import { h, clear, shortDate, isLive } from '../dom.js';
 import { icon } from '../icons.js';
 import { state, set } from '../store.js';
 import { get, enc } from '../api.js';
 import { openNewTask, openSettings, openHarness, togglePanel, setTheme, setSessionFilter, openTab, THEMES, openTask, nextNeedsYou } from '../app.js';
 import { openShortcuts } from '../ui/shortcuts.js';
 import { sheet, openDiagnostics } from './sheets.js';
-import { stopCurrent, exportRun, previewOf } from './run.js';
+import { stopCurrent, exportRun, previewOf, kindOf, kindGlyph, KIND_WORD } from './run.js';
+import { keyChips } from '../ui/pop.js';
+
+// The second line without the state word the coloured label already says.
+function previewRest(s) {
+  const p = previewOf(s).replace(/^(Verified|Not verified|Working|Paused|Failed|Doubted|Done|Stopped|Gave up|Out of budget)\s*[·:]?\s*/, '').replace(/^Waiting for your answer$/, '');
+  return p ? ` · ${p}` : '';
+}
+
+// Each command gets the icon of where it leads.
+function cmdIcon(t) {
+  const m = [[/^New task|Duplicate/, 'plus'], [/needs you/, 'shield'], [/shortcuts/i, 'command'], [/Harness/, 'gauge'], [/task list/, 'tasks'],
+    [/overview/, 'list'], [/activity/, 'clock'], [/technical/, 'terminal'], [/files/, 'file'], [/^Stop/, 'stop'], [/^Export/, 'download'],
+    [/diagnostics/, 'spark'], [/^Theme/, 'sun'], [/^Settings/, 'settings']].find(([re]) => re.test(t));
+  return m ? m[1] : 'chevronRight';
+}
 
 const FILTERS = [['all', 'All'], ['needs_attention', 'Needs you'], ['live', 'Live'], ['finished', 'Finished']];
 
@@ -88,14 +103,22 @@ export function openPalette() {
         id: `pal-${n}`, role: 'option', 'aria-selected': String(n === sel), class: `pal-item ${it.kind}${n === sel ? ' on' : ''}`,
         onmousemove: () => { if (sel !== n) { sel = n; mark(); } }, onclick: () => choose(n),
       },
-      it.kind === 'run' ? statusDot(it.s.status) : icon('chevronRight'),
+      it.kind === 'run' ? kindGlyph(kindOf(it.s)) : h('span', { class: 'pal-cmd-icon', 'aria-hidden': 'true' }, icon(cmdIcon(it.t))),
       h('span', { class: 'pal-text' }, h('span', { class: 'pal-title ell' }, it.t),
-        it.kind === 'run' ? h('span', { class: 'pal-sub ell' }, it.snips?.length ? snippet(it.snips.find(Boolean) || '') : `${STATUS[it.s.status] || ''} · ${previewOf(it.s)}`) : null),
-      it.k ? h('span', { class: 'pal-key' }, it.k) : null);
+        it.kind === 'run' ? h('span', { class: `pal-sub ell k-${kindOf(it.s)}` }, it.snips?.length ? snippet(it.snips.find(Boolean) || '')
+          : h('span', null, h('span', { class: 'pal-state' }, KIND_WORD[kindOf(it.s)]), previewRest(it.s))) : null),
+      it.k ? (it.kind === 'run' ? h('span', { class: 'pal-key num' }, it.k) : h('span', { class: 'pal-key pal-keys' }, keyChips(it.k.replace(/ /g, '+').replace('Ctrl+Shift+', 'Ctrl+Shift+')))) : null);
     };
     const runs = items.filter((x) => x.kind === 'run'), acts = items.filter((x) => x.kind === 'action');
+    // Tasks in the groups the task column uses, so a task is found where it is expected.
+    const groupOf = (x) => (x.s.status === 'waiting' ? 'Needs you' : isLive(x.s.status) ? 'Running' : q ? 'Tasks' : 'Recent');
+    const order = ['Needs you', 'Running', 'Tasks', 'Recent'];
+    runs.sort((a, b) => order.indexOf(groupOf(a)) - order.indexOf(groupOf(b)));
+    items = [...runs, ...acts];
+    let last = '';
+    const runRows = runs.flatMap((x) => { const g = groupOf(x); const head = g !== last ? h('li', { class: `pal-group g-${g === 'Needs you' ? 'need' : 'plain'}`, role: 'presentation' }, g) : null; last = g; return [head, opt(x)]; });
     clear(list,
-      runs.length ? h('li', { class: 'pal-group', role: 'presentation' }, q ? 'Tasks' : 'Recent tasks') : null, runs.map(opt),
+      runRows,
       acts.length ? h('li', { class: 'pal-group', role: 'presentation' }, 'Commands') : null, acts.map(opt),
       !items.length ? h('li', { class: 'empty' }, 'Nothing matches.') : null);
     input.setAttribute('aria-activedescendant', items.length ? `pal-${sel}` : '');

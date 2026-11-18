@@ -583,7 +583,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._err(500, "mock failure")
         parts = path.strip("/").split("/")[1:]
         body = self._body() if method in ("POST", "PUT") else {}
-        time.sleep(0.05)
+        if parts == ["latency"] and path.startswith("/dev/"):
+            # GET /dev/latency?s=1.5&token=dev: slow every API answer, to watch the first load.
+            LATENCY[0] = max(0.0, min(10.0, float(qs.get("s", ["0"])[0] or 0)))
+            return self._send(200, json.dumps({"latency": LATENCY[0]}).encode(), "application/json")
+        time.sleep(0.05 + (LATENCY[0] if parts != ["stream"] else 0))
         if parts == ["stream"] and method == "GET":
             return self.stream()
         with LOCK:
@@ -895,12 +899,17 @@ class Handler(BaseHTTPRequestHandler):
                 CLIENTS.remove(q)
 
 
+LATENCY = [0.0]   # seconds added to each API answer (/dev/latency)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8770)
+    ap.add_argument("--latency", type=float, default=0.0, help="seconds added to each API answer")
     ap.add_argument("--first-run", action="store_true", help="start with no keys saved")
     a = ap.parse_args()
     seed()
+    LATENCY[0] = a.latency
     if a.first_run:
         for pr in STATE["providers"]:
             pr["has_key"] = False
