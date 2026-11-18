@@ -6,8 +6,8 @@ Closing it stops the runs cleanly (each closes the browsers and windows it opene
 
 The title bar is the page's own (docs/designs/app-v3.md, "Arrangement and polish"). pywebview's
 frameless window has no hit-testing (no resizing from the edges, no snapping), so the window
-stays a normal resizable Windows window and only its caption is taken away (WS_CAPTION off,
-WS_THICKFRAME kept): edges, snapping and the taskbar behave as before. The page drags the window
+stays a normal resizable Windows window and only its caption and top frame are taken away
+(`_drop_caption`, WM_NCCALCSIZE): edges, snapping and the taskbar behave as before. The page drags the window
 through `Api.start_drag`, which hands the drag to Windows itself (SC_MOVE | HTCAPTION), so
 Aero snap and double-click work as on any title bar. Elsewhere than Windows nothing changes.
 """
@@ -68,17 +68,43 @@ class Api:
             u.PostMessageW(hwnd, 0x0112, 0xF012, 0)              # WM_SYSCOMMAND, SC_MOVE | HTCAPTION
 
 
+_keep: list = []                        # the window procedure must outlive this call
+
+
 def _drop_caption(hwnd: int) -> None:
-    """Take the caption away and keep the resizable frame."""
+    """Take the caption and the top sizing frame away; keep the window otherwise as Windows
+    makes it (the same as Chromium and Windows Terminal do). WM_NCCALCSIZE is answered by the
+    default procedure, then the client area's top is moved back to the window's top: no title
+    bar and no thick band above the page. Left, right and bottom keep Windows' own (invisible
+    on Windows 11) resize borders; snapping and the maximise animation stay. Maximised, the
+    top is inset by the frame Windows hangs off-screen, so the page's bar is not cut."""
     import ctypes
+    from ctypes import wintypes
     u = ctypes.windll.user32
-    GWL_STYLE, WS_CAPTION = -16, 0x00C00000
-    get = getattr(u, "GetWindowLongPtrW", u.GetWindowLongW)
-    put = getattr(u, "SetWindowLongPtrW", u.SetWindowLongW)
-    get.restype = ctypes.c_ssize_t
-    style = get(hwnd, GWL_STYLE)
-    put(hwnd, GWL_STYLE, ctypes.c_ssize_t(style & ~WS_CAPTION))
-    # SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED
+    LRESULT = ctypes.c_ssize_t
+    WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+    u.CallWindowProcW.argtypes = [ctypes.c_void_p, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    u.CallWindowProcW.restype = LRESULT
+    u.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
+    u.SetWindowLongPtrW.restype = ctypes.c_void_p
+    GWLP_WNDPROC, WM_NCCALCSIZE = -4, 0x0083
+
+    def proc(h, msg, wp, lp):
+        if msg == WM_NCCALCSIZE and wp:
+            rect = ctypes.cast(lp, ctypes.POINTER(wintypes.RECT)).contents
+            top = rect.top
+            result = u.CallWindowProcW(old, h, msg, wp, lp)
+            inset = 0
+            if u.IsZoomed(h):
+                inset = u.GetSystemMetrics(33) + u.GetSystemMetrics(92)   # SM_CYFRAME + SM_CXPADDEDBORDER
+            rect.top = top + inset
+            return result
+        return u.CallWindowProcW(old, h, msg, wp, lp)
+
+    callback = WNDPROC(proc)
+    old = u.SetWindowLongPtrW(hwnd, GWLP_WNDPROC, ctypes.cast(callback, ctypes.c_void_p))
+    _keep.append(callback)
+    # SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED: Windows asks WM_NCCALCSIZE again.
     u.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0002 | 0x0001 | 0x0004 | 0x0020)
 
 
