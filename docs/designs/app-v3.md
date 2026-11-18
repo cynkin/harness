@@ -185,3 +185,66 @@ Left, and why:
 - Screenshots are the browser pane's 800 px captures saved as PNG.
 - Not checked: the Tauri shell, the frameless dev window's controls, display scaling, high
   contrast, a screen reader pass.
+
+## Micro UI and navigation (18 Nov)
+
+**Primitives** (`cuse/app/ui/ui/`, no library, system fonts, offline):
+- `pop.js`: placement for every floating layer. Flips to the side with room, shifts inside an 8 px
+  margin, caps height and scrolls when neither side fits. Also type-ahead and key chips.
+- `select.js`: `createSelect(label, [value, label, consequence], value, {prefix, cls})`. A drop-in
+  for `<select>`: `.value`, `change`, `.disabled`, `.hidden`. Button + listbox +
+  aria-activedescendant. Up/Down/Home/End, letters (type-ahead, also on the closed control),
+  Enter/Space pick, Esc/Tab close. Each option says what it does in a second line (effort, mode,
+  browser, provider URL, run status). The chosen option has a 3 px cobalt bar.
+  It is used for the effort pickers (dock, New task, Settings), mode, model, browser, provider, and
+  the harness period, compare and trace pickers. No native select is left.
+- `menu.js`: `createMenu(label, items)`. Items are `[label, fn, cls, {kbd, hint}]` or `'-'` for a
+  rule. Roving focus, type-ahead, Home/End, Esc returns focus, Tab closes. Shortcuts show as key
+  chips. `run.js` `menuButton` now delegates to it.
+- `drawer.js`: `openDrawer({title, kicker, body, side, width})`. It slides from the edge it relates
+  to, with a 2 px ink edge and a light shade so the task stays readable. It traps focus, and Esc, X
+  or a press outside closes it. Focus goes back to the opener. One drawer at a time. It is used for
+  the file preview. While a drawer is open the app is inert and app keys do nothing.
+- `tooltip.js`: one delegated tooltip for every `title`. The title moves to `data-tip`, and the
+  tooltip draws ink on paper. A shortcut in the text ("(Ctrl+N)") or in `aria-keyshortcuts` shows
+  as key chips. It appears after 450 ms on hover, at once on keyboard focus, and hides on Esc,
+  press, scroll or leave. It is wired with `aria-describedby` while visible.
+- `segmented.js`: radiogroup with one tab stop and arrow keys (first-run model kind).
+- `shortcuts.js`: the shortcuts sheet (`?`, palette, task "..." menu).
+- CSS only: switches (`input.switch`, role=switch) for Reduce motion and Memory. The context meter
+  is an instrument: a CTX label, a scale with quarter ticks, amber and red marks at 70 and 90 %, and
+  the reading in figures. Toasts are a slip with a kind rule, a dismiss button, and a timer that
+  stops while hovered. A dashed ring marks an unfinished plan step.
+
+**Navigation model.**
+- View history: every change of view, task, tab, settings section or harness tab is a place.
+  Alt+Left/Alt+Right and the mouse back/forward buttons walk it. Removed tasks are skipped.
+- Per task memory (`store.memo`): the tab and scroll a task was left on. A task opens where it was
+  left, unless something waits on the person; then it opens at the top.
+- Where am I: a breadcrumb in the top bar (now always 34 px): `Needs you / Running / Tasks`, goal,
+  tab; or `Settings / section`, `Harness / tab`. Outside a task, a "< Task" link leads back.
+- Next task that needs you: Ctrl+J and an amber "N tasks need you" button in the top bar, also in
+  the palette. It only moves. Focus lands on the task title, never on a button of the card.
+- Focus after a jump (history, Ctrl+J, palette, harness "open run", New task screen's task links):
+  the heading of what is now shown.
+- Shortcuts are discoverable through the `?` sheet, tooltips with keys, and the palette.
+- Safety: no new key answers an approval. A focused custom select, an open menu or a drawer counts
+  as "typing", so digits do nothing there. The digit guards themselves are unchanged.
+
+**Bugs fixed.**
+- A finished task showed its last plan step as "in progress". It is now "Not finished" (dashed).
+  Found in the overview of ended tasks; a JS walk over every mock task confirmed it.
+- `clip()` added a mojibake "â€¦" instead of "…" (folder names in At a glance). Found reading
+  `dom.js`.
+- The task header was rebuilt every second while a run was live. Focus on Pause/Stop/"..." was lost
+  and an open menu was orphaned. Now only the facts text updates when nothing else changed. Found
+  reading `task.js` (1 s interval).
+- Settings rebuilt its nav on every section click, so keyboard focus dropped to `<body>`. Focus now
+  returns to the section link. Found by keyboard walk.
+- The old `...` menu was absolutely positioned and clipped at the right edge and at the bottom of
+  narrow windows. The new layer flips and shifts.
+- In a browser the top bar was 6 px, so nothing said where you were. It is now a breadcrumb bar.
+
+**Left.** Screenshots are crops from the browser pane, which captures only part of an emulated
+viewport. Not checked: a screen reader pass, the Tauri window, mouse back buttons on real hardware
+(the mock has no mouse with side buttons), the other colour themes with the new primitives.

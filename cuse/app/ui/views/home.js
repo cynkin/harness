@@ -1,10 +1,11 @@
 // The New task screen (docs/designs/app-v3.md): its own place, not the bottom of a run. A large
 // field, the settings for this task beside it, one primary action. Continuing a task is the dock
 // under that task (views/task.js), never here.
+import { BROWSERS } from './settings.js';
 import { h, clear, button, statusDot } from '../dom.js';
 import { icon } from '../icons.js';
 import { state, set, MODES } from '../store.js';
-import { startTask } from '../app.js';
+import { startTask, openTask } from '../app.js';
 import { select, pickFolder } from './sheets.js';
 import { previewOf } from './run.js';
 
@@ -29,14 +30,14 @@ export function renderHome(root, goal = null) {
   const models = [...new Set(Object.values(cfg.models || {}).flat())];
   const goalEl = h('textarea', { class: 'nt-goal', id: 'composer', rows: 6, 'aria-label': 'New task: what should the PC do?', placeholder: 'Describe the outcome you want. For example: find the cheapest flight from Leeds to Lisbon next Friday and write the options to flights.txt' });
   goalEl.value = goal ?? readDraft();
-  const mode = select('Mode', MODES.map(([k, t]) => [k, t]), cfg.mode || 'ask');
+  const mode = select('Mode', MODES, cfg.mode || 'ask');
   const modeHint = h('span', { class: 'nt-hint' });
   const syncMode = () => { modeHint.textContent = (MODES.find(([k]) => k === mode.value) || [])[2] || ''; };
   mode.addEventListener('change', syncMode); syncMode();
-  const effort = select('Effort', [['', 'Default'], ['off', 'Off'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High']], '');
+  const effort = select('Effort', [['', 'Default', 'What Settings says for this model'], ['off', 'Off', 'No extra thinking. Fastest and cheapest'], ['low', 'Low', 'A little thought before each step'], ['medium', 'Medium', 'Balanced. Slower, more reasoning tokens'], ['high', 'High', 'Thinks hardest. Slowest, costs the most']], '');
   const model = select('Model', [['', `Default${cfg.models?.driver?.[0] ? ` (${cfg.models.driver[0]})` : ''}`], ...models.map((m) => [m, m])], '');
   const browserUse = cfg.browser?.use || 'own';
-  const browser = select('Browser', [['headless', 'Hidden browser'], ['own', 'Separate visible browser'], ['everyday', 'Your current browser (experimental)']], browserUse);
+  const browser = select('Browser', BROWSERS, browserUse);
   const folder = h('input', { class: 'input mono', type: 'text', value: state.info?.workdir || '', 'aria-label': 'Working folder', spellcheck: 'false' });
   const on = new Set(cfg.toolsets || Object.keys(TOOLSETS));
   const chips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Tool sets' }, Object.entries(TOOLSETS).map(([k, label]) =>
@@ -92,7 +93,7 @@ export function renderHome(root, goal = null) {
         icon(ic), h('span', null, title))))),
     waiting.length ? h('section', { class: 'nt-ongoing', 'aria-label': 'Going on now' },
       h('h2', { class: 'nt-h2' }, 'Going on now'),
-      waiting.map((s) => h('button', { class: `nt-task${s.status === 'waiting' ? ' need' : ''}`, type: 'button', onclick: () => set({ current: s.id, view: 'run', tab: 'overview' }) },
+      waiting.map((s) => h('button', { class: `nt-task${s.status === 'waiting' ? ' need' : ''}`, type: 'button', onclick: () => openTask(s.id, { focus: true }) },
         statusDot(s.status), h('span', { class: 'nt-task-text' }, h('span', { class: 'ell nt-task-goal' }, s.goal), h('span', { class: 'ell nt-task-sub' }, previewOf(s)))))) : null));
   root.scrollTop = 0;
   requestAnimationFrame(() => { if (!document.querySelector('.scrim')) goalEl.focus(); });

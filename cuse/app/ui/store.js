@@ -86,4 +86,7 @@ export const MODES = [
 ];
 export const modeLabel = (m) => (MODES.find(([k]) => k === m) || [])[1] || m || '—';
 
-export const currentSession =() => state.sessions.find((s) => s.id === state.current) || null;
+// Per task: the tab and scroll a person left it on, so coming back lands in the same place.
+export const memo = new Map();   // id -> { tab, scroll }
+
+export const currentSession = () => state.sessions.find((s) => s.id === state.current) || null;

@@ -1,4 +1,5 @@
 // Settings: a page with sections. Models and keys, Permissions, Limits, Memory, Skills, About.
+import { createSelect } from '../ui/select.js';
 import { h, clear, button, iconButton } from '../dom.js';
 import { icon } from '../icons.js';
 import { state, set, on, MODES } from '../store.js';
@@ -10,6 +11,12 @@ import { showResult, openDiagnostics } from './sheets.js';
 const SECTIONS = [
   ['models', 'Models and keys', 'cpu'], ['permissions', 'Permissions', 'shield'], ['limits', 'Limits', 'gauge'],
   ['workspace', 'Workspace', 'folder'], ['memory', 'Memory', 'bookmark'], ['skills', 'Skills', 'book'], ['connections', 'Connections', 'branch'], ['appearance', 'Appearance', 'sun'], ['about', 'About', 'info'],
+];
+// Where the agent browses, with what each choice means for the person.
+export const BROWSERS = [
+  ['headless', 'Hidden browser', 'Nothing on screen; no access to your sign-ins'],
+  ['own', 'Separate visible browser', 'A window of its own you can watch; your profile untouched'],
+  ['everyday', 'Your current browser (experimental)', 'Your tabs and sign-ins are in reach. Less isolated'],
 ];
 const ROLES = { driver: 'Main model', strong: 'For hard steps', helper: 'Sub-agents', checker: 'Checks the result', vision: 'Reads the screen' };
 
@@ -25,17 +32,20 @@ export function mountSettings(main) {
 function render() {
   el.root.hidden = state.view !== 'settings';
   if (state.view !== 'settings') return;
+  // The page is rebuilt: a section link that had focus gets it back (it was lost to <body>).
+  const had = document.activeElement?.closest?.('.set-nav') ? document.activeElement.dataset.k || 'back' : null;
   const nav = h('nav', { class: 'set-nav', 'aria-label': 'Settings sections' },
     h('button', { class: 'btn quiet back', type: 'button', onclick: closeSettings }, icon('chevronRight', 'flip'), h('span', null, 'Back to runs')),
     SECTIONS.map(([k, label, ic]) => h('button', {
       class: `set-link${state.section === k ? ' on' : ''}`, type: 'button', 'aria-current': state.section === k ? 'true' : null,
-      onclick: () => set({ section: k }),
+      onclick: () => set({ section: k }), dataset: { k },
     }, icon(ic), h('span', null, label))));
   el.page = h('div', { class: 'set-page' });
   clear(el.root, nav, h('div', { class: 'set-scroll' }, el.page));
   const title = SECTIONS.find(([k]) => k === state.section)?.[1] || '';
   el.page.append(h('h1', { class: 'set-title' }, title));
   ({ models, permissions, limits, workspace, memory, skills, connections, appearance, about })[state.section]?.();
+  if (had) (nav.querySelector(`[data-k="${had}"]`) || nav.querySelector('.back'))?.focus();
 }
 
 const section = (title, ...kids) => h('section', { class: 'set-section' }, title ? h('h2', null, title) : null, kids);
@@ -84,7 +94,11 @@ function reviewerNote(cfg) {
 
 // How hard each role thinks. "Default" writes nothing, so the provider's own default applies.
 const EFFORT_ROLES = [['driver', 'Main model'], ['strong', 'For hard steps'], ['checker', 'Checks the result'], ['helper', 'Sub-agents']];
-const EFFORT_LEVELS = [['default', 'Default'], ['off', 'Off'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High']];
+const EFFORT_LEVELS = [
+  ['default', 'Default', 'The provider decides'], ['off', 'Off', 'No extra thinking. Fastest and cheapest'],
+  ['low', 'Low', 'A little thought before each step'], ['medium', 'Medium', 'Balanced. Slower, more reasoning tokens'],
+  ['high', 'High', 'Thinks hardest. Slowest, costs the most'],
+];
 
 async function effortBlock() {
   const slot = h('div', null, skeleton(2));
@@ -94,8 +108,7 @@ async function effortBlock() {
   catch (e) { return clear(slot, errorBox(`Effort could not be loaded. ${e.message}`, () => render())); }
   const picks = {};
   clear(slot, h('div', { class: 'set-effort' }, EFFORT_ROLES.map(([role, label]) => {
-    picks[role] = h('select', { class: 'input', 'aria-label': `${label} effort` },
-      EFFORT_LEVELS.map(([v, t]) => h('option', { value: v, selected: (current[role] || 'default') === v }, t)));
+    picks[role] = createSelect(`${label} effort`, EFFORT_LEVELS, current[role] || 'default');
     return h('div', { class: 'effort-row' }, h('div', null, h('div', null, label), h('div', { class: 'small muted mono' }, role)), picks[role]);
   })), h('div', { class: 'row' }, button('Save effort', () => {
     const out = {};
@@ -205,10 +218,7 @@ function limits() {
 
 function workspace() {
   const cfg = state.info?.config || {};
-  const use = h('select', { class: 'input', 'aria-label': 'Default browser context' },
-    h('option', { value: 'headless', selected: cfg.browser?.use === 'headless' }, 'Hidden browser'),
-    h('option', { value: 'own', selected: (cfg.browser?.use || 'own') === 'own' }, 'Separate visible browser'),
-    h('option', { value: 'everyday', selected: cfg.browser?.use === 'everyday' }, 'Your current browser (experimental)'));
+  const use = createSelect('Default browser context', BROWSERS, cfg.browser?.use || 'own');
   const workdir = state.info?.workdir || '—';
   el.page.append(
     section('Default browser', field('Browser context', use, 'Visible uses a separate browser window. Your current browser is experimental because it can contain personal tabs.'),
@@ -247,7 +257,7 @@ function appearance() {
     h('p', { class: 'muted' }, 'Choose the palette used across the desktop app. Your choice is saved on this device.'),
     picker),
   section('Motion', h('label', { class: 'check' },
-    h('input', { type: 'checkbox', checked: !!state.reduceMotion, onchange: (ev) => setReduceMotion(ev.target.checked) }),
+    h('input', { type: 'checkbox', role: 'switch', class: 'switch', checked: !!state.reduceMotion, onchange: (ev) => setReduceMotion(ev.target.checked) }),
     h('span', null, 'Reduce motion')),
     h('p', { class: 'small muted' }, 'Turns off transitions and animations. They are also off when Windows is set to show fewer animations. Saved on this device.')));
 }
@@ -256,7 +266,7 @@ function appearance() {
 
 async function memory() {
   const cfg = state.info?.config || {};
-  const toggle = h('input', { type: 'checkbox', checked: !!cfg.memory });
+  const toggle = h('input', { type: 'checkbox', role: 'switch', class: 'switch', checked: !!cfg.memory });
   el.page.append(section('', h('label', { class: 'check' }, toggle, h('span', null, 'Read this memory at the start of every run')),
     h('div', { class: 'row' }, button('Save', () => saveSettings({ memory: toggle.checked }, 'Memory setting'), { kind: 'quiet' }))));
   const slot = h('div', null, skeleton(6));

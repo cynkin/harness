@@ -130,7 +130,7 @@ export function basename(p) {
 
 export function clip(s, n) {
   s = String(s ?? '');
-  return s.length > n ? s.slice(0, n - 1) + 'â€¦' : s;
+  return s.length > n ? s.slice(0, n - 1) + '…' : s;
 }
 
 export const STATUS = {

@@ -4,7 +4,8 @@ import { h, clear, statusDot, shortDate, STATUS } from '../dom.js';
 import { icon } from '../icons.js';
 import { state, set } from '../store.js';
 import { get, enc } from '../api.js';
-import { openNewTask, openSettings, openHarness, togglePanel, setTheme, setSessionFilter, openTab, THEMES } from '../app.js';
+import { openNewTask, openSettings, openHarness, togglePanel, setTheme, setSessionFilter, openTab, THEMES, openTask, nextNeedsYou } from '../app.js';
+import { openShortcuts } from '../ui/shortcuts.js';
 import { sheet, openDiagnostics } from './sheets.js';
 import { stopCurrent, exportRun, previewOf } from './run.js';
 
@@ -21,6 +22,8 @@ function commands() {
   const cur = state.sessions.find((s) => s.id === state.current);
   return [
     ['New task', 'Ctrl N', () => openNewTask()],
+    state.sessions.some((s) => s.status === 'waiting') ? ['Next task that needs you', 'Ctrl J', () => nextNeedsYou()] : null,
+    ['Keyboard shortcuts', '?', () => openShortcuts()],
     ['Open Harness', 'Ctrl Shift H', () => openHarness()],
     ['Show or hide the task list', 'Ctrl B', () => togglePanel('left')],
     cur ? ['Show the overview', 'Alt 1', () => openTab('overview')] : null,
@@ -73,7 +76,7 @@ export function openPalette() {
       for (const s of state.sessions) if (matchesFilter(s) && (!q || s.goal.toLowerCase().includes(q))) byId.set(s.id, { s, snips: null });
       for (const s of found || []) if (matchesFilter(s)) byId.set(s.id, { s: state.sessions.find((x) => x.id === s.id) || s, snips: s.snippets });
       tasks = [...byId.values()].slice(0, q ? 30 : 8)
-        .map(({ s, snips }) => ({ t: s.goal, k: shortDate(s.started), s, snips, fn: () => set({ current: s.id, view: 'run', tab: 'overview' }), kind: 'run' }));
+        .map(({ s, snips }) => ({ t: s.goal, k: shortDate(s.started), s, snips, fn: () => openTask(s.id, { focus: true }), kind: 'run' }));
     }
     items = [...tasks, ...(q || onlyCmds ? cmds : cmds.slice(0, 6))];
     sel = Math.min(sel, Math.max(0, items.length - 1));

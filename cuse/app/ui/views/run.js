@@ -1,5 +1,6 @@
 // Run primitives shared by the workspace views (docs/designs/app-v3.md): the command block,
 // approval and question cards, the run's verdict in words, and the run actions.
+import { createMenu } from '../ui/menu.js';
 import { h, button, iconButton, duration, count, STATUS, isLive, copyText, clockTime, toMs } from '../dom.js';
 import { icon } from '../icons.js';
 import { state, set, run as runOf, currentSession, touch } from '../store.js';
@@ -184,31 +185,9 @@ export async function exportRun(id, fmt = 'md') {
   } catch (e) { fail(e); }
 }
 
-/** A small menu under a button; items are [label, fn] or null. */
+/** A small menu under a button; items are [label, fn, cls?, {kbd, hint}?], '-' or null (ui/menu.js). */
 export function menuButton(label, items, opts = {}) {
-  const close = () => { menu.hidden = true; b.setAttribute('aria-expanded', 'false'); };
-  const menu = h('div', { class: 'menu', role: 'menu', hidden: true },
-    items.filter(Boolean).map((it) => it instanceof Node ? it
-      : h('button', { class: `menu-item${it[2] ? ` ${it[2]}` : ''}`, type: 'button', role: 'menuitem', onclick: () => { close(); it[1](); } }, it[0])));
-  const b = opts.iconOnly
-    ? iconButton(opts.icon || 'dots', label, () => toggle(), { 'aria-haspopup': 'menu', 'aria-expanded': 'false' })
-    : button(label, () => toggle(), { icon: opts.icon, kind: opts.kind || 'quiet', 'aria-haspopup': 'menu', 'aria-expanded': 'false' });
-  function toggle() {
-    const open = menu.hidden;
-    menu.hidden = !open; b.setAttribute('aria-expanded', String(open));
-    if (open) menu.querySelector('button')?.focus();
-  }
-  menu.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Escape') { ev.stopPropagation(); close(); b.focus(); }
-    if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
-      ev.preventDefault();
-      const all = [...menu.querySelectorAll('button')];
-      const i = all.indexOf(document.activeElement);
-      all[(i + (ev.key === 'ArrowDown' ? 1 : all.length - 1)) % all.length]?.focus();
-    }
-  });
-  menu.addEventListener('focusout', (ev) => { if (!menu.contains(ev.relatedTarget) && ev.relatedTarget !== b) close(); });
-  return h('span', { class: 'menu-wrap' }, b, menu);
+  return createMenu(label, items, opts);
 }
 
 // --- the terminal block: one command, as it runs and after ---

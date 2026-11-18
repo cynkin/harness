@@ -1,10 +1,11 @@
 // The Harness workspace on real data (docs/designs/app-controls.md, section 2): session end
 // events and the bench's result files, through /api/harness/*. Nothing here is a constant.
+import { createSelect } from '../ui/select.js';
 import { h, clear, button, statusDot, STATUS, duration, money, count, clockTime, shortDate, toMs, copyText } from '../dom.js';
 import { icon } from '../icons.js';
 import { state, set, on } from '../store.js';
 import { get, post, enc } from '../api.js';
-import { closeSettings, toast, refreshSessions } from '../app.js';
+import { closeSettings, toast, refreshSessions, openTask } from '../app.js';
 import { confirmSheet, openPreview } from './sheets.js';
 import { skeleton, errorBox } from './run.js';
 
@@ -59,14 +60,14 @@ const metric = (label, value, detail) => h('article', { class: 'harness-metric' 
 const headRow = (...cells) => h('div', { class: 'harness-tr table-head', role: 'row' }, cells.map((c) => h('span', { role: 'columnheader' }, c)));
 const note = (text) => h('div', { class: 'harness-notice' }, icon('info'), h('span', null, text));
 const passTag = (p) => (p === true ? tag('Pass', 'good') : p === false ? tag('Fail', 'bad') : tag('Skipped', 'quiet'));
-const openRun = (id) => { set({ current: id, view: 'run' }); };
+const openRun = (id) => openTask(id, { focus: true });
 
 // --- Overview ---
 
 async function overviewPage(fill) {
   const o = await get(`/api/harness/overview?days=${days}`);
-  const picker = h('select', { class: 'input small-select', 'aria-label': 'Period', onchange: (ev) => { days = +ev.target.value; render(); } },
-    [7, 30, 90].map((d) => h('option', { value: d, selected: d === days }, `Last ${d} days`)));
+  const picker = createSelect('Period', [7, 30, 90].map((d) => [String(d), `Last ${d} days`]), String(days), { cls: 'input small-select' });
+  picker.addEventListener('change', () => { days = +picker.value; render(); });
   const trend = o.trend || [];
   const chart = trend.length
     ? h('div', { class: 'chart-area', role: 'img', 'aria-label': `Runs finished as done per day, ${trend.length} days with runs` },
@@ -165,9 +166,9 @@ async function runsPage(fill) {
             t.session ? button('Open trace', () => set({ view: 'harness', harnessTab: 'traces', trace: { session: t.session, seq: null } }), { kind: 'quiet small', icon: 'branch' }) : h('span')))));
     } catch (e) { clear(detail, errorBox(e.message)); }
   };
-  const options = data.runs.map((r) => h('option', { value: r.id }, `${r.date} · ${r.sets.join(', ')}`));
-  const a = h('select', { class: 'input', 'aria-label': 'First run' }, options.map((o) => o.cloneNode(true)));
-  const b = h('select', { class: 'input', 'aria-label': 'Second run' }, options.map((o) => o.cloneNode(true)));
+  const options = data.runs.map((r) => [r.id, r.date, r.sets.join(', ')]);
+  const a = createSelect('First run', options, options[0]?.[0]);
+  const b = createSelect('Second run', options, options[0]?.[0]);
   if (data.runs.length > 1) a.value = data.runs[1].id;
   b.value = data.runs[0].id;
   const diff = h('div', { class: 'compare-result' });
@@ -221,9 +222,9 @@ async function tracesPage(fill) {
   const head = (picker) => pageHead('One run, every event', 'Traces', 'Each event of a run with its time and tokens; pick one to see what went in and came out.', picker);
   if (!sessions.length) return fill(head(), h('p', { class: 'empty' }, 'No runs yet.'));
   const sid = state.trace?.session || state.current || sessions[0].id;
-  const picker = h('select', { class: 'input trace-picker', 'aria-label': 'Run', onchange: (ev) => set({ trace: { session: ev.target.value, seq: null } }) },
-    (sessions.some((s) => s.id === sid) ? sessions : [{ id: sid, goal: sid }, ...sessions]).slice(0, 200).map((s) =>
-      h('option', { value: s.id, selected: s.id === sid }, `${(s.goal || '').slice(0, 70)} · ${s.id.slice(0, 15)}`)));
+  const picker = createSelect('Run', (sessions.some((s) => s.id === sid) ? sessions : [{ id: sid, goal: sid }, ...sessions]).slice(0, 200).map((s) =>
+    [s.id, (s.goal || s.id).slice(0, 90), `${STATUS[s.status] || s.status || ''} · ${s.id.slice(0, 15)}`]), sid, { cls: 'input trace-picker' });
+  picker.addEventListener('change', () => set({ trace: { session: picker.value, seq: null } }));
   const res = await get(`/api/sessions/${enc(sid)}/events?after=-1`);
   const events = res.events || [];
   const t0 = events[0]?.t || 0;

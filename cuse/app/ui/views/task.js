@@ -3,7 +3,9 @@
 // Technical and Files as tabs, and a dock that continues this task. No new task starts here.
 import { h, clear, button, duration, money, count, prose, isLive, toMs, liveSeconds, clockTime, clip } from '../dom.js';
 import { icon } from '../icons.js';
-import { state, set, on, run as runOf, currentSession, touch, modeLabel } from '../store.js';
+import { state, set, on, run as runOf, currentSession, touch, modeLabel, memo } from '../store.js';
+import { createSelect } from '../ui/select.js';
+import { openShortcuts } from '../ui/shortcuts.js';
 import { post, enc } from '../api.js';
 import { summarize } from '../summary.js';
 import { toast, openNewTask, loadRun, refreshSessions, openSettings } from '../app.js';
@@ -18,12 +20,19 @@ import { drawFiles, hasFiles } from './files.js';
 import { renderHome } from './home.js';
 
 const TABS = [['overview', 'Overview'], ['activity', 'Activity'], ['technical', 'Technical'], ['files', 'Files']];
-const EFFORTS = [['', 'default'], ['off', 'off'], ['low', 'low'], ['medium', 'medium'], ['high', 'high']];
+const EFFORTS = [
+  ['', 'Default', 'What Settings says for this model'],
+  ['off', 'Off', 'No extra thinking. Fastest and cheapest'],
+  ['low', 'Low', 'A little thought before each step'],
+  ['medium', 'Medium', 'Balanced. Slower, more reasoning tokens'],
+  ['high', 'High', 'Thinks hardest. Slowest, costs the most'],
+];
 
 let el = {};
 let shown = null;                  // the session the workspace shows
 let views = {};                    // activity, technical: built on first sight of their tab
 let homeGoal = null;               // a goal handed to the New task screen
+let headSig = '';                  // what the header was last drawn from
 let seenCtx = 0;                   // events looked at for an end or a compaction
 const cardFor = new Map();         // request id -> its card, kept across redraws so a locked card stays locked
 const liveTerms = new Map();       // call id -> live block shown in the overview
@@ -44,7 +53,11 @@ export function mountTask(root) {
   el.tabs.addEventListener('keydown', tabKeys);
 
   on(['current', 'view'], render);
-  on(['tab'], showTab);
+  on(['tab'], () => {
+    const m = shown && memo.get(shown);
+    if (shown && m?.tab !== state.tab) memo.set(shown, { tab: state.tab, scroll: 0 });
+    showTab();
+  });
   on(['techTab'], () => { if (state.tab === 'technical') views.technical?.draw(); });
   on(['events'], onEvents);
   on(['pending'], () => { renderAttention(); renderHead(); el.dock.update(); schedule(); });
@@ -98,7 +111,10 @@ function render() {
   refreshContext(shown);
   renderAttention();
   showTab();
+  // Back on a task: the place it was left at (unless something now waits on the person, shown at the top).
+  const y = r.pending.length ? 0 : memo.get(shown)?.scroll || 0;
   el.scroll.scrollTop = 0;
+  if (y) requestAnimationFrame(() => { el.scroll.scrollTop = y; });
 }
 
 // --- header: name and state together ---
@@ -120,6 +136,10 @@ function renderHead() {
     t.turns > 1 ? `${t.turns} turns` : null,
     started ? `started ${clockTime(started)}` : null,
   ].filter(Boolean);
+  // The clock ticks every second: only the facts change then, so focus and an open menu stay put.
+  const sig = JSON.stringify([shown, goal, status, v, !!(s?.folder || s?.workdir)]);
+  if (sig === headSig && el.facts?.isConnected) { el.facts.textContent = facts.join('  ·  '); el.facts.hidden = !facts.length; return; }
+  headSig = sig;
   const actions = [];
   if (status === 'running' || status === 'waiting') {
     actions.push(button('Pause', () => act(shown, 'pause'), { icon: 'pause', kind: 'quiet', title: 'Pause before the next step; a step under way finishes first' }));
@@ -142,13 +162,15 @@ function renderHead() {
       title: 'Remove this task?', lines: ['Its record and event log are deleted from this PC. Files it wrote stay where they are.'],
       confirm: 'Remove', danger: true, onConfirm: () => removeRun(id),
     }), 'danger'] : null,
+    '-',
+    ['Keyboard shortcuts', () => openShortcuts(), '', { kbd: '?' }],
   ], { iconOnly: true, icon: 'dots' }));
   const kind = v?.[0] || 'none';
   clear(el.head,
     h('div', { class: 'ws-head-text' },
       h('div', { class: `ws-state k-${kind}` }, h('span', { class: 'ws-glyph', 'aria-hidden': 'true' }, glyph(kind)), h('span', { class: 'ws-state-word' }, v?.[1] || ''),
-        facts.length ? h('span', { class: 'ws-facts num' }, facts.join('  ·  ')) : null),
-      h('h1', { class: 'ws-title' }, goal)),
+        el.facts = h('span', { class: 'ws-facts num', hidden: !facts.length }, facts.join('  ·  '))),
+      h('h1', { class: 'ws-title', tabindex: '-1' }, goal)),
     h('div', { class: 'ws-actions', role: 'toolbar', 'aria-label': 'Task actions' }, actions));
   document.title = `${goal.slice(0, 60)} · cuse`;
 }
@@ -237,6 +259,7 @@ let atBottom = true;
 function onScroll() {
   const s = el.scroll;
   atBottom = s.scrollHeight - s.scrollTop - s.clientHeight < 48;
+  if (shown && runOf(shown).load === 'ready') memo.set(shown, { tab: state.tab, ...memo.get(shown), scroll: s.scrollTop });
   if (atBottom) el.jump.hidden = true;
 }
 
@@ -382,8 +405,9 @@ function outcomeSection(r, s, v) {
     turns > 1 ? h('p', { class: 'ov-note' }, `This task has ${turns} turns. `, button('Earlier turns are in Activity', () => set({ tab: 'activity' }), { kind: 'link' })) : null);
 }
 
-function progressSection(r) {
+function progressSection(r, s) {
   const plan = planOf(shown);
+  const ended = !isLive(r.status || s?.status);
   if (!plan) {
     const steps = r.events.filter((e) => e.type === 'tool' && e.name !== 'finish').length;
     return h('section', { class: 'prog', 'aria-label': 'Progress' }, h('h2', { class: 'sec-h' }, 'Progress'),
@@ -396,9 +420,10 @@ function progressSection(r) {
     h('div', { class: 'prog-bar', role: 'progressbar', 'aria-label': 'Plan steps done', 'aria-valuemin': '0', 'aria-valuemax': String(plan.length), 'aria-valuenow': String(done) },
       h('span', { style: `width:${plan.length ? (done / plan.length * 100).toFixed(1) : 0}%` })),
     h('ol', { class: 'plan' }, plan.map((x) => {
-      const st = norm(x.status);
+      // A task that has ended has no step in progress: the one it was on is left unfinished.
+      const st = ended && norm(x.status) === 'in_progress' ? 'unfinished' : norm(x.status);
       return h('li', { class: `plan-step ${st}` },
-        h('span', { class: 'plan-mark', role: 'img', 'aria-label': st === 'done' ? 'Done' : st === 'in_progress' ? 'In progress' : 'Not started' }, st === 'done' ? icon('check') : null),
+        h('span', { class: 'plan-mark', role: 'img', 'aria-label': st === 'done' ? 'Done' : st === 'in_progress' ? 'In progress' : st === 'unfinished' ? 'Not finished' : 'Not started' }, st === 'done' ? icon('check') : null),
         h('span', null, x.text || ''));
     })));
 }
@@ -431,9 +456,15 @@ function dock() {
   const sub = h('span', { class: 'dock-sub' });
   const meterFill = h('span', { class: 'ctx-meter-fill' });
   const meterText = h('span', { class: 'ctx-meter-text' });
-  const meter = h('button', { class: 'ctx-meter', type: 'button', hidden: true, title: 'How full the context is. Open the context view', onclick: () => set({ tab: 'technical', techTab: 'context' }) },
-    h('span', { class: 'ctx-meter-bar', 'aria-hidden': 'true' }, meterFill), meterText);
-  const effort = h('select', { class: 'effort-pick', 'aria-label': 'Effort for the next request' }, EFFORTS.map(([v, l]) => h('option', { value: v }, `Effort: ${l}`)));
+  // An instrument, not a progress bar: a scale with quarter ticks, the 70 and 90 per cent marks
+  // where it turns amber and red, and the reading in figures.
+  const meter = h('button', { class: 'ctx-meter', type: 'button', hidden: true, title: 'How full the context is. Opens the context view', onclick: () => set({ tab: 'technical', techTab: 'context' }) },
+    h('span', { class: 'ctx-meter-k', 'aria-hidden': 'true' }, 'CTX'),
+    h('span', { class: 'ctx-meter-bar', 'aria-hidden': 'true' }, meterFill,
+      [25, 50, 75].map((p) => h('i', { class: 'ctx-tick', style: `left:${p}%` })),
+      h('i', { class: 'ctx-mark warn', style: 'left:70%' }), h('i', { class: 'ctx-mark bad', style: 'left:90%' })),
+    meterText);
+  const effort = createSelect('Effort for the next request', EFFORTS, '', { cls: 'effort-pick', prefix: 'Effort' });
   let effortSession = null, effortTouched = false;
   effort.addEventListener('change', () => { effortTouched = true; });
   const hint = h('span', { class: 'dock-hint' });
@@ -489,7 +520,7 @@ function dock() {
     meterFill.style.width = `${p.toFixed(1)}%`;
     meter.classList.toggle('warn', m.pct >= 70 && m.pct < 90);
     meter.classList.toggle('bad', m.pct >= 90);
-    meterText.textContent = `Context ${Math.round(m.pct)}% of ${kTokens(m.limit)}`;
+    clear(meterText, h('b', { class: 'num' }, `${Math.round(m.pct)}%`), h('span', null, ` of ${kTokens(m.limit)}`));
     meter.setAttribute('aria-label', `Context ${Math.round(m.pct)} percent full, ${count(m.used)} of ${count(m.limit)} tokens. Open the context view`);
   }
 

@@ -4,6 +4,9 @@ import { icon } from '../icons.js';
 import { state } from '../store.js';
 import { get, post, put, enc } from '../api.js';
 import { toast, refreshInfo } from '../app.js';
+import { createSelect } from '../ui/select.js';
+import { openDrawer } from '../ui/drawer.js';
+import { segmented } from '../ui/segmented.js';
 
 let open = null;   // { root, close }
 
@@ -63,8 +66,9 @@ export async function pickFolder(input, btn) {
 
 export async function openPreview(sid, path) {
   const name = path.split(/[\\/]/).pop();
-  const body = h('div', { class: 'sheet-body preview-body' }, h('p', { class: 'muted' }, 'Loading…'));
-  sheet({ title: name, label: `Preview of ${name}`, wide: true, cls: 'preview-sheet', body });
+  // A drawer from the right, beside the Files tab it was opened from: the task stays in sight.
+  const body = h('div', { class: 'preview-body' }, h('p', { class: 'muted' }, 'Loading…'));
+  openDrawer({ title: name, kicker: 'File preview', label: `Preview of ${name}`, body, width: Math.min(720, Math.round(innerWidth * 0.56)) });
   try {
     const f = await get(`/api/sessions/${enc(sid)}/file?path=${enc(path)}`);
     clear(body,
@@ -103,8 +107,9 @@ export async function openDiagnostics() {
   } catch (e) { clear(body, h('p', { class: 'error-text', role: 'alert' }, e.message)); }
 }
 
+/** A select (ui/select.js): options are [value, label, consequence?]. */
 export function select(label, options, value) {
-  return h('select', { class: 'input', 'aria-label': label }, options.map(([v, t]) => h('option', { value: v, selected: v === value }, t)));
+  return createSelect(label, options, value);
 }
 export const field = (label, control) => h('label', { class: 'field' }, h('span', { class: 'field-label' }, label), control);
 
@@ -115,17 +120,15 @@ export function openFirstRun() {
   const hosted = providers.filter((p) => p.needs_key ?? p.kind !== 'ollama');
   const local = providers.find((p) => p.kind === 'ollama');
   let kind = hosted.length ? 'hosted' : 'local';
-  const seg = h('div', { class: 'segmented', role: 'radiogroup', 'aria-label': 'Kind of model' });
+  const seg = segmented('Kind of model', [['hosted', 'A hosted model (key)'], ['local', 'A local model (Ollama)']], kind, (k) => { kind = k; draw(); });
   const pane = h('div', { class: 'fr-pane' });
   const status = h('div', { class: 'test-result', role: 'status' });
   const done = button('Start using the app', () => s.close(), { kind: 'primary', hidden: true });
 
   const draw = () => {
-    clear(seg, [['hosted', 'A hosted model (key)'], ['local', 'A local model (Ollama)']].map(([k, t]) =>
-      h('button', { type: 'button', role: 'radio', 'aria-checked': String(kind === k), class: `seg${kind === k ? ' on' : ''}`, onclick: () => { kind = k; draw(); } }, t)));
     clear(status);
     if (kind === 'hosted') {
-      const prov = h('select', { class: 'input', 'aria-label': 'Provider' }, hosted.map((p) => h('option', { value: p.name }, `${p.name} — ${p.url}`)));
+      const prov = createSelect('Provider', hosted.map((p) => [p.name, p.name, p.url]), hosted[0]?.name);
       const key = h('input', { class: 'input', type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: 'Paste the API key', 'aria-label': 'API key' });
       const go = button('Save and test', async (ev) => {
         if (!key.value.trim()) { showResult(status, { ok: false, detail: 'Paste a key first.' }); key.focus(); return; }

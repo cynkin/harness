@@ -73,3 +73,4 @@ Design: `docs/designs/app-controls.md`. Nothing committed.
   / Files tabs and a "Continue this task" dock. Approval guards and locking carried over. Checked
   in the mock (dark and light, 1440, 1100x700, 900x600); UI tests pass. Shots in
   `docs/status/shots/v3-*.png`. Untested: real server, Tauri window, dev window controls, scaling.
+- 18 Nov, micro UI and navigation (`docs/designs/app-v3.md`, last section): custom select with consequences, menu, drawer (file preview), tooltip with keys, segmented, switches, instrument context meter, toasts; view history (Alt+Left/Right, mouse buttons), per-task tab and scroll memory, breadcrumb, Ctrl+J and "needs you" button, `?` shortcuts sheet, focus landing. Bugs fixed: plan step "in progress" on ended tasks, clip mojibake, header rebuilt each second, settings focus loss. UI tests pass; checked in the mock dark and light. Shots `docs/status/shots/v4-*.png`. Untested: screen reader, Tauri, real mouse side buttons.

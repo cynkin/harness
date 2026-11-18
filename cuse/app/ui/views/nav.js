@@ -4,7 +4,7 @@
 import { h, clear, iconButton, shortDate, dayGroup, STATUS, isLive } from '../dom.js';
 import { icon } from '../icons.js';
 import { state, set, on } from '../store.js';
-import { openNewTask, openSettings, openHarness, refreshSessions, togglePinnedSession, togglePanel } from '../app.js';
+import { openNewTask, openSettings, openHarness, refreshSessions, togglePinnedSession, togglePanel, openTask } from '../app.js';
 import { skeleton, errorBox, previewOf, armedButton, removeRun } from './run.js';
 import { openPalette } from './palette.js';
 
@@ -93,7 +93,7 @@ function row(s) {
   return h('div', { class: `trow k-${kind}${selected ? ' selected' : ''}${pinned ? ' pinned' : ''}`, dataset: { id: s.id } },
     h('button', {
       class: 'trow-main', type: 'button', 'aria-current': selected ? 'page' : null,
-      onclick: () => set({ current: s.id, view: 'run', tab: 'overview' }),
+      onclick: () => openTask(s.id),
       title: `${s.goal}\n${STATUS[s.status] || s.status || ''}, ${shortDate(s.started)}`,
     },
     h('span', { class: 'trow-mark', 'aria-hidden': 'true' }),
