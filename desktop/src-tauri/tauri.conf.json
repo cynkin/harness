@@ -10,9 +10,9 @@
     "windows": [],
     "security": {
       "csp": null,
-      "capabilities": []
+      "capabilities": ["main"]
     },
-    "withGlobalTauri": false
+    "withGlobalTauri": true
   },
   "bundle": {
     "active": true,

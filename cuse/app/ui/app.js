@@ -361,7 +361,22 @@ function showWindowControls() {
   const t = tauriWindow();
   if (t?.isMaximized) { const upd = () => t.isMaximized().then((m) => { document.documentElement.classList.toggle('win-max', m); syncMax(m); }).catch(() => {}); upd(); t.onResized?.(upd); }
 }
-window.addEventListener('pywebviewready', showWindowControls);
+window.addEventListener('pywebviewready', () => {
+  showWindowControls();
+  const api = window.pywebview?.api;
+  if (typeof api?.is_maximized === 'function') {
+    const upd = () => api.is_maximized().then((m) => { document.documentElement.classList.toggle('win-max', !!m); syncMax(m); }).catch(() => {});
+    upd(); window.addEventListener('resize', upd);
+  }
+});
+// pywebview: a press on the bar hands the move to Windows (snap included). Tauri uses
+// data-tauri-drag-region itself; a double-click still reaches the dblclick handler below.
+document.addEventListener('mousedown', (ev) => {
+  const api = window.pywebview?.api;
+  if (ev.button !== 0 || ev.detail > 1 || typeof api?.start_drag !== 'function') return;
+  if (!document.documentElement.classList.contains('desktop-chrome')) return;
+  if (ev.target.closest?.('.titlebar') && !ev.target.closest('button, a, input, [role="button"], [role="link"]')) api.start_drag();
+});
 // Double-click on the bar maximizes or restores, as a Windows title bar does.
 document.addEventListener('dblclick', (ev) => {
   if (!document.documentElement.classList.contains('desktop-chrome')) return;

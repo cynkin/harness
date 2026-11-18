@@ -1,7 +1,9 @@
 // The cuse desktop shell: start the frozen server (resources/server/cuse-server.exe) with
 // `--no-window --parent-pid <our pid>`, wait for its ready line {"port", "token"}, and open one
-// window on http://127.0.0.1:<port>/?token=<token>. The page gets no Tauri IPC (no capabilities),
-// may navigate only within that origin, and other links open in the default browser.
+// window on http://127.0.0.1:<port>/?token=<token>. The window has no Windows frame: the page
+// draws its own title bar, and its only Tauri IPC is capabilities/main.json (move, minimize,
+// maximize, close its own window). It may navigate only within that origin; other links open
+// in the default browser.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::io::{BufRead, BufReader};
@@ -116,7 +118,7 @@ fn main() {
                 .title("cuse")
                 .inner_size(1280.0, 820.0)
                 .min_inner_size(960.0, 600.0)
-                .decorations(true)
+                .decorations(false)
                 .on_navigation(move |u: &Url| {
                     let same = u.scheme() == "http"
                         && u.host_str() == Some("127.0.0.1")
