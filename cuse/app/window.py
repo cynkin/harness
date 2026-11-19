@@ -87,9 +87,49 @@ def _drop_caption(hwnd: int) -> None:
     u.CallWindowProcW.restype = LRESULT
     u.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
     u.SetWindowLongPtrW.restype = ctypes.c_void_p
-    GWLP_WNDPROC, WM_NCCALCSIZE = -4, 0x0083
+    GWLP_WNDPROC, WM_NCCALCSIZE, WM_WINDOWPOSCHANGING, WM_SIZE = -4, 0x0083, 0x0046, 0x0005
+    normal: dict = {}                   # the last rect of the window while it was neither max nor min
+    sizing = [False]                    # inside a move or resize the person makes
+
+    class WINDOWPOS(ctypes.Structure):
+        _fields_ = [("hwnd", wintypes.HWND), ("after", wintypes.HWND), ("x", ctypes.c_int), ("y", ctypes.c_int),
+                    ("cx", ctypes.c_int), ("cy", ctypes.c_int), ("flags", wintypes.UINT)]
+
+    class MONITORINFO(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT),
+                    ("dwFlags", wintypes.DWORD)]
+
+    def work(h):
+        mi = MONITORINFO(); mi.cbSize = ctypes.sizeof(MONITORINFO)
+        u.GetMonitorInfoW(u.MonitorFromWindow(h, 2), ctypes.byref(mi))
+        return mi.rcWork
+
+    def remember(h):
+        if not u.IsZoomed(h) and not u.IsIconic(h):
+            r = wintypes.RECT(); u.GetWindowRect(h, ctypes.byref(r))
+            if r.right - r.left > 100:
+                normal.update(x=r.left, y=r.top, cx=r.right - r.left, cy=r.bottom - r.top)
 
     def proc(h, msg, wp, lp):
+        # WinForms rebuilds the window's size from its own idea of the client area, which the
+        # trimmed caption confuses: after each maximise and restore the window came back 58 px
+        # taller, until it was taller than the screen. So the normal size is the person's: it
+        # changes only inside a move or resize the person makes (or a snap), and any other size
+        # change of a normal window keeps it, never larger than the work area.
+        if msg == 0x0231:                                                 # WM_ENTERSIZEMOVE
+            sizing[0] = True
+        elif msg == 0x0232:                                               # WM_EXITSIZEMOVE
+            sizing[0] = False
+            remember(h)
+        elif msg == WM_WINDOWPOSCHANGING and not sizing[0] and normal and not u.IsZoomed(h) and not u.IsIconic(h):
+            pos = ctypes.cast(lp, ctypes.POINTER(WINDOWPOS)).contents
+            if not pos.flags & 0x0001:                                   # a size is coming
+                wa = work(h)
+                cx = min(normal["cx"], wa.right - wa.left); cy = min(normal["cy"], wa.bottom - wa.top)
+                pos.cx, pos.cy = cx, cy
+                if not pos.flags & 0x0002:                               # keep Windows' place, on screen
+                    pos.x = max(wa.left, min(pos.x, wa.right - cx))
+                    pos.y = max(wa.top, min(pos.y, wa.bottom - cy))
         if msg == WM_NCCALCSIZE and wp:
             rect = ctypes.cast(lp, ctypes.POINTER(wintypes.RECT)).contents
             top = rect.top
@@ -104,6 +144,7 @@ def _drop_caption(hwnd: int) -> None:
     callback = WNDPROC(proc)
     old = u.SetWindowLongPtrW(hwnd, GWLP_WNDPROC, ctypes.cast(callback, ctypes.c_void_p))
     _keep.append(callback)
+    remember(hwnd)
     # SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED: Windows asks WM_NCCALCSIZE again.
     u.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0002 | 0x0001 | 0x0004 | 0x0020)
 
