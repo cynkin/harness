@@ -111,6 +111,10 @@ def _drop_caption(hwnd: int) -> None:
 def open_window(url: str, on_close, storage: Path) -> None:
     """Show the window and block until it closes; `on_close` runs while it is closing."""
     import webview
+    # pywebview's own drag moves the window from script on any press inside
+    # `.pywebview-drag-region`, buttons included: clicking Settings shook the window, and it
+    # fought Windows' drag (Api.start_drag). Point it at nothing; Windows does the dragging.
+    webview.settings["DRAG_REGION_SELECTOR"] = ".cuse-no-script-drag"
     api = Api()
     window = webview.create_window(TITLE, url, width=SIZE[0], height=SIZE[1], min_size=MINIMUM,
                                    resizable=True, background_color="#10171E", js_api=api)
