@@ -93,14 +93,14 @@ export function previewOf(s) {
     const plan = r && r.load === 'ready' ? planOf(s.id) : null;
     const i = plan ? plan.findIndex((x) => x.status === 'in_progress') : -1;
     const lead = s.status === 'paused' ? 'Paused' : 'Working';
-    return i >= 0 ? `${lead} · Step ${i + 1} of ${plan.length}: ${plan[i].text}` : `${lead} · ${s.steps || 0} step${s.steps === 1 ? '' : 's'} so far`;
+    return i >= 0 ? `${lead} · ${plan[i].text}` : lead;
   }
   const end = r && r.load === 'ready' ? lastEnd(r) : null;
-  const facts = [s.steps != null ? `${s.steps} steps` : '', duration(s.seconds)].filter(Boolean).join(' · ');
   if (s.status === 'doubted') return `May be wrong: ${firstLine(String(s.verified || '').replace(/^doubted:\s*/, '')) || 'the check disagreed'}`;
-  if (s.status === 'done' && s.verified !== 'yes') return `May be wrong · ${end?.answer ? firstLine(end.answer) : facts}`;
-  // Worked, or ended badly (the red mark says which): what it said, else the plain facts.
-  return (end?.answer ? firstLine(end.answer) : end?.error ? firstLine(end.error) : '') || facts;
+  if (s.status === 'done' && s.verified !== 'yes') return end?.answer ? `May be wrong · ${firstLine(end.answer)}` : 'May be wrong';
+  // Worked, or ended badly (the red mark says which): what it said. Counts of steps and seconds
+  // are in the task itself, not repeated per row.
+  return end?.answer ? firstLine(end.answer) : end?.error ? firstLine(end.error) : '';
 }
 
 // Totals over the end events: cost and steps summed, cache hit = cached / prompt over all of them.

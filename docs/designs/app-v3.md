@@ -531,3 +531,34 @@ offers "Retry now".
 **Left:**
 - There is no rename (the server has no rename call).
 - Not checked: a screen reader on the folded steps, and themes other than light and dark.
+
+## Strip and composer polish (19 Nov)
+
+**Strip:**
+- One height (40 px) and one button size (32 x 32, 16 px glyphs), with even gaps.
+- **Left:** Back and Forward; Tasks | Harness; the list toggle, Settings and Help.
+- **Centre:** the task's small title.
+- **Right:** the pane toggles (icons), the needs-you jump, the window controls.
+- Empty space between the groups stays draggable. The coordinator's "Native title bar behaviour"
+  block (app-region drag / no-drag) is kept. Every interactive element in the bar is a button,
+  which that block's no-drag selector already matches.
+
+**Task list:** "New task" and "Search" moved from the bar to the top of the task list. Rows no
+longer repeat the step count or the seconds: a row says what the task said or is doing, nothing
+more.
+
+**Panes:**
+- Side-by-side splits work as well as stacks. Each dock has a direction (`dir`: col or row).
+- Dropping a tab on a group's right third (or left fifth) puts it beside the group. Dropping on the
+  bottom third stacks it.
+- The "+" menu can put a pane beside or under its group, and switch the dock between stacked and
+  side by side.
+- A side-by-side right dock widens to at least 560 px.
+- Open tabs show their names as text (13.5 px) with the icon beside them. The strip toggles stay
+  icons.
+
+**Composer:**
+- Mode sits on the left of the slim line; effort sits on the right with no chevron. It is still a
+  select: click, keyboard, and a focus ring.
+- Send is an icon-only round button (accessible name "Continue" or "Send note", Ctrl+Enter in its
+  tooltip), shown only when there is text.

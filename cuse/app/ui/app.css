@@ -1706,3 +1706,63 @@ ul.md-list ul.md-list { list-style-type: circle; }
 .tb-search span, .tb-search kbd { display: none; }
 .tb-end { flex: none; gap: 4px; }
 .tb-new { height: 28px; }
+
+/* Native title bar behaviour (cuse/app/window.py enables WebView2 non-client regions): the
+   empty bar is the window's caption to Windows - drag, double-click, Aero snap, system menu.
+   Anything clickable in it stays a normal part of the page. */
+.desktop-chrome .titlebar { app-region: drag; }
+.desktop-chrome .titlebar :is(button, a, input, select, textarea, [role="button"], [role="link"], [role="menu"], [role="listbox"], [tabindex]) { app-region: no-drag; }
+
+/* ==== Strip and composer polish (19 Nov, docs/designs/app-v3.md) ==== */
+
+/* the strip: one height, one button size (32 x 32, 16 px glyphs), even gaps, three clear groups,
+   and empty space left for dragging the window */
+:root { --tb-h: 40px; --tb-btn: 32px; }
+.titlebar { gap: 12px; padding: 0 0 0 10px; }
+.titlebar .tb-brand { padding: 0 4px 0 2px; gap: 8px; }
+.places { gap: 12px; }
+.tb-group { display: inline-flex; align-items: center; gap: 2px; }
+.tb-btn, .strip-btn { width: var(--tb-btn); height: var(--tb-btn); border-radius: 6px; }
+.tb-btn .icon, .strip-btn .icon, .place .icon { width: 16px; height: 16px; }
+.switch { padding: 2px; border-radius: 8px; }
+.place { height: 28px; padding: 0 10px; font-size: 12.5px; }
+.strip-task { gap: 4px; }
+.btn.strip-title { height: var(--tb-btn); font-size: 12.5px; }
+.strip-panes { gap: 2px; padding: 0 8px; margin: 0; border: 0; }
+.tb-end { gap: 8px; padding-right: 8px; }
+.tb-end:empty { display: none; }
+.titlebar .need-jump { height: 28px; font-size: 12px; }
+.tb-drag { min-width: 24px; }
+
+/* the top of the task list: New task and search */
+.tcol-top { flex: none; display: flex; gap: 8px; padding: 12px 12px 6px; }
+.tcol-new { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 12px; border-radius: 8px; background: var(--accent); color: var(--accent-text); font-weight: 600; font-size: 13px; }
+.tcol-new:hover { background: var(--accent-hover); }
+.tcol-new .icon { width: 16px; height: 16px; }
+.tcol-find { flex: 1; min-width: 0; display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 8px 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg-raised); color: var(--text-3); font-size: 13px; text-align: left; }
+.tcol-find span { flex: 1; }
+.tcol-find:hover { border-color: var(--line-strong); color: var(--text); }
+.tcol-find .icon { width: 15px; height: 15px; }
+
+/* pane groups: side by side or stacked */
+.pn-dock.pn-row { flex-direction: row; }
+.pn-dock.pn-col { flex-direction: column; }
+.pn-gsplit-row { width: 1px; height: auto; cursor: col-resize; }
+.pn-gsplit-col { height: 1px; width: auto; cursor: row-resize; }
+.pn-dock.pn-row .pn-group + .pn-gsplit-row + .pn-group { border-left: 0; }
+
+/* open tabs say their names, a little larger than before */
+.pn-tab-btn { font-size: 13.5px; gap: 6px; padding: 0 6px 0 10px; }
+.pn-tab-btn .icon { width: 15px; height: 15px; color: var(--text-3); }
+.pn-tab.on .pn-tab-btn .icon { color: var(--text); }
+.pn-bar { height: 38px; }
+
+/* the composer line: mode on the left, effort on the right with no chevron (still a control) */
+.sel.quiet-pick .sel-chev { display: none; }
+.sel.quiet-pick:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.dock-mode::before { content: none; }
+.dock-send { flex: none; width: 34px; height: 34px; display: grid; place-items: center; border-radius: 50%; background: var(--accent); color: var(--accent-text); }
+.dock-send:hover { background: var(--accent-hover); }
+.dock-send:not(.primary) { background: var(--bg-hover); color: var(--text); }
+.dock-send .icon { width: 17px; height: 17px; stroke-width: 2; }
+.dock-send:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }

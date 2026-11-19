@@ -525,3 +525,16 @@ document.addEventListener('click', (ev) => {
 });
 
 boot();
+
+// Windows 11 snap layouts: resting on the maximise button shows them, as on any window
+// (cuse/app/window.py Api.snap_layouts). Only in the desktop shell, after half a second.
+{
+  let timer = 0;
+  document.addEventListener('pointerover', (ev) => {
+    const b = ev.target.closest?.('.window-control.maximize');
+    if (!b || typeof window.pywebview?.api?.snap_layouts !== 'function') return;
+    clearTimeout(timer);
+    timer = setTimeout(() => { if (b.matches(':hover')) window.pywebview.api.snap_layouts(); }, 500);
+  });
+  document.addEventListener('pointerout', (ev) => { if (ev.target.closest?.('.window-control.maximize')) clearTimeout(timer); });
+}

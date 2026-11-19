@@ -21,22 +21,23 @@ export function mountNav(places, end, column) {
   const place = (key, label, ic, fn, extra = {}) => h('button', { class: 'place', type: 'button', dataset: { place: key }, onclick: fn, ...extra }, icon(ic), h('span', null, label));
   el.tasks = place('run', 'Tasks', 'tasks', () => openTasks());
   el.harness = place('harness', 'Harness', 'gauge', () => openHarness(), { title: 'Harness: runs, bench results and traces (Ctrl+Shift+H)', 'aria-keyshortcuts': 'Control+Shift+H' });
-  clear(places, h('span', { class: 'tb-arrows' }, el.back, el.fwd),
-    h('div', { class: 'switch', role: 'group', 'aria-label': 'Places' }, el.tasks, el.harness), el.toggle);
+  // Left: where you are and how to move (arrows, places, the list), then Settings and Help.
+  el.settings = tb('settings', 'Settings (Ctrl+,)', () => (state.view === 'settings' ? closeSettings() : openSettings()), { 'aria-keyshortcuts': 'Control+,' });
+  clear(places, h('span', { class: 'tb-group' }, el.back, el.fwd),
+    h('div', { class: 'switch', role: 'group', 'aria-label': 'Places' }, el.tasks, el.harness),
+    h('span', { class: 'tb-group' }, el.toggle, el.settings, tb('question', 'Help: where things are, and keyboard shortcuts (?)', () => openHelp(), { 'aria-keyshortcuts': '?' })));
 
   el.need = h('button', { class: 'need-jump', type: 'button', onclick: nextNeedsYou, 'aria-keyshortcuts': 'Control+J', title: 'Go to the next task that needs you (Ctrl+J)', hidden: true });
-  clear(end,
-    h('button', { class: 'tb-search', type: 'button', onclick: () => openPalette(), 'aria-keyshortcuts': 'Control+K', title: 'Search tasks and commands (Ctrl+K)' },
-      icon('search'), h('span', null, 'Search'), h('kbd', null, 'Ctrl K')),
-    el.need,
-    h('button', { class: 'btn primary tb-new', type: 'button', onclick: () => openNewTask(), 'aria-keyshortcuts': 'Control+N', title: 'New task (Ctrl+N)' }, icon('plus'), h('span', null, 'New task')),
-    tb('question', 'Help: where things are, and keyboard shortcuts (?)', () => openHelp(), { 'aria-keyshortcuts': '?' }),
-    el.settings = tb('settings', 'Settings (Ctrl+,)', () => (state.view === 'settings' ? closeSettings() : openSettings()), { 'aria-keyshortcuts': 'Control+,' }),
-  );
+  clear(end, el.need);
 
   el.list = h('nav', { class: 'tlist', 'aria-label': 'Tasks' });
   el.list.addEventListener('keydown', listKeys);
-  clear(column, el.list);
+  // The top of the task list: start one, or find one.
+  clear(column,
+    h('div', { class: 'tcol-top' },
+      h('button', { class: 'tcol-new', type: 'button', onclick: () => openNewTask(), 'aria-keyshortcuts': 'Control+N', title: 'New task (Ctrl+N)' }, icon('plus'), h('span', null, 'New task')),
+      h('button', { class: 'tcol-find', type: 'button', onclick: () => openPalette(), 'aria-keyshortcuts': 'Control+K', title: 'Search tasks and commands (Ctrl+K)' }, icon('search'), h('span', null, 'Search'), h('kbd', null, 'Ctrl K'))),
+    el.list);
   on(['sessions', 'sessionsStatus', 'current', 'view', 'pinnedSessions', 'pending', 'events', 'runstatus'], schedule);
   on(['view', 'current', 'panels', 'history', 'sessions', 'runstatus'], renderBar);
   renderBar();

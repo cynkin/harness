@@ -28,7 +28,7 @@ const PANES = [
   { id: 'progress', title: 'Progress', icon: 'list', key: 'Alt+2' },
   { id: 'files', title: 'Files', icon: 'file', key: 'Alt+3' },
   { id: 'technical', title: 'Technical', icon: 'terminal', key: 'Alt+4' },
-  { id: 'details', title: 'Details: cost, context, model', icon: 'gauge', key: 'Alt+5' },
+  { id: 'details', title: 'Details: cost, context, model', short: 'Details', icon: 'gauge', key: 'Alt+5' },
 ];
 // The steps live in the conversation now, so "activity" means the thread.
 export const TAB_PANE = { technical: 'technical', files: 'files', progress: 'progress', details: 'details', usage: 'details', context: 'details' };
@@ -545,11 +545,11 @@ function dock() {
   let effortSession = null, effortTouched = false;
   effort.addEventListener('change', () => { effortTouched = true; });
   const mode = h('button', { class: 'dock-mode', type: 'button', onclick: () => openSettings('permissions'), title: 'What each mode allows, in Settings' });
-  // The send button is there only when there is something to send.
-  const send = button('Continue', () => submit(), { kind: 'primary', icon: 'send', 'aria-keyshortcuts': 'Control+Enter' });
+  // The send button: an icon, there only when there is something to send.
+  const send = h('button', { class: 'dock-send', type: 'button', 'aria-keyshortcuts': 'Control+Enter', onclick: () => submit() }, icon('arrowUp'), h('span', { class: 'sr-only' }, 'Continue'));
   const root = h('div', { class: 'dock', role: 'region', 'aria-label': 'Write to this task' },
     h('div', { class: 'dock-box' }, h('div', { class: 'dock-field' }, ta), send),
-    h('div', { class: 'dock-under' }, effort, mode));
+    h('div', { class: 'dock-under' }, mode, h('span', { class: 'spacer' }), effort));
   const grow = () => { ta.style.height = 'auto'; ta.style.height = `${Math.min(ta.scrollHeight + 2, 220)}px`; };
   const sync = () => { send.hidden = !ta.value.trim(); };
   ta.addEventListener('input', () => { grow(); sync(); });
@@ -600,6 +600,7 @@ function dock() {
     ta.placeholder = l ? 'A note for the agent: it reads it before its next step' : `Ask for the next thing in this task (turn ${turns + 1}, same folder)`;
     ta.setAttribute('aria-label', l ? 'Note for the agent' : 'Next request in this task');
     send.lastChild.textContent = l ? 'Send note' : 'Continue';
+    send.setAttribute('aria-label', l ? 'Send note' : 'Continue');
     // While the run waits on the person, the answer above is the one primary action.
     send.classList.toggle('primary', !runOf(state.current).pending.length);
     send.title = l ? 'Send the note (Ctrl+Enter)' : 'Continue this task (Ctrl+Enter)';

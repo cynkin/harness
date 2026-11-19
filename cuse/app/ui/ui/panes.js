@@ -33,6 +33,8 @@ export function createPanes({ main, panes, render, defaults, storeKey = 'cuse.pa
     for (const side of ['right', 'bottom']) {
       const d = l[side] = l[side] && typeof l[side] === 'object' ? l[side] : { size: side === 'right' ? 420 : 260, groups: [] };
       d.size = +d.size || (side === 'right' ? 420 : 260);
+      // How the dock lays out its groups: 'col' stacks them, 'row' puts them side by side.
+      d.dir = d.dir === 'row' || d.dir === 'col' ? d.dir : (side === 'right' ? 'col' : 'row');
       d.groups = (Array.isArray(d.groups) ? d.groups : []).map((g) => ({
         tabs: (g.tabs || []).filter((t) => known.has(t) && !seen.has(t) && seen.add(t)),
         active: g.active, grow: +g.grow || 1,
@@ -74,9 +76,10 @@ export function createPanes({ main, panes, render, defaults, storeKey = 'cuse.pa
     const d = layout[side];
     // Several groups stacked on the right: each takes the height of its content and the column
     // scrolls once, with no scrollbar inside a pane.
-    const el = h('div', { class: `pn-dock pn-${side}${side === 'right' && d.groups.length > 1 ? ' pn-stacked' : ''}` });
+    const stacked = d.dir === 'col' && d.groups.length > 1;
+    const el = h('div', { class: `pn-dock pn-${side} pn-${d.dir}${stacked ? ' pn-stacked' : ''}` });
     d.groups.forEach((g, gi) => {
-      if (gi && !(side === 'right' && d.groups.length > 1)) el.append(groupSplitter(side, gi));
+      if (gi && !stacked) el.append(groupSplitter(side, gi));
       el.append(group(side, gi, g));
     });
     return el;
@@ -89,7 +92,7 @@ export function createPanes({ main, panes, render, defaults, storeKey = 'cuse.pa
       const btn = h('button', {
         class: 'pn-tab-btn', type: 'button', role: 'tab', 'aria-selected': String(on), 'aria-controls': `pn-${id}`, tabindex: on ? '0' : '-1',
         title: p.key ? `${p.title} (${p.key})` : p.title,
-      }, p.icon ? icon(p.icon) : null, h('span', { class: p.icon ? 'sr-only' : '' }, p.title), p.badge?.() ? h('span', { class: 'pn-badge num' }, p.badge()) : null);
+      }, p.icon ? icon(p.icon) : null, h('span', { class: 'pn-tab-name' }, p.short || p.title), p.badge?.() ? h('span', { class: 'pn-badge num' }, p.badge()) : null);
       btn.addEventListener('pointerdown', (ev) => pressTab(ev, id));
       btn.addEventListener('click', () => { if (!drag?.moved) activate(id); });
       btn.addEventListener('keydown', (ev) => tabKeys(ev, side, gi, id));
@@ -108,7 +111,9 @@ export function createPanes({ main, panes, render, defaults, storeKey = 'cuse.pa
       closed.length ? '-' : null,
       side === 'bottom' ? [`Move ${known.get(g.active).title} to the right`, () => moveTo(g.active, 'right', layout.right.groups.length - 1)] : null,
       side === 'right' ? [`Move ${known.get(g.active).title} below the task`, () => moveTo(g.active, 'bottom', layout.bottom.groups.length - 1)] : null,
-      g.tabs.length > 1 ? [`Split ${known.get(g.active).title} into its own group`, () => split(g.active, side, gi + 1)] : null,
+      g.tabs.length > 1 ? [`Put ${known.get(g.active).title} beside this group`, () => { layout[side].dir = 'row'; split(g.active, side, gi + 1); }] : null,
+      g.tabs.length > 1 ? [`Put ${known.get(g.active).title} under this group`, () => { layout[side].dir = 'col'; split(g.active, side, gi + 1); }] : null,
+      layout[side].groups.length > 1 ? [layout[side].dir === 'row' ? 'Stack these groups' : 'Put these groups side by side', () => { layout[side].dir = layout[side].dir === 'row' ? 'col' : 'row'; keep(); build(); }] : null,
       '-',
       ['Reset layout', () => reset()],
     ];
@@ -220,9 +225,10 @@ export function createPanes({ main, panes, render, defaults, storeKey = 'cuse.pa
       const side = grp.dataset.side, gi = +grp.dataset.gi;
       const r = grp.getBoundingClientRect();
       const fx = (x - r.left) / r.width, fy = (y - r.top) / r.height;
-      // In the right dock groups stack downwards; below, they sit side by side.
-      if (side === 'right' && fy > 0.66) { t = { kind: 'split', side, at: gi + 1 }; rect = { left: r.left, top: r.top + r.height / 2, width: r.width, height: r.height / 2 }; }
-      else if (side === 'bottom' && fx > 0.66) { t = { kind: 'split', side, at: gi + 1 }; rect = { left: r.left + r.width / 2, top: r.top, width: r.width / 2, height: r.height }; }
+      // The right third splits side by side, the bottom third stacks; the dock takes that direction.
+      if (fx > 0.66 && fx - 0.66 >= fy - 0.66) { t = { kind: 'split', side, at: gi + 1, dir: 'row' }; rect = { left: r.left + r.width / 2, top: r.top, width: r.width / 2, height: r.height }; }
+      else if (fx < 0.2 && fy <= 0.66) { t = { kind: 'split', side, at: gi, dir: 'row' }; rect = { left: r.left, top: r.top, width: r.width / 2, height: r.height }; }
+      else if (fy > 0.66) { t = { kind: 'split', side, at: gi + 1, dir: 'col' }; rect = { left: r.left, top: r.top + r.height / 2, width: r.width, height: r.height / 2 }; }
       else { t = { kind: 'into', side, gi, index: null }; rect = r; }
     } else if (mainEl) {
       const r = mainEl.getBoundingClientRect();
@@ -240,7 +246,12 @@ export function createPanes({ main, panes, render, defaults, storeKey = 'cuse.pa
     drag.ghost?.remove(); drag.hint?.remove();
     document.documentElement.classList.remove('pn-dragging');
     if (!t) return;
-    if (t.kind === 'split') return split(id, t.side, t.at);
+    if (t.kind === 'split') {
+      if (t.dir) layout[t.side].dir = t.dir;
+      // Side by side on the right needs room for two: widen the dock if it was narrow.
+      if (t.side === 'right' && t.dir === 'row') layout.right.size = Math.max(layout.right.size, 560);
+      return split(id, t.side, t.at);
+    }
     // Moving within the same group: the index counts the tab itself, so step past it.
     const w = where(id);
     let index = t.index;
@@ -286,13 +297,14 @@ export function createPanes({ main, panes, render, defaults, storeKey = 'cuse.pa
   }
 
   function groupSplitter(side, gi) {
-    const s = h('div', { class: `pn-gsplit pn-gsplit-${side}`, role: 'separator', tabindex: '0', 'aria-orientation': side === 'right' ? 'horizontal' : 'vertical', 'aria-label': 'Resize these two groups' });
+    const row = layout[side].dir === 'row';
+    const s = h('div', { class: `pn-gsplit pn-gsplit-${row ? 'row' : 'col'}`, role: 'separator', tabindex: '0', 'aria-orientation': row ? 'vertical' : 'horizontal', 'aria-label': 'Resize these two groups' });
     s.addEventListener('pointerdown', (ev) => {
       if (ev.button !== 0) return;
       ev.preventDefault(); s.setPointerCapture(ev.pointerId);
       const a = s.previousElementSibling, b = s.nextElementSibling;
       const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
-      const along = side === 'right' ? 'height' : 'width', pos = side === 'right' ? 'clientY' : 'clientX';
+      const along = row ? 'width' : 'height', pos = row ? 'clientX' : 'clientY';
       const total = ra[along] + rb[along], start = ev[pos], ga = layout[side].groups[gi - 1], gb = layout[side].groups[gi], sum = ga.grow + gb.grow;
       const mv = (m) => {
         const pa = Math.min(Math.max(MIN_GROUP, ra[along] + m[pos] - start), total - MIN_GROUP);
