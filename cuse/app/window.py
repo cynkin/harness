@@ -14,11 +14,12 @@ Aero snap and double-click work as on any title bar. Elsewhere than Windows noth
 from __future__ import annotations
 
 import sys
+import time
 from pathlib import Path
 
 TITLE = "cuse"
 SIZE = (1280, 820)
-MINIMUM = (960, 600)
+MINIMUM = (640, 480)             # half of a 1280-wide screen fits: Snap can split it
 WINDOWS = sys.platform == "win32"
 
 
@@ -56,6 +57,32 @@ class Api:
     def close(self):
         self._window.destroy()
 
+    def snap_layouts(self):
+        """The pointer rests on the page's maximise button: show Windows 11's snap layouts, as
+        its own maximise button does. The page cannot be the native button (WebView2 covers
+        the window), so this asks Windows for the same flyout with its own key, Win+Z, and only
+        while this window is in front."""
+        if not WINDOWS:
+            return
+        import ctypes
+        from ctypes import wintypes
+        u = ctypes.windll.user32
+        hwnd = self._hwnd()
+        if not hwnd or u.GetForegroundWindow() != hwnd:
+            return
+
+        class KEYBDINPUT(ctypes.Structure):
+            _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD), ("dwFlags", wintypes.DWORD),
+                        ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+        class INPUT(ctypes.Structure):
+            _fields_ = [("type", wintypes.DWORD), ("ki", KEYBDINPUT), ("pad", ctypes.c_byte * 8)]
+
+        def key(vk, up):
+            return INPUT(1, KEYBDINPUT(vk, 0, 0x0002 if up else 0, 0, 0))
+        seq = (INPUT * 4)(key(0x5B, False), key(0x5A, False), key(0x5A, True), key(0x5B, True))
+        u.SendInput(4, seq, ctypes.sizeof(INPUT))
+
     def start_drag(self):
         """The mouse went down on the title bar: Windows moves the window from here."""
         if not WINDOWS:
@@ -88,8 +115,9 @@ def _drop_caption(hwnd: int) -> None:
     u.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
     u.SetWindowLongPtrW.restype = ctypes.c_void_p
     GWLP_WNDPROC, WM_NCCALCSIZE, WM_WINDOWPOSCHANGING, WM_SIZE = -4, 0x0083, 0x0046, 0x0005
-    normal: dict = {}                   # the last rect of the window while it was neither max nor min
-    sizing = [False]                    # inside a move or resize the person makes
+    normal: dict = {}                   # the window's size and place while neither max nor min
+    zoomed = [False]
+    guard = [0.0]                       # until when a restore's follow-up resize is corrected
 
     class WINDOWPOS(ctypes.Structure):
         _fields_ = [("hwnd", wintypes.HWND), ("after", wintypes.HWND), ("x", ctypes.c_int), ("y", ctypes.c_int),
@@ -108,28 +136,33 @@ def _drop_caption(hwnd: int) -> None:
         if not u.IsZoomed(h) and not u.IsIconic(h):
             r = wintypes.RECT(); u.GetWindowRect(h, ctypes.byref(r))
             if r.right - r.left > 100:
-                normal.update(x=r.left, y=r.top, cx=r.right - r.left, cy=r.bottom - r.top)
+                normal.update(cx=r.right - r.left, cy=r.bottom - r.top)
 
     def proc(h, msg, wp, lp):
-        # WinForms rebuilds the window's size from its own idea of the client area, which the
-        # trimmed caption confuses: after each maximise and restore the window came back 58 px
-        # taller, until it was taller than the screen. So the normal size is the person's: it
-        # changes only inside a move or resize the person makes (or a snap), and any other size
-        # change of a normal window keeps it, never larger than the work area.
-        if msg == 0x0231:                                                 # WM_ENTERSIZEMOVE
-            sizing[0] = True
-        elif msg == 0x0232:                                               # WM_EXITSIZEMOVE
-            sizing[0] = False
-            remember(h)
-        elif msg == WM_WINDOWPOSCHANGING and not sizing[0] and normal and not u.IsZoomed(h) and not u.IsIconic(h):
+        # Restoring from maximised: WinForms follows Windows' restore with a resize of its own,
+        # built from its idea of the client area, which the trimmed caption confuses (the window
+        # grew 58 px per maximise and restore, until it was taller than the screen). For a
+        # moment after a restore only, that resize is put back to the size the window had.
+        # Every other move and resize is left alone: the person's, Snap, Snap Assist from
+        # another window, FancyZones.
+        if msg == WM_SIZE:
+            if wp == 2:                                                   # SIZE_MAXIMIZED
+                zoomed[0] = True
+            elif wp == 0:                                                 # SIZE_RESTORED
+                if zoomed[0]:
+                    zoomed[0] = False
+                    guard[0] = time.monotonic() + 0.7
+                elif time.monotonic() > guard[0]:
+                    remember(h)
+        elif msg == WM_WINDOWPOSCHANGING and normal and time.monotonic() < guard[0]                 and not u.IsZoomed(h) and not u.IsIconic(h):
             pos = ctypes.cast(lp, ctypes.POINTER(WINDOWPOS)).contents
             if not pos.flags & 0x0001:                                   # a size is coming
                 wa = work(h)
-                cx = min(normal["cx"], wa.right - wa.left); cy = min(normal["cy"], wa.bottom - wa.top)
-                pos.cx, pos.cy = cx, cy
+                pos.cx = min(normal["cx"], wa.right - wa.left)
+                pos.cy = min(normal["cy"], wa.bottom - wa.top)
                 if not pos.flags & 0x0002:                               # keep Windows' place, on screen
-                    pos.x = max(wa.left, min(pos.x, wa.right - cx))
-                    pos.y = max(wa.top, min(pos.y, wa.bottom - cy))
+                    pos.x = max(wa.left, min(pos.x, wa.right - pos.cx))
+                    pos.y = max(wa.top, min(pos.y, wa.bottom - pos.cy))
         if msg == WM_NCCALCSIZE and wp:
             rect = ctypes.cast(lp, ctypes.POINTER(wintypes.RECT)).contents
             top = rect.top
@@ -147,6 +180,33 @@ def _drop_caption(hwnd: int) -> None:
     remember(hwnd)
     # SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED: Windows asks WM_NCCALCSIZE again.
     u.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0002 | 0x0001 | 0x0004 | 0x0020)
+
+
+def _native_caption(window) -> None:
+    """WebView2's non-client regions: the page marks its empty title bar `app-region: drag`
+    (app.css) and WebView2 tells Windows it is the caption, so drag, double-click, Aero snap
+    and the system menu are Windows' own. WebView2's own zoom goes off: the page zooms itself
+    (Ctrl +/-, Ctrl+wheel). Set on the UI thread; a page already loaded is reloaded once so
+    the setting takes hold."""
+    from System import Action
+    view = window.native.webview
+
+    def apply(reload: bool):
+        core = view.CoreWebView2
+        if core is None:
+            return
+        s = core.Settings
+        s.IsZoomControlEnabled = False
+        if not s.IsNonClientRegionSupportEnabled:
+            s.IsNonClientRegionSupportEnabled = True
+            if reload and core.Source and core.Source.startswith("http"):
+                core.Reload()           # a page already there: the setting holds from the next load
+
+    def ready(sender, args):
+        if args.IsSuccess:
+            apply(False)                # before the first page: no reload needed
+    view.CoreWebView2InitializationCompleted += ready
+    view.Invoke(Action(lambda: apply(True)))
 
 
 def open_window(url: str, on_close, storage: Path) -> None:
@@ -167,6 +227,10 @@ def open_window(url: str, on_close, storage: Path) -> None:
                 _drop_caption(api._hwnd())
             except Exception:
                 pass                    # the normal frame stays; the page's bar still works
+            try:
+                _native_caption(window)
+            except Exception:
+                pass                    # the page's own drag (Api.start_drag) stays
 
     def closing():
         try:

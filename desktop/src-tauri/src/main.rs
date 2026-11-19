@@ -117,7 +117,7 @@ fn main() {
             WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
                 .title("cuse")
                 .inner_size(1280.0, 820.0)
-                .min_inner_size(960.0, 600.0)
+                .min_inner_size(640.0, 480.0)
                 .decorations(false)
                 .on_navigation(move |u: &Url| {
                     let same = u.scheme() == "http"
