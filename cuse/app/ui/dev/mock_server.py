@@ -210,7 +210,13 @@ def build_long(sid, started, n=600):
             _tool(s, "browser_click", {"id": 12}, '<data>\nclicked [12] link "Next →": it took effect.\n</data>', changed=True, secs=0.7)
         else:
             _tool(s, "browser_read", {"mode": "text"}, "<data>\nTEXT\n…\n</data>", ok=(i % 37 != 3), secs=0.2)
-    finish(s, "done", "authors.csv holds the top ten authors; Albert Einstein leads with 10 quotes.", cost=0.0612)
+    # A Markdown answer: bold, a list, a table, code, a link and a path the task wrote (docs/designs/app-v3.md).
+    _ev(s, "change", paths=["C:\\Users\\you\\AppData\\Roaming\\cuse\\work\\authors.csv"])
+    finish(s, "done", "**`authors.csv`** holds the top ten authors. *Albert Einstein* leads with **10** quotes.\n\n"
+           "## Top three\n\n| Author | Quotes |\n|---|---:|\n| Albert Einstein | 10 |\n| J.K. Rowling | 9 |\n| Marilyn Monroe | 7 |\n\n"
+           "What I did:\n\n1. Read all **10 pages** from https://quotes.toscrape.com\n2. Counted quotes per author\n   - ties keep page order\n"
+           "3. Wrote the file with `utf-8` encoding\n\n> Two pages loaded slowly; both were read in full.\n\n"
+           "```powershell\nGet-Content authors.csv | Select-Object -First 3\n```", cost=0.0612)
     return s
 
 
@@ -782,7 +788,7 @@ class Handler(BaseHTTPRequestHandler):
             replay(s, synthetic_script(s["goal"])[2:])
             return self._send(200, {"ok": True})
         if method == "POST" and sub == "message":
-            append(s, {"type": "user", "content": body.get("text", "")})
+            append(s, {"type": "user", "content": "A note from the person, sent while you work (it may change or add to the task):\n" + body.get("text", ""), "from_person": True})
             return self._send(200, {"ok": True})
         if method == "DELETE" and not sub:
             if s["status"] in ("running", "waiting"):

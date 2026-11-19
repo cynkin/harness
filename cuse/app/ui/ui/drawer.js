@@ -49,7 +49,7 @@ export function openDrawer({ title, label, body, side = 'right', width = 560, on
     const gone = () => { root.remove(); shade.remove(); };
     if (still) gone();
     else { root.classList.add('closing'); shade.classList.add('closing'); setTimeout(gone, 160); }
-    if (!document.querySelector('.set-shade:not([hidden])')) document.getElementById('app').removeAttribute('inert');
+    document.getElementById('app').removeAttribute('inert');
     onClose?.();
     if (before && document.contains(before)) before.focus({ preventScroll: true });
   }

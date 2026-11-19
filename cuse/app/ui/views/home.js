@@ -2,12 +2,11 @@
 // field, the settings for this task beside it, one primary action. Continuing a task is the dock
 // under that task (views/task.js), never here.
 import { BROWSERS } from './settings.js';
-import { h, clear, button, statusDot } from '../dom.js';
+import { h, clear, button } from '../dom.js';
 import { icon } from '../icons.js';
-import { state, set, MODES } from '../store.js';
-import { startTask, openTask } from '../app.js';
+import { state, MODES } from '../store.js';
+import { startTask } from '../app.js';
 import { select, pickFolder } from './sheets.js';
-import { previewOf } from './run.js';
 
 const TOOLSETS = { core: 'Core', browser: 'Browser', app: 'Apps', shell: 'Shell', files: 'Files', web: 'Web', system: 'System', agents: 'Sub-agents', memory: 'Memory' };
 const IDEAS = [

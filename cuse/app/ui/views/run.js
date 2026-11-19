@@ -11,7 +11,10 @@ import { confirmSheet } from './sheets.js';
 import { parseSgr, promptFor, storedOutput, stripUnsafe } from '../term.js';
 
 export const fail = (e) => toast(e.message, 'error');
-export const firstLine = (t) => String(t || '').split('\n').map((x) => x.trim()).find(Boolean) || '';
+// The first line that says something, without Markdown marks (lists and previews show plain words).
+export const firstLine = (t) => String(t || '').split('\n')
+  .map((x) => x.replace(/[*_~`]+/g, '').replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+[.)])\s+/, '').trim())
+  .find((x) => x && !/^\|?[-:| ]+$/.test(x)) || '';
 export const pct = (v) => `${Math.round(v > 1 ? v : v * 100)}%`;
 
 export async function copy(text) {
@@ -56,11 +59,12 @@ export function verdictOf(r, s) {
   const end = lastEnd(r);
   const verified = end?.verified ?? s?.verified;
   if (status === 'done') {
-    if (verified === 'yes') return ['done', 'Done and verified', 'An independent check agreed that the goal is met.'];
-    if (verified === 'no') return ['unsure', 'Done, not verified', 'The check did not agree with the answer. Treat it as unconfirmed until you have looked.'];
-    return ['unsure', 'Done, not verified', 'No check ran on this answer. Treat it as unconfirmed until you have looked at the result.'];
+    // Success is the expected case: no word, no colour. An unconfirmed answer is marked, because it may be wrong.
+    if (verified === 'yes') return ['done', '', ''];
+    if (verified === 'no') return ['unsure', 'May be wrong', 'The check did not agree with the answer. Look at it before you rely on it.'];
+    return ['unsure', 'May be wrong', 'No check ran on this answer. Look at it before you rely on it.'];
   }
-  if (status === 'doubted') return ['doubt', 'Doubted: the check disagreed', String(verified || '').replace(/^doubted:\s*/, '') || 'The check did not agree with the answer.'];
+  if (status === 'doubted') return ['doubt', 'May be wrong', String(verified || '').replace(/^doubted:\s*/, '') || 'The check did not agree with the answer.'];
   if (status === 'error') return ['stop', 'Failed', firstLine(end?.error) ? `It stopped on an error: ${firstLine(end.error)}` : 'It stopped on an error.'];
   if (status === 'gave_up') return ['stop', 'Gave up', firstLine(end?.answer) || 'The agent could not find a way to finish.'];
   if (status === 'out_of_budget') return ['stop', 'Stopped at a limit', firstLine(end?.answer) || 'It used up its steps, time or tokens before finishing.'];
@@ -74,9 +78,11 @@ export function kindOf(s) {
     : s.status === 'done' ? (s.verified === 'yes' ? 'done' : 'unsure') : s.status === 'doubted' ? 'doubt' : 'stop';
 }
 export const KIND_ICON = { need: 'shield', work: 'spark', paused: 'pause', done: 'check', unsure: 'alert', doubt: 'alert', stop: 'x' };
-export const KIND_WORD = { need: 'Needs you', work: 'Running', paused: 'Paused', done: 'Verified', unsure: 'Not verified', doubt: 'Doubted', stop: 'Ended' };
-/** A small square glyph that says the kind by shape and colour, never by colour alone. */
-export const kindGlyph = (kind, label = KIND_WORD[kind]) => h('span', { class: `kglyph k-${kind}`, role: 'img', 'aria-label': label }, icon(KIND_ICON[kind] || 'dot'));
+// The words lists use. A task that worked says nothing; one that ended badly is a red mark.
+export const KIND_WORD = { need: 'Needs you', work: 'Running', paused: 'Paused', done: '', unsure: 'May be wrong', doubt: 'May be wrong', stop: '' };
+const KIND_LABEL = { ...KIND_WORD, done: 'Finished', stop: 'Did not finish' };
+/** A small square glyph that says the kind by shape and colour; none for a task that worked. */
+export const kindGlyph = (kind, label = KIND_LABEL[kind]) => kind === 'done' ? null : h('span', { class: `kglyph k-${kind}`, role: 'img', 'aria-label': label }, icon(KIND_ICON[kind] || 'dot'));
 
 /** One line for a task in lists: what it is doing now, or how it ended. */
 export function previewOf(s) {
@@ -90,13 +96,11 @@ export function previewOf(s) {
     return i >= 0 ? `${lead} · Step ${i + 1} of ${plan.length}: ${plan[i].text}` : `${lead} · ${s.steps || 0} step${s.steps === 1 ? '' : 's'} so far`;
   }
   const end = r && r.load === 'ready' ? lastEnd(r) : null;
-  if (s.status === 'doubted') return `Doubted: ${firstLine(String(s.verified || '').replace(/^doubted:\s*/, '')) || 'the check disagreed'}`;
-  if (s.status === 'error') return `Failed${end?.error ? `: ${firstLine(end.error)}` : ''}`;
-  if (s.status === 'done') {
-    const lead = s.verified === 'yes' ? 'Verified' : 'Not verified';
-    return end?.answer ? `${lead} · ${firstLine(end.answer)}` : `${lead} · ${[s.steps != null ? `${s.steps} steps` : '', duration(s.seconds)].filter(Boolean).join(' · ')}`;
-  }
-  return `${STATUS[s.status] || s.status || ''}${end?.answer ? ` · ${firstLine(end.answer)}` : ''}`;
+  const facts = [s.steps != null ? `${s.steps} steps` : '', duration(s.seconds)].filter(Boolean).join(' · ');
+  if (s.status === 'doubted') return `May be wrong: ${firstLine(String(s.verified || '').replace(/^doubted:\s*/, '')) || 'the check disagreed'}`;
+  if (s.status === 'done' && s.verified !== 'yes') return `May be wrong · ${end?.answer ? firstLine(end.answer) : facts}`;
+  // Worked, or ended badly (the red mark says which): what it said, else the plain facts.
+  return (end?.answer ? firstLine(end.answer) : end?.error ? firstLine(end.error) : '') || facts;
 }
 
 // Totals over the end events: cost and steps summed, cache hit = cached / prompt over all of them.

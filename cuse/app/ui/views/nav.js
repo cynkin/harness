@@ -5,7 +5,7 @@
 import { h, clear, iconButton, shortDate, dayGroup, STATUS, isLive } from '../dom.js';
 import { icon } from '../icons.js';
 import { state, set, on, base } from '../store.js';
-import { openNewTask, openSettings, openHarness, refreshSessions, togglePinnedSession, togglePanel, openTask, openTasks, goHistory, canGo, needsYou, nextNeedsYou } from '../app.js';
+import { openNewTask, openSettings, openHarness, refreshSessions, togglePinnedSession, togglePanel, openTask, openTasks, closeSettings, goHistory, canGo, needsYou, nextNeedsYou } from '../app.js';
 import { skeleton, errorBox, previewOf, armedButton, removeRun, kindOf, kindGlyph } from './run.js';
 import { openPalette } from './palette.js';
 import { openHelp } from '../ui/shortcuts.js';
@@ -32,7 +32,7 @@ export function mountNav(places, end, column) {
     el.need,
     h('button', { class: 'btn primary tb-new', type: 'button', onclick: () => openNewTask(), 'aria-keyshortcuts': 'Control+N', title: 'New task (Ctrl+N)' }, icon('plus'), h('span', null, 'New task')),
     tb('question', 'Help: where things are, and keyboard shortcuts (?)', () => openHelp(), { 'aria-keyshortcuts': '?' }),
-    tb('settings', 'Settings (Ctrl+,)', () => openSettings(), { 'aria-keyshortcuts': 'Control+,' }),
+    el.settings = tb('settings', 'Settings (Ctrl+,)', () => (state.view === 'settings' ? closeSettings() : openSettings()), { 'aria-keyshortcuts': 'Control+,' }),
     el.conn);
 
   el.list = h('nav', { class: 'tlist', 'aria-label': 'Tasks' });
@@ -53,6 +53,7 @@ function renderBar() {
   el.toggle.hidden = p !== 'run';
   el.toggle.setAttribute('aria-pressed', String(!!state.panels.left));
   el.back.disabled = !canGo(-1); el.fwd.disabled = !canGo(1);
+  el.settings.classList.toggle('on', state.view === 'settings'); el.settings.setAttribute('aria-pressed', String(state.view === 'settings'));
   // Others waiting on the person: always in sight, one click away. It only moves; it never answers.
   const others = needsYou().filter((x) => !(x.id === state.current && p === 'run'));
   el.need.hidden = !others.length;
@@ -99,8 +100,6 @@ function row(s) {
   const preview = previewOf(s);
   const actions = h('div', { class: 'trow-actions' },
     iconButton('pin', `${pinned ? 'Unpin' : 'Pin'} ${s.goal}`, (ev) => { ev.stopPropagation(); togglePinnedSession(s.id); }, { class: `btn-icon${pinned ? ' on' : ''}`, 'aria-pressed': String(pinned) }),
-    // Running a task again helps only when it did not work.
-    !isLive(s.status) && kind !== 'done' ? iconButton('play', `Run again: ${s.goal}`, (ev) => { ev.stopPropagation(); openNewTask(s.goal); }) : null,
     !isLive(s.status) ? armedButton('', 'Remove?', () => removeRun(s.id), { icon: 'trash', kind: 'icon-armed', 'aria-label': `Remove ${s.goal}`, title: 'Remove (click twice)' }) : null);
   return h('div', { class: `trow k-${kind}${selected ? ' selected' : ''}${pinned ? ' pinned' : ''}`, dataset: { id: s.id } },
     h('button', {

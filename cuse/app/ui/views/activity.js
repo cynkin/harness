@@ -98,7 +98,7 @@ function entry(e, ctx, sid, onInspect) {
       return e.ok ? null : note(noteText(e));
     case 'end': {
       const ok = e.status === 'done' && e.verified === 'yes';
-      const words = e.status === 'done' ? (ok ? 'Done and verified' : 'Done, not verified') : STATUS[e.status] || e.status;
+      const words = e.status === 'done' ? (ok ? 'finished' : 'may be wrong (not confirmed)') : (STATUS[e.status] || e.status).toLowerCase();
       return h('li', { class: `act-end ${ok ? 'ok' : e.status === 'done' ? 'unsure' : 'bad'}` },
         h('span', { class: 'act-end-word' }, `Turn ${ctx.turn || 1} ended: ${words}`),
         e.answer || e.error ? h('span', { class: 'act-end-line' }, clip(firstLine(e.answer || e.error), 220)) : null);

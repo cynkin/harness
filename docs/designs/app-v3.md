@@ -412,3 +412,77 @@ anything.
 - With Settings open, the title bar is inert (the shade closes it).
 - The column toggle is a small icon button.
 - Not checked: themes other than light and dark, and a screen reader.
+
+## Panes, Markdown and quieter states (19 Nov)
+
+**Panes (`ui/panes.js`).**
+- **Main pane:** the conversation, always shown. At its top sits anything waiting on the person:
+  the approval or question card, whole (the 5-minute line included), never only in a side pane.
+  Below that is the thread: your goal, follow-ups and notes; the agent's answers; what it is doing
+  now (current step, last action, a live terminal). The composer is last.
+- **Side panes:** Progress, Steps, Files, Technical and Details (cost, context instrument, model,
+  mode, files changed, folder). They live in two docks, to the right and below the conversation.
+  Each dock holds groups of tabs, with groups stacked in the right dock and side by side below.
+- **Moving tabs:**
+  - A tab drags to reorder, or to another group's tab bar.
+  - Dropping it on the lower third of a right group (or the right third of a bottom group) makes a
+    new group.
+  - Dropping it on the right or bottom of the conversation makes a split there.
+  - A drop hint shows the target; Esc cancels.
+- **Closing and reopening:** tabs close with the x. The group's "+" menu reopens closed panes, moves
+  the active pane between the docks, splits it into its own group, and resets the layout. "Reset the
+  pane layout" is also in the task's More menu and the palette.
+- **Resizing:** splitters drag (or use the arrow keys; a double-click resets). The docks never take
+  more than about half the width or height.
+- **Memory:** the layout is remembered (`cuse.panes`).
+- **Keys:** Alt+1 is the conversation; Alt+2 to Alt+6 open or focus Progress, Steps, Files,
+  Technical, Details. Tab bars use arrows, Home, End and Delete.
+- **Default layout:** one group on the right (360 px) with Progress shown.
+
+**Markdown (`ui/markdown.js`).**
+- **Supported:** headings, paragraphs, nested ordered and unordered lists, task boxes, quotes,
+  fenced code, tables with alignment, rules, inline code, bold, italics, strikethrough, links and
+  bare URLs.
+- **Safe by construction:** every piece of text is a text node, and no HTML passes through. Links
+  are only http, https and mailto; they open with `target=_blank`, which the shells send to the
+  default browser.
+- **File paths:** inline code that names a file the task changed or produced becomes a button
+  that opens its preview.
+- **If parsing fails:** the text shows as written.
+- **Lists and previews:** they show plain words (`firstLine` drops the marks).
+
+**Quieter states.**
+- **A task that worked** has no mark, no colour and no word anywhere: list, search, header or
+  thread.
+- **A task that ended badly** (failed, stopped, gave up, out of budget) shows a red mark with no
+  word in the list. The thread says why in one red line.
+- **Kept marked, in quiet amber with the words "May be wrong":** "Not verified" and "Doubted",
+  because the answer may be wrong. The thread keeps the large mark and the reasons.
+- **Waiting and running** keep their marks.
+
+**Composer.**
+- The send button appears only when there is text.
+- Effort and mode sit on a slim quiet line under the box, not inside it.
+- The context meter moved to Details.
+
+**Zoom.**
+- Ctrl+= or Ctrl++, Ctrl+-, Ctrl+0, and Ctrl+wheel: 80, 90, 100, 110, 125, 140 and 150 per cent.
+  The level is remembered, and a toast shows it.
+- The zoom is CSS zoom on the root. Floating layers (menus, selects, tooltips, drag hints)
+  divide by it when they place themselves (`pop.js` `zoomOf`).
+- The title bar folds by its own width (container queries), so it never overlaps when zoomed.
+
+**Also:**
+- Run again is gone everywhere, including the More menu, the list and the palette's "Duplicate".
+- The title bar stays live while Settings is open: a place, Back or Settings itself closes it.
+- A row's hover buttons replace its time on a solid ground.
+- The settings icon is a gear with eight square teeth and a hub.
+- Removed dead code: unused imports in `home.js`, `--rail-w`, `--rail-bg`, and the old tab and
+  overview CSS.
+- The mock adds a Markdown answer (quotes task), notes marked `from_person`, and
+  `/dev/latency`.
+
+**Left:**
+- Dragging a tab is by mouse; by keyboard, the "+" menu moves and splits.
+- Not checked: a screen reader on the panes, themes other than light and dark, and the real WebView2
+  handling of Ctrl+= against its own zoom.

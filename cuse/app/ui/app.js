@@ -102,6 +102,7 @@ export function toast(text, kind = '') {
   t.addEventListener('pointerenter', () => { clearTimeout(timer); left -= Date.now() - since; });
   t.addEventListener('pointerleave', go);
   go();
+  return t;
 }
 
 export async function refreshInfo() {
@@ -397,6 +398,31 @@ function mountResizer() {
   });
 }
 
+// --- zoom: the whole app, 80 to 150 per cent, remembered ---
+
+const ZOOMS = [0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.5];
+let zoom = load('cuse.zoom', 1);
+function applyZoom() {
+  if (!ZOOMS.includes(zoom)) zoom = 1;
+  document.documentElement.style.zoom = zoom === 1 ? '' : String(zoom);
+  document.documentElement.style.setProperty('--zoom', String(zoom));
+}
+let zoomToast = null;
+export function zoomBy(step) {
+  const i = ZOOMS.indexOf(zoom);
+  zoom = step === 0 ? 1 : ZOOMS[Math.min(ZOOMS.length - 1, Math.max(0, i + step))];
+  applyZoom();
+  save('cuse.zoom', zoom);
+  zoomToast?.remove();
+  zoomToast = toast(`Zoom ${Math.round(zoom * 100)}%${zoom === 1 ? '' : ' (Ctrl+0 resets)'}`);
+}
+applyZoom();
+addEventListener('wheel', (ev) => {
+  if (!ev.ctrlKey || sheetOpen()) return;
+  ev.preventDefault();
+  if (Math.abs(ev.deltaY) > 2) zoomBy(ev.deltaY < 0 ? 1 : -1);
+}, { passive: false });
+
 // --- keyboard ---
 
 function typing() {
@@ -408,6 +434,9 @@ function typing() {
 function onKey(ev) {
   const ctrl = ev.ctrlKey || ev.metaKey;
   const k = ev.key.toLowerCase();
+  if (ctrl && !ev.altKey && (ev.key === '=' || ev.key === '+' || ev.key === '-' || ev.key === '_' || ev.key === '0')) {
+    ev.preventDefault(); zoomBy(ev.key === '0' ? 0 : ev.key === '-' || ev.key === '_' ? -1 : 1); return;
+  }
   if (ctrl && k === 'k') { ev.preventDefault(); closeDrawer(); if (sheetOpen()) closeSheet(); else openPalette(); return; }
   if (sheetOpen() || drawerOpen()) return;
   // Navigation keys: none of them answers an approval.
@@ -417,11 +446,10 @@ function onKey(ev) {
   if (ctrl && ev.shiftKey && k === 'h') { ev.preventDefault(); openHarness(); return; }
   if (ctrl && k === 'n') { ev.preventDefault(); openNewTask(); }
   else if (ctrl && k === 'f') { ev.preventDefault(); openPalette(); }
-  else if (ev.altKey && !ctrl && /^[1-4]$/.test(ev.key) && base() === 'run' && state.current) {
+  else if (ev.altKey && !ctrl && /^[1-6]$/.test(ev.key) && base() === 'run' && state.current) {
     ev.preventDefault();
-    // Alt+1 is the task itself; Alt+2..4 open Steps, Technical, Files (where there are files).
-    const tab = ['overview', 'activity', 'technical', 'files'][+ev.key - 1];
-    if (tab === 'overview' || document.querySelector(`.ws-tabs [data-tab="${tab}"]`)) openTab(tab);
+    // Alt+1 is the conversation; Alt+2..6 open or focus Progress, Steps, Files, Technical, Details.
+    openTab(['overview', 'progress', 'activity', 'files', 'technical', 'details'][+ev.key - 1]);
   }
   else if (ctrl && k === 'l') { ev.preventDefault(); focusComposer(); }
   else if (ctrl && k === 'b') { ev.preventDefault(); togglePanel('left'); }

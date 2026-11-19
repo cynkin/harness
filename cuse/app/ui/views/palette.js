@@ -4,7 +4,7 @@ import { h, clear, shortDate, isLive } from '../dom.js';
 import { icon } from '../icons.js';
 import { state, set } from '../store.js';
 import { get, enc } from '../api.js';
-import { openNewTask, openSettings, openHarness, togglePanel, setTheme, setSessionFilter, openTab, THEMES, openTask, nextNeedsYou } from '../app.js';
+import { openNewTask, openSettings, openHarness, togglePanel, setTheme, setSessionFilter, openTab, THEMES, openTask, nextNeedsYou, zoomBy } from '../app.js';
 import { openShortcuts } from '../ui/shortcuts.js';
 import { sheet, openDiagnostics } from './sheets.js';
 import { stopCurrent, exportRun, previewOf, kindOf, kindGlyph, KIND_WORD } from './run.js';
@@ -12,14 +12,14 @@ import { keyChips } from '../ui/pop.js';
 
 // The second line without the state word the coloured label already says.
 function previewRest(s) {
-  const p = previewOf(s).replace(/^(Verified|Not verified|Working|Paused|Failed|Doubted|Done|Stopped|Gave up|Out of budget)\s*[·:]?\s*/, '').replace(/^Waiting for your answer$/, '');
-  return p ? ` · ${p}` : '';
+  const p = previewOf(s).replace(/^(May be wrong|Working|Paused)\s*[·:]?\s*/, '').replace(/^Waiting for your answer$/, '');
+  return p ? `${KIND_WORD[kindOf(s)] ? ' · ' : ''}${p}` : '';
 }
 
 // Each command gets the icon of where it leads.
 function cmdIcon(t) {
   const m = [[/^New task|Duplicate/, 'plus'], [/needs you/, 'shield'], [/shortcuts/i, 'command'], [/Harness/, 'gauge'], [/task list/, 'tasks'],
-    [/the task$/, 'list'], [/steps/, 'clock'], [/technical/, 'terminal'], [/files/, 'file'], [/^Stop/, 'stop'], [/^Export/, 'download'],
+    [/Write to/, 'send'], [/progress/, 'list'], [/steps/, 'clock'], [/details/, 'info'], [/layout/, 'panelRight'], [/Zoom/, 'search'], [/technical/, 'terminal'], [/files/, 'file'], [/^Stop/, 'stop'], [/^Export/, 'download'],
     [/diagnostics/, 'spark'], [/^Theme/, 'sun'], [/^Settings/, 'settings']].find(([re]) => re.test(t));
   return m ? m[1] : 'chevronRight';
 }
@@ -41,12 +41,17 @@ function commands() {
     ['Keyboard shortcuts', '?', () => openShortcuts()],
     ['Open Harness', 'Ctrl Shift H', () => openHarness()],
     ['Show or hide the task list', 'Ctrl B', () => togglePanel('left')],
-    cur ? ['Show the task', 'Alt 1', () => openTab('overview')] : null,
-    cur ? ['Show the steps', 'Alt 2', () => openTab('activity')] : null,
-    cur ? ['Show the technical view', 'Ctrl I', () => openTab('technical')] : null,
+    cur ? ['Write to the task', 'Alt 1', () => openTab('overview')] : null,
+    cur ? ['Show the progress', 'Alt 2', () => openTab('progress')] : null,
+    cur ? ['Show the steps', 'Alt 3', () => openTab('activity')] : null,
     cur ? ['Show the files', 'Alt 4', () => openTab('files')] : null,
+    cur ? ['Show the technical view', 'Alt 5', () => openTab('technical')] : null,
+    cur ? ['Show the details', 'Alt 6', () => openTab('details')] : null,
+    cur ? ['Reset the pane layout', '', () => { try { localStorage.removeItem('cuse.panes'); } catch { /* storage may be off */ } location.reload(); }] : null,
+    ['Zoom in', 'Ctrl =', () => zoomBy(1)],
+    ['Zoom out', 'Ctrl -', () => zoomBy(-1)],
+    ['Reset zoom', 'Ctrl 0', () => zoomBy(0)],
     cur ? ['Stop the run', 'Ctrl .', () => stopCurrent()] : null,
-    cur ? ['Duplicate current task', '', () => openNewTask(cur.goal || '')] : null,
     cur ? ['Export current task (Markdown)', '', () => exportRun(state.current, 'md')] : null,
     cur ? ['Export current task (event log JSON)', '', () => exportRun(state.current, 'json')] : null,
     ['Run diagnostics', '', () => openDiagnostics()],
@@ -103,7 +108,7 @@ export function openPalette() {
         id: `pal-${n}`, role: 'option', 'aria-selected': String(n === sel), class: `pal-item ${it.kind}${n === sel ? ' on' : ''}`,
         onmousemove: () => { if (sel !== n) { sel = n; mark(); } }, onclick: () => choose(n),
       },
-      it.kind === 'run' ? kindGlyph(kindOf(it.s)) : h('span', { class: 'pal-cmd-icon', 'aria-hidden': 'true' }, icon(cmdIcon(it.t))),
+      it.kind === 'run' ? (kindGlyph(kindOf(it.s)) || h('span', { class: 'kglyph-none', 'aria-hidden': 'true' })) : h('span', { class: 'pal-cmd-icon', 'aria-hidden': 'true' }, icon(cmdIcon(it.t))),
       h('span', { class: 'pal-text' }, h('span', { class: 'pal-title ell' }, it.t),
         it.kind === 'run' ? h('span', { class: `pal-sub ell k-${kindOf(it.s)}` }, it.snips?.length ? snippet(it.snips.find(Boolean) || '')
           : h('span', null, h('span', { class: 'pal-state' }, KIND_WORD[kindOf(it.s)]), previewRest(it.s))) : null),

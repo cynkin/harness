@@ -21,7 +21,7 @@ export function hasFiles(r) {
 
 export async function drawFiles(id, body) {
   const r = runOf(id);
-  const still = () => state.current === id && state.tab === 'files';
+  const still = () => state.current === id && body.isConnected;
   if (r.artifacts == null || r.changes == null) {
     if (!body.firstChild) clear(body, skeleton(4));
     const [a, c] = await Promise.allSettled([r.artifacts == null ? get(`/api/sessions/${enc(id)}/artifacts`) : r.artifacts,

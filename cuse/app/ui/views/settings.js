@@ -39,7 +39,8 @@ function render() {
   const open = state.view === 'settings';
   const was = !el.shade.hidden;
   el.shade.hidden = !open;
-  document.getElementById('app').toggleAttribute('inert', open);
+  // The task or Harness beneath is out of reach; the title bar stays live (a place there closes Settings).
+  document.querySelector('.frame').toggleAttribute('inert', open);
   if (!open) { if (was && before && document.contains(before)) before.focus({ preventScroll: true }); before = null; return; }
   if (!was) { before = document.activeElement; requestAnimationFrame(() => el.root.querySelector('.set-link.on')?.focus({ preventScroll: true })); }
   // The page is rebuilt: a section link that had focus gets it back (it was lost to <body>).
