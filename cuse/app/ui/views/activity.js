@@ -129,3 +129,10 @@ function turnHead(n, text, effort, e) {
 function note(text, ic = 'dot') {
   return h('li', { class: 'act-note' }, icon(ic), h('span', null, text));
 }
+
+/** One step of the run as a row for the conversation (tools, gates, checkpoints, notes, the agent's
+ * words between them). Messages (goal, follow-ups, answers) are drawn by the thread itself. */
+export function stepRow(e, sid, onInspect) {
+  if (['start', 'user', 'end'].includes(e.type)) return null;
+  return entry(e, { turn: 0 }, sid, onInspect);
+}

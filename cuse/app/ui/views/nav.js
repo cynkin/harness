@@ -25,7 +25,6 @@ export function mountNav(places, end, column) {
     h('div', { class: 'switch', role: 'group', 'aria-label': 'Places' }, el.tasks, el.harness), el.toggle);
 
   el.need = h('button', { class: 'need-jump', type: 'button', onclick: nextNeedsYou, 'aria-keyshortcuts': 'Control+J', title: 'Go to the next task that needs you (Ctrl+J)', hidden: true });
-  el.conn = h('span', { class: 'tb-conn', role: 'status' });
   clear(end,
     h('button', { class: 'tb-search', type: 'button', onclick: () => openPalette(), 'aria-keyshortcuts': 'Control+K', title: 'Search tasks and commands (Ctrl+K)' },
       icon('search'), h('span', null, 'Search'), h('kbd', null, 'Ctrl K')),
@@ -33,15 +32,14 @@ export function mountNav(places, end, column) {
     h('button', { class: 'btn primary tb-new', type: 'button', onclick: () => openNewTask(), 'aria-keyshortcuts': 'Control+N', title: 'New task (Ctrl+N)' }, icon('plus'), h('span', null, 'New task')),
     tb('question', 'Help: where things are, and keyboard shortcuts (?)', () => openHelp(), { 'aria-keyshortcuts': '?' }),
     el.settings = tb('settings', 'Settings (Ctrl+,)', () => (state.view === 'settings' ? closeSettings() : openSettings()), { 'aria-keyshortcuts': 'Control+,' }),
-    el.conn);
+  );
 
   el.list = h('nav', { class: 'tlist', 'aria-label': 'Tasks' });
   el.list.addEventListener('keydown', listKeys);
   clear(column, el.list);
   on(['sessions', 'sessionsStatus', 'current', 'view', 'pinnedSessions', 'pending', 'events', 'runstatus'], schedule);
-  on(['connection'], renderConn);
   on(['view', 'current', 'panels', 'history', 'sessions', 'runstatus'], renderBar);
-  renderConn(); renderBar();
+  renderBar();
 }
 
 // The bar says where you are: the place is pressed; the arrows are live only when they lead somewhere.
@@ -58,13 +56,6 @@ function renderBar() {
   const others = needsYou().filter((x) => !(x.id === state.current && p === 'run'));
   el.need.hidden = !others.length;
   if (others.length) clear(el.need, h('span', { class: 'need-mark', 'aria-hidden': 'true' }), h('span', null, others.length === 1 ? '1 needs you' : `${others.length} need you`));
-}
-
-function renderConn() {
-  const [k, words] = state.connection === 'open' ? ['online', 'Connected to the app\'s server'] : state.connection === 'lost' ? ['lost', 'Reconnecting'] : ['connecting', 'Connecting'];
-  el.conn.className = `tb-conn ${k}`;
-  el.conn.title = words;
-  clear(el.conn, h('i', { 'aria-hidden': 'true' }), h('span', { class: 'sr-only' }, words));
 }
 
 let queued = false;

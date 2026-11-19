@@ -72,9 +72,11 @@ export function createPanes({ main, panes, render, defaults, storeKey = 'cuse.pa
 
   function dock(side) {
     const d = layout[side];
-    const el = h('div', { class: `pn-dock pn-${side}` });
+    // Several groups stacked on the right: each takes the height of its content and the column
+    // scrolls once, with no scrollbar inside a pane.
+    const el = h('div', { class: `pn-dock pn-${side}${side === 'right' && d.groups.length > 1 ? ' pn-stacked' : ''}` });
     d.groups.forEach((g, gi) => {
-      if (gi) el.append(groupSplitter(side, gi));
+      if (gi && !(side === 'right' && d.groups.length > 1)) el.append(groupSplitter(side, gi));
       el.append(group(side, gi, g));
     });
     return el;
@@ -87,7 +89,7 @@ export function createPanes({ main, panes, render, defaults, storeKey = 'cuse.pa
       const btn = h('button', {
         class: 'pn-tab-btn', type: 'button', role: 'tab', 'aria-selected': String(on), 'aria-controls': `pn-${id}`, tabindex: on ? '0' : '-1',
         title: p.key ? `${p.title} (${p.key})` : p.title,
-      }, p.title, p.badge?.() ? h('span', { class: 'pn-badge num' }, p.badge()) : null);
+      }, p.icon ? icon(p.icon) : null, h('span', { class: p.icon ? 'sr-only' : '' }, p.title), p.badge?.() ? h('span', { class: 'pn-badge num' }, p.badge()) : null);
       btn.addEventListener('pointerdown', (ev) => pressTab(ev, id));
       btn.addEventListener('click', () => { if (!drag?.moved) activate(id); });
       btn.addEventListener('keydown', (ev) => tabKeys(ev, side, gi, id));

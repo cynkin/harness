@@ -1443,11 +1443,6 @@ html.booting .run-view, html.booting .tlist { animation: none; }
 .tb-search:hover { border-color: var(--line-strong); color: var(--text); }
 .tb-new { height: 30px; padding: 0 12px; font-size: 13px; }
 .titlebar .need-jump { margin: 0; height: 30px; }
-.tb-conn { width: 14px; height: 14px; display: grid; place-items: center; }
-.tb-conn i { width: 7px; height: 7px; border-radius: 50%; background: var(--grey-dot); }
-.tb-conn.online i { background: var(--ok); }
-.tb-conn.connecting i { background: var(--warn-dot); }
-.tb-conn.lost i { background: var(--bad); box-shadow: 0 0 0 3px color-mix(in srgb, var(--bad) 25%, transparent); }
 @media (max-width: 1180px) { .tb-search { width: auto; } .tb-search span, .tb-search kbd { display: none; } }
 @media (max-width: 960px) { .tb-name { display: none; } .place span { display: none; } .place { padding: 0 9px; } .tb-new span { display: none; } .tb-new { padding: 0 9px; } }
 
@@ -1627,3 +1622,87 @@ ul.md-list ul.md-list { list-style-type: circle; }
 .conv > .ws-attn { container-type: inline-size; container-name: attn; }
 @container attn (max-width: 640px) { .card.ask .card-actions { grid-template-columns: 1fr 1fr; } .card.ask .card-actions .btn { white-space: nowrap; } }
 .conv > .ws-attn { max-height: none; overflow: visible; }   /* the whole card, the 5-minute line included, always in sight */
+
+/* ==== One strip, steps in the conversation (19 Nov, docs/designs/app-v3.md) ==== */
+
+/* the strip: places on the left, the task's small title in the middle, pane openers and app
+   buttons on the right; the conversation starts right under it */
+.strip-task { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; gap: 6px; }
+.strip-task .menu-wrap { min-width: 0; }
+.btn.strip-title { height: 28px; max-width: 46ch; min-width: 0; padding: 0 6px 0 8px; gap: 4px; border-radius: 6px; font-size: 13px; font-weight: 600; color: var(--text); background: transparent; border: 0; }
+.btn.strip-title span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.btn.strip-title:hover { background: var(--bg-hover); }
+.strip-chev { width: 14px !important; height: 14px !important; color: var(--text-3); flex: none; }
+.strip-mark { flex: none; width: 18px; height: 18px; display: grid; place-items: center; border-radius: 5px; }
+.strip-mark .icon { width: 12px; height: 12px; stroke-width: 2; }
+.strip-mark.k-need { background: var(--need); color: #1d1608; }
+.strip-mark.k-work { background: var(--accent); color: var(--accent-text); }
+.strip-mark.k-paused { background: var(--bg-sel); color: var(--text); }
+.strip-mark.k-unsure, .strip-mark.k-doubt { color: var(--warn); box-shadow: inset 0 0 0 1.5px var(--warn-dot); }
+.strip-mark.k-stop { background: color-mix(in srgb, var(--bad) 16%, transparent); color: var(--bad); }
+.strip-word { flex: none; font-size: 12px; font-weight: 600; white-space: nowrap; }
+.strip-word.k-need { color: var(--warn); }
+.strip-word.k-unsure, .strip-word.k-doubt { color: var(--warn); }
+.strip-acts, .strip-panes { display: inline-flex; align-items: center; gap: 2px; flex: none; }
+.strip-btn { width: 30px; height: 28px; display: grid; place-items: center; border-radius: 6px; color: var(--text-2); }
+.strip-btn .icon { width: 16px; height: 16px; }
+.strip-btn:hover { background: var(--bg-hover); color: var(--text); }
+.strip-btn.on { background: var(--bg-raised); color: var(--text); box-shadow: inset 0 0 0 1px var(--line-strong); }
+.strip-btn.stop:hover { color: var(--bad); }
+.strip-btn.go { color: var(--accent); }
+.strip-panes { padding: 0 6px; margin: 0 2px; border-left: 1px solid var(--line); border-right: 1px solid var(--line); }
+@container bar (max-width: 980px) { .strip-word { display: none; } .btn.strip-title { max-width: 22ch; } }
+
+/* the old header row is gone */
+.ws-head { display: none; }
+.conv-scroll { padding-top: 14px; }
+
+/* steps between the messages: one line folded, rows when open */
+.steps { border-radius: 8px; }
+.steps-head { list-style: none; display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 2px 8px; border-radius: 8px; color: var(--text-2); font-size: 13px; cursor: pointer; }
+.steps-head::-webkit-details-marker { display: none; }
+.steps-head:hover { background: var(--bg-hover); color: var(--text); }
+.steps-chev { width: 14px !important; height: 14px !important; transition: transform var(--m-fast) var(--ease-out); flex: none; }
+.steps[open] > .steps-head .steps-chev { transform: rotate(90deg); }
+.steps-n { font-weight: 600; flex: none; }
+.steps-bad { display: inline-flex; align-items: center; gap: 4px; color: var(--bad); flex: none; }
+.steps-bad .icon { width: 13px; height: 13px; }
+.steps-last { flex: 1; min-width: 0; color: var(--text-3); }
+.steps-rows { margin: 4px 0 4px 14px; padding-left: 10px; border-left: 1px solid var(--line); font-size: 13px; }
+
+/* Technical: its sections stacked, each opening on its own */
+.tech-part { border-bottom: 1px solid var(--line); }
+.tech-part-head { list-style: none; display: flex; align-items: center; gap: 8px; height: 32px; cursor: pointer; color: var(--text-2); font-size: 12px; font-weight: 600; }
+.tech-part-head::-webkit-details-marker { display: none; }
+.tech-part-head .icon { width: 16px; height: 16px; }
+.tech-part-head:hover { color: var(--text); }
+.tech-part[open] > .tech-part-head { color: var(--text); }
+.tech-part > :not(summary) { padding-bottom: 12px; }
+
+/* Details: facts, usage and context in one pane */
+.det-part { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
+.det-h { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; font: 600 12px var(--display); letter-spacing: .06em; text-transform: uppercase; color: var(--text-3); }
+.det-h .icon { width: 15px; height: 15px; }
+
+/* a stack of panes on the right scrolls as one column; no scrollbar inside a pane */
+.pn-right.pn-stacked { overflow-y: auto; }
+.pn-right.pn-stacked .pn-group { flex: none; }
+.pn-right.pn-stacked .pn-body { flex: none; }
+.pn-right.pn-stacked .pn-pane { position: static; overflow: visible; }
+.pn-right.pn-stacked .pn-group + .pn-group { border-top: 1px solid var(--line-strong); }
+.pn-tab-btn .icon { width: 16px; height: 16px; }
+.pn-tab-btn { padding: 0 6px 0 9px; }
+
+/* not connected: unmistakable, across the window */
+.banner.lost { margin: 0; border-radius: 0; border: 0; border-bottom: 1px solid color-mix(in srgb, var(--bad) 60%, transparent); background: color-mix(in srgb, var(--bad) 14%, var(--bg-raised)); padding: 10px var(--pad); }
+.banner.lost .icon { color: var(--bad); }
+.banner.lost strong { color: var(--bad); }
+.banner.lost .btn { margin-left: auto; }
+/* the strip: places keep their size; the title gives way first; search is an icon like its neighbours */
+.places { flex: none; }
+.strip-task { flex: 0 1 auto; overflow: hidden; }
+.tb-search { flex: none; width: 30px; height: 28px; padding: 0; justify-content: center; border: 0; background: transparent; color: var(--text-2); }
+.tb-search:hover { background: var(--bg-hover); }
+.tb-search span, .tb-search kbd { display: none; }
+.tb-end { flex: none; gap: 4px; }
+.tb-new { height: 28px; }

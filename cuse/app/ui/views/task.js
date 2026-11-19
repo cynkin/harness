@@ -12,28 +12,28 @@ import { md } from '../ui/markdown.js';
 import { openShortcuts } from '../ui/shortcuts.js';
 import { post, enc } from '../api.js';
 import { summarize } from '../summary.js';
-import { toast, loadRun, refreshSessions, openSettings } from '../app.js';
+import { toast, loadRun, refreshSessions, openSettings, togglePinnedSession } from '../app.js';
 import { confirmSheet, openPreview } from './sheets.js';
 import {
   verdictOf, planOf, lastEnd, totals, act, stopCurrent, addCheckpoint, removeRun, exportRun, menuButton,
   approvalCard, questionCard, termBlock, updateBlocks, tickBlocks, refreshContext, meterInfo, kTokens, skeleton, errorBox, fail, timeOf,
 } from './run.js';
-import { createActivity } from './activity.js';
-import { createTechnical } from './technical.js';
+import { stepRow } from './activity.js';
+import { createTechnical, detailsParts } from './technical.js';
 import { drawFiles, hasFiles } from './files.js';
 import { renderHome } from './home.js';
 
 // The side panes, and the tab names the rest of the app uses for them (state.tab, Alt+digits).
 const PANES = [
-  { id: 'progress', title: 'Progress', key: 'Alt+2' },
-  { id: 'steps', title: 'Steps', key: 'Alt+3' },
-  { id: 'files', title: 'Files', key: 'Alt+4' },
-  { id: 'technical', title: 'Technical', key: 'Alt+5' },
-  { id: 'details', title: 'Details', key: 'Alt+6' },
+  { id: 'progress', title: 'Progress', icon: 'list', key: 'Alt+2' },
+  { id: 'files', title: 'Files', icon: 'file', key: 'Alt+3' },
+  { id: 'technical', title: 'Technical', icon: 'terminal', key: 'Alt+4' },
+  { id: 'details', title: 'Details: cost, context, model', icon: 'gauge', key: 'Alt+5' },
 ];
-export const TAB_PANE = { activity: 'steps', technical: 'technical', files: 'files', progress: 'progress', details: 'details' };
+// The steps live in the conversation now, so "activity" means the thread.
+export const TAB_PANE = { technical: 'technical', files: 'files', progress: 'progress', details: 'details', usage: 'details', context: 'details' };
 const DEFAULT_LAYOUT = {
-  right: { size: 360, groups: [{ tabs: ['progress', 'steps', 'files', 'details', 'technical'], active: 'progress', grow: 1 }] },
+  right: { size: 360, groups: [{ tabs: ['progress', 'files', 'details', 'technical'], active: 'progress', grow: 1 }] },
   bottom: { size: 260, groups: [] },
 };
 const EFFORTS = [
@@ -57,7 +57,8 @@ const liveTerms = new Map();       // call id -> live block shown in the thread
 export function mountTask(root) {
   el.root = root;
   el.home = h('div', { class: 'nt-scroll' });
-  el.head = h('header', { class: 'ws-head' });
+  el.head = document.getElementById('strip-task');          // the task's small title, in the strip
+  el.toggles = document.getElementById('strip-panes');      // the pane openers, in the strip
   el.attn = h('div', { class: 'ws-attn', 'aria-live': 'polite' });
   el.thread = h('div', { class: 'thread', role: 'log', 'aria-label': 'Conversation' });
   el.scroll = h('div', { class: 'conv-scroll', onscroll: onScroll }, el.thread);
@@ -67,10 +68,10 @@ export function mountTask(root) {
   el.panes = createPanes({
     main: el.conv, defaults: DEFAULT_LAYOUT,
     panes: PANES.map((p) => (p.id === 'files' ? { ...p, badge: () => { const n = shown && runOf(shown).changes?.length; return n ? String(n) : ''; } } : p)),
-    render: renderPane,
+    render: renderPane, onLayout: renderToggles,
   });
   el.live = h('div', { class: 'sr-only', 'aria-live': 'polite', 'aria-atomic': 'true' });
-  el.ws = h('section', { class: 'ws', 'aria-label': 'Task' }, el.head, el.panes.root);
+  el.ws = h('section', { class: 'ws', 'aria-label': 'Task' }, el.panes.root);
   root.append(el.home, el.ws, el.live);
 
   let lastPlace = null;
@@ -81,7 +82,8 @@ export function mountTask(root) {
   on(['pending'], () => { renderAttention(); renderHead(); el.dock.update(); schedule(); });
   on(['delta'], () => { renderStream(); views.technical?.stream(); });
   on(['shell'], () => { updateBlocks(); schedule(); if (el.panes.shown().includes('technical')) views.technical?.sync(); });
-  on(['sessions', 'runstatus'], () => { renderHead(); el.dock.update(); schedule(); views.activity?.syncRewind(); });
+  on(['sessions', 'runstatus'], () => { renderHead(); el.dock.update(); schedule(); });
+  on(['view', 'current'], renderStripVisibility);
   on(['ctx'], () => { el.dock.update(); views.technical?.ctx(); el.panes.refresh('details'); });
   on(['changes'], () => { if (shown) { el.panes.refresh('files'); el.panes.rebuild(); } });
   on(['info'], () => { if (base() === 'run' && !state.current) drawHome(); });
@@ -92,7 +94,7 @@ export function mountTask(root) {
 /** Show a pane by the app's tab name; "overview" is the conversation itself. */
 function reveal(tab) {
   if (!shown) return;
-  if (!tab || tab === 'overview') { el.dock.focus(); return; }
+  if (!tab || tab === 'overview' || tab === 'activity') { el.dock.focus(); return; }
   const id = TAB_PANE[tab];
   if (id) el.panes.reveal(id);
 }
@@ -161,47 +163,64 @@ function renderHead() {
     started ? `started ${clockTime(started)}` : null,
   ].filter(Boolean);
   // The clock ticks every second: only the facts change then, so focus and an open menu stay put.
-  const sig = JSON.stringify([shown, goal, status, v, !!(s?.folder || s?.workdir)]);
-  if (sig === headSig && el.facts?.isConnected) { el.facts.textContent = facts.join('  ·  '); el.facts.hidden = !facts.length; return; }
+  const sig = JSON.stringify([shown, goal, status, v, !!(s?.folder || s?.workdir), (state.pinnedSessions || []).includes(shown)]);
+  if (sig === headSig && el.head.firstChild) { const t = el.head.querySelector('.menu-trigger'); if (t) t.title = [goal, v?.[1], facts.join(' · ')].filter(Boolean).join('\n'); return; }
   headSig = sig;
   const actions = [];
   if (status === 'running' || status === 'waiting') {
-    actions.push(button('Pause', () => act(shown, 'pause'), { icon: 'pause', kind: 'quiet', title: 'Pause before the next step; a step under way finishes first' }));
-    actions.push(button('Stop', () => stopCurrent(), { icon: 'stop', kind: 'quiet stop', 'aria-keyshortcuts': 'Control+.', title: 'Stop the run (Ctrl+.)' }));
+    actions.push(iconBtn('pause', 'Pause before the next step', () => act(shown, 'pause')));
+    actions.push(iconBtn('stop', 'Stop the run (Ctrl+.)', () => stopCurrent(), 'stop'));
   }
   if (status === 'paused') {
-    actions.push(button('Resume', () => act(shown, 'unpause'), { icon: 'play', kind: 'primary' }));
-    actions.push(button('Stop', () => stopCurrent(), { icon: 'stop', kind: 'quiet stop', 'aria-keyshortcuts': 'Control+.' }));
+    actions.push(iconBtn('play', 'Resume', () => act(shown, 'unpause'), 'go'));
+    actions.push(iconBtn('stop', 'Stop the run (Ctrl+.)', () => stopCurrent(), 'stop'));
   }
-  if (status === 'stopped') actions.push(button('Resume', () => act(shown, 'resume'), { icon: 'play', kind: 'primary' }));
+  if (status === 'stopped') actions.push(iconBtn('play', 'Resume from where it stopped', () => act(shown, 'resume'), 'go'));
   const id = shown;
   const folder = s?.folder || s?.workdir;
-  actions.push(menuButton('More', [
+  const pinned = (state.pinnedSessions || []).includes(id);
+  const kind = v?.[0] || 'none';
+  const title = [goal, v?.[1], facts.join(' · ')].filter(Boolean).join('\n');
+  // The title is the menu's trigger: a small name, the chevron, the task's own actions.
+  const menu = menuButton(goal, [
+    [pinned ? 'Unpin from the list' : 'Pin to the top of the list', () => togglePinnedSession(id)],
     status ? ['Mark a checkpoint', () => addCheckpoint(id)] : null,
     folder ? ['Show the folder', () => post('/api/reveal', { path: folder }).catch(fail)] : null,
     status && !isLive(status) ? ['Export as Markdown', () => exportRun(id, 'md')] : null,
     status && !isLive(status) ? ['Export the event log (JSON)', () => exportRun(id, 'json')] : null,
-    status && !isLive(status) ? ['Remove this task…', () => confirmSheet({
-      title: 'Remove this task?', lines: ['Its record and event log are deleted from this PC. Files it wrote stay where they are.'],
-      confirm: 'Remove', danger: true, onConfirm: () => removeRun(id),
-    }), 'danger'] : null,
     '-',
     ['Reset the pane layout', () => el.panes.reset()],
-    ['Keyboard shortcuts', () => openShortcuts(), '', { kbd: '?' }],
-  ], { icon: 'dots', kind: 'quiet', title: 'Checkpoint, folder, export, remove, layout, help' }));
-  const kind = v?.[0] || 'none';
-  // A task that worked says nothing about it; one that ended badly shows the red mark (its reason
-  // is in the thread); may-be-wrong, waiting and working keep their words.
-  const word = ['done', 'stop'].includes(kind) ? '' : v?.[1] || '';
+  ], { icon: null, kind: 'strip-title', title, align: 'start' });
+  menu.querySelector('.menu-trigger').append(icon('chevronDown', 'strip-chev'));
+  // A task that worked shows no mark; waiting, working, may-be-wrong and a bad end do.
   clear(el.head,
-    h('div', { class: 'ws-head-text' },
-      h('div', { class: `ws-state k-${kind}` },
-        kind !== 'done' && kind !== 'none' ? h('span', { class: 'ws-glyph', role: 'img', 'aria-label': v?.[1] || '' }, glyph(kind)) : null,
-        word ? h('span', { class: 'ws-state-word' }, word) : null,
-        el.facts = h('span', { class: 'ws-facts num', hidden: !facts.length }, facts.join('  ·  '))),
-      h('h1', { class: 'ws-title', tabindex: '-1' }, goal)),
-    h('div', { class: 'ws-actions', role: 'toolbar', 'aria-label': 'Task actions' }, actions));
+    kind !== 'done' && kind !== 'none' ? h('span', { class: `strip-mark k-${kind}`, role: 'img', 'aria-label': v?.[1] || '', title: v?.[1] || '' }, glyph(kind)) : null,
+    ['need', 'unsure', 'doubt'].includes(kind) ? h('span', { class: `strip-word k-${kind}` }, v[1]) : null,
+    menu,
+    el.facts = h('span', { class: 'strip-facts num', hidden: true }),
+    actions.length ? h('span', { class: 'strip-acts', role: 'group', 'aria-label': 'Run' }, actions) : null);
   document.title = `${goal.slice(0, 60)} · cuse`;
+}
+
+const iconBtn = (ic, label, fn, cls = '') => h('button', { class: `strip-btn ${cls}`.trim(), type: 'button', 'aria-label': label.replace(/ \(.*\)$/, ''), title: label, onclick: fn }, icon(ic));
+
+// The pane openers: one small icon each; pressed while the pane shows.
+function renderToggles() {
+  if (!el.toggles) return;
+  const shownNow = el.panes ? el.panes.shown() : [];
+  clear(el.toggles, PANES.map((p) => {
+    const on = shownNow.includes(p.id);
+    return h('button', {
+      class: `strip-btn${on ? ' on' : ''}`, type: 'button', 'aria-pressed': String(on), 'aria-label': p.title, title: `${p.title} (${p.key})`,
+      onclick: () => (on ? el.panes.close(p.id) : el.panes.reveal(p.id, { focus: false })),
+    }, icon(p.icon));
+  }));
+}
+
+function renderStripVisibility() {
+  const onTask = base() === 'run' && !!state.current;
+  el.head.hidden = !onTask; el.toggles.hidden = !onTask;
+  if (onTask) renderToggles();
 }
 
 function glyph(kind) {
@@ -237,16 +256,7 @@ function renderPane(id, body) {
   if (id === 'progress') clear(body, progressSection(r, s));
   else if (id === 'details') clear(body, detailsSection(r, s));
   else if (id === 'files') drawFiles(shown, body);
-  else if (id === 'steps') {
-    if (!views.activity) views.activity = createActivity(shown, { onInspect: inspect });
-    if (body.firstChild !== views.activity.root) {
-      clear(body, views.activity.root);
-      // A going task opens on its newest step; a finished one reads from the top.
-      const going = isLive(r.status || s?.status);
-      requestAnimationFrame(() => { body.scrollTop = going ? body.scrollHeight : 0; });
-    }
-    views.activity.sync();
-  } else if (id === 'technical') {
+  else if (id === 'technical') {
     if (!views.technical) views.technical = createTechnical(shown);
     if (body.firstChild !== views.technical.root) clear(body, views.technical.root);
     views.technical.draw();
@@ -273,12 +283,6 @@ function onEvents() {
   let again = false;
   for (; seenCtx < r.events.length; seenCtx++) if (['end', 'compaction'].includes(r.events[seenCtx].type)) again = true;
   if (again) refreshContext(shown); else el.dock.update();
-  // Steps follows the newest entry while its pane is scrolled to the bottom.
-  if (views.activity && el.panes.shown().includes('steps')) {
-    const b = el.panes.body('steps');
-    const follow = b.scrollHeight - b.scrollTop - b.clientHeight < 48;
-    if (views.activity.sync() && follow) requestAnimationFrame(() => { b.scrollTop = b.scrollHeight; });
-  } else views.activity?.sync();
   if (el.panes.shown().includes('technical')) views.technical?.sync();
   renderHead();
   schedule();
@@ -319,16 +323,59 @@ function renderThread() {
   const items = [];
   const ends = r.events.filter((e) => e.type === 'end');
   const lastEndEv = ends[ends.length - 1];
+  // Steps sit between the messages like a log: consecutive ones fold into one "N steps" group.
+  let group = [];
+  const flush = (last) => {
+    if (!group.length) return;
+    items.push(stepsGroup(group, last && live));
+    group = [];
+  };
+  const isStep = (e) => !['start', 'end'].includes(e.type) && !(e.type === 'user' && (e.follow_up || e.from_person)) && (e.type !== 'tool' || e.name !== 'finish');
   for (const e of r.events) {
+    if (isStep(e)) { if (e.type !== 'user') group.push(e); continue; }
+    flush(false);
     if (e.type === 'start') items.push(you(e.goal || s?.goal || '', null, e));
     else if (e.type === 'user' && e.follow_up) items.push(you(e.request || e.content || '', null, e));
-    else if (e.type === 'user' && e.from_person && !(e.seq <= 3 && /^Goal: /.test(e.content || ''))) items.push(you(String(e.content || '').replace(PERSON_NOTE, ''), 'note', e));
+    else if (e.type === 'user' && e.from_person) items.push(you(String(e.content || '').replace(PERSON_NOTE, ''), 'note', e));
     else if (e.type === 'end') items.push(e === lastEndEv && !live ? outcome(r, s, v, e, onPath) : answerOf(e, onPath));
   }
+  flush(true);
   if (live) items.push(nowSection(r, s, v));
   clear(el.thread, items);
   renderStream();
   if (follow) el.scroll.scrollTop = el.scroll.scrollHeight;
+}
+
+const openGroups = new Map();     // task -> first seq of each group the person opened (or closed)
+
+/** A run of steps: one line when folded ("12 steps", the latest one), its rows when open. */
+function stepsGroup(events, current) {
+  const key = events[0].seq;
+  const mine = openGroups.get(shown) || new Map();
+  openGroups.set(shown, mine);
+  const tools = events.filter((e) => e.type === 'tool');
+  const failed = tools.filter((e) => e.ok === false).length;
+  const lastTool = [...tools].reverse().find((e) => e.name !== 'update_plan');
+  const lastText = lastTool ? summarize(lastTool.name, lastTool.args, lastTool.content, lastTool.data).text : '';
+  const open = mine.has(key) ? mine.get(key) : current;
+  const list = h('ol', { class: 'act-list steps-rows' });
+  const fill = () => {
+    if (list.childElementCount) return;
+    const frag = document.createDocumentFragment();
+    for (const e of events) { const row = stepRow(e, shown, inspect); if (row) frag.append(row); }
+    list.append(frag);
+  };
+  const d = h('details', { class: `steps${failed ? ' has-bad' : ''}`, open },
+    h('summary', { class: 'steps-head' },
+      icon('chevronRight', 'steps-chev'),
+      h('span', { class: 'steps-n' }, `${tools.length || events.length} step${(tools.length || events.length) === 1 ? '' : 's'}`),
+      failed ? h('span', { class: 'steps-bad' }, icon('alert'), `${failed} failed`) : null,
+      lastText ? h('span', { class: 'steps-last ell' }, lastText) : null,
+      h('span', { class: 'msg-time num' }, timeOf(events[events.length - 1]))),
+    list);
+  if (open) fill();
+  d.addEventListener('toggle', () => { mine.set(key, d.open); if (d.open) fill(); });
+  return d;
 }
 
 function you(text, kind, e) {
@@ -356,7 +403,7 @@ function outcome(r, s, v, end, onPath) {
   else if (status === 'stopped') next.push(button('Resume', () => act(shown, 'resume'), { icon: 'play', kind: 'primary' }));
   else if (status === 'out_of_budget') next.push(button('Continue with more', () => el.dock.draft('Carry on from where you stopped and finish the goal.'), { icon: 'send', kind: 'primary' }),
     button('Change the limits', () => openSettings('limits'), { icon: 'settings', kind: 'quiet' }));
-  else if (kind === 'stop') next.push(button('See the technical log', () => { set({ techTab: 'steps' }); el.panes.reveal('technical'); }, { icon: 'terminal', kind: 'quiet' }));
+  else if (kind === 'stop') next.push(button('See the technical log', () => { el.panes.reveal('technical'); }, { icon: 'terminal', kind: 'quiet' }));
   const unsure = kind === 'unsure' || kind === 'doubt';
   return h('article', { class: `msg agent outcome k-${kind}${unsure ? ' unconfirmed' : ''}` },
     h('div', { class: 'msg-who' }, 'cuse', h('span', { class: 'msg-time num' }, timeOf(end))),
@@ -458,24 +505,31 @@ function detailsSection(r, s) {
   const folder = s?.workdir || s?.folder;
   const model = s?.model || [...r.events].reverse().find((e) => e.type === 'assistant' && e.model)?.model || '';
   const m = meterInfo(shown);
+  const parts = detailsParts(shown);
   const row = (k, v) => h('div', { class: 'gl-row' }, h('dt', null, k), h('dd', null, v));
   return h('section', { class: 'glance', 'aria-label': 'Details' },
     h('dl', null,
-      cost != null ? row('Cost', button(money(cost), () => { set({ techTab: 'usage' }); el.panes.reveal('technical'); }, { kind: 'link num', title: 'Tokens and cost, turn by turn' })) : null,
+      cost != null ? row('Cost', h('span', { class: 'num' }, money(cost))) : null,
       m ? row('Context', meter(m)) : null,
       model ? row('Model', h('span', { class: 'mono gl-model', title: model }, model)) : null,
       row('Mode', button(modeLabel(s?.mode || state.info?.config?.mode), () => openSettings('permissions'), { kind: 'link', title: 'What each mode allows, in Settings' })),
       changed ? row('Files changed', button(`${changed} file${changed === 1 ? '' : 's'}`, () => el.panes.reveal('files'), { kind: 'link' })) : null,
-      folder ? row('Folder', button(clip(folder.split(/[\\/]/).filter(Boolean).pop() || folder, 28), () => post('/api/reveal', { path: s.folder || folder }).catch(fail), { kind: 'link', title: folder })) : null));
+      folder ? row('Folder', button(clip(folder.split(/[\\/]/).filter(Boolean).pop() || folder, 28), () => post('/api/reveal', { path: s.folder || folder }).catch(fail), { kind: 'link', title: folder })) : null),
+    // Usage and context, merged in here (they were Technical's sub-tabs).
+    detPart('gauge', 'Usage', parts.usage), detPart('layers', 'Context', parts.ctx));
 }
 
 // The context instrument: a scale with quarter ticks, the 70 and 90 per cent marks, the reading.
+function detPart(ic, label, body) {
+  return h('section', { class: 'det-part', 'aria-label': label }, h('h3', { class: 'det-h', title: label }, icon(ic), h('span', null, label)), body);
+}
+
 function meter(m) {
   const p = Math.min(100, Math.max(0, m.pct));
   return h('button', {
     class: `ctx-meter${m.pct >= 90 ? ' bad' : m.pct >= 70 ? ' warn' : ''}`, type: 'button', title: 'How full the context is. Opens the context view',
     'aria-label': `Context ${Math.round(m.pct)} percent full, ${count(m.used)} of ${count(m.limit)} tokens. Open the context view`,
-    onclick: () => { set({ techTab: 'context' }); el.panes.reveal('technical'); },
+    onclick: () => el.panes.body('details').querySelector('.det-ctx')?.scrollIntoView({ block: 'start' }),
   },
   h('span', { class: 'ctx-meter-bar', 'aria-hidden': 'true' }, h('span', { class: 'ctx-meter-fill', style: `width:${p.toFixed(1)}%` }),
     [25, 50, 75].map((x) => h('i', { class: 'ctx-tick', style: `left:${x}%` })),

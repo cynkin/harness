@@ -486,3 +486,48 @@ anything.
 - Dragging a tab is by mouse; by keyboard, the "+" menu moves and splits.
 - Not checked: a screen reader on the panes, themes other than light and dark, and the real WebView2
   handling of Ctrl+= against its own zoom.
+
+## One strip, steps in the conversation (19 Nov)
+
+**One strip.** The title bar now carries the task, in the manner of Claude Code's top strip:
+- **Left:** Back and Forward, the Tasks | Harness switch, and the task-list toggle.
+- **Centre:** the task's small title with a chevron menu: pin or unpin, mark a checkpoint, show the
+  folder, export, reset the pane layout. The full title, its state and its facts show on hover.
+  - A state mark sits by the title for waiting, running, paused, may be wrong (with the words) and
+    a bad end. A task that worked has none.
+  - Pause, Stop and Resume are small icons beside the title.
+- **Right:** pane openers as icons (Progress, Files, Technical, Details), pressed while they show;
+  then Search, the needs-you jump, New task, Help, Settings and the window controls.
+- The header row is gone: the conversation starts under the strip. Approvals stay at the top of the
+  conversation.
+
+**Steps in the conversation.**
+- The Steps pane is gone. Between the messages, consecutive steps fold into one line: "N steps",
+  failures in red, the latest step, the time.
+- Opening the line shows the rows: icon, plain words, time. A tool row's arrow opens it in Technical.
+  Checkpoint rows keep "Rewind here".
+- The group of a running task is open; the others open on a click and remember it.
+- `activity.js` keeps its row drawing (`stepRow`).
+
+**Technical:** stacked sections that open on their own (Raw events, Commands), so they can be read
+together.
+
+**Details** is one pane: cost, the context instrument, model, mode, folder, files changed, then
+Usage (totals, per turn, budget) and Context (Drop, Compact). Technical no longer has sub-tabs.
+
+**Icons:** pane tabs show icons, with their names in tooltips and for screen readers.
+
+**Vertical stack:** several groups on the right stack at their content's height and the column
+scrolls once, with no scrollbar inside a pane.
+
+**More menu:** "Keyboard shortcuts" and "Remove this task" left it. Shortcuts stay in Help and
+"?"; remove stays on the list row.
+
+**Connection:** no green dot. When the server is lost, a red strip across the task says so and
+offers "Retry now".
+
+**Keys:** Alt+1 is the conversation; Alt+2 to Alt+5 open Progress, Files, Technical, Details.
+
+**Left:**
+- There is no rename (the server has no rename call).
+- Not checked: a screen reader on the folded steps, and themes other than light and dark.

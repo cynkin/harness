@@ -296,10 +296,11 @@ function renderChrome() {
 
 function renderConnection() {
   const b = $('conn');
+  // Nothing shows while connected; losing the server is said loudly, across the window.
   if (state.connection === 'lost') {
-    clear(b, h('div', { class: 'banner', role: 'status' }, icon('alert'),
-      h('span', null, 'Lost the connection to the app\'s server. Reconnecting…'),
-      h('button', { class: 'btn quiet small', type: 'button', onclick: () => stream?.retryNow() }, 'Reconnect now')));
+    clear(b, h('div', { class: 'banner lost', role: 'alert' }, icon('alert'),
+      h('span', null, h('strong', null, 'Not connected to the app\'s server.'), ' Tasks cannot be started, answered or followed until it is back. Retrying…'),
+      h('button', { class: 'btn small', type: 'button', onclick: () => stream?.retryNow() }, 'Retry now')));
   } else clear(b);
 }
 
@@ -446,10 +447,10 @@ function onKey(ev) {
   if (ctrl && ev.shiftKey && k === 'h') { ev.preventDefault(); openHarness(); return; }
   if (ctrl && k === 'n') { ev.preventDefault(); openNewTask(); }
   else if (ctrl && k === 'f') { ev.preventDefault(); openPalette(); }
-  else if (ev.altKey && !ctrl && /^[1-6]$/.test(ev.key) && base() === 'run' && state.current) {
+  else if (ev.altKey && !ctrl && /^[1-5]$/.test(ev.key) && base() === 'run' && state.current) {
     ev.preventDefault();
-    // Alt+1 is the conversation; Alt+2..6 open or focus Progress, Steps, Files, Technical, Details.
-    openTab(['overview', 'progress', 'activity', 'files', 'technical', 'details'][+ev.key - 1]);
+    // Alt+1 is the conversation; Alt+2..5 open or focus Progress, Files, Technical, Details.
+    openTab(['overview', 'progress', 'files', 'technical', 'details'][+ev.key - 1]);
   }
   else if (ctrl && k === 'l') { ev.preventDefault(); focusComposer(); }
   else if (ctrl && k === 'b') { ev.preventDefault(); togglePanel('left'); }

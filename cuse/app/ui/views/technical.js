@@ -8,51 +8,50 @@ import { summarize, noteText } from '../summary.js';
 import { openTrace, toast } from '../app.js';
 import { termBlock, block, skeleton, errorBox, refreshContext, totals, pct } from './run.js';
 
-const SUBS = [['steps', 'Steps'], ['terminal', 'Commands'], ['context', 'Context'], ['usage', 'Usage']];
+// The sections, stacked: [key, name], each with its icon.
+const PARTS = [['events', 'Raw events'], ['terminal', 'Commands']];
+const PART_ICON = { events: 'list', terminal: 'terminal' };
 const PAGE = 300;
 
-/** The technical view of one run. sync() follows new events; focus(seq) opens one step. */
+/**
+ * The technical view of one run: its sections stacked, each one opening and closing on its own, so
+ * raw events and commands can be read together (docs/designs/app-v3.md, "One strip"). Usage and
+ * context live in Details (detailsParts). sync() follows new events; focus(seq) opens one step.
+ */
 export function createTechnical(sid) {
   const r = runOf(sid);
-  const nav = h('div', { class: 'tech-nav', role: 'tablist', 'aria-label': 'Technical sections' });
-  const body = h('div', { class: 'tech-body', role: 'tabpanel' });
-  const root = h('div', { class: 'tech' }, nav, body);
-  let steps = null, cmds = null;
-
-  nav.addEventListener('keydown', (ev) => {
-    if (ev.key !== 'ArrowRight' && ev.key !== 'ArrowLeft') return;
-    const i = SUBS.findIndex(([k]) => k === state.techTab);
-    const n = SUBS[(i + (ev.key === 'ArrowRight' ? 1 : SUBS.length - 1)) % SUBS.length][0];
-    set({ techTab: n });
-    requestAnimationFrame(() => nav.querySelector(`[data-sub="${n}"]`)?.focus());
-  });
-
-  function draw() {
-    const cur = SUBS.some(([k]) => k === state.techTab) ? state.techTab : 'steps';
-    clear(nav, SUBS.map(([k, label]) => h('button', {
-      class: `tech-tab${cur === k ? ' on' : ''}`, type: 'button', role: 'tab', 'aria-selected': String(cur === k), tabindex: cur === k ? '0' : '-1',
-      dataset: { sub: k }, onclick: () => set({ techTab: k }),
-    }, label)));
-    if (cur === 'steps') { if (!steps) steps = stepsView(sid); clear(body, steps.root); steps.sync(); }
-    else if (cur === 'terminal') { if (!cmds) cmds = commandsView(sid); clear(body, cmds.root); cmds.sync(); }
-    else if (cur === 'context') contextView(sid, body);
-    else usageView(sid, body);
-  }
+  const steps = stepsView(sid), cmds = commandsView(sid);
+  const part = (key, ic, label, body) => {
+    const d = h('details', { class: 'tech-part', open: openParts[key] !== false, dataset: { part: key } },
+      h('summary', { class: 'tech-part-head', title: label }, icon(ic), h('span', { class: 'sr-only' }, label), h('span', { class: 'tech-part-name', 'aria-hidden': 'true' }, label)),
+      body);
+    d.addEventListener('toggle', () => { openParts[key] = d.open; });
+    return d;
+  };
+  const root = h('div', { class: 'tech' }, PARTS.map(([key, label]) => part(key, PART_ICON[key], label, key === 'events' ? steps.root : cmds.root)));
   const handle = {
-    root, draw,
-    sync() {
-      if (r.load !== 'ready') return;
-      steps?.sync(); cmds?.sync();
-      if (state.techTab === 'usage') usageView(sid, body);
-    },
+    root,
+    draw() { steps.sync(); cmds.sync(); },
+    sync() { if (r.load !== 'ready') return; steps.sync(); cmds.sync(); },
     focus(seq) {
-      set({ techTab: 'steps' });
-      requestAnimationFrame(() => { draw(); steps?.open(seq); });
+      const d = root.querySelector('[data-part="events"]');
+      d.open = true;
+      requestAnimationFrame(() => steps.open(seq));
     },
-    ctx() { if (state.techTab === 'context' || state.techTab === 'usage') draw(); },
-    stream() { steps?.stream(); },
+    ctx() {},
+    stream() { steps.stream(); },
   };
   return handle;
+}
+const openParts = {};
+
+/** Usage and context, for the Details pane: each fills its own element. */
+export function detailsParts(sid) {
+  const usage = h('div', { class: 'det-usage' });
+  const ctx = h('div', { class: 'det-ctx' });
+  usageView(sid, usage);
+  contextView(sid, ctx);
+  return { usage, ctx };
 }
 
 // --- Steps: every event that matters, raw ---
@@ -253,7 +252,7 @@ function contextView(id, body) {
     try { say(done(await post(`/api/sessions/${enc(id)}/${path}`, payload))); }
     catch (e) { say(e.message, true); }
     await refreshContext(id);
-    if (state.current === id && state.techTab === 'context') contextView(id, body);
+    if (state.current === id && body.isConnected) contextView(id, body);
   };
   const largest = (c.largest || []).map((x) => {
     const b = button('Drop from context', (ev) => act(ev.currentTarget, 'drop', { seq: x.seq },
