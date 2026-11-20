@@ -224,7 +224,10 @@ code.inline { font-family: var(--mono); font-size: 12px; padding: 0 4px; border-
 .set-link.on { background: var(--bg-sel); color: var(--text); font-weight: 500; }
 .set-scroll { flex: 1; min-width: 0; overflow-y: auto; }
 .set-page { max-width: 720px; margin: 0 auto; padding: 24px 32px 48px; display: flex; flex-direction: column; gap: 8px; }
-.set-title { font-size: 17px; font-weight: 600; margin-bottom: 4px; }
+.set-title { font-size: 17px; font-weight: 600; margin-bottom: 8px; }
+.set-title + .set-section { margin-top: 0; }
+/* One gap under every header in Settings: titles 16 px, section and sub-headers 8 px. */
+.set-sub, .rule-list h3 { margin-bottom: 8px; }
 .set-section { padding: 16px 0; border-top: 1px solid var(--line); margin-top: 8px; }
 .set-section:first-of-type { border-top: 0; }
 .set-section > h2 { font-size: 13px; font-weight: 600; margin-bottom: 8px; }
@@ -670,6 +673,10 @@ html.reduce-motion *, html.reduce-motion *::before, html.reduce-motion *::after 
 .set-effort { display: grid; gap: 8px; }
 .effort-row { display: flex; align-items: center; gap: 12px; }
 .effort-row > div { flex: 1; min-width: 0; }
+/* Settings › Effort: a fixed label column so the words never wrap one per line under the select. */
+.set-effort .effort-row { display: grid; grid-template-columns: minmax(180px, 240px) minmax(0, 200px); justify-content: start; gap: 16px; }
+.set-effort .effort-row > div { min-width: 0; }
+@media (max-width: 560px) { .set-effort .effort-row { grid-template-columns: 1fr; gap: 6px; } }
 
 /* --- live shell: one command's terminal block (Nov 16) --- */
 .term { --t0: #55595f; --t1: #d1453b; --t2: #2f9e57; --t3: #b7791f; --t4: #3b7bdb; --t5: #a55ac4; --t6: #1f98a6; --t7: #8a8f98;
