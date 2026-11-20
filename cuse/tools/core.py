@@ -20,7 +20,8 @@ def render_plan(plan: list[dict]) -> str:
 
 
 def update_plan(args: dict, ctx: Context) -> ToolResult:
-    steps = [{"text": str(s.get("text", "")).strip(), "status": s.get("status")}
+    steps = [{"text": str(s.get("text", "")).strip(), "status": s.get("status"),
+              **({"done_when": str(s["done_when"]).strip()} if str(s.get("done_when") or "").strip() else {})}
              for s in args.get("steps") or [] if isinstance(s, dict)]
     if not steps:
         return ToolResult("The plan needs at least one step.", ok=False)
@@ -222,7 +223,12 @@ register(Tool(
     parameters=params({"steps": {
         "type": "array", "description": "The whole plan, in order.",
         "items": params({"text": {"type": "string"},
-                         "status": {"type": "string", "enum": list(STATUSES)}})}}),
+                         "status": {"type": "string", "enum": list(STATUSES)},
+                         "done_when": {"type": "string", "description":
+                                       "a file this step must leave in the working folder (\"out.csv\", or "
+                                       "\"out.csv contains Total\"), checked before the step counts as done; "
+                                       "\"\" when there is none"}},
+                        optional=("done_when",))}}),
     run=update_plan, toolset="core"))
 
 register(Tool(

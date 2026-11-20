@@ -187,7 +187,8 @@ def launcher() -> list[str]:
     """How the system task starts cuse: this Python with `-m cuse` (pythonw on Windows when there,
     so no console window opens). The frozen app's exe is the app server, not the CLI: refused."""
     if getattr(sys, "frozen", False):
-        raise ScheduleError("Scheduling needs the cuse command; the installed app cannot schedule runs yet.")
+        # The installed server exe takes `run-scheduled <id>` itself (packaging/server_entry.py).
+        return [str(Path(sys.executable))]
     exe = Path(sys.executable)
     if os.name == "nt" and exe.name.lower() == "python.exe" and (exe.parent / "pythonw.exe").is_file():
         exe = exe.parent / "pythonw.exe"

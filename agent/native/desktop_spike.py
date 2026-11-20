@@ -19,6 +19,7 @@ It starts only its own fixture, ends it by its process id, and closes the deskto
 from __future__ import annotations
 
 import ctypes
+import os
 import json
 import sys
 import tempfile
@@ -43,6 +44,22 @@ def key(ev):
     state["keys"] += ev.char; save()
 e.bind("<Key>", key)
 save(); root.mainloop()
+'''
+
+# The same fixture in WinForms (--winforms): real Win32 controls, unlike tkinter's own drawing.
+WINFORMS = r'''
+param($out)
+Add-Type -AssemblyName System.Windows.Forms
+$state = @{clicks = 0; keys = ""}
+function Save { ($state | ConvertTo-Json -Compress) | Set-Content -Path $out -Encoding ascii }
+$f = New-Object Windows.Forms.Form; $f.Text = "cuse desktop spike"; $f.Width = 420; $f.Height = 220
+$f.StartPosition = "Manual"; $f.Left = 60; $f.Top = 60
+$b = New-Object Windows.Forms.Button; $b.Text = "Press me"; $b.Width = 200; $b.Height = 60; $b.Top = 20; $b.Left = 100
+$b.Add_Click({ $state.clicks += 1; Save })
+$t = New-Object Windows.Forms.TextBox; $t.Top = 110; $t.Left = 100; $t.Width = 200
+$t.Add_KeyPress({ param($s, $e) $state.keys += [string]$e.KeyChar; Save })
+$f.Controls.Add($b); $f.Controls.Add($t); $f.Add_Shown({ $t.Focus() | Out-Null })
+Save; [Windows.Forms.Application]::Run($f)
 '''
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -141,8 +158,9 @@ def main() -> int:
         return 1
     rows: list[tuple[str, str, str]] = []
     work = Path(tempfile.mkdtemp(prefix="cuse-desk-"))
-    script, state = work / "fixture.py", work / "state.json"
-    script.write_text(FIXTURE, encoding="utf-8")
+    winforms = "--winforms" in sys.argv[1:]
+    script, state = work / ("fixture.ps1" if winforms else "fixture.py"), work / "state.json"
+    script.write_text(WINFORMS if winforms else FIXTURE, encoding="utf-8")
     pythonw = Path(sys.base_prefix) / "pythonw.exe"
     before_windows = {h for h, _, _ in _visible_on_input_desktop()}
     cursor = w.POINT()
@@ -157,7 +175,11 @@ def main() -> int:
     si.cb = ctypes.sizeof(si)
     si.lpDesktop = NAME
     pi = PROCESS_INFORMATION()
-    line = ctypes.create_unicode_buffer(f'"{pythonw}" "{script}" "{state}"')
+    if winforms:
+        ps = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+        line = ctypes.create_unicode_buffer(f'"{ps}" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{script}" "{state}"')
+    else:
+        line = ctypes.create_unicode_buffer(f'"{pythonw}" "{script}" "{state}"')
     ok = kernel32.CreateProcessW(None, line, None, None, False, 0, None, str(work), ctypes.byref(si), ctypes.byref(pi))
     if not ok:
         print("CreateProcess failed:", ctypes.FormatError(ctypes.get_last_error()))
@@ -216,7 +238,7 @@ def main() -> int:
                 result["tried"] = tried
                 n1 = json.loads(state.read_text())["clicks"]
                 for h, cls, box in kids:                 # a native button's own "click" message
-                    if cls == "Button":
+                    if "BUTTON" in cls.upper():
                         user32.PostMessageW(h, 0x00F5, 0, 0)         # BM_CLICK
                 time.sleep(0.6)
                 result["bm_click"] = json.loads(state.read_text())["clicks"] - n1
@@ -231,7 +253,7 @@ def main() -> int:
                 for h, cls, box in kids:
                     c = auto.ControlFromHandle(h)
                     names.append((cls, c.ControlTypeName, c.Name))
-                    if cls == "Button":
+                    if "BUTTON" in cls.upper():
                         pat = c.GetInvokePattern()
                         if pat:
                             pat.Invoke()

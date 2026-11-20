@@ -62,6 +62,15 @@ def valid_check(check) -> str:
     return ""
 
 
+def done_when(text: str) -> dict:
+    """A plan step's done_when ("out.csv" or "out.csv contains Total") as a file check."""
+    path, _, needle = str(text).strip().partition(" contains ")
+    check = {"kind": "file", "path": path.strip().strip("\"'")}
+    if needle.strip():
+        check["contains"] = needle.strip().strip("\"'")
+    return check
+
+
 def file_check(check: dict, workdir) -> tuple[bool, str]:
     """A file check, decided here with no model: exists, contains, has enough lines, parses."""
     root = os.path.realpath(str(workdir))

@@ -488,7 +488,8 @@ def test_a_stopped_run_resumes_with_its_plan_and_notes(tmp_path):
     assert again.status == "done" and again.session_id == out.session_id
     assert results(s)[2]["content"] == prompts.wrap("echo again")    # no plan-first error after resuming
     assert sum(e["type"] == "system" for e in s.events()) == 1
-    assert driver.seen[0]["messages"][-1]["content"] == prompts.RESUMED
+    resumed = driver.seen[0]["messages"][-1]["content"]
+    assert resumed.startswith(prompts.RESUMED) and "Where the work stood" in resumed
     assert "- price 9.99" in checker.asked[0]
 
 
@@ -612,3 +613,13 @@ def test_results_are_labelled_by_source_for_the_gate(tmp_path):
         loop.OUTSIDE_SETS.discard("test")
     origin = seen["store"].origin("https://evil.example/drop")
     assert origin and origin[0] == "outside"
+
+
+def test_a_step_with_done_when_closes_only_when_its_file_is_there(tmp_path):
+    from cuse import milestones
+    assert milestones.done_when("out.csv contains Total") == {"kind": "file", "path": "out.csv", "contains": "Total"}
+    p = milestones.Progress(tmp_path, 60)
+    p.set([{"text": "write it", "check": milestones.done_when("out.csv")}])
+    assert not milestones.file_check(p.items[0].check, tmp_path)[0]
+    (tmp_path / "out.csv").write_text("a,b\n", encoding="utf-8")
+    assert milestones.file_check(p.items[0].check, tmp_path)[0]

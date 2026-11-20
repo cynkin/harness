@@ -244,7 +244,7 @@ PROVIDER_FIELDS = {"kind": str, "url": str, "key_env": str, "timeout": (int, flo
 
 def settings(cfg) -> dict:
     return {"mode": cfg.mode, "toolsets": list(cfg.toolsets), "limits": dict(cfg.limits),
-            "browser": dict(cfg.browser), "memory": cfg.memory,
+            "browser": dict(cfg.browser), "memory": cfg.memory, "desktop": dict(cfg.desktop),
             "models": {role: list(chain) for role, chain in cfg.models.items()},
             "effort": {role: cfg.effort_of(role) for role in ("driver", "strong", "checker", "helper")}}
 
@@ -299,6 +299,21 @@ def _check_settings(body: dict, cfg) -> list[tuple[str, str, object]]:
         if not NAME.match(role) or level not in config_module.EFFORTS + ("default",):
             raise ValueError(f"effort.{role}: one of {', '.join(config_module.EFFORTS)} or default")
         edits.append((f"models.{role}", "effort", level))
+    if "desktop" in body:
+        desk = body["desktop"] if isinstance(body["desktop"], dict) else None
+        if desk is None or set(desk) - {"handover", "handover_key"}:
+            raise ValueError("desktop takes handover (on/off) and handover_key")
+        if "handover" in desk:
+            if desk["handover"] not in ("on", "off"):
+                raise ValueError("desktop.handover is on or off")
+            edits.append(("desktop", "handover", desk["handover"]))
+        if "handover_key" in desk:
+            from agent import presence
+            try:
+                presence.parse_key(str(desk["handover_key"]))
+            except ValueError as e:
+                raise ValueError(f"desktop.handover_key: {e}") from None
+            edits.append(("desktop", "handover_key", str(desk["handover_key"])))
     return edits
 
 

@@ -56,6 +56,16 @@ def selftest() -> int:
 if __name__ == "__main__":
     if "--selftest" in sys.argv[1:]:
         sys.exit(selftest())
+    # The installed app is also what a scheduled task runs (cuse.schedule.launcher), and what
+    # the administrator helper starts as (cuse.elevated.Helper.start); neither opens a window.
+    if sys.argv[1:2] == ["run-scheduled"]:
+        from cuse.cli import main as cli_main
+        sys.exit(cli_main(sys.argv[1:]))
+    if sys.argv[1:2] == ["--elevated-helper"] and len(sys.argv) == 5:
+        from cuse import elevated
+        if not elevated.ENABLED:
+            sys.exit(1)
+        sys.exit(elevated.serve(sys.argv[2], sys.argv[3], int(sys.argv[4])))
     args = [a for a in sys.argv[1:] if a != "--no-window"]
     try:
         seed_skills()

@@ -41,3 +41,22 @@ Later the same day: route 1 (UI Automation Invoke) was tried on the same tkinter
 click it either, though the control was found. tkinter draws and handles its own buttons, so it may
 simply be a poor stand-in: before the idea is dropped, repeat S4b and S4d on a WinForms or WPF window
 (a fixture started by the spike itself, never one of the owner's apps).
+
+## 21 Nov 2026: the same spike on a WinForms window (`--winforms`)
+
+| Question | Answer | Evidence |
+|---|---|---|
+| S1 starts there, S2 captured, S3 found | yes | 420x220, 17 colours; 2 child controls |
+| S4a `SendInput` | no | as before: real input goes to the person's desktop |
+| S4b a posted click (WM_LBUTTONDOWN/UP to the control) | **yes** | 1 click on the button |
+| S4b the control's own `BM_CLICK` | **yes** | 1 click |
+| S4d UI Automation `Invoke` from that thread | **yes** | 1 click; the controls are named ButtonControl "Press me", EditControl |
+| S4b posted keys | yes | the field held `ok7` |
+| S4c the person's pointer stayed where it was | NO this time | moved during the run; the only code that could move it is S4a's `SendInput`, which an implementation must never use there |
+
+So clicking on a second desktop **works for real Win32 controls** (WinForms, and by the same
+mechanism native dialogs; WPF answers UI Automation too) by posted messages or UI Automation,
+with no operating-system input. It does not for toolkits that draw their own buttons (tkinter),
+nor for canvas apps. Next, to make it usable: a desktop backend for the `app` tools that starts
+programs on cuse's own desktop and acts only through UI Automation patterns and posted
+messages, never `SendInput`; then the screen bench's native tasks on that desktop.

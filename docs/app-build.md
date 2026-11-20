@@ -86,3 +86,28 @@ Tauri's updater plugin would need: a signing key pair (`tauri signer generate`, 
 `tauri.conf.json`, private key kept off the repo), `createUpdaterArtifacts` turned on in the bundle
 config, an HTTPS place that serves a small JSON (version, notes, URL and signature per platform),
 and the updater permission given to the shell, not to the page.
+
+## Releasing an update (W14, 21 Nov 2026)
+
+One time:
+1. `npx tauri signer generate -w %USERPROFILE%\.tauri\cuse.key` in `desktop\`. Keep the private
+   key and its password to yourself (never the repo). Paste the **public** key into
+   `desktop/src-tauri/tauri.conf.json` → `plugins.updater.pubkey`.
+2. Cloudflare: R2 → Create bucket `cuse-updates` (Standard class). Settings → Custom Domains →
+   connect `updates.cynkin.in`. Files are then served at `https://updates.cynkin.in/<key>`.
+
+Each release:
+1. Bump `version` in `tauri.conf.json` and `Cargo.toml`.
+2. Build with the key in the environment:
+   `$env:TAURI_SIGNING_PRIVATE_KEY = Get-Content $env:USERPROFILE\.tauri\cuse.key -Raw;`
+   `$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = '<yours>'; powershell -File desktop\build.ps1`.
+   The NSIS bundle folder then holds `cuse_<v>_x64-setup.exe` and its `.sig`.
+3. Upload the setup exe to R2 as `cuse/cuse_<v>_x64-setup.exe`.
+4. Write `cuse/latest.json` and upload it last:
+   ```json
+   {"version": "<v>", "notes": "what changed", "pub_date": "<RFC 3339 time>",
+    "platforms": {"windows-x86_64": {"signature": "<contents of the .sig file>",
+                                      "url": "https://updates.cynkin.in/cuse/cuse_<v>_x64-setup.exe"}}}
+   ```
+The app checks at start and once a day, asks before installing, and refuses a file whose
+signature does not match the public key. Sessions and settings in `%APPDATA%\cuse` stay.

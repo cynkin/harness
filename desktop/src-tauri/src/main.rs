@@ -30,6 +30,44 @@ fn error_box(text: &str) {
     unsafe { MessageBoxW(std::ptr::null_mut(), t.as_ptr(), c.as_ptr(), MB_OK | MB_ICONERROR) };
 }
 
+fn ask_box(text: &str) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_ICONQUESTION, MB_YESNO};
+    let (t, c) = (wide(text), wide("cuse update"));
+    unsafe { MessageBoxW(std::ptr::null_mut(), t.as_ptr(), c.as_ptr(), MB_YESNO | MB_ICONQUESTION) == IDYES }
+}
+
+// Updates (docs/designs/next-features.md, 10): at start and once a day, read
+// https://updates.cynkin.in/cuse/latest.json. The update is verified against the public key in
+// tauri.conf.json (the private key stays with the owner); a tampered file is refused by the
+// plugin. The person is asked first; sessions and settings in %APPDATA%\cuse are untouched.
+fn watch_updates(handle: tauri::AppHandle) {
+    use tauri_plugin_updater::UpdaterExt;
+    tauri::async_runtime::spawn(async move {
+        loop {
+            if let Ok(updater) = handle.updater() {
+                if let Ok(Some(update)) = updater.check().await {
+                    let q = format!(
+                        "cuse {} is available (you have {}). Install it now? cuse restarts; your sessions and settings stay.",
+                        update.version, update.current_version
+                    );
+                    if ask_box(&q) {
+                        kill(&mut handle.state::<Server>().0.lock().unwrap());
+                        if update.download_and_install(|_, _| {}, || {}).await.is_ok() {
+                            handle.restart();
+                        }
+                        error_box("The update could not be installed. cuse will try again tomorrow.");
+                    }
+                }
+            }
+            tokio_sleep(Duration::from_secs(24 * 3600)).await;
+        }
+    });
+}
+
+async fn tokio_sleep(d: Duration) {
+    let _ = tauri::async_runtime::spawn_blocking(move || std::thread::sleep(d)).await;
+}
+
 fn open_in_browser(url: &Url) {
     if !matches!(url.scheme(), "http" | "https" | "mailto") {
         return;
@@ -129,6 +167,10 @@ fn main() {
                     same
                 })
                 .build()?;
+            // Without a real public key yet the updater stays off; the app itself still starts.
+            if app.handle().plugin(tauri_plugin_updater::Builder::new().build()).is_ok() {
+                watch_updates(app.handle().clone());
+            }
             Ok(())
         })
         .build(tauri::generate_context!())

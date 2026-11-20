@@ -520,6 +520,12 @@ class Run:
             self.accept(self.follow_up.strip(), turn, background=self.ctx.goal)
             return
         self.remind("resumed", prompts.RESUMED)
+        point = self.progress.resume_point()
+        if point["records"] or point["next"]:
+            # Carry on from the last closed milestone (bridge.md 2, Resume), not from the top.
+            self.remind("milestones", "Where the work stood:\n" + "\n".join(point["records"])
+                        + (f"\nNext: milestone {point['next']}: {point['next_text']} ({point['left']} left). "
+                           "Do not redo the closed ones." if point["next"] else ""))
         unsettled = self.journal.unsettled()
         if unsettled:
             self.remind("journal", "Before the run stopped, these were started and never marked done, so they "
@@ -995,14 +1001,44 @@ class Run:
         plan = self.ctx.state.get("plan") or []
         texts = [m.text for m in self.progress.items]
         if [s.get("text") for s in plan] != texts:
-            self.progress.set([{"text": s.get("text")} for s in plan if s.get("text")])
-        changed = False
+            self.progress.set([{"text": s.get("text"), **({"check": milestones.done_when(s["done_when"])}
+                                                          if str(s.get("done_when") or "").strip() else {})}
+                               for s in plan if s.get("text")])
+        changed, closed = False, []
         for s, m in zip(plan, self.progress.items):
             if s.get("status") == "done" and m.state in ("open", "doing"):
-                m.state, m.evidence, changed = "closed", "the plan marks it done", True
+                if m.check.get("kind") == "file":
+                    # A step that names its file closes only when the file is there (no model call).
+                    ok, seen = milestones.file_check(m.check, self.ctx.workdir)
+                    if not ok:
+                        s["status"] = "in_progress"
+                        self.remind("milestone", f"Step {m.id} is not done yet: {seen}. Finish it, or change its "
+                                    "done_when if the plan changed.")
+                        continue
+                    m.evidence = seen
+                else:
+                    m.evidence = "the plan marks it done"
+                m.state, changed = "closed", True
+                closed.append(m)
         if changed:
             self.progress._share()
             self.progress.save()
+        for m in closed:
+            self.milestone_closed(m)
+
+    def milestone_closed(self, m) -> None:
+        """Context at a natural edge (bridge.md 2): a closed milestone gets its short record, and
+        when the history is past half its limit it is compacted now, keeping the records, rather
+        than later in the middle of a step."""
+        notes = [str(n) for n in (self.ctx.state.get("notes") or [])][-3:]
+        self.progress.closed_record(m, m.evidence, [], "; ".join(notes))
+        try:
+            size = context.tokens(self.session.messages(), self.last_prompt)
+        except Exception:
+            return
+        if size > self.context_limit() // 2 and "compact" not in self.control:
+            keep = "\n".join(r for r in self.progress.resume_point()["records"])
+            self.control["compact"] = "Keep these closed milestones as they are:\n" + keep
 
     # ---- finishing ----------------------------------------------------------------------------
 

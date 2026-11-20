@@ -757,6 +757,34 @@ def get_settings(app, **_):
     return store.settings(app.config())
 
 
+@route("GET", "/api/handover")
+def handover_state(app, **_):
+    """Who has the PC (core-next.md C1), for the pill and the Resume button."""
+    from agent import presence
+    h = presence._shared
+    desk = app.config().desktop
+    if h is None:
+        return {"on": desk.get("handover") == "on", "key": desk.get("handover_key"), "paused": False,
+                "registered": False, "label": ""}
+    return {"on": desk.get("handover") == "on", "key": h.key, "paused": h.paused, "why": h.why,
+            "registered": h.registered, "label": presence.label(h)}
+
+
+@route("POST", "/api/handover")
+def handover_act(app, body, **_):
+    """The app's Take over / Resume: the same as the key."""
+    from agent import presence
+    h = presence.shared(str(app.config().desktop.get("handover_key") or "ctrl+alt+pause"))
+    act = (body or {}).get("action")
+    if act == "resume":
+        h.resume()
+    elif act == "pause":
+        h.pause("app")
+    else:
+        raise ApiError(400, "action is pause or resume")
+    return handover_state(app)
+
+
 @route("PUT", "/api/settings")
 def put_settings(app, body, **_):
     store.save_settings(body, app.config())

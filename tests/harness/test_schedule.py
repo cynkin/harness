@@ -85,12 +85,6 @@ def test_linux_units_and_cron():
     assert schedule.cron_line({"id": "abc123", "every": "hour"}, "cmd") == "0 * * * * cmd # cuse-abc123"
 
 
-def test_frozen_refused(monkeypatch):
-    monkeypatch.setattr(schedule.sys, "frozen", True, raising=False)
-    with pytest.raises(schedule.ScheduleError, match="needs the cuse command"):
-        schedule.launcher()
-
-
 def test_active_hours():
     s = {"active_from": "22:00", "active_to": "06:00"}
     assert schedule.in_active_hours(s, dt.datetime(2026, 1, 1, 23, 0))
@@ -187,3 +181,17 @@ def test_server_marks_scheduled(tmp_path):
     t = Session.new("h", root=tmp_path)
     rows = server._marked([{"folder": str(s.dir)}, {"folder": str(t.dir)}])
     assert [r["scheduled"] for r in rows] == ["abc123", None]
+
+
+def test_the_installed_app_schedules_through_its_own_exe(monkeypatch):
+    import sys
+    from cuse import schedule
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", r"C:\Program Files\cuse\cuse-server.exe")
+    assert schedule.command("abc123") == '"C:\Program Files\cuse\cuse-server.exe" run-scheduled abc123'
+
+
+def test_the_frozen_entry_routes_run_scheduled_and_the_helper():
+    from pathlib import Path
+    text = (Path(__file__).parents[2] / "packaging" / "server_entry.py").read_text(encoding="utf-8")
+    assert '["run-scheduled"]' in text and '["--elevated-helper"]' in text
