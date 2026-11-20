@@ -733,7 +733,7 @@ class Chain(Provider):
         return min(limits) if limits else None
 
     def chat(self, messages, tools=None, *, max_tokens=None, thinking=None, on_delta=None, cancel=None,
-             calls=None) -> Reply:
+             calls=None, json_mode: bool = False) -> Reply:
         """`thinking`: None (the role's effort, else the provider's default), a bool, or an effort
         word ("off" | "low" | "medium" | "high"); each model turns it into its own body fields."""
         if thinking is None:
@@ -744,6 +744,8 @@ class Chain(Provider):
             for m in self.models:
                 try:
                     extra = {"calls": calls} if calls else {}
+                    if json_mode:
+                        extra["json_mode"] = True     # a JSON object reply (a constrained answer)
                     return m.chat(messages, tools, max_tokens=max_tokens, thinking=thinking,
                                   on_delta=on_delta, cancel=cancel, **extra)
                 except _Stopped as e:

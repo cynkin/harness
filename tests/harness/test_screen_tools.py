@@ -104,7 +104,7 @@ def test_structure_route_comes_first(ctx, no_vision, monkeypatch):
 def test_marks_route_answers_a_number(ctx, monkeypatch):
     asked = []
 
-    def vision(c, image, prompt):
+    def vision(c, image, prompt, json_reply=False):
         asked.append(prompt)
         n = next(r.n for r in screen._st(c)["regions"] if r.source == "edge")
         return f'{{"index": {n}}}'
@@ -116,7 +116,7 @@ def test_marks_route_answers_a_number(ctx, monkeypatch):
 
 def test_grounding_when_no_mark(ctx, monkeypatch):
     answers = iter(['{"index": 0}', '{"x": 650, "y": 70}'])
-    monkeypatch.setattr(screen, "ask_vision", lambda c, image, prompt: next(answers))
+    monkeypatch.setattr(screen, "ask_vision", lambda c, image, prompt, json_reply=False: next(answers))
     found = screen._find(ctx, HWND, "the green triangle")
     assert found["route"] == "grounding" and found["found"].centre == (650, 70)
 

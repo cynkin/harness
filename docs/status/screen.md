@@ -91,3 +91,11 @@ in `bench/harness_tasks.toml`. Not committed.
   MAI-UI model is put back in the `vision` chain); without it the old guess stands.
 - Still to do: a constrained reply format, `app_survey`, file-dialog and new-window routines, the
   visual claim check, the native pointer, calling `agent/presence.py` before every real input.
+
+## 20 Nov (Opus): constrained mark choice
+- `ask_vision(..., json_reply=True)` asks the vision model for a JSON object (DeepSeek
+  `response_format: json_object`, Ollama `format: json`) through `Chain.chat(json_mode=True)`;
+  `_pick_mark` uses it. The regex reading stays as the fallback.
+- Bench screen: 5/5 (canvas page skipped: needs --browser own).
+- Left in the screen second pass: app_survey, file-dialog and new-window routines, the visual claim
+  check, the native pointer, the canvas page in a visible browser.

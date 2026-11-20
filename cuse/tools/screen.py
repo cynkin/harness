@@ -158,7 +158,7 @@ def _data_uri(image) -> str:
     return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
 
 
-def ask_vision(ctx: Context, image, prompt: str) -> str:
+def ask_vision(ctx: Context, image, prompt: str, json_reply: bool = False) -> str:
     """One question about one picture to the `vision` role's chain, read on its own (an empty
     role never falls back to the driver, which cannot see). Any provider of the chain."""
     from .. import llm
@@ -166,7 +166,8 @@ def ask_vision(ctx: Context, image, prompt: str) -> str:
     chain = llm.Chain([llm.Model(s, ctx.config) for s in specs], "vision")
     reply = chain.chat([{"role": "user", "content": [
         {"type": "text", "text": prompt},
-        {"type": "image_url", "image_url": {"url": _data_uri(image)}}]}], max_tokens=ANSWER_TOKENS, thinking="off")
+        {"type": "image_url", "image_url": {"url": _data_uri(image)}}]}], max_tokens=ANSWER_TOKENS, thinking="off",
+        json_mode=json_reply)
     return reply.content or ""
 
 
@@ -190,7 +191,8 @@ def _pick_mark(ctx: Context, shot, regions, target: str):
     raw = ask_vision(ctx, marked, (
         "Each numbered box marks a region of this window.\n" + sight.listing(regions)[:3000] +
         f"\n\nWhich number is: {target}?\nAnswer 0 unless one box is clearly it. "
-        'Reply with only {"index": <number>, "sure": <0 to 100>, "second": <the next most likely number, or 0>}.'))
+        'Reply with only this JSON: {"index": <number>, "sure": <0 to 100>, "second": <the next most likely '
+        'number, or 0>}.'), json_reply=True)
     m = re.search(r'"index"\s*:\s*(\d+)', raw) or re.search(r"\d+", raw)
     n = int(m.group(1) if m and m.groups() else m.group(0)) if m else 0
     picked = next((r for r in regions if r.n == n), None) if n else None
