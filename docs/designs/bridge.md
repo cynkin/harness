@@ -402,3 +402,18 @@ a mail tab; the header badge; the administrator helper (reviewed by the lead bef
   every mode, because it skips the screen tools' window check. Found by the bench: a run drew
   by sending input from PowerShell.
 - `tests/harness/test_gate_sight.py`: 12 tests.
+
+### As built, 20 Nov (Opus): `browser_sign_in`
+
+- Tool `browser_sign_in(id, what: user | password | code, user)` in `cuse/tools/browser.py`.
+  The page address is read live (`location.href`), a frame's address from CDP's target list, the
+  field's type from the page's own observation (`_field_type`); the model gives only the control
+  id and which part. `vault.secret_for` then runs every check (tick, visible, main agent, not
+  scheduled or remote, organization lock, same site over https, same-site frame, field type).
+- The secret goes from the vault to `page.act`; the result says only "typed the password ... (not
+  shown)", and a typed code is scrubbed from the page read that follows.
+- The tick: a task start may carry `sign_ins: true` (`cuse/app/runs.py` OPTIONS), which sets
+  `security_auto` for that run only; `visible` is false for a headless browser. Nothing in the UI
+  sends it yet: the checkbox, the Settings page that adds sign-ins, and the header badge are left
+  for the UI session. Codes from a mail tab: not built.
+- Tests: `tests/harness/test_sign_in.py` (11), every refusal and the typed path.

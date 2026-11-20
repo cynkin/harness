@@ -878,6 +878,88 @@ def _dialog_facts(args: dict, ctx: Context) -> dict:
             "secret": False}
 
 
+
+def _field_type(c: dict) -> str:
+    """The field's type as the page itself says (observe.js), never as the model says."""
+    if c.get("role") == "password":
+        return "password"
+    if c.get("secret") == "a one-time code":
+        return "one-time-code"
+    if c.get("role") in ("textbox", "combobox", "searchbox"):
+        return "text"
+    return str(c.get("role") or "other")
+
+
+def browser_sign_in(args: dict, ctx: Context) -> ToolResult:
+    """Type a saved sign-in's user name, password or code into a field (bridge.md 4, tick A).
+    The secret goes from the vault to the page; it never reaches a result, the log or a model.
+    The page's address, the field's frame and its type are read from the browser now."""
+    from .. import vault
+    what = str(args.get("what") or "")
+    if what not in ("user", "password", "code"):
+        return ToolResult("what is user, password or code.", ok=False, changed=False)
+    page = _page(ctx)
+    if page is None:
+        return _no_page()
+    state = dict(ctx.state)
+    state["visible"] = bool(getattr(page, "visible", False)) and bool(ctx.state.get("visible", True))
+    why = vault.may_use(state, int(getattr(ctx, "depth", 0) or 0), ctx.state.get("locks"),
+                        "" if state["visible"] else "headless")
+    if why:
+        return ToolResult(f"Nothing was typed: {why}. Call ask_user so the person signs in themself.",
+                          ok=False, changed=False)
+    try:
+        top = str(page.evaluate("location.href") or "")
+    except Exception:
+        return ToolResult("Nothing was typed: the page's address could not be read.", ok=False, changed=False)
+    root = getattr(ctx.config, "root", None) or "."
+    try:
+        entry = vault.find(root, top, str(args.get("user") or ""))
+    except vault.Refused as e:
+        return ToolResult(str(e), ok=False, changed=False)
+    if entry is None:
+        options = vault.choices(root, top)
+        return ToolResult("No saved sign-in fits this page" + (
+            f"; there are several: {json.dumps(options)}. Give `user`." if options else
+            ": ask the person (ask_user) to sign in themself or to save one in Settings."), ok=False, changed=False)
+    c, err = _control(ctx, args["id"])
+    if c is None:
+        return ToolResult(err, ok=False, changed=False)
+    frame_url = ""
+    if c.get("frame"):
+        try:
+            rows = {r["targetId"]: r for r in page.cdp.call("Target.getTargets")["targetInfos"]}
+            frame_url = str(rows[c["frame"]]["url"])
+        except Exception:
+            return ToolResult("Nothing was typed: the frame the field is in could not be checked.",
+                              ok=False, changed=False)
+    try:
+        secret = vault.secret_for(entry, what, top, frame_url, _field_type(c), state,
+                                  int(getattr(ctx, "depth", 0) or 0), ctx.state.get("locks"), "")
+    except vault.Refused as e:
+        return ToolResult(str(e), ok=False, changed=False)
+    before = ctx.state["browser_seen"]
+    ok, _detail = _perform(ctx, page, lambda: page.act(c, text=secret))
+    _detail = None                                  # it may hold the field's value
+    if not ok:
+        return ToolResult(f"Nothing was typed into {_name(c)}: the page did not take it.", ok=False, changed=False)
+    word = {"user": "the user name", "password": "the password", "code": "the code"}[what]
+    out = _report(ctx, page, before, f"typed {word} of the saved sign-in for {vault.for_model(entry)['site']} "
+                  f"into {_name(c)} (not shown)", [])
+    if what != "user" and secret:
+        # A code in a plain text field can show in the page read after it: never in a result.
+        out.text = out.text.replace(secret, "•••")
+        seen = ctx.state.get("browser_seen")
+        if isinstance(seen, dict):
+            for ctl in seen.get("controls") or ():
+                if isinstance(ctl.get("value"), str) and secret in ctl["value"]:
+                    ctl["value"] = ctl["value"].replace(secret, "•••")
+            if isinstance(seen.get("text"), str):
+                seen["text"] = seen["text"].replace(secret, "•••")
+    secret = ""
+    return out
+
+
 # ------------------------------------------------------------------ registration
 
 ID = {"type": "integer", "description": "a control's id from the last browser_read"}
@@ -918,6 +1000,12 @@ TOOLS = [
      {"action": {"type": "string", "enum": ["list", "switch", "close", "back"]},
       "index": {"type": "integer", "description": "a tab number from list; 0 when not needed"}},
      browser_tabs, "act", _page_facts(lambda a: f"tab {a.get('action', '')}")),
+    ("browser_sign_in", "Type the person's saved sign-in into a field of this page: what='user', "
+     "'password' or 'code' (a one-time code from their saved generator). You never see it. Works only "
+     "when the person ticked sign-ins for this session, in a visible browser, on the saved site's own "
+     "page; else it says why and you ask the person. `user`: which one when several are saved, or \"\".",
+     {"id": ID, "what": {"type": "string", "enum": ["user", "password", "code"]}, "user": {"type": "string"}},
+     browser_sign_in, "act", control_facts),
     ("browser_dialog", "Answer the page's own alert, confirm or prompt box: accept=true is OK, false is "
      "Cancel; `text` is a prompt's answer (empty otherwise).",
      {"accept": {"type": "boolean"}, "text": {"type": "string"}}, browser_dialog, "act", _dialog_facts),

@@ -25,7 +25,7 @@ from .approver import AppApprover, Requests
 MAX_RUNNING = 3
 STOP_WAIT = 5.0             # seconds a stopping run gets to close its browsers and write its end
 FINAL = ("done", "doubted", "gave_up", "stopped", "error", "out_of_budget")
-OPTIONS = ("mode", "driver", "workdir", "toolsets", "browser", "effort")
+OPTIONS = ("mode", "driver", "workdir", "toolsets", "browser", "effort", "sign_ins")
 
 
 class Deltas:
@@ -456,7 +456,12 @@ class Runs:
                 loop.run(session.goal, config=cfg, approver=approver, session=session,
                          state={"ask_user": approver.ask_user, "inbox": live.inbox, "pause": live.pause,
                                 "on_delta": deltas, "control": live.control, "on_output": output,
-                                "running": live.running, "secrets": live.secrets},
+                                "running": live.running, "secrets": live.secrets,
+                                # Tick A (bridge.md 4): the person's own tick for this task only,
+                                # in a browser they can see. Off unless the start says true.
+                                "security_auto": options.get("sign_ins") is True,
+                                "visible": cfg.browser.get("use") != "headless",
+                                "scheduled": bool(options.get("scheduled"))},
                          cancel=live.cancel, workdir=workdir, follow_up=follow_up, **self.inject())
             except Exception as e:      # the loop's own errors end it; this is the unexpected rest
                 session.append("end", status="error", answer=f"The run failed: {type(e).__name__}: {str(e)[:300]}",
