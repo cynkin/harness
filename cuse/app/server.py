@@ -734,6 +734,46 @@ def put_settings(app, body, **_):
     return store.settings(app.config())
 
 
+def _sign_ins_locked() -> bool:
+    """True when the organization's policy locks security_auto off (or cannot be read)."""
+    from .. import policy
+    try:
+        return policy.read_org()[1].get("security_auto") is False
+    except Exception:
+        return True
+
+
+# Saved sign-ins (docs/designs/bridge.md, "As built, 20 Nov: browser_sign_in"). The password and
+# the code secret go in only: no route returns them, and no error repeats them.
+@route("GET", "/api/sign_ins")
+def sign_ins(app, **_):
+    from .. import vault
+    return {"locked": _sign_ins_locked(), "items": vault.listing(app.config().root)}
+
+
+@route("POST", "/api/sign_ins")
+def add_sign_in(app, body, **_):
+    from .. import vault
+    if _sign_ins_locked():
+        raise ApiError(403, "Your organization does not allow this.")
+    try:
+        return vault.add(app.config().root, str(body.get("site") or ""), str(body.get("user") or ""),
+                         str(body.get("password") or ""), str(body.get("code") or ""),
+                         bool(body.get("subdomains")))
+    except (vault.Refused, ValueError) as e:
+        raise ApiError(400, f"Not saved: {e}") from None
+
+
+@route("DELETE", "/api/sign_ins/{sid}")
+def remove_sign_in(app, sid, **_):
+    from .. import vault
+    if _sign_ins_locked():
+        raise ApiError(403, "Your organization does not allow this.")
+    if not vault.remove(app.config().root, sid):
+        raise ApiError(404, "No such saved sign-in.")
+    return {"ok": True}
+
+
 @route("PUT", "/api/keys/{provider}")
 def put_key(app, provider, body, **_):
     store.set_key(provider, body.get("key", ""), app.config().root)

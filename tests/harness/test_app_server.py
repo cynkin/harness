@@ -424,3 +424,38 @@ def test_the_server_prints_one_ready_line_and_exits_with_its_parent(tmp_path):
         parent.kill()
         if server.poll() is None:
             server.kill()
+
+
+def test_saved_sign_ins_never_return_their_secrets(make, tmp_path, monkeypatch):
+    from cuse import policy
+    monkeypatch.setattr(policy, "org_path", lambda: tmp_path / "no-org.toml")
+    c = make()
+    password, secret = "pw-very-secret-9876", "JBSWY3DPEHPK3PXP"
+    status, body, _ = c.call("POST", "/api/sign_ins", {"site": "https://example.com/login", "user": "me@x.org",
+                                                         "password": password, "code": secret})
+    assert status == 200 and body["origin"] == "https://example.com" and body["has_code"] is True
+    listed = c.call("GET", "/api/sign_ins")[1]
+    assert listed["locked"] is False and [e["id"] for e in listed["items"]] == [body["id"]]
+    for path in ("/api/sign_ins", "/api/state", "/api/settings"):
+        text = json.dumps(c.call("GET", path)[1])
+        assert password not in text and secret not in text
+    status, err, _ = c.call("POST", "/api/sign_ins", {"site": "http://example.com", "user": "u", "password": password})
+    assert status == 400 and password not in json.dumps(err) and "https" in json.dumps(err)
+    status, err, _ = c.call("POST", "/api/sign_ins", {"site": "https://a.org", "user": "u", "password": password,
+                                                       "code": "not!a!secret"})
+    assert status == 400 and password not in json.dumps(err) and "not!a!secret" not in json.dumps(err)
+    assert c.call("DELETE", f"/api/sign_ins/{body['id']}")[1] == {"ok": True}
+    assert c.call("DELETE", f"/api/sign_ins/{body['id']}")[0] == 404
+    assert c.call("GET", "/api/sign_ins")[1]["items"] == []
+
+
+def test_saved_sign_ins_are_read_only_when_the_organization_locks_them(make, tmp_path, monkeypatch):
+    from cuse import policy
+    org = tmp_path / "org.toml"
+    org.write_text("[locks]\nsecurity_auto = false\n", encoding="utf-8")
+    monkeypatch.setattr(policy, "org_path", lambda: org)
+    c = make()
+    assert c.call("GET", "/api/sign_ins")[1]["locked"] is True
+    status, err, _ = c.call("POST", "/api/sign_ins", {"site": "https://a.org", "user": "u", "password": "p"})
+    assert status == 403 and "organization" in json.dumps(err)
+    assert c.call("DELETE", "/api/sign_ins/abcd")[0] == 403

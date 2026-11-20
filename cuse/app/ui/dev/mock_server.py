@@ -27,6 +27,7 @@ UI = Path(__file__).resolve().parents[1]
 REPO = UI.parents[2]
 TOKEN = "dev"
 WORKDIR = r"C:\Users\you\AppData\Roaming\cuse\work"
+SIGN_INS = [{"id": "0000000a", "origin": "https://example.com", "user": "me@example.com", "has_code": True, "subdomains": False, "added": "2026-11-19"}]
 LOCK = threading.RLock()
 CLIENTS = []                # one queue per open event stream
 REQ_IDS = itertools.count(1)
@@ -612,6 +613,22 @@ class Handler(BaseHTTPRequestHandler):
         if not p:
             return self._err(404, "no such endpoint")
         key = (method, p[0])
+        if p[0] == "sign_ins":           # saved sign-ins: secrets go in, never come back
+            if method == "GET":
+                return self._send(200, {"locked": False, "items": SIGN_INS})
+            if method == "POST":
+                site = str(body.get("site") or "")
+                if not site.startswith("https://"):
+                    return self._err(400, "Not saved: the page is not on https")
+                if not body.get("user") or not body.get("password"):
+                    return self._err(400, "Not saved: A sign-in needs a user name and a password.")
+                e = {"id": f"{len(SIGN_INS) + 1:08x}", "origin": site.split("/")[0] + "//" + site.split("/")[2],
+                     "user": body["user"], "has_code": bool(body.get("code")), "subdomains": bool(body.get("subdomains")), "added": "2026-11-20"}
+                SIGN_INS.append(e)
+                return self._send(200, e)
+            if method == "DELETE" and len(p) == 2:
+                SIGN_INS[:] = [e for e in SIGN_INS if e["id"] != p[1]]
+                return self._send(200, {"ok": True})
         if p == ["first-run"] and method == "POST":
             for pr in STATE["providers"]:
                 pr["has_key"] = (not body.get("on")) and pr["name"] in SAVED_KEYS

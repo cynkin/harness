@@ -436,7 +436,8 @@ class Runs:
         Only a session nothing else has written to yet: its log is the start line alone."""
         workdir = Path(options["workdir"]).resolve() if options.get("workdir") else self.workdir(cfg)
         start = {**session._events[0], "mode": cfg.mode, "workdir": str(workdir),
-                 "toolsets": list(cfg.toolsets), "model": (cfg.chain("driver") or [None])[0]}
+                 "toolsets": list(cfg.toolsets), "model": (cfg.chain("driver") or [None])[0],
+                 "sign_ins": options.get("sign_ins") is True}
         line = json.dumps(start, ensure_ascii=False, default=str)
         (session.dir / "events.jsonl").write_text(line + "\n", encoding="utf-8")
         session._events[0] = json.loads(line)

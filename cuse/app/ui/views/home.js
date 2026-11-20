@@ -37,6 +37,16 @@ export function renderHome(root, goal = null) {
   const model = select('Model', [['', `Default${cfg.models?.driver?.[0] ? ` (${cfg.models.driver[0]})` : ''}`], ...models.map((m) => [m, m])], '');
   const browserUse = cfg.browser?.use || 'own';
   const browser = select('Browser', BROWSERS, browserUse);
+  // Tick A (docs/designs/bridge.md 4): this task only, off for every new task, never remembered.
+  const signIns = h('input', { type: 'checkbox' });
+  const signInsWhy = h('span', { class: 'nt-hint' });
+  const syncSignIns = () => {
+    const hidden = browser.value === 'headless';
+    signIns.disabled = hidden;
+    if (hidden) signIns.checked = false;
+    signInsWhy.textContent = hidden ? 'Only in a browser you can see: pick a visible browser first.' : 'Uses your saved sign-ins (Settings › Sign-ins) in this task only.';
+  };
+  browser.addEventListener('change', syncSignIns); syncSignIns();
   const folder = h('input', { class: 'input mono', type: 'text', value: state.info?.workdir || '', 'aria-label': 'Working folder', spellcheck: 'false' });
   const on = new Set(cfg.toolsets || Object.keys(TOOLSETS));
   const chips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Tool sets' }, Object.entries(TOOLSETS).map(([k, label]) =>
@@ -51,7 +61,7 @@ export function renderHome(root, goal = null) {
       await startTask({
         goal: text, mode: mode.value, workdir: folder.value.trim() || undefined, driver: model.value || undefined,
         effort: effort.value || undefined,
-        browser: browser.value, toolsets: [...chips.querySelectorAll('input:checked')].map((x) => x.value),
+        browser: browser.value, sign_ins: signIns.checked && !signIns.disabled ? true : undefined, toolsets: [...chips.querySelectorAll('input:checked')].map((x) => x.value),
       });
       writeDraft(null);
     } catch (e) { err.textContent = e.message; err.hidden = false; start.disabled = false; }
@@ -66,6 +76,7 @@ export function renderHome(root, goal = null) {
     h('summary', null, icon('chevronRight'), h('span', null, 'Model, browser and tools')),
     h('div', { class: 'nt-more-body' },
       h('div', { class: 'nt-row' }, setting('Model', model), setting('Browser', browser)),
+      h('label', { class: 'check nt-signins' }, signIns, h('span', null, 'Handle sign-ins and codes in this task'), signInsWhy),
       browserUse === 'everyday' ? h('p', { class: 'nt-hint warn' }, icon('alert'), 'Your current browser is selected. It is experimental: use a separate browser for safer task isolation.') : null,
       h('div', { class: 'nt-setting' }, h('span', { class: 'nt-label' }, 'Tool sets'), chips)));
   el = { goal: goalEl };

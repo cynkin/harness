@@ -164,7 +164,7 @@ function renderHead() {
     started ? `started ${clockTime(started)}` : null,
   ].filter(Boolean);
   // The clock ticks every second: only the facts change then, so focus and an open menu stay put.
-  const sig = JSON.stringify([shown, goal, status, v, !!(s?.folder || s?.workdir), (state.pinnedSessions || []).includes(shown)]);
+  const sig = JSON.stringify([shown, goal, status, v, r.events.find((e) => e.type === 'start')?.sign_ins === true, !!(s?.folder || s?.workdir), (state.pinnedSessions || []).includes(shown)]);
   if (sig === headSig && el.head.firstChild) { const t = el.head.querySelector('.menu-trigger'); if (t) t.title = [goal, v?.[1], facts.join(' · '), hoverFacts(r, s)].filter(Boolean).join('\n'); return; }
   headSig = sig;
   const actions = [];
@@ -198,6 +198,7 @@ function renderHead() {
     kind !== 'done' && kind !== 'none' ? h('span', { class: `strip-mark k-${kind}`, role: 'img', 'aria-label': v?.[1] || '', title: v?.[1] || '' }, glyph(kind)) : null,
     ['need', 'unsure', 'doubt'].includes(kind) ? h('span', { class: `strip-word k-${kind}` }, v[1]) : null,
     menu,
+    r.events.find((e) => e.type === 'start')?.sign_ins === true ? h('span', { class: 'strip-badge', title: 'This task may type your saved sign-ins and codes' }, 'Sign-ins on') : null,
     el.facts = h('span', { class: 'strip-facts num', hidden: true }),
     actions.length ? h('span', { class: 'strip-acts', role: 'group', 'aria-label': 'Run' }, actions) : null);
   document.title = `${goal.slice(0, 60)} · cuse`;

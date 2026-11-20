@@ -417,3 +417,18 @@ a mail tab; the header badge; the administrator helper (reviewed by the lead bef
   sends it yet: the checkbox, the Settings page that adds sign-ins, and the header badge are left
   for the UI session. Codes from a mail tab: not built.
 - Tests: `tests/harness/test_sign_in.py` (11), every refusal and the typed path.
+
+#### The app's part (20 Nov)
+
+- **Tick A on the new-task form** ("Model, browser and tools"): "Handle sign-ins and codes in this
+  task", off for every new task and never remembered. It sends `sign_ins: true` in the start
+  options; it is disabled, with the reason, while the hidden browser is chosen. The start event
+  carries `sign_ins`, and the task strip shows a "Sign-ins on" badge from it.
+- **Settings › Sign-ins**: `GET /api/sign_ins` → `{locked, items: vault.listing}`;
+  `POST /api/sign_ins` `{site, user, password, code?, subdomains?}` → `vault.add`'s public entry
+  (its Refused/ValueError text as a 400, which never repeats the values); `DELETE
+  /api/sign_ins/{id}`. No route returns a password or code secret; the form uses password fields
+  and clears them after saving. When the organization's policy locks `security_auto` off (or
+  cannot be read), the page is read-only with "Your organization does not allow this" and the
+  writes answer 403.
+- Tests: `tests/harness/test_app_server.py` (`..._never_return_their_secrets`, `..._read_only_when_the_organization_locks_them`).

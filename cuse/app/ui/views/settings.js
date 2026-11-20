@@ -9,7 +9,7 @@ import { skeleton, errorBox } from './run.js';
 import { showResult, openDiagnostics } from './sheets.js';
 
 const SECTIONS = [
-  ['models', 'Models and keys', 'cpu'], ['permissions', 'Permissions', 'shield'], ['limits', 'Limits', 'gauge'],
+  ['models', 'Models and keys', 'cpu'], ['permissions', 'Permissions', 'shield'], ['signins', 'Sign-ins', 'key'], ['limits', 'Limits', 'gauge'],
   ['workspace', 'Workspace', 'folder'], ['memory', 'Memory', 'bookmark'], ['skills', 'Skills', 'book'], ['connections', 'Connections', 'branch'], ['appearance', 'Appearance', 'sun'], ['about', 'About', 'info'],
 ];
 // Where the agent browses, with what each choice means for the person.
@@ -55,7 +55,7 @@ function render() {
   clear(el.root, nav, h('div', { class: 'set-scroll' }, el.page));
   const title = SECTIONS.find(([k]) => k === state.section)?.[1] || '';
   el.page.append(h('h1', { class: 'set-title' }, title));
-  ({ models, permissions, limits, workspace, memory, skills, connections, appearance, about })[state.section]?.();
+  ({ models, permissions, signins, limits, workspace, memory, skills, connections, appearance, about })[state.section]?.();
   if (had) (nav.querySelector(`[data-k="${had}"]`) || nav.querySelector('.set-link.on'))?.focus();
 }
 
@@ -416,6 +416,39 @@ function about() {
 }
 
 // --- Connections (read-only: edited in cuse.toml) ---
+
+// Saved sign-ins (docs/designs/bridge.md, "As built, 20 Nov: browser_sign_in"). The password and
+// code secret only go in: the server never sends them back, and the form clears after saving.
+async function signins() {
+  el.page.append(h('p', { class: 'muted' }, 'A task you tick “Handle sign-ins and codes” for may type these on their own site, in a browser you can see. The agent never sees the password or the code.'));
+  const slot = h('div', null, skeleton(2));
+  el.page.append(slot);
+  let data;
+  try { data = await get('/api/sign_ins'); } catch (e) { clear(slot, errorBox(e)); return; }
+  const list = h('div', { class: 'signin-list' }, data.items.length ? data.items.map((e) => h('div', { class: 'signin-row' },
+    h('span', { class: 'signin-site mono' }, e.origin + (e.subdomains ? ' (and its subdomains)' : '')),
+    h('span', { class: 'signin-user' }, e.user),
+    e.has_code ? h('span', { class: 'signin-code small muted' }, 'with code') : null,
+    data.locked ? null : button('Remove', async () => {
+      try { await del(`/api/sign_ins/${enc(e.id)}`); toast('Sign-in removed'); render(); } catch (x) { toast(x.message, 'error'); }
+    }, { kind: 'quiet small danger' }))) : h('p', { class: 'small muted' }, 'No saved sign-ins.'));
+  if (data.locked) { clear(slot, section('Saved', h('p', { class: 'nt-hint warn' }, icon('alert'), 'Your organization does not allow this.'), list)); return; }
+  const input = (label, type, extra = {}) => h('input', { class: 'input', type, 'aria-label': label, placeholder: label, autocomplete: type === 'password' ? 'new-password' : 'off', spellcheck: 'false', ...extra });
+  const site = input('Site address (https://…)', 'url'), user = input('User name', 'text');
+  const pass = input('Password', 'password'), code = input('Authenticator secret (optional)', 'password');
+  const subs = h('input', { type: 'checkbox' });
+  const err = h('p', { class: 'error-text', role: 'alert', hidden: true });
+  const save = button('Save sign-in', async () => {
+    save.disabled = true; err.hidden = true;
+    try {
+      await post('/api/sign_ins', { site: site.value.trim(), user: user.value, password: pass.value, code: code.value, subdomains: subs.checked });
+      pass.value = code.value = ''; toast('Sign-in saved'); render();
+    } catch (x) { err.textContent = x.message; err.hidden = false; save.disabled = false; }
+  }, { kind: 'primary' });
+  clear(slot, section('Saved', list),
+    section('Add a sign-in', h('div', { class: 'signin-form' }, site, user, pass, code,
+      h('label', { class: 'check' }, subs, h('span', null, 'Also its subdomains')), err, h('div', { class: 'row' }, save))));
+}
 
 async function connections() {
   const servers = h('div', null, skeleton(2));
