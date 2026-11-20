@@ -39,7 +39,7 @@ def test_a_winforms_window_is_listed_read_and_clicked_off_screen():
     script.write_text(WINFORMS, encoding="utf-8")
     pt = w.POINT()
     ctypes.windll.user32.GetCursorPos(ctypes.byref(pt))
-    before = (pt.x, pt.y)
+    before, began = (pt.x, pt.y), time.monotonic()
     assert app.use_own_desktop() == ""
     try:
         ps = str(Path(os.environ["SystemRoot"]) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe")
@@ -61,4 +61,6 @@ def test_a_winforms_window_is_listed_read_and_clicked_off_screen():
     finally:
         app.leave_own_desktop()
     ctypes.windll.user32.GetCursorPos(ctypes.byref(pt))
-    assert before == (pt.x, pt.y)
+    from agent import presence
+    if presence.idle_seconds() >= time.monotonic() - began:    # the person did not touch the PC meanwhile
+        assert before == (pt.x, pt.y)
