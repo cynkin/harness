@@ -4,6 +4,7 @@
 import { BROWSERS } from './settings.js';
 import { h, clear, button } from '../dom.js';
 import { get } from '../api.js';
+import { slashMenu, attachments } from '../ui/compose.js';
 import { icon } from '../icons.js';
 import { state, MODES } from '../store.js';
 import { startTask } from '../app.js';
@@ -69,18 +70,23 @@ export function renderHome(root, goal = null) {
     h('label', { class: 'chip' }, h('input', { type: 'checkbox', checked: on.has(k), value: k, disabled: k === 'core' || denied.has(k) }), h('span', { title: denied.has(k) ? 'Set by your organization' : null }, label))));
   const err = h('p', { class: 'error-text', role: 'alert', hidden: true });
   const start = button('Start task', () => go(), { kind: 'primary big', icon: 'play', 'aria-keyshortcuts': 'Control+Enter', title: 'Start task (Ctrl+Enter)' });
+  // "/" lists the custom commands (the server expands "/name args"); files and images attach
+  // with the paperclip, by dropping on the card or by pasting, into the chosen working folder.
+  const menu = slashMenu(goalEl);
+  const att = attachments({ workdir: () => folder.value.trim(), onError: (t) => { err.textContent = t; err.hidden = false; } });
   const go = async () => {
     const text = goalEl.value.trim();
     if (!text) { err.textContent = 'Write what the PC should do first.'; err.hidden = false; goalEl.focus(); return; }
+    if (att.busy()) { err.textContent = 'Wait a moment: an attachment is still being saved.'; err.hidden = false; return; }
     start.disabled = true; err.hidden = true;
     try {
       await startTask({
-        goal: text, mode: mode.value, workdir: folder.value.trim() || undefined, driver: model.value || undefined,
+        goal: text + att.suffix(), mode: mode.value, workdir: folder.value.trim() || undefined, driver: model.value || undefined,
         effort: effort.value || undefined,
         browser: browser.value, sign_ins: signIns.checked && !signIns.disabled ? true : undefined,
         admin: admin.checked && !admin.disabled ? true : undefined, profile: profile.value || undefined, toolsets: [...chips.querySelectorAll('input:checked')].map((x) => x.value),
       });
-      writeDraft(null);
+      writeDraft(null); att.clear();
     } catch (e) { err.textContent = e.message; err.hidden = false; start.disabled = false; }
   };
   goalEl.addEventListener('input', () => writeDraft(goalEl.value));
@@ -102,7 +108,8 @@ export function renderHome(root, goal = null) {
     h('header', { class: 'nt-head' },
       h('h1', { class: 'nt-title' }, 'New task')),
     h('div', { class: 'nt-sheet' },
-      goalEl,
+      h('div', { class: 'nt-goal-wrap' }, menu.root, goalEl),
+      h('div', { class: 'nt-attach' }, att.button, att.input, att.chips),
       h('div', { class: 'nt-settings', role: 'group', 'aria-label': 'Settings for this task' },
         setting('Mode', mode), setting('Effort', effort),
         h('div', { class: 'nt-setting nt-folder' }, h('span', { class: 'nt-label' }, 'Working folder'),
@@ -116,6 +123,7 @@ export function renderHome(root, goal = null) {
       h('div', { class: 'nt-idea-row' }, IDEAS.map(([ic, title, text]) => h('button', { class: 'nt-idea', type: 'button', onclick: () => { goalEl.value = text; writeDraft(text); goalEl.focus(); goalEl.setSelectionRange(text.length, text.length); } },
         icon(ic), h('span', null, title))))),
   ));
+  att.wire(root.querySelector('.nt-sheet'));
   root.scrollTop = 0;
   requestAnimationFrame(() => { if (!document.querySelector('.scrim')) goalEl.focus(); });
 }

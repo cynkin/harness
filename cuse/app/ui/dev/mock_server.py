@@ -629,6 +629,20 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, MOCK_TASKS)
             if method == "POST" and len(p) == 5:
                 return self._send(200, {"ok": True})
+        if p == ["commands"] and method == "GET":
+            return self._send(200, [
+                {"name": "review", "description": "Review the changes in a folder", "hint": "/review <folder>", "level": "home"},
+                {"name": "release-notes", "description": "Write release notes from the git log", "hint": "/release-notes <since tag>", "level": "project"},
+                {"name": "pdf-split", "description": "Split a PDF into pages", "hint": "/pdf-split <file>", "level": "plugin"}])
+        if p == ["attachments"] and method == "POST":
+            import base64 as _b64
+            try:
+                n = len(_b64.b64decode(str(body.get("data") or ""), validate=True))
+            except ValueError:
+                return self._err(400, "data is the file in base64")
+            if not n or n > 25 * 1024 * 1024:
+                return self._err(400, "an attachment is 1 byte to 25 MB")
+            return self._send(200, {"path": f"attachments/{body.get('name')}", "bytes": n})
         if p == ["handover"]:            # presence (C1): on, paused, the key's label
             if method == "POST":
                 HANDOVER["paused"] = body.get("action") == "pause"

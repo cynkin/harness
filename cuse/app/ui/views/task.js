@@ -7,6 +7,7 @@ import { h, clear, button, duration, money, count, isLive, toMs, liveSeconds, cl
 import { icon } from '../icons.js';
 import { state, set, on, run as runOf, currentSession, touch, modeLabel, memo, base, MODES } from '../store.js';
 import { createSelect } from '../ui/select.js';
+import { slashMenu, attachments } from '../ui/compose.js';
 import { createPanes } from '../ui/panes.js';
 import { md } from '../ui/markdown.js';
 import { openShortcuts } from '../ui/shortcuts.js';
@@ -707,39 +708,20 @@ function dock() {
   // Send: a filled return glyph, live when there is text.
   const send = h('button', { class: 'dock-send', type: 'button', 'aria-keyshortcuts': 'Control+Enter', onclick: () => submit() },
     sendGlyph(), h('span', { class: 'sr-only' }, 'Continue'));
-  const picker = h('ul', { class: 'cmd-pick', role: 'listbox', 'aria-label': 'Commands', hidden: true });
-  let pickAt = 0, picks = [];
+  // A "/" at the start lists the app's commands and the person's own (compose.js); files and
+  // images are attached with the paperclip, by dropping or by pasting.
+  const menu = slashMenu(ta, { local: COMMANDS, onLocal: () => submit() });
+  const att = attachments({ workdir: () => currentSession()?.workdir || currentSession()?.folder || '', onError: (t) => toast(t, 'error') });
   const root = h('div', { class: 'dock', role: 'region', 'aria-label': 'Write to this task' },
-    picker,
-    h('div', { class: 'dock-box' }, h('div', { class: 'dock-field' }, ta), send),
+    menu.root,
+    att.chips,
+    h('div', { class: 'dock-box' }, att.button, att.input, h('div', { class: 'dock-field' }, ta), send),
     h('div', { class: 'dock-under' }, mode, h('span', { class: 'spacer' }), effort));
+  att.wire(root);
   const grow = () => { ta.style.height = 'auto'; ta.style.height = `${Math.min(ta.scrollHeight + 2, 220)}px`; };
   const sync = () => { send.classList.toggle('live', !!ta.value.trim()); send.disabled = !ta.value.trim(); };
-  // A "/" at the start lists the commands that match what follows it.
-  function drawPicker() {
-    const v = ta.value;
-    picks = /^\/\S*$/.test(v) ? COMMANDS.filter(([c]) => c.startsWith(v.toLowerCase())) : [];
-    picker.hidden = !picks.length;
-    ta.setAttribute('aria-expanded', String(!!picks.length));
-    if (!picks.length) { ta.removeAttribute('aria-activedescendant'); return; }
-    pickAt = Math.min(pickAt, picks.length - 1);
-    clear(picker, picks.map(([c, what], i) => h('li', {
-      id: `cmd-${i}`, role: 'option', 'aria-selected': String(i === pickAt), class: i === pickAt ? 'on' : '',
-      onmousedown: (ev) => { ev.preventDefault(); choose(i); },
-    }, h('span', { class: 'mono' }, c), h('span', { class: 'cmd-what' }, what))));
-    ta.setAttribute('aria-activedescendant', `cmd-${pickAt}`);
-  }
-  function choose(i) { ta.value = picks[i][0]; picker.hidden = true; submit(); }
-  ta.setAttribute('aria-controls', 'cmd-pick');
-  picker.id = 'cmd-pick';
-  ta.addEventListener('input', () => { grow(); sync(); pickAt = 0; drawPicker(); });
-  ta.addEventListener('blur', () => { picker.hidden = true; });
+  ta.addEventListener('input', () => { grow(); sync(); });
   ta.addEventListener('keydown', (ev) => {
-    if (!picker.hidden && picks.length) {
-      if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') { ev.preventDefault(); pickAt = (pickAt + (ev.key === 'ArrowDown' ? 1 : picks.length - 1)) % picks.length; drawPicker(); return; }
-      if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); choose(pickAt); return; }
-      if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); picker.hidden = true; return; }
-    }
     if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); submit(); }
     else if (ev.key === 'Escape' && !ev.isComposing) { ev.preventDefault(); ta.blur(); }   // Esc leaves the field; the text stays
   });
@@ -751,19 +733,21 @@ function dock() {
     if (!text || busy || !state.current) { ta.focus(); return; }
     // A local command is answered in the view; it never reaches the agent or an approval.
     const cmd = text.toLowerCase();
-    if (COMMANDS.some(([c]) => c === cmd)) { ta.value = ''; grow(); sync(); picker.hidden = true; localCard(cmd); return; }
+    if (COMMANDS.some(([c]) => c === cmd)) { ta.value = ''; grow(); sync(); localCard(cmd); return; }
+    if (att.busy()) { toast('Wait a moment: an attachment is still being saved.'); return; }
+    const full = text + att.suffix();
     busy = true; send.disabled = true;
     const level = effort.value && !effort.disabled ? { effort: effort.value } : {};
     if (modeTouched && mode.value) level.mode = mode.value;
     try {
       if (live()) {
-        await post(`/api/sessions/${enc(state.current)}/message`, { text });
+        await post(`/api/sessions/${enc(state.current)}/message`, { text: full });
         toast('Note sent. The agent reads it before its next step.');
       } else {
-        await post(`/api/sessions/${enc(state.current)}/follow_up`, { text, ...level });
+        await post(`/api/sessions/${enc(state.current)}/follow_up`, { text: full, ...level });
         refreshSessions();
       }
-      ta.value = ''; grow();
+      ta.value = ''; grow(); att.clear();
       atBottom = true;
     } catch (e) { fail(e); }
     finally { busy = false; sync(); }

@@ -1875,6 +1875,21 @@ ul.md-list ul.md-list { list-style-type: circle; }
 .det-summary { display: flex; flex-direction: column; padding: 4px 2px; }
 .det-group { margin-bottom: var(--head-gap, 20px); }
 .det-h { font-size: 12px; font-weight: 600; letter-spacing: .02em; color: var(--text-2); margin-bottom: 8px; }
+/* Composer: the "/" menu's level tag, the paperclip and attachment chips */
+.cmd-level { margin-left: auto; font-size: 10.5px; padding: 0 6px; border-radius: 999px; border: 1px solid var(--line-strong); color: var(--text-3); }
+.nt-goal-wrap { position: relative; }
+.attach-btn { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); cursor: pointer; align-self: flex-end; }
+.attach-btn:hover { background: var(--bg-hover); color: var(--text); }
+.attach-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.attach-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 240px; height: 28px; padding: 0 4px 0 6px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--bg-raised); font-size: 12px; }
+.attach-chip.pending { opacity: .6; }
+.attach-chip img { width: 20px; height: 20px; object-fit: cover; border-radius: 3px; }
+.attach-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attach-x { display: inline-flex; border: 0; background: none; color: var(--text-3); cursor: pointer; padding: 2px; border-radius: 4px; }
+.attach-x:hover { color: var(--text); background: var(--bg-hover); }
+.nt-attach { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
+.nt-attach .attach-btn { align-self: center; }
+.drop-on { outline: 2px dashed var(--accent); outline-offset: 2px; }
 /* Presence pill (C1) */
 .handover-pill { flex: none; display: inline-flex; align-items: center; gap: 8px; height: 24px; padding: 0 4px 0 10px; border-radius: 999px; font-size: 11.5px; color: var(--text-2); border: 1px solid var(--line-strong); white-space: nowrap; }
 .handover-pill.paused { color: var(--warn); border-color: currentColor; }
