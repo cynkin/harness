@@ -484,3 +484,25 @@ saying `untrusted_line` at run start, and showing `before` beside the new conten
   `{"type": "task"}` events. The board view itself is with the UI session.
 - Not yet: `waiting` and the task's label on a child's approval (it is asked like the starter's),
   `isolate` worktrees, the terminal `/tasks`, a profile lowering the task limits.
+
+## As built (20 Nov 2026): W22, section 6 (plugins)
+
+- `cuse/plugins.py`; `cuse plugin add <folder|.zip> | list | enable <name> <hooks|mcp|tools> |
+  disable | remove`. Install copies to `<home>/plugins/<name>/<version>/` and writes
+  `plugins.lock` (SHA-256 of every file, already a protected harness file). Nothing is run;
+  links, paths outside the plugin, zip-slip and manifests naming policy, rules or providers
+  are refused.
+- Each load re-hashes: a changed, missing or added file turns the whole plugin off and says
+  which file (a line in `cfg.ignored`, shown at run start).
+- `enable` shows exactly what will run and asks in the terminal; it is a trust entry
+  `plugin:<name>@<version>:<cap>` over that content, so another version or another hooks file
+  needs a new yes. Organization `plugins_allowed` is honoured.
+- Enabled hooks join `cfg.hooks`; enabled servers join `cfg.mcp` as `<plugin>-<server>`; the
+  plugin's `tools` server is entered with `sandbox = "on"`, which the MCP manager refuses
+  until the sandbox has a live pipe: no plugin code runs in the harness process or outside it.
+- Agents and profiles from an intact plugin load like a project's (project agent, narrowing
+  profile).
+- Not yet: skills and commands from plugins, fetching from git, `cuse plugin update` with a
+  capability diff, signed plugins, the app's plugin page. Found on the way: trusted
+  `project_hooks` / `project_mcp` from a project file are stored in Config but nothing reads
+  them yet.

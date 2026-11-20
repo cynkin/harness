@@ -130,6 +130,8 @@ def folders(root, workdir) -> list[tuple[Path, str]]:
     out = [(Path(root) / "agents", "home")]
     if workdir:
         out.append((Path(workdir) / PROJECT_FILE.parent / "agents", "project"))
+    from . import plugins
+    out += [(d, "project") for d in plugins.folders(root, "agents")]   # a plugin's: like a project's
     return out
 
 

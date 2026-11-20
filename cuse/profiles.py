@@ -31,6 +31,8 @@ def folders(root: Path, workdir: Path | None) -> list[tuple[Path, str]]:
     out = [(Path(root) / "profiles", "home")]
     if workdir:
         out.append((Path(workdir) / PROJECT_FILE.parent / "profiles", "project"))
+    from . import plugins
+    out += [(d, "project") for d in plugins.folders(root, "profiles")]  # may only narrow
     return out
 
 

@@ -72,7 +72,7 @@ def ask_user(question: str) -> str:
         return ""
 
 
-SUBCOMMANDS = ("sessions", "search", "doctor", "schedule", "run-scheduled", "stats", "policy", "trust", "config", "profiles", "mcp")
+SUBCOMMANDS = ("sessions", "search", "doctor", "schedule", "run-scheduled", "stats", "policy", "trust", "config", "profiles", "mcp", "plugin")
 
 
 def main(argv=None) -> int:
@@ -235,6 +235,8 @@ def subcommand(name: str, rest: list[str]) -> int:
         return config_command(rest)
     if name == "mcp":
         return mcp_command(rest)
+    if name == "plugin":
+        return plugin_command(rest)
     if name == "profiles":
         from . import profiles
         for p in profiles.listing(config_module.load().root, Path.cwd()):
@@ -435,6 +437,54 @@ def config_command(rest: list[str]) -> int:
             print(f"  - {p}")
         bad += len(problems)
     return 1 if bad else 0
+
+
+def plugin_command(rest: list[str]) -> int:
+    """`cuse plugin add <folder|.zip>` (copies; runs nothing), `list`, `enable <name> <hooks|mcp|tools>`
+    (shows exactly what will run, asks here), `disable <name> <cap>`, `remove <name>`."""
+    from . import plugins
+    root = config_module.load().root
+    act, args = (rest[0] if rest else "list"), rest[1:]
+    try:
+        if act == "add" and len(args) == 1:
+            e = plugins.add(root, args[0])
+            print(f"Installed {e['name']} {e['version']}" + (f" (was {e['replaced']})" if e["replaced"] else "")
+                  + ". Agents and profiles in it are on; hooks, servers and tools stay off until you enable each.")
+            return 0
+        if act == "list":
+            rows = plugins.installed(root)
+            for r in rows:
+                print(f"{r['name']} {r['version']}: {r['description']}" + (f"  !! off: {r['problem']}" if r["problem"] else ""))
+                for cap, state in r["caps"].items():
+                    print(f"  {cap}: {'on' if state == 'trusted' else 'off (' + state + ')'}")
+            if not rows:
+                print("No plugins installed.")
+            return 0
+        if act == "enable" and len(args) == 2:
+            name, cap = args
+            row = next((r for r in plugins.installed(root) if r["name"] == name), None)
+            if row is None or row["problem"] or cap not in row.get("values", {}):
+                print(f"!! {name}: " + ((row or {}).get("problem") or f"nothing called {cap} to enable"))
+                return 1
+            print(f"{name} {row['version']} {cap} will run exactly this:\n"
+                  + json.dumps(row["values"][cap], indent=1)[:4000])
+            if input("Turn it on? [y/N] ").strip().lower() != "y":
+                print("Left off.")
+                return 0
+            plugins.enable(root, name, cap)
+            print("On. A change to any file of the plugin turns it off again.")
+            return 0
+        if act == "disable" and len(args) == 2:
+            print("Off." if plugins.disable(root, *args) else "It was not on.")
+            return 0
+        if act == "remove" and len(args) == 1:
+            print("Removed." if plugins.remove(root, args[0]) else f"No plugin {args[0]!r}.")
+            return 0
+    except (plugins.PluginError, ValueError, OSError) as e:
+        print(f"!! {e}")
+        return 1
+    print("usage: cuse plugin add <folder|.zip> | list | enable <name> <hooks|mcp|tools> | disable <name> <cap> | remove <name>")
+    return 2
 
 
 def mcp_command(rest: list[str]) -> int:

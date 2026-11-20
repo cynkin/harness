@@ -104,6 +104,11 @@ class Config:
 def load(path: Path | None = None, workdir: Path | None = None) -> Config:
     """The home cuse.toml; then, with `workdir`, <workdir>/.cuse/cuse.toml, which may only narrow."""
     cfg = _load_home(path)
+    try:
+        from . import plugins
+        cfg.ignored.extend(plugins.apply(cfg))
+    except Exception as e:  # noqa: BLE001  (a broken plugin store must not stop cuse)
+        cfg.ignored.append(f"plugins ({type(e).__name__}: {e})")
     project = Path(workdir) / PROJECT_FILE if workdir else None
     if project and project.is_file():
         try:
