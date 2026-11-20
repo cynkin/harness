@@ -396,7 +396,7 @@ code.inline { font-family: var(--mono); font-size: 12px; padding: 0 4px; border-
 .harness-live i { width: 6px; height: 6px; border-radius: 50%; background: var(--warn-dot); }
 .harness-scroll { min-width: 0; overflow-y: auto; overflow-x: hidden; }
 .harness-page { width: min(1120px, 100%); margin: 0 auto; padding: 32px 40px 56px; }
-.harness-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; margin-bottom: 20px; }
+.harness-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; margin-bottom: var(--head-gap, 20px); }
 .harness-head h1 { max-width: 620px; margin: 4px 0 8px; font-size: 22px; line-height: 1.25; font-weight: 600; letter-spacing: -.01em; }
 .harness-head .muted { max-width: 610px; }
 .harness-head-action { flex: none; padding-top: 16px; }
@@ -1043,6 +1043,8 @@ pre.code { margin: 0; padding: 10px 12px; border-radius: 10px; background: var(-
 .nt-scroll { flex: 1; min-height: 0; overflow-y: auto; }
 .nt { max-width: 880px; margin: 0 auto; padding: 56px var(--pad) 56px; }
 .nt-title { font: 600 44px/1.05 var(--display); letter-spacing: -.02em; }
+/* One gap under every page heading and the summary line under it (--head-gap). */
+.nt-head, .page-summary { margin-bottom: var(--head-gap, 20px); }
 .nt-sub { margin: 12px 0 28px; font-size: 16.5px; color: var(--text-2); max-width: 60ch; }
 .nt-sheet { padding: 20px 22px 18px; background: var(--bg-raised); border: 1px solid var(--line-strong); border-radius: 18px; box-shadow: var(--shadow); }
 .nt-sheet:focus-within { border-color: var(--accent); }

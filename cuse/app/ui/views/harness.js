@@ -273,8 +273,14 @@ async function tracesPage(fill) {
         pic ? button('Show picture', () => openPreview(sid, pic), { kind: 'quiet', icon: 'eye' }) : null,
         button('Open the run', () => openRun(sid), { kind: 'quiet', icon: 'external' })));
   }
+  // Today: the time alone (shortDate already gives the time for today); another day: date and time.
+  const startedAt = (ms) => (new Date(ms).toDateString() === new Date().toDateString() ? clockTime(ms) : `${shortDate(ms)} ${clockTime(ms)}`);
   fill(head(picker),
-    h('p', { class: 'small muted' }, `${events.length} events · ${STATUS[res.status] || res.status || ''}${events[0]?.t ? ` · started ${shortDate(toMs(events[0].t))} ${clockTime(toMs(events[0].t))}` : ''}`),
+    h('p', { class: 'small muted page-summary' }, [
+      `${events.length} event${events.length === 1 ? '' : 's'}`,
+      STATUS[res.status] || res.status || '',
+      events[0]?.t ? `started ${startedAt(toMs(events[0].t))}` : '',
+    ].filter(Boolean).join(' · ')),
     h('div', { class: 'trace-layout' }, h('section', { class: 'harness-panel trace-timeline' }, panelHead('Events', `${events.length}`), list), detail));
   showDetail(events.find((e) => e.seq === seq));
   requestAnimationFrame(() => list.querySelector('li.selected')?.scrollIntoView({ block: 'nearest' }));
