@@ -152,6 +152,8 @@ def run(goal: str, *, config: Config | None = None, approver=None, session: Sess
     wants_mcp = "mcp" in set(toolsets or config.toolsets) or (depth > 0 and "mcp" in config.toolsets)
     if wants_mcp and getattr(config, "mcp", None):
         from . import mcp
+        if depth == 0:
+            mcp.manager().new_run()     # a server given up on gets its tries again
         tools.update({t.name: t for t in mcp.tools(config)})
         if follow_up is None and depth == 0:
             for server, held in sorted(mcp.manager().held.items()):

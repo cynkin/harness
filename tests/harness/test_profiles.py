@@ -49,3 +49,11 @@ def test_the_shipped_profiles_load():
     from cuse.config import ROOT
     for name in ("safe-research", "coding", "desktop-operator", "benchmark"):
         profiles.apply(Config(), name)
+
+
+def test_a_profile_keeps_only_the_mcp_servers_it_names_and_never_adds(tmp_path):
+    make(tmp_path / "profiles", "m", '[mcp]\nservers = ["a", "zzz"]\n')
+    cfg = Config(root=tmp_path)
+    cfg.mcp = {"a": {"command": "x"}, "b": {"command": "y"}}
+    profiles.apply(cfg, "m")
+    assert list(cfg.mcp) == ["a"]

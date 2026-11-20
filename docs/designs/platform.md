@@ -344,6 +344,23 @@ start at run begin, kept for the process.
   minutes and restarting up to three times; `list_changed`; `mcp_read` and prompts;
   `use_tools("mcp:<server>")` discovery; profiles and agent definitions naming servers.
 
+### As built, 20 Nov (Opus), W20 part 2: the rest
+- Lifecycle: a server unused for 10 minutes is stopped (a reaper thread, every 30 s) and started
+  again on its next call; a server that dies gets three restarts a run (waits 1, 3, 9 s), then
+  is off until the next run (`Manager.new_run`, called at each main run's start).
+- HTTP: `[mcp.x] url = "https://..."`, `key = "<name>"` read from the app's key store and sent as
+  a bearer token. http:// only for localhost. A `token` or a token-like header written in
+  cuse.toml is refused.
+- `mcp_read(server, uri)`: lists a server's resources (uri "") or reads one; effect read; offered
+  when a server is connected. The server's reported name and version go with each result.
+- Profiles `[mcp] servers = [...]` and agent definitions `mcp: [...]` keep only the named
+  servers of what the run already has; neither can add one.
+- `sandbox = "on"` for a server is **refused with a reason** and the server is not started: the
+  sandbox takes a command's input whole and has no live two-way pipe yet. Project-file servers
+  therefore stay off (they must run sandboxed).
+- Not done: `list_changed` re-reading under pinning; a server's prompts as person-only
+  commands; `use_tools("mcp:<server>")` discovery; the live state in the app.
+
 ## Done when
 
 - 2: the property test passes; a project file that adds an allow, a hook or a server changes

@@ -103,6 +103,8 @@ def delegate(args: dict, ctx: Context) -> ToolResult:
         prompt, memory_on = "", None
         if agent is not None:
             config.mode = sc["mode"]
+            if sc.get("mcp") is not None:       # only servers both the parent and the agent have
+                config.mcp = {k: v for k, v in (ctx.config.mcp or {}).items() if k in sc["mcp"]}
             for k, v in sc["limits"].items():
                 config.limits[k] = min(v, config.limits.get(k, v))
             if agent.effort:

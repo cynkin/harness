@@ -53,3 +53,8 @@ def test_the_home_definition_wins_and_the_shipped_ones_load(tmp_path):
     defs, problems = agentdefs.load_all(ROOT)
     assert {"reviewer", "researcher", "tester"} <= set(defs) and not problems
     assert "delegate(agent=...)" in agentdefs.listing(defs)
+
+
+def test_an_agent_names_its_mcp_servers():
+    a = agentdefs.parse(GOOD.replace("memory: own", "memory: own\nmcp: [docs]"), "m.md", "home")
+    assert a.mcp == ["docs"] and agentdefs.scope(a, {"files"}, "ask", {})["mcp"] == ["docs"]

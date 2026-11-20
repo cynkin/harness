@@ -30,7 +30,7 @@ from .config import EFFORTS, MODES, PROJECT_FILE
 NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,40}$")
 ROLES = ("helper", "driver", "strong")
 MEMORY = ("none", "own", "read")
-KEYS = {"name", "description", "toolsets", "tools", "mode", "model", "effort", "budget", "memory", "isolate"}
+KEYS = {"name", "description", "toolsets", "tools", "mode", "model", "effort", "budget", "memory", "isolate", "mcp"}
 BUDGET = ("steps", "tokens", "seconds")
 
 
@@ -52,6 +52,7 @@ class Agent:
     effort: str = ""
     budget: dict = field(default_factory=dict)
     memory: str = "read"
+    mcp: list[str] | None = None                 # servers it may use; None: the parent's
 
 
 def _value(text: str):
@@ -98,6 +99,10 @@ def parse(text: str, path: str, level: str) -> Agent:
         if not isinstance(v, list):
             raise AgentError(f"{path}: {key} is a list like [a, b]")
         setattr(a, key, [str(x) for x in v])
+    if "mcp" in meta:
+        if not isinstance(meta["mcp"], list):
+            raise AgentError(f"{path}: mcp is a list of server names like [a, b]")
+        a.mcp = [str(x) for x in meta["mcp"]]
     a.mode = str(meta.get("mode") or "")
     if a.mode and a.mode not in MODES:
         raise AgentError(f"{path}: mode must be one of {', '.join(MODES)}")
@@ -166,4 +171,4 @@ def scope(agent: Agent, parent_sets: set[str], parent_mode: str, parent_limits: 
             limits[k] = min(mine, theirs)
         elif mine:
             limits[k] = mine
-    return {"toolsets": sets, "mode": mode, "limits": limits, "tools": list(agent.tools)}
+    return {"toolsets": sets, "mode": mode, "limits": limits, "tools": list(agent.tools), "mcp": agent.mcp}

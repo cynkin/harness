@@ -18,8 +18,8 @@ from pathlib import Path
 from .config import DEFAULT_LIMITS, EFFORTS, MODES, PROJECT_FILE, Config, narrow
 
 NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,40}$")
-KEYS = {"description", "mode", "toolsets", "effort", "models", "limits", "sandbox", "memory"}
-LATER = {"mcp", "agents", "hooks"}            # in the design; not applied yet, named when present
+KEYS = {"description", "mode", "toolsets", "effort", "models", "limits", "sandbox", "memory", "mcp"}
+LATER = {"agents", "hooks"}            # in the design; not applied yet, named when present
 
 
 class ProfileError(ValueError):
@@ -72,10 +72,15 @@ def apply(cfg: Config, name: str, workdir: Path | None = None) -> dict:
     unknown = set(data) - KEYS - LATER
     if unknown:
         raise ProfileError(f"{path}: unknown key {sorted(unknown)[0]!r}")
+    servers = (data.get("mcp") or {}).get("servers") if isinstance(data.get("mcp"), dict) else None
+    if servers is not None:
+        if not isinstance(servers, list) or not all(isinstance(s, str) for s in servers):
+            raise ProfileError(f"{path}: mcp.servers is a list of server names")
+        cfg.mcp = {k: v for k, v in (cfg.mcp or {}).items() if k in servers}   # only ever fewer
     if level == "project":
         shaped = {k: v for k, v in data.items() if k in ("mode", "toolsets", "limits", "memory")}
         narrow(cfg, shaped)
-        for k in set(data) - set(shaped) - {"description"}:
+        for k in set(data) - set(shaped) - {"description", "mcp"}:
             cfg.ignored.append(f"profile {name}: {k} (a profile in the working folder may only narrow)")
     else:
         _set(cfg, data, path)
