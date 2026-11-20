@@ -61,6 +61,8 @@ const P = {
   chevronDown: '<path d="M5 8l5 5 5-5"/>',
   arrowDown: '<path d="M10 4v12M5 11l5 5 5-5"/>',
   arrowUp: '<path d="M10 16V4M5 9l5-5 5 5"/>',
+  // A solid return arrow (the composer's send): filled, no stroke.
+  enter: '<path fill="currentColor" stroke="none" d="M15.5 3.75a1 1 0 0 1 1 1v5.5a3.25 3.25 0 0 1-3.25 3.25H7.41l2.3 2.29a1 1 0 0 1-1.42 1.42l-4-4a1 1 0 0 1 0-1.42l4-4a1 1 0 1 1 1.42 1.42L7.41 11.5h5.84c.69 0 1.25-.56 1.25-1.25v-5.5a1 1 0 0 1 1-1z"/>',
   arrowLeft: '<path d="M16 10H4M9 5l-5 5 5 5"/>',
   arrowRight: '<path d="M4 10h12M11 5l5 5-5 5"/>',
 };

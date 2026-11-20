@@ -310,7 +310,7 @@ function applyTheme() {
   else delete document.documentElement.dataset.theme;
   document.documentElement.classList.toggle('reduce-motion', !!state.reduceMotion);
 }
-export const THEMES = ['light', 'dark', 'rose-light', 'rose-dark', 'pink-dark', 'green-dark', 'green-light', 'violet-dark', 'amber-dark', 'ocean-light'];
+export const THEMES = ['light', 'dark', 'rose-light', 'rose-dark', 'pink-dark', 'green-dark', 'green-light', 'violet-dark', 'amber-dark', 'ocean-light', 'ledger-light', 'ledger-dark'];
 
 // The window's own title bar (docs/designs/app-v3.md, "Arrangement and polish").
 // Desktop chrome is on when the shell can act on the window: pywebview's js_api (minimize,
@@ -447,10 +447,10 @@ function onKey(ev) {
   if (ctrl && ev.shiftKey && k === 'h') { ev.preventDefault(); openHarness(); return; }
   if (ctrl && k === 'n') { ev.preventDefault(); openNewTask(); }
   else if (ctrl && k === 'f') { ev.preventDefault(); openPalette(); }
-  else if (ev.altKey && !ctrl && /^[1-5]$/.test(ev.key) && base() === 'run' && state.current) {
+  else if (ev.altKey && !ctrl && /^[1-6]$/.test(ev.key) && base() === 'run' && state.current) {
     ev.preventDefault();
-    // Alt+1 is the conversation; Alt+2..5 open or focus Progress, Files, Technical, Details.
-    openTab(['overview', 'progress', 'files', 'technical', 'details'][+ev.key - 1]);
+    // Alt+1 is the conversation; Alt+2..6 open or focus Progress, Files, Technical, Usage, Context.
+    openTab(['overview', 'progress', 'files', 'technical', 'usage', 'context'][+ev.key - 1]);
   }
   else if (ctrl && k === 'l') { ev.preventDefault(); focusComposer(); }
   else if (ctrl && k === 'b') { ev.preventDefault(); togglePanel('left'); }

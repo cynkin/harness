@@ -562,3 +562,48 @@ more.
   select: click, keyboard, and a focus ring.
 - Send is an icon-only round button (accessible name "Continue" or "Send note", Ctrl+Enter in its
   tooltip), shown only when there is text.
+
+## Commands in the chat, tab splits, new palette (19 Nov)
+
+**Details folded away.** The Details pane is gone. Model, mode, cost and folder are in the task
+title's hover card (and the folder in its menu). Usage and Context are now two panes with their
+own strip icons (gauge and layers).
+
+**Commands in the chat.**
+- Typing "/" at the start of the composer opens a small picker above it: `/usage`, `/context` and
+  `/help`. Arrows move, Enter runs, Esc closes.
+- Each command shows a read-only card at the end of the conversation, marked "only you see this",
+  with a close x. It is never sent to the agent and never touches an approval.
+- Anything else, including other text starting with "/", is sent as usual.
+- Cards are local to the view: up to six per task, gone on reload.
+
+**Tabs side by side.**
+- While a tab is dragged over a group, a guide shows four zones: Left, Right, Below, Join.
+- Left and Right put the tab beside that group (the dock turns side by side); Below stacks it.
+- This works within a single dock and on the tab's own group. For example, Context and Progress
+  can sit side by side.
+
+**Smaller details.**
+- Icon buttons are tighter: 28 px hit size, focus ring kept.
+- Send is a solid return glyph with no circle, in the accent colour only when there is text.
+- The composer line shows "model · effort" (for example "deepseek-flash · Default"), which opens
+  the effort list. Model choice for a follow-up is not offered: the follow-up call takes no model.
+- Each task keeps its own unsent draft. Fixed: a draft used to carry over when switching tasks.
+
+**Per-task mode.** The server cannot change one task's mode. `POST
+/api/sessions/{sid}/follow_up` takes only `text` and `effort`, and there is no
+`/api/sessions/{sid}/mode`. So the composer line shows this task's mode read-only, with a
+tooltip. Wiring it needs either:
+- `mode` accepted by follow_up (applied to the next turn, under the same narrowing rule as
+  `POST /api/sessions`), or
+- `PUT /api/sessions/{sid}/mode {mode}` for a run in progress.
+
+**Palettes.**
+- **Dark, redone** (the "dark" theme and the system dark): graphite surfaces in even steps,
+  #111215 to #33353b. Secondary text is AA on every surface (5.5 to 6.9:1), and the accent is
+  calmer (#8c9cf0). The coloured dark themes keep their accents on the same graphite steps instead
+  of near-black.
+- **New signature pair, Ledger light and Ledger dark:** paper and graphite, an ink-teal accent,
+  amber kept for the person's turn, and the strip half a step off the panes. Text and accent
+  contrast measured from 5.25 to 7.97:1.
+- Selectable in Settings, Appearance. The old theme names still work.

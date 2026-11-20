@@ -225,17 +225,21 @@ export function createPanes({ main, panes, render, defaults, storeKey = 'cuse.pa
       const side = grp.dataset.side, gi = +grp.dataset.gi;
       const r = grp.getBoundingClientRect();
       const fx = (x - r.left) / r.width, fy = (y - r.top) / r.height;
-      // The right third splits side by side, the bottom third stacks; the dock takes that direction.
-      if (fx > 0.66 && fx - 0.66 >= fy - 0.66) { t = { kind: 'split', side, at: gi + 1, dir: 'row' }; rect = { left: r.left + r.width / 2, top: r.top, width: r.width / 2, height: r.height }; }
-      else if (fx < 0.2 && fy <= 0.66) { t = { kind: 'split', side, at: gi, dir: 'row' }; rect = { left: r.left, top: r.top, width: r.width / 2, height: r.height }; }
-      else if (fy > 0.66) { t = { kind: 'split', side, at: gi + 1, dir: 'col' }; rect = { left: r.left, top: r.top + r.height / 2, width: r.width, height: r.height / 2 }; }
+      // Four zones over the group, shown while dragging: left or right puts the tab beside this group
+      // (side by side, like editor groups), bottom stacks it under, the centre joins the group.
+      const zone = fy > 0.7 && fy - 0.7 >= Math.max(0.3 - fx, fx - 0.7) ? 'bottom' : fx < 0.3 ? 'left' : fx > 0.7 ? 'right' : 'centre';
+      if (zone === 'right') { t = { kind: 'split', side, at: gi + 1, dir: 'row' }; rect = { left: r.left + r.width / 2, top: r.top, width: r.width / 2, height: r.height }; }
+      else if (zone === 'left') { t = { kind: 'split', side, at: gi, dir: 'row' }; rect = { left: r.left, top: r.top, width: r.width / 2, height: r.height }; }
+      else if (zone === 'bottom') { t = { kind: 'split', side, at: gi + 1, dir: 'col' }; rect = { left: r.left, top: r.top + r.height / 2, width: r.width, height: r.height / 2 }; }
       else { t = { kind: 'into', side, gi, index: null }; rect = r; }
+      showZones(r, zone);
     } else if (mainEl) {
       const r = mainEl.getBoundingClientRect();
       const fx = (x - r.left) / r.width, fy = (y - r.top) / r.height;
       if (fx > 0.6 && fx - 0.6 >= (fy - 0.6)) { t = { kind: 'split', side: 'right', at: layout.right.groups.length }; rect = { left: r.left + r.width * 0.6, top: r.top, width: r.width * 0.4, height: r.height }; }
       else if (fy > 0.6) { t = { kind: 'split', side: 'bottom', at: layout.bottom.groups.length }; rect = { left: r.left, top: r.top + r.height * 0.6, width: r.width, height: r.height * 0.4 }; }
     }
+    if (!(grp && !bar)) showZones(null);
     drag.target = t;
     drag.hint.hidden = !rect;
     const z = zoomOf();
@@ -243,7 +247,7 @@ export function createPanes({ main, panes, render, defaults, storeKey = 'cuse.pa
   }
   function finish() {
     const t = drag.target, id = drag.id;
-    drag.ghost?.remove(); drag.hint?.remove();
+    drag.ghost?.remove(); drag.hint?.remove(); showZones(null);
     document.documentElement.classList.remove('pn-dragging');
     if (!t) return;
     if (t.kind === 'split') {
@@ -262,6 +266,20 @@ export function createPanes({ main, panes, render, defaults, storeKey = 'cuse.pa
     const gi = layout[t.side].groups.indexOf(targetRef);
     if (gi < 0) { split(id, t.side, t.gi); return; }
     openIn(id, t.side, gi, index);
+  }
+
+  // The zone guide over a group while a tab is dragged: Left, Right, Below, Join.
+  let zones = null;
+  function showZones(r, active) {
+    if (!r) { zones?.remove(); zones = null; return; }
+    if (!zones) {
+      zones = h('div', { class: 'pn-zones', 'aria-hidden': 'true' },
+        ['left', 'right', 'bottom', 'centre'].map((z) => h('span', { class: `pn-zone z-${z}`, dataset: { z } }, { left: 'Left', right: 'Right', bottom: 'Below', centre: 'Join' }[z])));
+      document.body.append(zones);
+    }
+    const z = zoomOf();
+    Object.assign(zones.style, { left: `${r.left / z}px`, top: `${r.top / z}px`, width: `${r.width / z}px`, height: `${r.height / z}px` });
+    zones.querySelectorAll('.pn-zone').forEach((e) => e.classList.toggle('on', e.dataset.z === active));
   }
 
   // --- splitters ---

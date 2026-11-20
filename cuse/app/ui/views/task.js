@@ -28,12 +28,13 @@ const PANES = [
   { id: 'progress', title: 'Progress', icon: 'list', key: 'Alt+2' },
   { id: 'files', title: 'Files', icon: 'file', key: 'Alt+3' },
   { id: 'technical', title: 'Technical', icon: 'terminal', key: 'Alt+4' },
-  { id: 'details', title: 'Details: cost, context, model', short: 'Details', icon: 'gauge', key: 'Alt+5' },
+  { id: 'usage', title: 'Usage', icon: 'gauge', key: 'Alt+5' },
+  { id: 'context', title: 'Context', icon: 'layers', key: 'Alt+6' },
 ];
 // The steps live in the conversation now, so "activity" means the thread.
-export const TAB_PANE = { technical: 'technical', files: 'files', progress: 'progress', details: 'details', usage: 'details', context: 'details' };
+export const TAB_PANE = { technical: 'technical', files: 'files', progress: 'progress', usage: 'usage', context: 'context', details: 'usage' };
 const DEFAULT_LAYOUT = {
-  right: { size: 360, groups: [{ tabs: ['progress', 'files', 'details', 'technical'], active: 'progress', grow: 1 }] },
+  right: { size: 360, groups: [{ tabs: ['progress', 'files', 'usage', 'context', 'technical'], active: 'progress', grow: 1 }] },
   bottom: { size: 260, groups: [] },
 };
 const EFFORTS = [
@@ -84,7 +85,7 @@ export function mountTask(root) {
   on(['shell'], () => { updateBlocks(); schedule(); if (el.panes.shown().includes('technical')) views.technical?.sync(); });
   on(['sessions', 'runstatus'], () => { renderHead(); el.dock.update(); schedule(); });
   on(['view', 'current'], renderStripVisibility);
-  on(['ctx'], () => { el.dock.update(); views.technical?.ctx(); el.panes.refresh('details'); });
+  on(['ctx'], () => { el.dock.update(); views.technical?.ctx(); el.panes.refresh('context'); });
   on(['changes'], () => { if (shown) { el.panes.refresh('files'); el.panes.rebuild(); } });
   on(['info'], () => { if (base() === 'run' && !state.current) drawHome(); });
   setInterval(tickBlocks, 1000);
@@ -164,7 +165,7 @@ function renderHead() {
   ].filter(Boolean);
   // The clock ticks every second: only the facts change then, so focus and an open menu stay put.
   const sig = JSON.stringify([shown, goal, status, v, !!(s?.folder || s?.workdir), (state.pinnedSessions || []).includes(shown)]);
-  if (sig === headSig && el.head.firstChild) { const t = el.head.querySelector('.menu-trigger'); if (t) t.title = [goal, v?.[1], facts.join(' · ')].filter(Boolean).join('\n'); return; }
+  if (sig === headSig && el.head.firstChild) { const t = el.head.querySelector('.menu-trigger'); if (t) t.title = [goal, v?.[1], facts.join(' · '), hoverFacts(r, s)].filter(Boolean).join('\n'); return; }
   headSig = sig;
   const actions = [];
   if (status === 'running' || status === 'waiting') {
@@ -180,7 +181,7 @@ function renderHead() {
   const folder = s?.folder || s?.workdir;
   const pinned = (state.pinnedSessions || []).includes(id);
   const kind = v?.[0] || 'none';
-  const title = [goal, v?.[1], facts.join(' · ')].filter(Boolean).join('\n');
+  const title = [goal, v?.[1], facts.join(' · '), hoverFacts(r, s)].filter(Boolean).join('\n');
   // The title is the menu's trigger: a small name, the chevron, the task's own actions.
   const menu = menuButton(goal, [
     [pinned ? 'Unpin from the list' : 'Pin to the top of the list', () => togglePinnedSession(id)],
@@ -254,7 +255,8 @@ function renderPane(id, body) {
   if (r.load !== 'ready') { clear(body, skeleton(4)); return; }
   const s = currentSession();
   if (id === 'progress') clear(body, progressSection(r, s));
-  else if (id === 'details') clear(body, detailsSection(r, s));
+  else if (id === 'usage') clear(body, detailsParts(shown).usage);
+  else if (id === 'context') clear(body, contextPane());
   else if (id === 'files') drawFiles(shown, body);
   else if (id === 'technical') {
     if (!views.technical) views.technical = createTechnical(shown);
@@ -297,7 +299,7 @@ function schedule() {
     queued = false;
     if (!shown || runOf(shown).load !== 'ready') return;
     renderThread();
-    el.panes.refresh('progress'); el.panes.refresh('details');
+    el.panes.refresh('progress'); el.panes.refresh('usage');
   });
 }
 
@@ -341,6 +343,7 @@ function renderThread() {
   }
   flush(true);
   if (live) items.push(nowSection(r, s, v));
+  for (const c of localCards.get(shown) || []) items.push(c);
   clear(el.thread, items);
   renderStream();
   if (follow) el.scroll.scrollTop = el.scroll.scrollHeight;
@@ -498,30 +501,20 @@ function progressSection(r, s) {
     })));
 }
 
-function detailsSection(r, s) {
+// Model, mode, cost and folder: one line in the title's hover card (they were the thin Details pane).
+function hoverFacts(r, s) {
   const t = totals(r);
   const cost = t.turns ? t.cost : s?.cost;
-  const changed = new Set(r.events.filter((e) => e.type === 'change').flatMap((e) => e.paths || [])).size;
   const folder = s?.workdir || s?.folder;
-  const model = s?.model || [...r.events].reverse().find((e) => e.type === 'assistant' && e.model)?.model || '';
-  const m = meterInfo(shown);
-  const parts = detailsParts(shown);
-  const row = (k, v) => h('div', { class: 'gl-row' }, h('dt', null, k), h('dd', null, v));
-  return h('section', { class: 'glance', 'aria-label': 'Details' },
-    h('dl', null,
-      cost != null ? row('Cost', h('span', { class: 'num' }, money(cost))) : null,
-      m ? row('Context', meter(m)) : null,
-      model ? row('Model', h('span', { class: 'mono gl-model', title: model }, model)) : null,
-      row('Mode', button(modeLabel(s?.mode || state.info?.config?.mode), () => openSettings('permissions'), { kind: 'link', title: 'What each mode allows, in Settings' })),
-      changed ? row('Files changed', button(`${changed} file${changed === 1 ? '' : 's'}`, () => el.panes.reveal('files'), { kind: 'link' })) : null,
-      folder ? row('Folder', button(clip(folder.split(/[\\/]/).filter(Boolean).pop() || folder, 28), () => post('/api/reveal', { path: s.folder || folder }).catch(fail), { kind: 'link', title: folder })) : null),
-    // Usage and context, merged in here (they were Technical's sub-tabs).
-    detPart('gauge', 'Usage', parts.usage), detPart('layers', 'Context', parts.ctx));
+  return [modelOf(r, s), modeLabel(s?.mode || state.info?.config?.mode), cost != null ? money(cost) : '', folder ? `in ${basename(folder)}` : ''].filter(Boolean).join(' · ');
 }
+const modelOf = (r, s) => s?.model || [...r.events].reverse().find((e) => e.type === 'assistant' && e.model)?.model || '';
+const shortModel = (m) => String(m || '').split(/[:/]/).pop();
 
-// The context instrument: a scale with quarter ticks, the 70 and 90 per cent marks, the reading.
-function detPart(ic, label, body) {
-  return h('section', { class: 'det-part', 'aria-label': label }, h('h3', { class: 'det-h', title: label }, icon(ic), h('span', null, label)), body);
+// The Context pane: the instrument on top, then Drop and Compact.
+function contextPane() {
+  const m = meterInfo(shown);
+  return h('div', { class: 'ctx-pane' }, m ? meter(m) : null, detailsParts(shown).ctx);
 }
 
 function meter(m) {
@@ -529,7 +522,7 @@ function meter(m) {
   return h('button', {
     class: `ctx-meter${m.pct >= 90 ? ' bad' : m.pct >= 70 ? ' warn' : ''}`, type: 'button', title: 'How full the context is. Opens the context view',
     'aria-label': `Context ${Math.round(m.pct)} percent full, ${count(m.used)} of ${count(m.limit)} tokens. Open the context view`,
-    onclick: () => el.panes.body('details').querySelector('.det-ctx')?.scrollIntoView({ block: 'start' }),
+    onclick: () => el.panes.reveal('context'),
   },
   h('span', { class: 'ctx-meter-bar', 'aria-hidden': 'true' }, h('span', { class: 'ctx-meter-fill', style: `width:${p.toFixed(1)}%` }),
     [25, 50, 75].map((x) => h('i', { class: 'ctx-tick', style: `left:${x}%` })),
@@ -539,21 +532,80 @@ function meter(m) {
 
 // --- the composer: a note to a running task, or the next request in this task ---
 
+// --- commands in the chat: typed into the composer, answered here, never sent to the agent ---
+
+const COMMANDS = [
+  ['/usage', 'Tokens, cache, cost and budget for this task'],
+  ['/context', 'How full the context is; drop or compact'],
+  ['/help', 'The commands you can type here'],
+];
+const localCards = new Map();      // task -> cards shown at the end of its thread (this view only)
+
+function localCard(cmd) {
+  const sid = shown;
+  const list = localCards.get(sid) || [];
+  let body;
+  if (cmd === '/usage') body = detailsParts(sid).usage;
+  else if (cmd === '/context') body = contextPane();
+  else body = h('dl', { class: 'cmd-help' }, COMMANDS.map(([c, what]) => h('div', null, h('dt', { class: 'mono' }, c), h('dd', null, what))),
+    h('p', { class: 'small muted' }, 'These run here and are not sent to the agent. Anything else you type is sent as usual.'));
+  const card = h('article', { class: 'msg cmd-card', 'aria-label': `${cmd}, shown here only` },
+    h('div', { class: 'msg-who' }, h('span', { class: 'mono' }, cmd), h('span', { class: 'cmd-local' }, 'only you see this'),
+      h('button', { class: 'cmd-x', type: 'button', 'aria-label': `Close ${cmd}`, title: 'Close', onclick: () => { localCards.set(sid, (localCards.get(sid) || []).filter((x) => x !== card)); card.remove(); } }, icon('x'))),
+    body);
+  list.push(card);
+  localCards.set(sid, list.slice(-6));
+  atBottom = true;
+  renderThread();
+}
+
+// --- the composer: a note to a running task, or the next request in this task ---
+
 function dock() {
   const ta = h('textarea', { class: 'dock-input', rows: 2, id: 'composer-continue' });
-  const effort = createSelect('Effort for the next request', EFFORTS, '', { cls: 'effort-pick quiet-pick', prefix: 'Effort' });
+  // The model and the effort, as one quiet control: "deepseek-flash · Medium" opens the effort list.
+  const effort = createSelect('Model and effort for the next request', EFFORTS, '', { cls: 'effort-pick quiet-pick', prefix: ' ' });
   let effortSession = null, effortTouched = false;
+  const drafts = new Map();
   effort.addEventListener('change', () => { effortTouched = true; });
-  const mode = h('button', { class: 'dock-mode', type: 'button', onclick: () => openSettings('permissions'), title: 'What each mode allows, in Settings' });
-  // The send button: an icon, there only when there is something to send.
-  const send = h('button', { class: 'dock-send', type: 'button', 'aria-keyshortcuts': 'Control+Enter', onclick: () => submit() }, icon('arrowUp'), h('span', { class: 'sr-only' }, 'Continue'));
+  // This task's mode. The server has no call to change one task's mode yet, so it is read here only.
+  const mode = h('span', { class: 'dock-mode', tabindex: '0' });
+  // Send: a filled return glyph, live when there is text.
+  const send = h('button', { class: 'dock-send', type: 'button', 'aria-keyshortcuts': 'Control+Enter', onclick: () => submit() },
+    sendGlyph(), h('span', { class: 'sr-only' }, 'Continue'));
+  const picker = h('ul', { class: 'cmd-pick', role: 'listbox', 'aria-label': 'Commands', hidden: true });
+  let pickAt = 0, picks = [];
   const root = h('div', { class: 'dock', role: 'region', 'aria-label': 'Write to this task' },
+    picker,
     h('div', { class: 'dock-box' }, h('div', { class: 'dock-field' }, ta), send),
     h('div', { class: 'dock-under' }, mode, h('span', { class: 'spacer' }), effort));
   const grow = () => { ta.style.height = 'auto'; ta.style.height = `${Math.min(ta.scrollHeight + 2, 220)}px`; };
-  const sync = () => { send.hidden = !ta.value.trim(); };
-  ta.addEventListener('input', () => { grow(); sync(); });
+  const sync = () => { send.classList.toggle('live', !!ta.value.trim()); send.disabled = !ta.value.trim(); };
+  // A "/" at the start lists the commands that match what follows it.
+  function drawPicker() {
+    const v = ta.value;
+    picks = /^\/\S*$/.test(v) ? COMMANDS.filter(([c]) => c.startsWith(v.toLowerCase())) : [];
+    picker.hidden = !picks.length;
+    ta.setAttribute('aria-expanded', String(!!picks.length));
+    if (!picks.length) { ta.removeAttribute('aria-activedescendant'); return; }
+    pickAt = Math.min(pickAt, picks.length - 1);
+    clear(picker, picks.map(([c, what], i) => h('li', {
+      id: `cmd-${i}`, role: 'option', 'aria-selected': String(i === pickAt), class: i === pickAt ? 'on' : '',
+      onmousedown: (ev) => { ev.preventDefault(); choose(i); },
+    }, h('span', { class: 'mono' }, c), h('span', { class: 'cmd-what' }, what))));
+    ta.setAttribute('aria-activedescendant', `cmd-${pickAt}`);
+  }
+  function choose(i) { ta.value = picks[i][0]; picker.hidden = true; submit(); }
+  ta.setAttribute('aria-controls', 'cmd-pick');
+  picker.id = 'cmd-pick';
+  ta.addEventListener('input', () => { grow(); sync(); pickAt = 0; drawPicker(); });
+  ta.addEventListener('blur', () => { picker.hidden = true; });
   ta.addEventListener('keydown', (ev) => {
+    if (!picker.hidden && picks.length) {
+      if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') { ev.preventDefault(); pickAt = (pickAt + (ev.key === 'ArrowDown' ? 1 : picks.length - 1)) % picks.length; drawPicker(); return; }
+      if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); choose(pickAt); return; }
+      if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); picker.hidden = true; return; }
+    }
     if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); submit(); }
     else if (ev.key === 'Escape' && !ev.isComposing) { ev.preventDefault(); ta.blur(); }   // Esc leaves the field; the text stays
   });
@@ -563,6 +615,9 @@ function dock() {
   async function submit() {
     const text = ta.value.trim();
     if (!text || busy || !state.current) { ta.focus(); return; }
+    // A local command is answered in the view; it never reaches the agent or an approval.
+    const cmd = text.toLowerCase();
+    if (COMMANDS.some(([c]) => c === cmd)) { ta.value = ''; grow(); sync(); picker.hidden = true; localCard(cmd); return; }
     busy = true; send.disabled = true;
     const level = effort.value && !effort.disabled ? { effort: effort.value } : {};
     try {
@@ -573,20 +628,29 @@ function dock() {
         await post(`/api/sessions/${enc(state.current)}/follow_up`, { text, ...level });
         refreshSessions();
       }
-      ta.value = ''; grow(); sync();
+      ta.value = ''; grow();
       atBottom = true;
     } catch (e) { fail(e); }
-    finally { busy = false; send.disabled = false; }
+    finally { busy = false; sync(); }
   }
 
   // The picker starts from the effort the session reports; a choice of the person's stays until they send.
   function syncEffort(l) {
     const c = state.current ? runOf(state.current).ctxData : null;
-    if (state.current !== effortSession) { effortSession = state.current; effortTouched = false; effort.value = ''; }
+    if (state.current !== effortSession) {
+      // Each task keeps its own unsent words; switching tasks never carries a draft across.
+      if (effortSession) drafts.set(effortSession, ta.value);
+      effortSession = state.current; effortTouched = false; effort.value = '';
+      ta.value = drafts.get(state.current) || ''; grow();
+    }
     if (!effortTouched) effort.value = EFFORTS.some(([v]) => v === c?.effort) ? c.effort : '';
     const none = c?.effort_style === 'none';
     effort.disabled = none;
-    effort.title = none ? 'This model has no effort setting' : 'How hard the model thinks, from the next request on';
+    const r = runOf(state.current), s = currentSession();
+    const m = shortModel(modelOf(r, s) || (state.info?.config?.models?.driver || [])[0]);
+    const pre = effort.querySelector('.sel-pre');
+    if (pre) pre.textContent = m ? `${m} ·` : '';
+    effort.title = none ? `${m}: this model has no effort setting` : `${m}: how hard it thinks, from the next request on`;
     effort.hidden = l;
   }
 
@@ -597,14 +661,14 @@ function dock() {
     const s = currentSession();
     const turns = runOf(state.current).events.filter((e) => e.type === 'end').length;
     root.classList.toggle('is-live', l);
-    ta.placeholder = l ? 'A note for the agent: it reads it before its next step' : `Ask for the next thing in this task (turn ${turns + 1}, same folder)`;
+    ta.placeholder = l ? 'A note for the agent: it reads it before its next step' : `Ask for the next thing in this task (turn ${turns + 1}, same folder). Type / for commands`;
     ta.setAttribute('aria-label', l ? 'Note for the agent' : 'Next request in this task');
     send.lastChild.textContent = l ? 'Send note' : 'Continue';
     send.setAttribute('aria-label', l ? 'Send note' : 'Continue');
-    // While the run waits on the person, the answer above is the one primary action.
     send.classList.toggle('primary', !runOf(state.current).pending.length);
     send.title = l ? 'Send the note (Ctrl+Enter)' : 'Continue this task (Ctrl+Enter)';
     mode.textContent = modeLabel(s?.mode || state.info?.config?.mode);
+    mode.title = 'This task’s permission mode. Changing it for one task is not possible yet; the default is in Settings, Permissions.';
     syncEffort(l);
     sync();
   }
@@ -615,6 +679,9 @@ function dock() {
     draft(text) { ta.value = text; grow(); sync(); ta.focus(); ta.setSelectionRange(text.length, text.length); },
   };
 }
+
+// A solid return arrow: the key the person would press.
+const sendGlyph = () => icon('enter', 'send-glyph');
 
 export const focusComposer = () => (state.current ? el.dock?.focus() : document.getElementById('composer')?.focus());
 export { stopCurrent };

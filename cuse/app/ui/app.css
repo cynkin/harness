@@ -1766,3 +1766,108 @@ ul.md-list ul.md-list { list-style-type: circle; }
 .dock-send:not(.primary) { background: var(--bg-hover); color: var(--text); }
 .dock-send .icon { width: 17px; height: 17px; stroke-width: 2; }
 .dock-send:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+/* ==== Commands in the chat, tab splits, new palette (19 Nov) ==== */
+
+/* Dark, redone: graphite surfaces in even steps (no mud, no pure black), secondary text that reads
+   (AA on every surface), an accent that sits rather than glows. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    --bg: #16171a; --bg-side: #1b1c20; --bg-raised: #212226; --bg-sunk: #111215;
+    --bg-hover: #2a2b30; --bg-sel: #33353b; --line: #2c2e33; --line-strong: #41444b;
+    --text: #ecebe7; --text-2: #c3c1ba; --text-3: #a3a19a;
+    --accent: #8c9cf0; --accent-hover: #a1aef5; --accent-text: #10132a; --accent-soft: #262c4d;
+    --focus: #a1aef5; --link: #a8b4f6;
+    --ok: #7fc79d; --warn: #e9b25c; --warn-dot: #e0a43f; --bad: #f08a80; --grey-dot: #74726c;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #16171a; --bg-side: #1b1c20; --bg-raised: #212226; --bg-sunk: #111215;
+  --bg-hover: #2a2b30; --bg-sel: #33353b; --line: #2c2e33; --line-strong: #41444b;
+  --text: #ecebe7; --text-2: #c3c1ba; --text-3: #a3a19a;
+  --accent: #8c9cf0; --accent-hover: #a1aef5; --accent-text: #10132a; --accent-soft: #262c4d;
+  --focus: #a1aef5; --link: #a8b4f6;
+  --ok: #7fc79d; --warn: #e9b25c; --warn-dot: #e0a43f; --bad: #f08a80; --grey-dot: #74726c;
+}
+/* The coloured dark themes keep their accents on the same graphite steps, not near-black. */
+:root[data-theme="rose-dark"], :root[data-theme="pink-dark"], :root[data-theme="green-dark"], :root[data-theme="violet-dark"], :root[data-theme="amber-dark"] {
+  --bg: #16171a; --bg-side: #1b1c20; --bg-raised: #212226; --bg-sunk: #111215;
+  --bg-hover: #2a2b30; --line: #2c2e33; --line-strong: #41444b;
+  --text: #ecebe7; --text-2: #c3c1ba; --text-3: #a3a19a;
+}
+
+/* Ledger: the signature pair, made for this layout. Paper and graphite, one ink-teal accent for
+   what is yours to press, amber kept for the person's turn, strip and panes a half step apart. */
+:root[data-theme="ledger-light"] {
+  color-scheme: light;
+  --bg: #f6f4ef; --bg-side: #eceae3; --bg-raised: #fffefb; --bg-sunk: #efece5;
+  --bg-hover: #e6e2d9; --bg-sel: #dcd7cb; --line: #dedad0; --line-strong: #c5c0b4;
+  --text: #1b1a17; --text-2: #46433d; --text-3: #5b5750;
+  --accent: #1f5f8b; --accent-hover: #174d72; --accent-text: #ffffff; --accent-soft: #dde9f2;
+  --focus: #1f5f8b; --link: #1b5884;
+  --ok: #1d6b43; --warn: #855000; --warn-dot: #e09a2b; --bad: #b3261e; --grey-dot: #8c877c;
+  --shadow: 0 10px 28px rgba(30, 28, 20, .10), 0 1px 2px rgba(30, 28, 20, .08); --scrim: rgba(27, 26, 23, .32);
+  --bar-bg: #e7e4dc;
+}
+:root[data-theme="ledger-dark"] {
+  color-scheme: dark;
+  --bg: #14161a; --bg-side: #191c21; --bg-raised: #1f2329; --bg-sunk: #0f1114;
+  --bg-hover: #272b32; --bg-sel: #2f343c; --line: #2a2e35; --line-strong: #3d434c;
+  --text: #e9e7e2; --text-2: #c0bdb6; --text-3: #a09d96;
+  --accent: #7fb2d6; --accent-hover: #98c3e1; --accent-text: #0b1a24; --accent-soft: #1d3343;
+  --focus: #98c3e1; --link: #8dbde0;
+  --ok: #7cc49b; --warn: #e8b25e; --warn-dot: #e0a43f; --bad: #ee8b82; --grey-dot: #737882;
+  --shadow: 0 14px 36px rgba(0, 0, 0, .45), 0 1px 3px rgba(0, 0, 0, .35); --scrim: rgba(0, 0, 0, .5);
+  --bar-bg: #111317;
+}
+
+/* tighter icon buttons in the strip and tab bars (hit size stays 28 px) */
+:root { --tb-btn: 28px; }
+.tb-btn, .strip-btn { border-radius: 5px; }
+.tb-group, .strip-panes { gap: 0; }
+.pn-tab-btn { padding: 0 4px 0 8px; gap: 5px; }
+.pn-x { margin-right: 2px; }
+.pn-bar .menu-trigger { width: 28px; height: 28px; }
+
+/* tab drag: the zones over the target group */
+.pn-zones { position: fixed; z-index: 94; pointer-events: none; display: grid; grid-template-columns: 30% 40% 30%; grid-template-rows: 70% 30%; }
+.pn-zone { display: grid; place-items: center; font-size: 11.5px; font-weight: 600; color: var(--text-3); border: 1px dashed var(--line-strong); background: color-mix(in srgb, var(--bg) 60%, transparent); }
+.pn-zone.z-left { grid-column: 1; grid-row: 1; } .pn-zone.z-centre { grid-column: 2; grid-row: 1; } .pn-zone.z-right { grid-column: 3; grid-row: 1; } .pn-zone.z-bottom { grid-column: 1 / -1; grid-row: 2; }
+.pn-zone.on { color: var(--accent-text); background: color-mix(in srgb, var(--accent) 70%, transparent); border-color: var(--accent); }
+
+/* send: a filled return glyph, no circle; live colour only when there is text */
+.dock-send, .dock-send:not(.primary) { width: 30px; height: 30px; border-radius: 6px; background: transparent; color: var(--text-3); }
+.dock-send.live { color: var(--accent); }
+.dock-send.live:hover { color: var(--accent-hover); background: var(--bg-hover); }
+.dock-send:disabled { opacity: 1; cursor: default; }
+.dock-send .send-glyph { width: 18px; height: 18px; }
+
+/* the composer line: this task's mode (read here), and "model · effort" */
+.dock-mode { cursor: default; }
+.dock-mode:hover { background: transparent; color: var(--text-3); }
+.sel.quiet-pick .sel-pre { font: 500 12px var(--font); color: var(--text-2); }
+
+/* commands typed in the chat: a picker above the box, a card in the thread */
+.dock { position: relative; }
+.cmd-pick { position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 20; margin: 0; padding: 4px 0; list-style: none; background: var(--bg-raised); border: 1px solid var(--line-strong); border-radius: 8px; box-shadow: var(--shadow); }
+.cmd-pick li { display: flex; gap: 14px; align-items: baseline; padding: 7px 14px; cursor: pointer; }
+.cmd-pick li.on { background: var(--bg-hover); box-shadow: inset 3px 0 0 var(--accent); }
+.cmd-what { color: var(--text-3); font-size: 12.5px; }
+.cmd-card { padding: 10px 14px 12px; border: 1px dashed var(--line-strong); border-radius: 10px; background: var(--bg-raised); }
+.cmd-local { font-weight: 400; letter-spacing: 0; color: var(--text-3); }
+.cmd-x { margin-left: auto; width: 24px; height: 24px; display: grid; place-items: center; border-radius: 5px; color: var(--text-3); }
+.cmd-x:hover { background: var(--bg-hover); color: var(--text); }
+.cmd-x .icon { width: 13px; height: 13px; }
+.cmd-help { margin: 0; display: grid; gap: 4px; }
+.cmd-help div { display: flex; gap: 14px; }
+.cmd-help dd { margin: 0; color: var(--text-2); }
+.ctx-pane .ctx-meter { margin-bottom: 12px; }
+.theme-card[data-theme-value="ledger-light"] .theme-swatch i:nth-child(1) { background: #e7e4dc; }
+.theme-card[data-theme-value="ledger-light"] .theme-swatch i:nth-child(2) { background: #f6f4ef; }
+.theme-card[data-theme-value="ledger-light"] .theme-swatch i:nth-child(3) { background: #1f5f8b; }
+.theme-card[data-theme-value="ledger-dark"] .theme-swatch i:nth-child(1) { background: #111317; }
+.theme-card[data-theme-value="ledger-dark"] .theme-swatch i:nth-child(2) { background: #14161a; }
+.theme-card[data-theme-value="ledger-dark"] .theme-swatch i:nth-child(3) { background: #7fb2d6; }
+.theme-card[data-theme-value="dark"] .theme-swatch i:nth-child(1) { background: #1b1c20; }
+.theme-card[data-theme-value="dark"] .theme-swatch i:nth-child(2) { background: #16171a; }
+.theme-card[data-theme-value="dark"] .theme-swatch i:nth-child(3) { background: #8c9cf0; }

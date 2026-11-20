@@ -255,6 +255,8 @@ function workspace() {
 function appearance() {
   const choices = [
     ['system', 'Use system setting', 'Follow Windows'],
+    ['ledger-light', 'Ledger light', 'Made for this layout: paper, graphite, an ink-teal accent'],
+    ['ledger-dark', 'Ledger dark', 'The same, in graphite: even surface steps, a calm accent'],
     ['light', 'Light', 'Neutral light surfaces with an ink-blue accent'],
     ['dark', 'Dark', 'Neutral dark surfaces with an ink-blue accent'],
     ['rose-light', 'Rose light', 'Warm white surfaces with a rose accent'],
