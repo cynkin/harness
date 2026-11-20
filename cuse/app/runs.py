@@ -230,6 +230,7 @@ class Runs:
         goal = str(goal or "").strip()
         if not goal:
             raise Refused("Give a goal.", 400)
+        goal = self._command(goal, options)
         options = {k: v for k, v in (options or {}).items() if k in OPTIONS and v not in (None, "")}
         cfg = self._configure(self._settings(options), options)          # checks the options first
         with self.lock:
@@ -324,12 +325,22 @@ class Runs:
         (fork.dir / "app.json").write_text(json.dumps(self._options(sid)), encoding="utf-8")
         return {"id": fork.id, "restored": restored}
 
+    def _command(self, text: str, options: dict | None = None) -> str:
+        """`/name args` typed in the composer: a custom command becomes the request (parity F2)."""
+        if not text.startswith("/"):
+            return text
+        from .. import commands as custom
+        cfg = config_mod.load()
+        workdir = (options or {}).get("workdir") or self.workdir(cfg)
+        expanded, c = custom.resolve(text, cfg.root, workdir)
+        return expanded if c is not None else text
+
     def follow_up(self, sid: str, text: str, effort: str | None = None, mode: str | None = None) -> None:
         """Carry a finished, stopped or forked run on with the person's next request. `effort`
         sets the driver's effort and `mode` this task's permission mode, for this turn and the
         ones after (kept in app.json). A mode is checked exactly as for a new run (_configure:
         a known mode, and never wider than a project file allows)."""
-        text = str(text or "").strip()
+        text = self._command(str(text or "").strip())
         if not text:
             raise Refused("Write the next request.", 400)
         with self.lock:

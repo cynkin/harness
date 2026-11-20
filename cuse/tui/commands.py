@@ -438,6 +438,17 @@ def c_undo(conv, arg):
         conv.say(Text.assemble((f"{conv.theme.marks['done']} ", "ok"), ("put back ", ""), (p, "muted")))
 
 
+def c_commands(conv, arg):
+    """The custom commands (parity F2): the person's, the project's and the plugins'."""
+    from .. import commands as custom
+    rows = custom.listing(conv.cfg.root, getattr(conv, "workdir", None))
+    if not rows:
+        conv.say("No custom commands. Put a markdown file in commands/ (see cuse/commands.py).")
+        return
+    for r in rows:
+        conv.say(f"/{r['name']} {r['hint']}  {r['description']}  ({r['level']})")
+
+
 def c_tasks(conv, arg):
     """The background tasks of this session (platform.md 5): one row each, latest state."""
     from ..tools import tasks
@@ -718,6 +729,7 @@ COMMANDS = {
     "undo": ("[n]", "undo the last change, or change n", c_undo),
     "changes": ("", "the files this session changed", c_changes),
     "tasks": ("", "the background tasks and their state", c_tasks),
+    "commands": ("", "the custom commands", c_commands),
     "memory": ("", "what the agent remembers", c_memory),
     "skills": ("[show|keep|discard name]", "the skills, and those a run proposed", c_skills),
     "mcp": ("", "MCP servers and whether each started", c_mcp),
@@ -740,6 +752,16 @@ def dispatch(conv, line: str):
     name = name.lower()
     entry = COMMANDS.get(name)
     if entry is None:
+        from .. import commands as custom
+        root = getattr(getattr(conv, "cfg", None), "root", None)
+        if root is not None:
+            text, c = custom.resolve(line, root, getattr(conv, "workdir", None))
+            if c is not None:
+                if conv.running:
+                    conv.say(f"/{name} waits until the run ends (Esc stops it).", "warn")
+                    return None
+                conv.say(f"/{name} ({c.level} command): {text[:200]}", "muted")
+                return conv.run(text)
         close = [n for n in COMMANDS if n.startswith(name[:2])] if name else []
         conv.say(f"No command /{name}." + (f" Did you mean /{close[0]}?" if close else " /help lists them."), "warn")
         return None

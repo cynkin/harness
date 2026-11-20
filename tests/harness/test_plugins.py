@@ -157,3 +157,13 @@ def test_update_shows_what_changes_and_turns_everything_off_again(tmp_path, root
 def test_only_https_git_is_fetched(tmp_path):
     with pytest.raises(plugins.PluginError, match="https"):
         plugins.clone("git@example.com:kit.git", tmp_path)
+
+
+def test_a_plugins_commands_are_offered(tmp_path, root):
+    from cuse import commands
+    src = make(tmp_path, MANIFEST.replace("[contents]", '[contents]\ncommands = ["commands/*.md"]'))
+    (src / "commands").mkdir()
+    (src / "commands" / "audit.md").write_text("Audit $ARGUMENTS.", encoding="utf-8")
+    plugins.add(root, src)
+    text, c = commands.resolve("/audit the repo", root)
+    assert text == "Audit the repo." and c.level == "plugin"

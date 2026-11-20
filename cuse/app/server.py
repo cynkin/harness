@@ -868,6 +868,14 @@ def trust_remove(app, body, **_):
     return {"removed": trust.revoke(app.config().root, folder, str(kind) if kind else None)}
 
 
+@route("GET", "/api/commands")
+def commands_list(app, **_):
+    """The custom slash commands, for the composer's / menu."""
+    from .. import commands
+    cfg = app.config()
+    return commands.listing(cfg.root, app.runs.workdir(cfg))
+
+
 @route("GET", "/api/plugins")
 def plugins_list(app, **_):
     """Installed plugins: version, problem, and each capability's state (no command lines run)."""
