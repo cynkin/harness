@@ -183,3 +183,13 @@ def test_pick_folder_and_doctor(make, tmp_path):
     names = [r["what"] for r in rows]
     assert "home" in names and "versions" in names and "terminal" not in names
     assert next(r for r in rows if r["what"] == "home")["ok"] is True
+
+
+def test_a_follow_up_can_set_this_tasks_mode_checked_as_for_a_new_run(make):
+    c = make([reply(PLAN), reply(done())], [reply(PLAN), reply(done("again"))])
+    sid = c.call("POST", "/api/sessions", {"goal": "job"})[1]["id"]
+    assert c.h.finished(sid) == "done"
+    assert c.call("POST", f"/api/sessions/{sid}/follow_up", {"text": "more", "mode": "nonsense"})[0] == 400
+    assert c.call("POST", f"/api/sessions/{sid}/follow_up", {"text": "more", "mode": "ask"})[0] == 200
+    assert c.h.finished(sid) == "done"
+    assert json.loads((c.h.runs.dir(sid) / "app.json").read_text(encoding="utf-8"))["mode"] == "ask"

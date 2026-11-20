@@ -5,7 +5,7 @@
 // are panes beside or below it (ui/panes.js). No new task starts here.
 import { h, clear, button, duration, money, count, isLive, toMs, liveSeconds, clockTime, clip, basename } from '../dom.js';
 import { icon } from '../icons.js';
-import { state, set, on, run as runOf, currentSession, touch, modeLabel, memo, base } from '../store.js';
+import { state, set, on, run as runOf, currentSession, touch, modeLabel, memo, base, MODES } from '../store.js';
 import { createSelect } from '../ui/select.js';
 import { createPanes } from '../ui/panes.js';
 import { md } from '../ui/markdown.js';
@@ -568,8 +568,11 @@ function dock() {
   let effortSession = null, effortTouched = false;
   const drafts = new Map();
   effort.addEventListener('change', () => { effortTouched = true; });
-  // This task's mode. The server has no call to change one task's mode yet, so it is read here only.
-  const mode = h('span', { class: 'dock-mode', tabindex: '0' });
+  // This task's permission mode: a choice here applies to this task from its next request on
+  // (follow_up's `mode`, checked by the server as for a new run). Settings keeps the default.
+  const mode = createSelect('This task’s permissions', MODES, '', { cls: 'dock-mode quiet-pick' });
+  let modeSession = null, modeTouched = false;
+  mode.addEventListener('change', () => { modeTouched = true; });
   // Send: a filled return glyph, live when there is text.
   const send = h('button', { class: 'dock-send', type: 'button', 'aria-keyshortcuts': 'Control+Enter', onclick: () => submit() },
     sendGlyph(), h('span', { class: 'sr-only' }, 'Continue'));
@@ -620,6 +623,7 @@ function dock() {
     if (COMMANDS.some(([c]) => c === cmd)) { ta.value = ''; grow(); sync(); picker.hidden = true; localCard(cmd); return; }
     busy = true; send.disabled = true;
     const level = effort.value && !effort.disabled ? { effort: effort.value } : {};
+    if (modeTouched && mode.value) level.mode = mode.value;
     try {
       if (live()) {
         await post(`/api/sessions/${enc(state.current)}/message`, { text });
@@ -667,8 +671,11 @@ function dock() {
     send.setAttribute('aria-label', l ? 'Send note' : 'Continue');
     send.classList.toggle('primary', !runOf(state.current).pending.length);
     send.title = l ? 'Send the note (Ctrl+Enter)' : 'Continue this task (Ctrl+Enter)';
-    mode.textContent = modeLabel(s?.mode || state.info?.config?.mode);
-    mode.title = 'This task’s permission mode. Changing it for one task is not possible yet; the default is in Settings, Permissions.';
+    if (state.current !== modeSession) { modeSession = state.current; modeTouched = false; }
+    if (!modeTouched) mode.value = s?.mode || state.info?.config?.mode || 'ask';
+    mode.disabled = l;
+    mode.title = l ? 'This task’s permissions. A change applies from its next request, after this one ends.'
+                   : 'This task’s permissions, from its next request on. The default for new tasks is in Settings.';
     syncEffort(l);
     sync();
   }

@@ -525,7 +525,7 @@ def rewind(app, sid, body, **_):
 @route("POST", "/api/sessions/{sid}/follow_up")
 def follow_up(app, sid, body, **_):
     app.runs.dir(sid)
-    app.runs.follow_up(sid, body.get("text", ""), body.get("effort"))
+    app.runs.follow_up(sid, body.get("text", ""), body.get("effort"), body.get("mode"))
     return {"ok": True}
 
 

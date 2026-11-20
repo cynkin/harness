@@ -305,9 +305,11 @@ class Runs:
         (fork.dir / "app.json").write_text(json.dumps(self._options(sid)), encoding="utf-8")
         return {"id": fork.id, "restored": restored}
 
-    def follow_up(self, sid: str, text: str, effort: str | None = None) -> None:
+    def follow_up(self, sid: str, text: str, effort: str | None = None, mode: str | None = None) -> None:
         """Carry a finished, stopped or forked run on with the person's next request. `effort`
-        sets the driver's effort for this turn and the ones after (kept in app.json)."""
+        sets the driver's effort and `mode` this task's permission mode, for this turn and the
+        ones after (kept in app.json). A mode is checked exactly as for a new run (_configure:
+        a known mode, and never wider than a project file allows)."""
         text = str(text or "").strip()
         if not text:
             raise Refused("Write the next request.", 400)
@@ -318,8 +320,10 @@ class Runs:
             options = self._options(sid)
             if effort not in (None, ""):
                 options["effort"] = effort
+            if mode not in (None, ""):
+                options["mode"] = mode
             cfg = self._configure(self._settings(options), options)
-            if effort not in (None, ""):
+            if effort not in (None, "") or mode not in (None, ""):
                 (self.dir(sid) / "app.json").write_text(json.dumps(options), encoding="utf-8")
             self._room()
             self._launch(session, cfg, options, follow_up=text)
