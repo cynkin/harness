@@ -38,6 +38,7 @@ MOCK_TASKS = [
     {"id": 3, "title": "Check the currency rates", "agent": "helper", "state": "done", "budget": 10, "spent": 3,
      "claims": [], "result": "Rates from the bank's page, 20 Nov.", "steps": 3, "session": "child-3"},
 ]
+HANDOVER = {"paused": False}
 LOCK = threading.RLock()
 CLIENTS = []                # one queue per open event stream
 REQ_IDS = itertools.count(1)
@@ -628,6 +629,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, MOCK_TASKS)
             if method == "POST" and len(p) == 5:
                 return self._send(200, {"ok": True})
+        if p == ["handover"]:            # presence (C1): on, paused, the key's label
+            if method == "POST":
+                HANDOVER["paused"] = body.get("action") == "pause"
+            key = "Ctrl+Alt+Pause"
+            label = f"Paused for you - {key} to hand back" if HANDOVER["paused"] else f"cuse is working - {key} to take over"
+            return self._send(200, {"on": True, "key": "ctrl+alt+pause", "paused": HANDOVER["paused"],
+                                    "why": "you moved the mouse" if HANDOVER["paused"] else "", "registered": True, "label": label})
         if p == ["profiles"] and method == "GET":
             return self._send(200, [{"name": n, "level": "built-in", "description": d} for n, d in (
                 ("safe-research", "Reads the web, changes nothing"), ("coding", "Files and shell in the working folder"),

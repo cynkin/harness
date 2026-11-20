@@ -1,6 +1,6 @@
 // Technical (level 3, docs/designs/app-v3.md): raw steps with arguments and results, every command
 // as a terminal, the context (Drop, Compact), and usage: tokens, reasoning, cache, cost, budget.
-import { h, clear, button, duration, money, count, STATUS, isLive, liveSeconds } from '../dom.js';
+import { h, clear, button, duration, money, count, STATUS, isLive, liveSeconds, toMs } from '../dom.js';
 import { icon } from '../icons.js';
 import { state, set, run as runOf, currentSession, modeLabel } from '../store.js';
 import { post, enc } from '../api.js';
@@ -296,7 +296,39 @@ function usageView(id, body) {
   const folder = s.workdir || state.info?.workdir;
   const ends = r.events.filter((e) => e.type === 'end');
   const row = (k, v, cls = '') => h('div', { class: 'drow' }, h('dt', null, k), h('dd', { class: cls }, String(v)));
-  clear(body, h('div', { class: 'tech-grid' },
+  // Details: a clean summary of the run, grouped (Task, Setup, Usage), then the usage figures.
+  const start = r.events.find((e) => e.type === 'start') || {};
+  const last = ends[ends.length - 1];
+  const verified = last?.verified ? String(last.verified).split('\n')[0] : '';
+  const startedAt = s.started ? new Date(toMs(s.started)) : null;
+  const endedAt = !isLive(status) && last?.t ? new Date(toMs(last.t)) : null;
+  const roles = Object.entries(cfg.models || {}).map(([k, v]) => [k, k === 'driver' ? (start.model || model) : (v || [])[0]]).filter(([, v]) => v);
+  const ticks = [start.sign_ins === true ? 'Sign-ins on' : '', start.admin === true ? 'Administrator on' : ''].filter(Boolean);
+  const nTasks = r.tasks?.length || 0;
+  const summary = h('div', { class: 'det-summary' },
+    h('section', { class: 'det-group' }, h('h3', { class: 'det-h' }, 'Task'),
+      h('dl', { class: 'details' },
+        row('Goal', s.goal || start.goal || '—'),
+        row('Status', STATUS[status] || status || '—'),
+        verified ? row('Check', verified) : null,
+        row('Started', startedAt ? startedAt.toLocaleString() : '—'),
+        endedAt ? row('Ended', endedAt.toLocaleString()) : null,
+        row('Duration', duration(secs) || '—'),
+        row('Steps', String((t.turns ? t.steps : s.steps) ?? '—')),
+        nTasks ? row('Background tasks', String(nTasks)) : null)),
+    h('section', { class: 'det-group' }, h('h3', { class: 'det-h' }, 'Setup'),
+      h('dl', { class: 'details' },
+        row('Mode', modeLabel(start.mode || s.mode || cfg.mode)),
+        start.profile || s.profile ? row('Profile', start.profile || s.profile) : null,
+        ...(roles.length ? roles.map(([k, v]) => row(ROLE_WORDS[k] || k, v, 'mono')) : [row('Model', model, 'mono')]),
+        h('div', { class: 'drow' }, h('dt', null, 'Working folder'), h('dd', null, h('span', { class: 'mono wrap' }, folder || '—'),
+          folder ? button('Show in Explorer', () => post('/api/reveal', { path: folder }).catch((e) => toast(e.message, 'error')), { kind: 'link' }) : null)),
+        row('Tool sets', (start.toolsets || s.toolsets || cfg.toolsets || []).join(', ') || '—'),
+        ticks.length ? row('For this task', ticks.join(', ')) : null,
+        row('Task id', s.id || id, 'mono small')),
+      h('div', { class: 'raw-actions' }, button('Open trace', () => openTrace(id), { kind: 'quiet small', icon: 'branch' }))),
+    h('h3', { class: 'det-h' }, 'Usage'));
+  clear(body, summary, h('div', { class: 'tech-grid' },
     h('section', { class: 'tech-sec' }, h('h3', { class: 'tech-h' }, 'Totals'),
       h('div', { class: 'figs' },
         fig('Tokens', tokens ? count(tokens) : '—'), fig('Reasoning', t.reasoning ? count(t.reasoning) : '—'),
@@ -314,18 +346,9 @@ function usageView(id, body) {
     h('section', { class: 'tech-sec' }, h('h3', { class: 'tech-h' }, 'Budget used'),
       meter('Steps', s.steps || 0, lim.steps, (v) => String(v)),
       meter('Time', secs || 0, lim.seconds, (v) => duration(v)),
-      meter('Tokens', tokens, lim.tokens, count)),
-    h('section', { class: 'tech-sec' }, h('h3', { class: 'tech-h' }, 'Run'),
-      h('dl', { class: 'details' },
-        row('Status', STATUS[status] || status || '—'),
-        row('Model', model, 'mono'),
-        row('Mode', modeLabel(s.mode || cfg.mode)),
-        h('div', { class: 'drow' }, h('dt', null, 'Working folder'), h('dd', null, h('span', { class: 'mono wrap' }, folder || '—'),
-          folder ? button('Show in Explorer', () => post('/api/reveal', { path: folder }).catch((e) => toast(e.message, 'error')), { kind: 'link' }) : null)),
-        row('Tools', (s.toolsets || cfg.toolsets || []).join(', ') || '—'),
-        row('Task id', s.id || id, 'mono small')),
-      h('div', { class: 'raw-actions' }, button('Open trace', () => openTrace(id), { kind: 'quiet small', icon: 'branch' })))));
+      meter('Tokens', tokens, lim.tokens, count))));
 }
+const ROLE_WORDS = { driver: 'Main model', strong: 'For hard steps', helper: 'Sub-agents', checker: 'Checks the result', vision: 'Reads the screen' };
 
 const fig = (k, v) => h('div', { class: 'tfig' }, h('span', { class: 'tfig-v num' }, v), h('span', { class: 'tfig-k' }, k));
 

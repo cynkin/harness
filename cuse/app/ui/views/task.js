@@ -28,7 +28,7 @@ const PANES = [
   { id: 'progress', title: 'Progress', icon: 'list', key: 'Alt+2' },
   { id: 'files', title: 'Files', icon: 'file', key: 'Alt+3' },
   { id: 'technical', title: 'Technical', icon: 'terminal', key: 'Alt+4' },
-  { id: 'usage', title: 'Usage', icon: 'gauge', key: 'Alt+5' },
+  { id: 'usage', title: 'Details', icon: 'gauge', key: 'Alt+5' },
   { id: 'context', title: 'Context', icon: 'layers', key: 'Alt+6' },
   { id: 'board', title: 'Board', icon: 'branch', key: 'Alt+7' },
 ];
@@ -88,11 +88,11 @@ export function mountTask(root) {
   on(['shell'], () => { updateBlocks(); schedule(); if (el.panes.shown().includes('technical')) views.technical?.sync(); });
   on(['sessions', 'runstatus'], () => { renderHead(); el.dock.update(); schedule(); });
   on(['view', 'current'], renderStripVisibility);
-  on(['ctx'], () => { el.dock.update(); views.technical?.ctx(); el.panes.refresh('context'); });
+  on(['ctx'], () => { el.dock.update(); renderHead(); views.technical?.ctx(); el.panes.refresh('context'); });
   on(['changes'], () => { if (shown) { el.panes.refresh('files'); el.panes.rebuild(); } });
   on(['info'], () => { if (base() === 'run' && !state.current) drawHome(); });
   setInterval(tickBlocks, 1000);
-  setInterval(() => { const s = currentSession(); if (s && shown && isLive(runOf(shown).status || s.status)) { renderHead(); renderNowAge(); } }, 1000);
+  setInterval(() => { const s = currentSession(); if (s && shown && isLive(runOf(shown).status || s.status)) { pollHandover(); renderHead(); renderNowAge(); } }, 1000);
 }
 
 /** Show a pane by the app's tab name; "overview" is the conversation itself. */
@@ -169,7 +169,8 @@ function renderHead() {
   // The clock ticks every second: only the facts change then, so focus and an open menu stay put.
   loadTasks(shown);
   const tl = tasksLine(runOf(shown).tasks);
-  const sig = JSON.stringify([shown, goal, status, v, tl, r.events.find((e) => e.type === 'start')?.admin === true, r.events.find((e) => e.type === 'start')?.sign_ins === true, !!(s?.folder || s?.workdir), (state.pinnedSessions || []).includes(shown)]);
+  const mi = meterInfo(shown);
+  const sig = JSON.stringify([shown, goal, status, v, tl, mi && Math.round(mi.pct), mi && kTokens(mi.used), handoverSig(), r.events.find((e) => e.type === 'start')?.admin === true, r.events.find((e) => e.type === 'start')?.sign_ins === true, !!(s?.folder || s?.workdir), (state.pinnedSessions || []).includes(shown)]);
   if (sig === headSig && el.head.firstChild) { const t = el.head.querySelector('.menu-trigger'); if (t) t.title = [goal, v?.[1], facts.join(' · '), hoverFacts(r, s)].filter(Boolean).join('\n'); return; }
   headSig = sig;
   const actions = [];
@@ -207,6 +208,8 @@ function renderHead() {
     r.events.find((e) => e.type === 'start')?.sign_ins === true ? h('span', { class: 'strip-badge', title: 'This task may type your saved sign-ins and codes' }, 'Sign-ins on') : null,
     r.events.find((e) => e.type === 'start')?.admin === true ? h('span', { class: 'strip-badge', title: 'This task may run administrator commands after your Yes in the Windows prompt' }, 'Administrator on') : null,
     el.facts = h('span', { class: 'strip-facts num', hidden: true }),
+    handoverPill(status),
+    mi ? meter(mi, true) : null,
     actions.length ? h('span', { class: 'strip-acts', role: 'group', 'aria-label': 'Run' }, actions) : null);
   document.title = `${goal.slice(0, 60)} · cuse`;
 }
@@ -279,6 +282,30 @@ function trustCard(sid, start, u) {
       try { await post('/api/trust', { folder: u.folder, kind: u.kind, digest: u.digest }); toast(`Trusted. The ${what} run from the next task in this folder.`); close(); }
       catch (e) { toast(e.message, 'error'); ev.currentTarget.disabled = false; }
     }), h('span', { class: 'spacer' }), button('Keep them off', close, { kind: 'quiet' })));
+}
+
+// --- presence (core-next.md C1): who has the PC while a run goes ---
+
+let handover = null;          // GET /api/handover, polled each second while a run is live
+let handoverBusy = false;
+async function pollHandover() {
+  if (handoverBusy) return;
+  handoverBusy = true;
+  try { handover = await get('/api/handover'); } catch { handover = null; }
+  handoverBusy = false;
+  renderHead();
+}
+const handoverSig = () => (handover ? [handover.on, handover.paused, handover.registered, handover.label] : null);
+function handoverPill(status) {
+  const hv = handover;
+  if (!hv?.on || !isLive(status)) return null;
+  const act = (action) => post('/api/handover', { action }).then(pollHandover, (e) => toast(e.message, 'error'));
+  const full = hv.label || (hv.paused ? 'Paused for you' : 'cuse is working');
+  return h('span', { class: `handover-pill${hv.paused ? ' paused' : ''}`, role: 'status', title: full },
+    h('span', { class: 'handover-full' }, full), h('span', { class: 'handover-short' }, hv.paused ? 'Paused for you' : 'Working'),
+    hv.registered === false ? h('span', { class: 'handover-warn', title: 'Another program owns this key: use the button instead' }, icon('alert')) : null,
+    hv.paused ? h('button', { class: 'handover-btn', type: 'button', onclick: () => act('resume') }, 'Resume')
+      : h('button', { class: 'handover-btn', type: 'button', onclick: () => act('pause') }, 'Take over'));
 }
 
 // --- background tasks (W21): the board and the strip's count ---
@@ -611,17 +638,27 @@ function contextPane() {
   return h('div', { class: 'ctx-pane' }, m ? meter(m) : null, detailsParts(shown).ctx);
 }
 
-function meter(m) {
+// The context meter: a slim bar, used / limit and the percentage; calm under 60 %, amber to
+// 85 %, red above. The tooltip breaks the context down (GET /api/sessions/{sid}/context).
+// The loop shortens old long results past half the limit and compacts when it is full.
+const KIND_WORDS = { system: 'System prompt', tools: 'Tools', person: 'Your messages', reminders: 'Reminders', assistant: 'Agent replies', tool_results: 'Tool results', summaries: 'Summaries' };
+function ctxBreakdown(id) {
+  const c = runOf(id).ctxData || {};
+  const parts = c.by_kind || {};
+  const lines = Object.entries(parts).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${KIND_WORDS[k] || k}: ${kTokens(v)}`);
+  return [...lines, 'Old long results are shortened past 50 %; compacts at 100 %.'].join('\n');
+}
+function meter(m, compact = false) {
   const p = Math.min(100, Math.max(0, m.pct));
+  const step = m.pct > 85 ? ' bad' : m.pct >= 60 ? ' warn' : '';
   return h('button', {
-    class: `ctx-meter${m.pct >= 90 ? ' bad' : m.pct >= 70 ? ' warn' : ''}`, type: 'button', title: 'How full the context is. Opens the context view',
+    class: `ctx-meter${step}${compact ? ' slim' : ''}`, type: 'button', title: `Context: ${count(m.used)} of ${count(m.limit)} tokens (${Math.round(m.pct)} %)\n${ctxBreakdown(shown)}`,
     'aria-label': `Context ${Math.round(m.pct)} percent full, ${count(m.used)} of ${count(m.limit)} tokens. Open the context view`,
     onclick: () => el.panes.reveal('context'),
   },
   h('span', { class: 'ctx-meter-bar', 'aria-hidden': 'true' }, h('span', { class: 'ctx-meter-fill', style: `width:${p.toFixed(1)}%` }),
-    [25, 50, 75].map((x) => h('i', { class: 'ctx-tick', style: `left:${x}%` })),
-    h('i', { class: 'ctx-mark warn', style: 'left:70%' }), h('i', { class: 'ctx-mark bad', style: 'left:90%' })),
-  h('span', { class: 'ctx-meter-text' }, h('b', { class: 'num' }, `${Math.round(m.pct)}%`), h('span', null, ` of ${kTokens(m.limit)}`)));
+    h('i', { class: 'ctx-mark warn', style: 'left:60%' }), h('i', { class: 'ctx-mark bad', style: 'left:85%' })),
+  h('span', { class: 'ctx-meter-text num' }, `${kTokens(m.used)} / ${kTokens(m.limit)}`, h('b', null, ` · ${Math.round(m.pct)}%`)));
 }
 
 // --- the composer: a note to a running task, or the next request in this task ---

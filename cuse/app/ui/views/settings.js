@@ -256,6 +256,23 @@ function limits() {
 
 // --- Workspace ---
 
+// Presence (core-next.md C1): pause the run when the person touches the mouse or keyboard,
+// and the key that takes over or hands back. A bad key comes back as the server's 400 text.
+function desktopSection(cfg) {
+  const desk = cfg.desktop || {};
+  const on = h('input', { type: 'checkbox', checked: desk.handover === 'on' });
+  const key = h('input', { class: 'input mono', type: 'text', value: desk.handover_key || 'ctrl+alt+pause', 'aria-label': 'Hand-over key', spellcheck: 'false' });
+  const note = h('p', { class: 'small muted' });
+  get('/api/handover').then((hv) => {
+    if (hv.on && hv.registered === false) { note.className = 'small warn-text'; note.textContent = 'Another program owns this key, so it does not reach cuse. Pick another key, or use the Take over button on the run.'; }
+  }).catch(() => {});
+  return section('Desktop',
+    h('label', { class: 'check' }, on, h('span', null, 'Pause when I use the mouse or keyboard')),
+    field('Key to take over and hand back', key, 'For example ctrl+alt+pause. While cuse works, this key pauses it; press it again to hand back.'),
+    note,
+    h('div', { class: 'row' }, button('Save desktop', () => saveSettings({ desktop: { handover: on.checked ? 'on' : 'off', handover_key: key.value.trim() } }, 'Desktop'), { kind: 'primary' })));
+}
+
 function workspace() {
   const cfg = state.info?.config || {};
   const use = createSelect('Default browser context', BROWSERS, cfg.browser?.use || 'own');
@@ -267,6 +284,7 @@ function workspace() {
       h('div', { class: 'drow' }, h('dt', null, 'Default working folder'), h('dd', { class: 'mono wrap' }, workdir, workdir !== '—' ? button('Show in Explorer', () => post('/api/reveal', { path: workdir }).catch(fail), { kind: 'link' }) : null)),
       h('div', { class: 'drow' }, h('dt', null, 'Project organization'), h('dd', null, 'Pins and the unsent task draft are kept on this device only.'))),
     ),
+    desktopSection(cfg),
     section('Diagnostics', h('p', { class: 'small muted' }, 'The checks of cuse doctor: keys, each role’s model, the browser, Ollama, the home folder and the versions. Nothing is changed.'),
       h('div', { class: 'row' }, button('Run diagnostics', () => openDiagnostics(), { kind: 'quiet', icon: 'spark' }))));
 }
