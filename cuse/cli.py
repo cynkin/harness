@@ -72,7 +72,7 @@ def ask_user(question: str) -> str:
         return ""
 
 
-SUBCOMMANDS = ("sessions", "search", "doctor", "schedule", "run-scheduled", "stats", "policy", "trust", "config")
+SUBCOMMANDS = ("sessions", "search", "doctor", "schedule", "run-scheduled", "stats", "policy", "trust", "config", "profiles")
 
 
 def main(argv=None) -> int:
@@ -89,6 +89,7 @@ def main(argv=None) -> int:
                         help="continue the newest session of this working folder")
     parser.add_argument("--fork", metavar="SESSION", help="continue a copy of this session")
     parser.add_argument("--mode", choices=config_module.MODES)
+    parser.add_argument("--profile", metavar="NAME", help="a run profile from profiles/ (cuse profiles lists them)")
     parser.add_argument("--yes", action="store_true", help="answer every approval with yes")
     parser.add_argument("--driver", metavar="PROVIDER:MODEL")
     parser.add_argument("--browser", choices=("own", "everyday", "headless"))
@@ -106,6 +107,12 @@ def main(argv=None) -> int:
 
     workdir = (args.workdir or Path.cwd()).resolve()
     cfg = config_module.load(workdir=workdir)       # the home file, then the project's (narrows only)
+    if args.profile:
+        from . import profiles
+        try:
+            profiles.apply(cfg, args.profile, workdir)
+        except profiles.ProfileError as e:
+            parser.error(str(e))
     if args.mode:
         cfg.mode = args.mode
     if args.driver:
@@ -226,6 +233,11 @@ def subcommand(name: str, rest: list[str]) -> int:
         return trust_command(rest)
     if name == "config":
         return config_command(rest)
+    if name == "profiles":
+        from . import profiles
+        for p in profiles.listing(config_module.load().root, Path.cwd()):
+            print(f"{p['name']:<18} {p['level']:<8} {p['description']}")
+        return 0
     from rich.console import Console
     from rich.padding import Padding
     from .tui import commands, theme

@@ -274,6 +274,18 @@ enabled = ["log"]
   browser and native apps, no shell outside the sandbox), `benchmark` (what the bench sets
   today, so the bench reads a profile and stops setting fields by hand).
 
+### As built, 20 Nov (Opus), W18
+- `cuse/profiles.py`: `<home>/profiles/<name>.toml` (the person's own: sets mode, toolsets,
+  effort, models, limits, sandbox.shell, memory) and `<workdir>/.cuse/profiles/` (only narrows,
+  through `config.narrow`). Policy locks still apply after, in the gate.
+- `cuse --profile NAME "goal"`, `cuse profiles`, and the app's task-start option `profile`
+  (applied first, so the task's own choices override it). The session gets a `profile` event
+  with name, SHA-256 and level; the file is read once at start.
+- Shipped: `safe-research`, `coding`, `desktop-operator`, `benchmark`.
+- Not done: `[mcp] servers`, `[agents] allowed`, `[hooks] enabled` and `sandbox.network` are named
+  in `info["later"]` and not applied; the picker on the new-task sheet and `/profile` (UI); the
+  bench reading `benchmark` instead of setting fields itself.
+
 ## 8. MCP, finished (P1)
 
 Exists (`mcp.md`): stdio servers, tool allowlist, effects, timeouts, a clean environment,

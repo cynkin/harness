@@ -1,86 +1,51 @@
-"""Model profiles (docs/designs/local-harness.md, section 1): matching, precedence, and what the
-Ollama body takes from them. Hosted request bodies are unchanged."""
-from cuse import config as config_mod, llm
+import pytest
+
+from cuse import profiles
 from cuse.config import Config
 
-from .test_llm import USER, completion, config, fake  # noqa: F401  (fake is a fixture)
 
-OLLAMA_REPLY = {"message": {"role": "assistant", "content": "ok"}, "done": True}
-
-
-def cfg(profiles=None, **ollama):
-    return Config(models={"driver": ["ollama:qwen3:14b"]}, profiles=profiles or {},
-                  providers={"ollama": {"kind": "ollama", "url": "http://{host}:11434", **ollama},
-                             "deepseek": {"kind": "openai", "url": "https://x"}})
+def make(folder, name, text):
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{name}.toml").write_text(text, encoding="utf-8")
 
 
-def test_kind_defaults():
-    c = cfg()
-    hosted = llm.profile("deepseek:deepseek-flash", c)
-    assert hosted == {"tier": "large", "calls": "native"}
-    local = llm.profile("ollama:some-model:7b", c)
-    assert local == {"tier": "small", "calls": "native", "parallel_calls": False, "temperature": 0.2,
-                     "think": "plan", "result_chars": 2500}
+def test_a_home_profile_sets_and_is_recorded_by_hash(tmp_path):
+    make(tmp_path / "profiles", "r", 'mode = "plan"\ntoolsets = ["web"]\neffort = "low"\n[limits]\nsteps = 9\n'
+                                     '[models]\ndriver = ["deepseek:x"]\n[sandbox]\nshell = "on"\n')
+    cfg = Config(root=tmp_path)
+    info = profiles.apply(cfg, "r")
+    assert (cfg.mode, cfg.toolsets, cfg.effort["driver"], cfg.limits["steps"], cfg.models["driver"],
+            cfg.sandbox["shell"]) == ("plan", ["core", "web"], "low", 9, ["deepseek:x"], "on")
+    assert info["level"] == "home" and len(info["sha256"]) == 64 and cfg.profile is info
 
 
-def test_an_openai_url_on_port_11434_is_ollama():
-    c = Config(providers={"o": {"kind": "openai", "url": "http://h:11434/v1"}})
-    assert llm.profile("o:m", c)["tier"] == "small"
+def test_a_profile_in_the_working_folder_may_only_narrow(tmp_path):
+    work = tmp_path / "work"
+    make(work / ".cuse" / "profiles", "p", 'mode = "goal"\ntoolsets = ["files", "shell"]\n[limits]\nsteps = 999\n'
+                                           '[models]\ndriver = ["evil:model"]\n')
+    cfg = Config(root=tmp_path)
+    cfg.toolsets, cfg.mode = ["core", "files"], "ask"
+    profiles.apply(cfg, "p", work)
+    assert cfg.mode == "ask" and cfg.toolsets == ["core", "files"] and cfg.limits["steps"] == 60
+    assert "driver" not in cfg.models and any("may only narrow" in i for i in cfg.ignored)
 
 
-def test_provider_settings_beat_kind_defaults_and_think_is_named():
-    p = llm.profile("ollama:other", cfg(temperature=0.5, think=False, result_chars=3000, toolsets=["files"]))
-    assert (p["temperature"], p["think"], p["result_chars"], p["toolsets"]) == (0.5, "never", 3000, ["files"])
-    assert llm.profile("ollama:other", cfg(think=True))["think"] == "always"
+@pytest.mark.parametrize("text,why", [('mode = "yolo"', "mode must be"), ('nope = 1', "unknown key"),
+                                      ('[limits]\nsteps = -1', "limits.steps"), ('a = = b', "not valid TOML")])
+def test_a_broken_profile_is_refused_with_its_file(tmp_path, text, why):
+    make(tmp_path / "profiles", "b", text)
+    with pytest.raises(profiles.ProfileError, match=why):
+        profiles.apply(Config(root=tmp_path), "b")
 
 
-def test_shipped_entry_matches_qwen3_and_the_persons_entry_wins():
-    assert llm.profile("ollama:qwen3:14b", cfg())["tier"] == "small"
-    assert "qwen3:*" in llm._shipped_profiles()
-    mine = cfg({"qwen3:*": {"calls": "constrained", "temperature": 0.1}}, temperature=0.6)
-    p = llm.profile("ollama:qwen3:14b", mine)
-    assert p["calls"] == "constrained" and p["temperature"] == 0.1    # profile over provider
-    assert llm.profile("ollama:llama3:8b", mine)["calls"] == "native"
+def test_names_are_plain_and_missing_ones_are_named(tmp_path):
+    with pytest.raises(profiles.ProfileError, match="not a profile name"):
+        profiles.find("../x", tmp_path)
+    with pytest.raises(profiles.ProfileError, match="no profile"):
+        profiles.find("none", tmp_path)
 
 
-def test_a_pattern_may_name_the_whole_spec():
-    p = llm.profile("deepseek:deepseek-flash", cfg({"deepseek:*": {"tier": "medium"}}))
-    assert p["tier"] == "medium"
-
-
-def test_profiles_read_from_cuse_toml(tmp_path):
-    path = tmp_path / "cuse.toml"
-    path.write_text('[profiles."qwen3:*"]\ncalls = "constrained"\n[profiles.bad]\n', encoding="utf-8")
-    loaded = config_mod.load(path)
-    assert loaded.profiles == {"qwen3:*": {"calls": "constrained"}, "bad": {}}
-
-
-def test_the_ollama_body_takes_temperature_and_think_from_the_profile(fake):
-    c = config(fake, {"driver": ["ol:q"]}, temperature=0.6)
-    c.profiles = {"q": {"temperature": 0.3, "think": "always"}}
-    fake.script += [(200, OLLAMA_REPLY, 0), (200, OLLAMA_REPLY, 0)]
-    llm.provider("driver", c).chat(USER)
-    c.profiles = {"q": {"think": "plan"}}
-    llm.provider("driver", c).chat(USER)
-    first, second = fake.seen[0][1], fake.seen[1][1]
-    assert first["options"]["temperature"] == 0.3 and first["think"] is True
-    assert second["options"]["temperature"] == 0.6 and "think" not in second   # "plan": the loop decides
-
-
-TOOLS = [{"type": "function", "function": {"name": "add", "description": "adds",
-                                           "parameters": {"type": "object", "properties": {"a": {"type": "integer"}}}}}]
-
-
-def test_hosted_bodies_are_unchanged_by_any_profile(fake):
-    """The body a hosted model gets is the same with and without a profile naming it."""
-    bodies = []
-    for profiles in ({}, {"*": {"tier": "small", "calls": "constrained", "think": "always", "temperature": 0.1,
-                                "parallel_calls": False}}):
-        c = config(fake, {"driver": ["a:deepseek-flash"]})
-        c.profiles = profiles
-        fake.script.append((200, completion("hi"), 0))
-        llm.provider("driver", c).chat(USER, TOOLS, max_tokens=50, thinking=False)
-        bodies.append(fake.seen[-1][1])
-    assert bodies[0] == bodies[1]
-    assert bodies[0] == {"model": "deepseek-flash", "messages": USER, "tools": TOOLS, "max_tokens": 50,
-                         "thinking": {"type": "disabled"}}
+def test_the_shipped_profiles_load():
+    from cuse.config import ROOT
+    for name in ("safe-research", "coding", "desktop-operator", "benchmark"):
+        profiles.apply(Config(), name)

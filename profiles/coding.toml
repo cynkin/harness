@@ -1,0 +1,5 @@
+description = "Edit files in the working folder; shell commands in the sandbox."
+mode = "edits"
+toolsets = ["core", "files", "shell", "web", "memory"]
+[sandbox]
+shell = "on"

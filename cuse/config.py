@@ -73,6 +73,7 @@ class Config:
     project_hooks: list[dict] = field(default_factory=list)
     project_mcp: dict[str, dict] = field(default_factory=dict)
     untrusted: list[dict] = field(default_factory=list)
+    profile: dict = field(default_factory=dict)                    # the run profile applied: {name, sha256, level, path}
     policy_path: Path = ROOT / "policy.toml"
     root: Path = ROOT
 

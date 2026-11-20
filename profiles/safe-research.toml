@@ -1,0 +1,6 @@
+description = "Read the web and files; change nothing."
+mode = "plan"
+toolsets = ["core", "web", "files", "memory"]
+effort = "medium"
+[limits]
+steps = 40

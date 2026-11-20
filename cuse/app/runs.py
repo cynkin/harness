@@ -43,7 +43,7 @@ def untrusted_for_prompt(cfg, workdir) -> list[dict]:
                     "folder": str(workdir)})
     return out
 
-OPTIONS = ("mode", "driver", "workdir", "toolsets", "browser", "effort", "sign_ins")
+OPTIONS = ("mode", "driver", "workdir", "toolsets", "browser", "effort", "sign_ins", "profile")
 
 
 class Deltas:
@@ -411,6 +411,13 @@ class Runs:
 
     def _configure(self, cfg: Config, options: dict) -> Config:
         """The run's own Config: the settings with this run's choices on top."""
+        if "profile" in options:            # first: the run's own choices below override it
+            from .. import profiles
+            try:
+                profiles.apply(cfg, str(options["profile"]),
+                               Path(str(options["workdir"])) if options.get("workdir") else None)
+            except profiles.ProfileError as e:
+                raise Refused(str(e), 400) from None
         if "mode" in options:
             if options["mode"] not in MODES:
                 raise Refused(f"mode must be one of {', '.join(MODES)}.", 400)

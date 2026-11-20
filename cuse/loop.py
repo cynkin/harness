@@ -107,6 +107,10 @@ def run(goal: str, *, config: Config | None = None, approver=None, session: Sess
         from .config import ignored_line
         if line := ignored_line(config):   # the project file tried to widen: said once, at run start
             session.append("project_settings", ignored=list(config.ignored), note=line)
+    if depth == 0 and getattr(config, "profile", None) and follow_up is None             and not any(e["type"] == "profile" for e in session.events()):
+        # One reviewed unit (platform.md, 7): what this session ran under, by name and hash.
+        session.append("profile", **{k: config.profile[k] for k in ("name", "sha256", "level", "later")
+                                     if k in config.profile})
     if depth == 0:
         # A broken organization policy file stops the run before its first step, with the
         # reason (platform.md, W16), instead of every call being refused one by one.

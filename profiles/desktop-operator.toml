@@ -1,0 +1,3 @@
+description = "Work in the browser and native apps; ask before risky actions; no shell."
+mode = "ask"
+toolsets = ["core", "browser", "app", "screen", "files", "web", "memory"]
