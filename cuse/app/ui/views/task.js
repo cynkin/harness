@@ -258,8 +258,7 @@ function trustCard(sid, start, u) {
   const what = u.kind === 'project-hooks' ? 'hooks' : 'MCP servers';
   const locked = u.status === 'locked';
   const close = () => { TRUST_DONE.add(key); renderAttention(); };
-  const cmds = u.commands?.length ? h('pre', { class: 'mono code' }, u.commands.join('
-')) : null;
+  const cmds = u.commands?.length ? h('pre', { class: 'mono code' }, u.commands.join('\n')) : null;
   const diff = u.status === 'changed' && u.before ? h('div', { class: 'trust-diff' },
     h('div', null, h('p', { class: 'small muted' }, 'Trusted before'), h('pre', { class: 'mono code' }, u.before)),
     h('div', null, h('p', { class: 'small muted' }, 'Now'), h('pre', { class: 'mono code' }, u.content))) : h('details', null, h('summary', { class: 'small' }, 'The content'), h('pre', { class: 'mono code' }, u.content));
