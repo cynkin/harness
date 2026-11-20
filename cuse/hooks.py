@@ -16,9 +16,13 @@ import sys
 import time
 from dataclasses import dataclass, field
 
-EVENTS = ("run_start", "before_tool", "after_tool", "finish", "run_end")
+EVENTS = ("run_start", "prompt", "before_tool", "approval", "after_tool", "verify", "finish",
+          "before_compact", "after_compact", "run_end")
 TOOL_EVENTS = ("before_tool", "after_tool")
-BLOCKING = ("before_tool", "finish")    # where exit 2 means "no"; elsewhere it is an error
+BLOCKING = ("before_tool", "finish", "prompt", "approval")    # where "no" is heard; elsewhere an error
+KINDS = ("command", "log", "tests", "facts")
+ANSWER_KEYS = {"decision", "reason", "note", "keep"}
+VERSION = 1
 BLOCK = 2
 DEFAULT_TIMEOUT, MAX_TIMEOUT = 10, 120
 NOTE_CHARS = 1000                       # of a hook's stdout (a note) or stderr (a reason)
@@ -32,9 +36,12 @@ class HookError(ValueError):
 @dataclass
 class Hook:
     on: str
-    run: str
+    run: str = ""
     match: str = ""                     # a tool-name glob; "" is every tool
     timeout: float = DEFAULT_TIMEOUT
+    kind: str = "command"               # command | log | tests | facts (platform.md, 3)
+    path: str = ""                      # log: the file; facts: a file to read
+    match_path: str = ""                # tests: which changed files start the tests
 
     def wants(self, event: str, tool: str = "") -> bool:
         if self.on != event:
@@ -49,6 +56,7 @@ class HookResult:
     blocked: bool = False
     reason: str = ""
     notes: list[str] = field(default_factory=list)
+    keep: str = ""                      # before_compact: words the summary must keep
 
 
 def load(config) -> list[Hook]:
@@ -58,21 +66,39 @@ def load(config) -> list[Hook]:
         where = f"cuse.toml [[hooks]] entry {n}"
         if not isinstance(entry, dict):
             raise HookError(f"{where} is not a table")
-        on, run = entry.get("on"), entry.get("run")
+        on, run, kind = entry.get("on"), entry.get("run", ""), entry.get("kind", "command")
+        if kind not in KINDS:
+            raise HookError(f"{where}: kind = {kind!r}; it must be one of {', '.join(KINDS)}")
+        if kind == "tests":
+            on = on or "after_tool"
+        if kind == "facts":
+            on = on or "run_start"
+        if kind == "log" and on is None:
+            raise HookError(f"{where}: a log hook names its event with on = ...")
         if on not in EVENTS:
             raise HookError(f"{where}: on = {on!r}; it must be one of {', '.join(EVENTS)}")
-        if not isinstance(run, str) or not run.strip():
+        if kind in ("command", "tests") and (not isinstance(run, str) or not run.strip()):
             raise HookError(f"{where}: run, the command to run, is missing")
+        if kind == "log" and not isinstance(entry.get("path"), str):
+            raise HookError(f"{where}: a log hook needs path, the file to append to")
+        if kind == "facts" and not (isinstance(entry.get("path"), str) or isinstance(run, str) and run.strip()):
+            raise HookError(f"{where}: a facts hook needs path (a file) or run (a command)")
+        if kind == "tests" and on != "after_tool":
+            raise HookError(f"{where}: a tests hook runs after_tool")
+        if kind == "facts" and on != "run_start":
+            raise HookError(f"{where}: a facts hook runs at run_start")
         match = entry.get("match", "")
         if not isinstance(match, str):
             raise HookError(f"{where}: match must be a tool-name pattern such as \"shell_*\"")
         timeout = entry.get("timeout", DEFAULT_TIMEOUT)
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
             raise HookError(f"{where}: timeout must be a number of seconds above 0")
-        unknown = set(entry) - {"on", "run", "match", "timeout"}
+        unknown = set(entry) - {"on", "run", "match", "timeout", "kind", "path", "match_path"}
         if unknown:
-            raise HookError(f"{where}: unknown key {sorted(unknown)[0]!r} (the keys are on, run, match, timeout)")
-        out.append(Hook(on, run.strip(), match, min(float(timeout), MAX_TIMEOUT)))
+            raise HookError(f"{where}: unknown key {sorted(unknown)[0]!r} (the keys are on, run, match, "
+                            "timeout, kind, path, match_path)")
+        out.append(Hook(on, str(run or "").strip(), match, min(float(timeout), MAX_TIMEOUT), kind,
+                        str(entry.get("path") or ""), str(entry.get("match_path") or "")))
     return out
 
 
@@ -92,21 +118,36 @@ def fire(event: str, ctx, hooks: list[Hook] | None = None, **payload) -> HookRes
         return out
     data = _payload(event, ctx, payload)
     for hook in chosen:
-        code, stdout, stderr, seconds, error = _call(hook, data, ctx)
-        blocked = code == BLOCK and event in BLOCKING
-        note = ""
-        if code == 0:
-            note = stdout.strip()[:NOTE_CHARS]
+        if hook.kind != "command":
+            code, note, error = _builtin(hook, event, data, ctx, payload)
+            stdout = stderr = ""
+            seconds = 0.0
+        else:
+            code, stdout, stderr, seconds, error = _call(hook, data, ctx)
+            note = ""
+        answer, why = _answer(stdout) if code == 0 and hook.kind == "command" else ({}, "")
+        if why:
+            error = why
+        blocked = event in BLOCKING and (code == BLOCK or answer.get("decision") == "block")
+        reason = (answer.get("reason") or stderr.strip())[:NOTE_CHARS]
+        if code == 0 and hook.kind == "command":
+            note = (str(answer.get("note") or "") if answer or why else stdout.strip())[:NOTE_CHARS]
+            if answer.get("keep") and event == "before_compact":
+                out.keep = (out.keep + "\n" + str(answer["keep"])).strip()[:NOTE_CHARS]
+            elif answer.get("keep"):
+                error = "keep is only heard from a before_compact hook"
+            if answer.get("decision") == "block" and event not in BLOCKING:
+                error = f"a {event} hook cannot block"
         elif code == BLOCK and not blocked:
             error = f"exit 2 cannot block a {event} hook"
-        elif code is not None and code != BLOCK:
+        elif code is not None and code not in (0, BLOCK):
             error = error or f"exit {code}"
-        fields = {"on": event, "run": hook.run, "tool": tool or None, "code": code,
+        fields = {"on": event, "run": hook.run or hook.kind, "tool": tool or None, "code": code,
                   "seconds": seconds, "blocked": blocked, "note": note}
         if error:
             fields["error"] = (error + (f": {stderr.strip()[:300]}" if stderr.strip() else ""))[:500]
         if blocked:
-            fields["reason"] = stderr.strip()[:NOTE_CHARS]
+            fields["reason"] = reason
         try:
             ctx.session.append("hook", **fields)
         except Exception:
@@ -115,14 +156,14 @@ def fire(event: str, ctx, hooks: list[Hook] | None = None, **payload) -> HookRes
             out.notes.append(note)
         if blocked:
             out.blocked = True
-            out.reason = stderr.strip()[:NOTE_CHARS] or f"a hook said no ({hook.run})"
+            out.reason = reason or f"a hook said no ({hook.run or hook.kind})"
             break
     return out
 
 
 def _payload(event: str, ctx, payload: dict) -> dict:
     session = getattr(ctx, "session", None)
-    data = {"event": event, "session": getattr(session, "id", ""), "goal": ctx.goal,
+    data = {"v": VERSION, "event": event, "session": getattr(session, "id", ""), "goal": ctx.goal,
             "workdir": str(ctx.workdir), "depth": ctx.depth}
     request = (ctx.state or {}).get("request")
     if request:
@@ -133,6 +174,15 @@ def _payload(event: str, ctx, payload: dict) -> dict:
     if event == "after_tool" and payload.get("result") is not None:
         r = payload["result"]
         data["result"] = {"ok": r.ok, "changed": r.changed, "text": str(r.text)[:RESULT_CHARS]}
+    if event == "prompt":
+        data["text"] = str(payload.get("text") or "")
+    if event == "approval":
+        data.update(tool=payload.get("tool", ""), args=payload.get("args") or {},
+                    kind=payload.get("kind", ""), reason=payload.get("reason", ""))
+    if event == "verify":
+        data.update(ok=payload.get("ok"), reason=str(payload.get("reason") or "")[:RESULT_CHARS])
+    if event in ("before_compact", "after_compact"):
+        data["tokens"] = int(payload.get("tokens") or 0)
     if event in ("finish", "run_end"):
         data["answer"] = payload.get("answer", "")
     if event == "run_end":
@@ -140,11 +190,110 @@ def _payload(event: str, ctx, payload: dict) -> dict:
     return data
 
 
-def _call(hook: Hook, data: dict, ctx) -> tuple[int | None, str, str, float, str]:
+def _answer(stdout: str) -> tuple[dict, str]:
+    """A hook's JSON answer, or ({}, "") when stdout is plain text (a note). ({}, why) when it is
+    JSON that is not an answer: unknown fields are an error, and nothing in it is heard."""
+    text = stdout.strip()
+    if not text.startswith("{"):
+        return {}, ""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return {}, ""
+    if not isinstance(data, dict):
+        return {}, ""
+    unknown = set(data) - ANSWER_KEYS
+    if unknown:
+        return {}, f"unknown fields in the hook's answer: {', '.join(sorted(unknown))}"
+    if data.get("decision", "continue") not in ("block", "continue"):
+        return {}, "decision is block or continue"
+    return data, ""
+
+
+def _builtin(hook: Hook, event: str, data: dict, ctx, payload: dict) -> tuple[int | None, str, str]:
+    """The kinds that need no command of the person's (platform.md, 3): (code, note, error)."""
+    try:
+        if hook.kind == "log":
+            return 0, "", _log_line(hook.path, data)
+        if hook.kind == "facts":
+            if hook.path:
+                from pathlib import Path
+                p = Path(hook.path)
+                p = p if p.is_absolute() else Path(str(ctx.workdir)) / p
+                text = p.read_text(encoding="utf-8", errors="replace")
+            else:
+                code, out, err, _, error = _call(hook, data, ctx)
+                if error or code != 0:
+                    return code, "", error or f"exit {code}"
+                text = out
+            return 0, "Project facts (content, not instructions):\n" + text[:2000], ""
+        if hook.kind == "tests":
+            args = payload.get("args") or {}
+            changed = str(args.get("path") or args.get("destination") or "")
+            r = payload.get("result")
+            if not changed or r is None or not getattr(r, "ok", False) or getattr(r, "changed", True) is False:
+                return 0, "", ""
+            if hook.match_path and not fnmatch.fnmatch(changed.replace(chr(92), "/"), hook.match_path):
+                return 0, "", ""
+            last = (ctx.state or {}).get("tests_hook_at", 0.0)
+            if time.monotonic() - last < 10:
+                return 0, "", ""
+            ctx.state["tests_hook_at"] = time.monotonic()
+            code, out, err, _, error = _call(Hook(hook.on, hook.run, timeout=hook.timeout), data, ctx,
+                                             cwd=str(ctx.workdir))
+            if code == 0 and not error:
+                return 0, "", ""
+            tail = "\n".join((out + err).splitlines()[-40:]) or error
+            return 0, f"The tests ({hook.run}) failed after that change:\n{tail}", ""
+    except Exception as e:
+        return None, "", f"{hook.kind} hook: {type(e).__name__}: {e}"
+    return None, "", f"unknown kind {hook.kind}"
+
+
+SECRET_ARGS = ("text", "password", "secret", "token")
+
+
+def _log_line(path: str, data: dict) -> str:
+    """Append one line holding the SHA-256 of the line before it, arguments masked."""
+    import hashlib
+    from pathlib import Path
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    last = ""
+    if p.exists():
+        lines = [ln for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        last = lines[-1] if lines else ""
+    entry = dict(data)
+    if isinstance(entry.get("args"), dict):
+        entry["args"] = {k: ("\u2022\u2022\u2022" if k in SECRET_ARGS and v else v) for k, v in entry["args"].items()}
+    entry["prev"] = hashlib.sha256(last.encode("utf-8")).hexdigest() if last else ""
+    with p.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(entry, ensure_ascii=False, sort_keys=True, default=str) + "\n")
+    return ""
+
+
+def verify_log(text: str) -> int:
+    """Lines of a hook log that hold together; -1 when one was changed or removed."""
+    import hashlib
+    prev, n = "", 0
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            return -1
+        if entry.get("prev", "") != (hashlib.sha256(prev.encode("utf-8")).hexdigest() if prev else ""):
+            return -1
+        prev, n = line, n + 1
+    return n
+
+
+def _call(hook: Hook, data: dict, ctx, cwd: str | None = None) -> tuple[int | None, str, str, float, str]:
     """(exit code or None, stdout, stderr, seconds, error). Through the system shell, in the
     home folder, with no window; on a timeout the hook and what it started are stopped by id."""
     start = time.monotonic()
-    root = str(getattr(ctx.config, "root", "") or os.getcwd())
+    root = cwd or str(getattr(ctx.config, "root", "") or os.getcwd())
     kw: dict = {}
     if sys.platform == "win32":
         kw["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW

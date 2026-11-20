@@ -123,11 +123,11 @@ def test_exit_0_goes_on_and_stdout_is_a_note(tmp_path, hook, event):
 
 
 @pytest.mark.parametrize("event", hooks.EVENTS)
-def test_exit_2_blocks_only_before_tool_and_finish(tmp_path, hook, event):
+def test_exit_2_blocks_only_where_a_no_is_heard(tmp_path, hook, event):
     ctx = ctx_for(tmp_path, [hook(event, 2, out="ignored", err="no_shell_today")])
     said = hooks.fire(event, ctx, tool="echo", args={}, result=ToolResult("r"), answer="a", status="done")
     [e] = logged(ctx)
-    if event in ("before_tool", "finish"):
+    if event in hooks.BLOCKING:
         assert said.blocked and said.reason == "no shell today" and e["blocked"] and e["reason"] == "no shell today"
     else:
         assert not said.blocked and "cannot block" in e["error"]
@@ -192,9 +192,9 @@ def test_what_a_hook_is_given(tmp_path, hook):
     hooks.fire("run_end", ctx, answer="42", status="done")
     base = {"session": ctx.session.id, "goal": "the goal", "workdir": str(tmp_path), "depth": 0}
     [start] = seen(tmp_path, "run_start")
-    assert start == {"event": "run_start", **base}
+    assert start == {"v": 1, "event": "run_start", **base}
     [before] = seen(tmp_path, "before_tool")
-    assert before == {"event": "before_tool", **base, "tool": "echo", "args": {"text": "hi"}}
+    assert before == {"v": 1, "event": "before_tool", **base, "tool": "echo", "args": {"text": "hi"}}
     [after] = seen(tmp_path, "after_tool")
     assert after["result"]["ok"] is True and after["result"]["changed"] is True
     assert len(after["result"]["text"]) == hooks.RESULT_CHARS
@@ -300,3 +300,79 @@ def test_a_bad_entry_ends_the_run_at_the_start_with_the_reason(tmp_path):
     out = loop.run("g", config=Config(root=tmp_path, hooks=[{"on": "later", "run": "x"}]), driver=driver,
                    gate=Gate(), checker=Checker(), toolsets=["test"], strong=Strong())
     assert out.status == "error" and "entry 1" in out.answer and driver.seen == []
+
+
+# ---- W17: typed answers, built-in kinds, the approval event ------------------------------------
+
+def _py(tmp_path, body, name="j.py"):
+    s = tmp_path / name
+    s.write_text(body, encoding="utf-8")
+    return f'"{sys.executable}" "{s}"'
+
+
+def test_a_json_answer_blocks_where_a_no_is_heard_and_unknown_fields_are_errors(tmp_path):
+    block = _py(tmp_path, 'print(\'{"decision": "block", "reason": "not today"}\')', "b.py")
+    odd = _py(tmp_path, 'print(\'{"decision": "allow", "grant": true}\')', "o.py")
+    ctx = ctx_for(tmp_path, [{"on": "approval", "run": block}])
+    said = hooks.fire("approval", ctx, tool="echo", args={}, kind="message", reason="r")
+    assert said.blocked and said.reason == "not today"
+    ctx = ctx_for(tmp_path, [{"on": "approval", "run": odd}])
+    said = hooks.fire("approval", ctx, tool="echo", args={}, kind="message", reason="r")
+    assert not said.blocked and "unknown fields" in logged(ctx)[0]["error"]
+
+
+def test_an_approval_hook_can_refuse_but_never_answer_yes(tmp_path):
+    from cuse.loop import _HookedApprover
+    from cuse.types import Tool
+
+    class Person:
+        asked = 0
+
+        def ask(self, tool, args, decision):
+            Person.asked += 1
+            return "no"
+
+    class FakeRun:
+        def __init__(self, said):
+            self.said, self.session = said, Session.new("g", root=tmp_path / "r")
+
+        def hook(self, event, **k):
+            return self.said
+    from cuse.types import Decision
+    d = Decision("ask", "message", "it sends")
+    yes_hook = hooks.HookResult(notes=['{"decision": "continue"} yes please'])
+    assert _HookedApprover(Person(), FakeRun(yes_hook)).ask(Tool("t", "", {}, None, "test"), {}, d) == "no"
+    assert Person.asked == 1                       # the person still decides
+    no_hook = hooks.HookResult(blocked=True, reason="policy")
+    assert _HookedApprover(Person(), FakeRun(no_hook)).ask(Tool("t", "", {}, None, "test"), {}, d) == "no"
+    assert Person.asked == 1                       # refused without asking
+
+
+def test_keep_is_heard_only_before_compaction(tmp_path):
+    keep = _py(tmp_path, 'print(\'{"keep": "the invoice number"}\')', "k.py")
+    ctx = ctx_for(tmp_path, [{"on": "before_compact", "run": keep}, {"on": "after_compact", "run": keep}])
+    assert hooks.fire("before_compact", ctx, tokens=10).keep == "the invoice number"
+    assert hooks.fire("after_compact", ctx, tokens=5).keep == ""
+    assert "only heard" in logged(ctx)[-1]["error"]
+
+
+def test_a_log_hook_chains_its_lines_and_masks_text(tmp_path):
+    log = tmp_path / "audit.jsonl"
+    ctx = ctx_for(tmp_path, [{"on": "before_tool", "kind": "log", "path": str(log)}])
+    hooks.fire("before_tool", ctx, tool="echo", args={"text": "secret words", "id": 3})
+    hooks.fire("before_tool", ctx, tool="echo", args={"id": 4})
+    text = log.read_text(encoding="utf-8")
+    assert hooks.verify_log(text) == 2 and "secret words" not in text
+    assert hooks.verify_log(text.replace('"id": 3', '"id": 5')) == -1      # an earlier line edited
+
+
+def test_facts_and_tests_kinds(tmp_path):
+    (tmp_path / "FACTS.md").write_text("Use tabs.", encoding="utf-8")
+    failing = _py(tmp_path, "import sys; print('1 failed'); sys.exit(1)", "t.py")
+    ctx = ctx_for(tmp_path, [{"kind": "facts", "path": "FACTS.md"},
+                             {"kind": "tests", "run": failing, "match_path": "*.py"}])
+    assert "Use tabs." in hooks.fire("run_start", ctx).notes[0]
+    said = hooks.fire("after_tool", ctx, tool="write_file", args={"path": "a.py"}, result=ToolResult("ok"))
+    assert "1 failed" in said.notes[0]
+    said = hooks.fire("after_tool", ctx, tool="write_file", args={"path": "b.txt"}, result=ToolResult("ok"))
+    assert said.notes == []

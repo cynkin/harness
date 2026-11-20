@@ -377,6 +377,9 @@ class Run:
         self.stall = ""                 # what was seen in this reply, if anything
         self.stalls = 0
         self.last_steps: deque = deque(maxlen=10)   # one line per call, for the strong model
+        self.prompt_blocked = ""        # a prompt hook's reason, when it stopped the request
+        if ctx.approver is not None and not isinstance(ctx.approver, _HookedApprover):
+            ctx.approver = _HookedApprover(ctx.approver, self)
         # Long work (bridge.md, 2): actions that cannot be repeated are journalled before they
         # run; the plan's steps are milestones with a share of the step budget and a ladder.
         from . import journal, milestones
@@ -403,6 +406,8 @@ class Run:
             return self.end("error", str(e))
         try:
             self.begin(extra)
+            if self.prompt_blocked:
+                return self.end("stopped", f"A hook stopped this request: {self.prompt_blocked}")
             while True:
                 self.hold()
                 if self.ctx.cancel.is_set():
@@ -470,6 +475,7 @@ class Run:
             self.session.append("user", content=prompts.goal_message(self.ctx.goal, extra, str(self.ctx.workdir)),
                                 turn=1, **({"effort": self.effort} if self.effort else {}))
             self.hook("run_start")
+            self.prompt_hook(self.ctx.goal)
             self.accept(self.ctx.goal, 1)
             return
         for e in events:
@@ -487,6 +493,7 @@ class Run:
                                 **({"effort": self.effort} if self.effort else {}))
             self.planned = False        # a new request gets its own plan
             self.hook("run_start")
+            self.prompt_hook(self.follow_up.strip())
             self.accept(self.follow_up.strip(), turn, background=self.ctx.goal)
             return
         self.remind("resumed", prompts.RESUMED)
@@ -565,8 +572,11 @@ class Run:
             return
         fixed = max(0, size - context.estimate(messages))     # what compaction cannot touch
         helper = self.helper or _from_llm("provider", "helper", self.ctx.config)
-        if context.compact(self.session, limit=limit, helper=helper, tokens_now=size, count=self.count):
+        said = self.hook("before_compact", tokens=size)
+        if context.compact(self.session, limit=limit, helper=helper, tokens_now=size, count=self.count,
+                           **({"keep": said.keep} if said.keep else {})):
             self.last_prompt = None     # the real count is stale now
+            self.hook("after_compact", tokens=context.estimate(self.session.messages()) + fixed)
         self.compacted_at = context.estimate(self.session.messages()) + fixed
         if self.compacted_at > limit and not self.over_limit_logged:
             self.over_limit_logged = True
@@ -985,6 +995,7 @@ class Run:
             problems = acceptance.code_checks({"turns": [turn]}, self.ctx.workdir)
             if problems:
                 self.session.append("verify", ok=False, reason=" ".join(problems), code=True)
+                self.verified_hook(*self._last_verify())
                 return self.not_met(call, answer, "\n".join(f"- {p}" for p in problems))
             if review.needed(self.session.events(), answer):
                 v = self.review_finish(turn, answer, background=self.ctx.goal if request else "")
@@ -993,6 +1004,7 @@ class Run:
                     self.session.append("verify", ok=not failing, reviewer=True, lines=v.lines,
                                         steps=v.steps, seconds=v.seconds, shell=v.shell,
                                         reason=review.plain(failing) if failing else "every line met")
+                    self.verified_hook(*self._last_verify())
                     if not failing:
                         return self.accepted(call, answer, "yes")
                     if all(f["verdict"] == "cannot_tell" for f in failing):
@@ -1001,6 +1013,7 @@ class Run:
                         return self.accepted(call, answer, "unverified")
                     return self.not_met(call, answer, review.plain(failing))
                 self.session.append("verify", ok=None, reviewer=True, reason=f"no review: {v.error}")
+                self.verified_hook(*self._last_verify())
         # The same answer again: the checker rechecks the point it refused, not the whole thing.
         same = " ".join(answer.split()) == self.refused[0]
         ok, reason = verify.check(request or self.ctx.goal, answer, evidence, self.ctx, self.checker,
@@ -1008,6 +1021,7 @@ class Run:
                                   background=self.ctx.goal if request else "")
         self.session.append("verify", ok=ok, reason=reason, recheck=same,
                             models=self.ctx.state.pop("last_check", None))
+        self.verified_hook(*self._last_verify())
         if ok:
             return self.accepted(call, answer, "unverified" if reason == verify.UNVERIFIED else "yes")
         if self.refusals >= MAX_REFUSALS:
@@ -1028,6 +1042,13 @@ class Run:
         self.verified = verified
         self.record(call, ToolResult(prompts.FINISH_ACCEPTED))
         return self.end("done", answer)
+
+    def _last_verify(self) -> tuple:
+        e = next((e for e in reversed(self.session.events()) if e["type"] == "verify"), {})
+        return e.get("ok"), str(e.get("reason") or "")
+
+    def verified_hook(self, ok, reason: str) -> None:
+        self.hook("verify", ok=ok, reason=reason)
 
     def not_met(self, call: ToolCall, answer: str, lines: str) -> Outcome | ToolResult:
         """The driver gets exactly the failing lines and goes on; the second time the run ends
@@ -1160,6 +1181,11 @@ class Run:
 
     def remind(self, kind: str, text: str) -> None:
         self.pending.append((kind, text))
+
+    def prompt_hook(self, text: str) -> None:
+        said = self.hook("prompt", text=text)
+        if said.blocked:
+            self.prompt_blocked = said.reason
 
     def hook(self, event: str, **payload) -> hooks.HookResult:
         """The person's hooks of `event`; their notes become reminders. Never raises."""
@@ -1428,3 +1454,30 @@ def schema_fault(schema: dict, value, where: str = "") -> str:
             if fault:
                 return fault
     return ""
+
+
+class _HookedApprover:
+    """The person's approver with the approval hooks in front (platform.md, 3). A hook may
+    refuse the call before the person is asked, or add a note to what they see; it can never
+    answer yes. Everything else passes through to the real approver."""
+
+    def __init__(self, inner, run: "Run"):
+        self._inner, self._run = inner, run
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    def ask(self, tool, args, decision):
+        said = self._run.hook("approval", tool=getattr(tool, "name", str(tool)), args=args,
+                              kind=getattr(decision, "kind", ""), reason=getattr(decision, "reason", ""))
+        if said.blocked:
+            self._run.session.append("approval_hook", tool=getattr(tool, "name", ""), blocked=True,
+                                     reason=said.reason)
+            return "no"
+        if said.notes and hasattr(decision, "reason"):
+            try:
+                decision = type(decision)(**{**decision.__dict__,
+                                             "reason": decision.reason + " | Hook note: " + " ".join(said.notes)})
+            except Exception:
+                pass
+        return self._inner.ask(tool, args, decision)

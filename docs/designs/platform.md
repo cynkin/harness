@@ -124,6 +124,20 @@ exit codes 0 / 2; `/hooks`.
   Project hooks always run inside the sandbox, or not at all where there is no sandbox.
   Plugins: section 6.
 
+### As built, 20 Nov (Opus), W17
+- Events added: `prompt` (the goal and each follow-up; a block stops the request), `approval`
+  (before the person is asked: `_HookedApprover` in loop.py wraps the approver; a block answers
+  "no" without asking, a note is added to the question, nothing can answer yes), `verify` (after
+  each logged verdict), `before_compact` (`keep` words go to the summary), `after_compact`.
+- Payloads carry `"v": 1`. A hook may answer JSON `{decision, reason, note, keep}`; any other
+  field makes the answer an error that is logged and not heard; plain stdout is still a note.
+- Built-in kinds: `log` (chained SHA-256 lines, secret-like arguments masked; `hooks.verify_log`),
+  `tests` (after_tool on a changed file matching `match_path`, at most once per 10 s, the last 40
+  lines to the model on failure), `facts` (run_start, a file or a command's first 2000 characters,
+  marked as content).
+- Not done: `cuse hooks verify-log` as a command; payload dataclasses (the fields are written in
+  `_payload`); project hooks inside the sandbox are W16/section 0's trust path, unchanged.
+
 ## 4. Agent definitions with their own scope (P1)
 
 Exists: `delegate` (a generic child), depth and concurrency limits.
