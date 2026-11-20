@@ -338,7 +338,7 @@ default, and `cuse/elevated.py` stays off until the owner has read it.
   command:" and its first 80 characters. A model cannot choose a friendly label.
 - **When the bar cannot be shown** (screen locked, nobody signed in, the overlay did not
   report itself visible within two seconds), the command is refused. No countdown, no command.
-- **Logged** before it runs, chained, in `%ProgramData%\cusedmin-log.jsonl`, with whether
+- **Logged** before it runs, chained, in `%ProgramData%\cuse\admin-log.jsonl`, with whether
   the person cancelled.
 - **Said plainly:** this is always-installed administrator power. A program already running
   as the owner cannot pass the signature check, but if cuse itself is fooled, the countdown
