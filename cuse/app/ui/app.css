@@ -1907,5 +1907,10 @@ ul.md-list ul.md-list { list-style-type: circle; }
 .board-title { font-weight: 600; font-size: 13px; overflow-wrap: anywhere; }
 .board-claims, .board-result { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .board-acts { display: flex; gap: 6px; }
+/* Questions with choices */
+.choice-list { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.choice-list .check.choice { flex-basis: 100%; }
+.choice-other { display: flex; gap: 8px; margin-bottom: 8px; }
+.choice-other .input { flex: 1; }
 .st-failed .board-head { color: var(--bad, #c0392b); }
 .st-waiting .board-head, .st-blocked .board-head { color: var(--warn); }

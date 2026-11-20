@@ -626,6 +626,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, MOCK_TASKS)
             if method == "POST" and len(p) == 5:
                 return self._send(200, {"ok": True})
+        if p == ["profiles"] and method == "GET":
+            return self._send(200, [{"name": n, "level": "built-in", "description": d} for n, d in (
+                ("safe-research", "Reads the web, changes nothing"), ("coding", "Files and shell in the working folder"),
+                ("desktop-operator", "Apps and input"), ("benchmark", "Bench settings"))])
         if p[0] == "sign_ins":           # saved sign-ins: secrets go in, never come back
             if method == "GET":
                 return self._send(200, {"locked": False, "items": SIGN_INS})

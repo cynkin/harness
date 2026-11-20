@@ -836,6 +836,15 @@ def trust_remove(app, body, **_):
     return {"removed": trust.revoke(app.config().root, folder, str(kind) if kind else None)}
 
 
+@route("GET", "/api/profiles")
+def profiles_list(app, **_):
+    """The profiles a new task may start with (W18): name, level and description."""
+    from .. import profiles
+    cfg = app.config()
+    return [{k: p[k] for k in ("name", "level", "description")}
+            for p in profiles.listing(Path(cfg.root), app.runs.workdir(cfg))]
+
+
 @route("PUT", "/api/keys/{provider}")
 def put_key(app, provider, body, **_):
     store.set_key(provider, body.get("key", ""), app.config().root)

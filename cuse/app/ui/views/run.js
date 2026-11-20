@@ -376,6 +376,7 @@ export function approvalCard(q) {
 }
 
 export function questionCard(q) {
+  if (Array.isArray(q.options) && q.options.length) return choiceCard(q);
   const ta = h('textarea', { class: 'input', rows: 3, 'aria-label': 'Your answer', placeholder: 'Type your answer' });
   const send = () => { const text = ta.value.trim(); if (text) answer(q.id, { text }); else ta.focus(); };
   ta.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); send(); } });
@@ -387,6 +388,33 @@ export function questionCard(q) {
       button("Don't answer", () => answer(q.id, { text: '', answer: 'no' }), { kind: 'quiet' }),
       button('Send answer', send, { kind: 'primary' })));
   if (!document.activeElement || document.activeElement === document.body) setTimeout(() => ta.focus(), 0);
+  return card;
+}
+
+// A question with choices: one button per option (checkboxes and Send when several may be
+// picked) and an "Other…" box. The answer is the option's own words, several joined by ", ".
+// Nothing is pre-selected, and the card answers once.
+function choiceCard(q) {
+  let sent = false;
+  const send = (text) => { if (sent || !text) return; sent = true; card.querySelectorAll('button, input').forEach((b) => { b.disabled = true; }); answer(q.id, { text }); };
+  const other = h('input', { class: 'input', type: 'text', placeholder: 'Other…', 'aria-label': 'Another answer' });
+  other.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && other.value.trim()) { ev.preventDefault(); send(other.value.trim()); } });
+  const picks = q.multi
+    ? h('div', { class: 'choice-list', role: 'group', 'aria-label': 'Choices' }, q.options.map((o) => h('label', { class: 'check choice' }, h('input', { type: 'checkbox', value: o }), h('span', null, o))))
+    : h('div', { class: 'choice-list', role: 'group', 'aria-label': 'Choices' }, q.options.map((o) => h('button', { class: 'btn choice', type: 'button', onclick: () => send(o) }, o)));
+  const submit = () => {
+    const chosen = [...picks.querySelectorAll('input:checked')].map((x) => x.value);
+    if (other.value.trim()) chosen.push(other.value.trim());
+    send(chosen.join(', '));
+  };
+  const card = h('section', { class: 'card ask question', role: 'group', 'aria-label': 'Question from the agent', dataset: { rid: q.id } },
+    h('div', { class: 'card-head' }, icon('question'), h('h2', null, 'The agent asks')),
+    h('p', { class: 'what' }, q.question || ''),
+    picks,
+    h('div', { class: 'choice-other' }, other, q.multi ? null : button('Send', () => send(other.value.trim()), { kind: 'quiet' })),
+    h('div', { class: 'card-actions' }, h('span', { class: 'spacer' }),
+      button("Don't answer", () => { if (!sent) { sent = true; answer(q.id, { text: '', answer: 'no' }); } }, { kind: 'quiet' }),
+      q.multi ? button('Send answer', submit, { kind: 'primary' }) : null));
   return card;
 }
 

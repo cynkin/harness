@@ -169,7 +169,7 @@ function renderHead() {
   // The clock ticks every second: only the facts change then, so focus and an open menu stay put.
   loadTasks(shown);
   const tl = tasksLine(runOf(shown).tasks);
-  const sig = JSON.stringify([shown, goal, status, v, tl, r.events.find((e) => e.type === 'start')?.sign_ins === true, !!(s?.folder || s?.workdir), (state.pinnedSessions || []).includes(shown)]);
+  const sig = JSON.stringify([shown, goal, status, v, tl, r.events.find((e) => e.type === 'start')?.admin === true, r.events.find((e) => e.type === 'start')?.sign_ins === true, !!(s?.folder || s?.workdir), (state.pinnedSessions || []).includes(shown)]);
   if (sig === headSig && el.head.firstChild) { const t = el.head.querySelector('.menu-trigger'); if (t) t.title = [goal, v?.[1], facts.join(' · '), hoverFacts(r, s)].filter(Boolean).join('\n'); return; }
   headSig = sig;
   const actions = [];
@@ -205,6 +205,7 @@ function renderHead() {
     menu,
     tl ? h('button', { class: 'strip-tasks', type: 'button', title: 'Open the task board', onclick: () => el.panes.reveal('board') }, tl) : null,
     r.events.find((e) => e.type === 'start')?.sign_ins === true ? h('span', { class: 'strip-badge', title: 'This task may type your saved sign-ins and codes' }, 'Sign-ins on') : null,
+    r.events.find((e) => e.type === 'start')?.admin === true ? h('span', { class: 'strip-badge', title: 'This task may run administrator commands after your Yes in the Windows prompt' }, 'Administrator on') : null,
     el.facts = h('span', { class: 'strip-facts num', hidden: true }),
     actions.length ? h('span', { class: 'strip-acts', role: 'group', 'aria-label': 'Run' }, actions) : null);
   document.title = `${goal.slice(0, 60)} · cuse`;

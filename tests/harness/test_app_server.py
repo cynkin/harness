@@ -511,3 +511,10 @@ def test_approval_requests_carry_the_rule_and_whether_always_is_offered():
     assert always_allowed(NS(kind="from_content", source="", rule="", where="", reason="")) is False
     assert "organization" in rule_line(org) and "Remove-Item" in rule_line(org)
     assert rule_line(NS(kind="shell", source="", rule="", where="", reason="")) == ""
+
+
+def test_profiles_are_listed_for_the_new_task_form(make):
+    c = make()
+    status, body, _ = c.call("GET", "/api/profiles")
+    assert status == 200 and isinstance(body, list)
+    assert all(set(p) == {"name", "level", "description"} for p in body)

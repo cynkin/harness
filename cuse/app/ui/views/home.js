@@ -3,6 +3,7 @@
 // under that task (views/task.js), never here.
 import { BROWSERS } from './settings.js';
 import { h, clear, button } from '../dom.js';
+import { get } from '../api.js';
 import { icon } from '../icons.js';
 import { state, MODES } from '../store.js';
 import { startTask } from '../app.js';
@@ -48,6 +49,19 @@ export function renderHome(root, goal = null) {
     signInsWhy.textContent = org ? 'Set by your organization: sign-ins are not handled by the agent.' : hidden ? 'Only in a browser you can see: pick a visible browser first.' : 'Uses your saved sign-ins (Settings › Sign-ins) in this task only.';
   };
   browser.addEventListener('change', syncSignIns); syncSignIns();
+  // Tick B (bridge.md 4): administrator commands in this task only; off for every new task.
+  const admin = h('input', { type: 'checkbox', disabled: locks.admin_helper === false });
+  const adminWhy = h('span', { class: 'nt-hint' }, locks.admin_helper === false
+    ? 'Set by your organization: administrator commands are not allowed.'
+    : 'Windows shows its own prompt once; you click Yes yourself. Commands still pass the safety checks.');
+  // Profile (W18): a named set of settings for this task; the choices below override it.
+  let profile = { value: '' };
+  const profileSlot = h('span', null, select('Profile', [['', 'None']], ''));
+  get('/api/profiles').then((list) => {
+    if (!list?.length) return;
+    profile = select('Profile', [['', 'None', 'The settings as they are'], ...list.map((p) => [p.name, p.name, p.description || p.level])], '');
+    clear(profileSlot, profile);
+  }).catch(() => {});
   const folder = h('input', { class: 'input mono', type: 'text', value: state.info?.workdir || '', 'aria-label': 'Working folder', spellcheck: 'false' });
   const denied = new Set(locks.toolsets_denied || []);
   const on = new Set((cfg.toolsets || Object.keys(TOOLSETS)).filter((k) => !denied.has(k)));
@@ -63,7 +77,8 @@ export function renderHome(root, goal = null) {
       await startTask({
         goal: text, mode: mode.value, workdir: folder.value.trim() || undefined, driver: model.value || undefined,
         effort: effort.value || undefined,
-        browser: browser.value, sign_ins: signIns.checked && !signIns.disabled ? true : undefined, toolsets: [...chips.querySelectorAll('input:checked')].map((x) => x.value),
+        browser: browser.value, sign_ins: signIns.checked && !signIns.disabled ? true : undefined,
+        admin: admin.checked && !admin.disabled ? true : undefined, profile: profile.value || undefined, toolsets: [...chips.querySelectorAll('input:checked')].map((x) => x.value),
       });
       writeDraft(null);
     } catch (e) { err.textContent = e.message; err.hidden = false; start.disabled = false; }
@@ -77,8 +92,9 @@ export function renderHome(root, goal = null) {
   const more = h('details', { class: 'nt-more' },
     h('summary', null, icon('chevronRight'), h('span', null, 'Model, browser and tools')),
     h('div', { class: 'nt-more-body' },
-      h('div', { class: 'nt-row' }, setting('Model', model), setting('Browser', browser)),
+      h('div', { class: 'nt-row' }, setting('Model', model), setting('Browser', browser), setting('Profile', profileSlot)),
       h('label', { class: 'check nt-signins' }, signIns, h('span', null, 'Handle sign-ins and codes in this task'), signInsWhy),
+      h('label', { class: 'check nt-signins' }, admin, h('span', null, 'Allow administrator commands in this task'), adminWhy),
       browserUse === 'everyday' ? h('p', { class: 'nt-hint warn' }, icon('alert'), 'Your current browser is selected. It is experimental: use a separate browser for safer task isolation.') : null,
       h('div', { class: 'nt-setting' }, h('span', { class: 'nt-label' }, 'Tool sets'), chips)));
   el = { goal: goalEl };
