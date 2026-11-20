@@ -632,9 +632,9 @@ class Handler(BaseHTTPRequestHandler):
         if p == ["handover"]:            # presence (C1): on, paused, the key's label
             if method == "POST":
                 HANDOVER["paused"] = body.get("action") == "pause"
-            key = "Ctrl+Alt+Pause"
+            key = "Alt+X"
             label = f"Paused for you - {key} to hand back" if HANDOVER["paused"] else f"cuse is working - {key} to take over"
-            return self._send(200, {"on": True, "key": "ctrl+alt+pause", "paused": HANDOVER["paused"],
+            return self._send(200, {"on": True, "key": "alt+x", "paused": HANDOVER["paused"],
                                     "why": "you moved the mouse" if HANDOVER["paused"] else "", "registered": True, "label": label})
         if p == ["profiles"] and method == "GET":
             return self._send(200, [{"name": n, "level": "built-in", "description": d} for n, d in (

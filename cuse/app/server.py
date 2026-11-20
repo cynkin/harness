@@ -774,7 +774,7 @@ def handover_state(app, **_):
 def handover_act(app, body, **_):
     """The app's Take over / Resume: the same as the key."""
     from agent import presence
-    h = presence.shared(str(app.config().desktop.get("handover_key") or "ctrl+alt+pause"))
+    h = presence.shared(str(app.config().desktop.get("handover_key") or "alt+x"))
     act = (body or {}).get("action")
     if act == "resume":
         h.resume()

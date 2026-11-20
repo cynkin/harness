@@ -261,14 +261,14 @@ function limits() {
 function desktopSection(cfg) {
   const desk = cfg.desktop || {};
   const on = h('input', { type: 'checkbox', checked: desk.handover === 'on' });
-  const key = h('input', { class: 'input mono', type: 'text', value: desk.handover_key || 'ctrl+alt+pause', 'aria-label': 'Hand-over key', spellcheck: 'false' });
+  const key = h('input', { class: 'input mono', type: 'text', value: desk.handover_key || 'alt+x', 'aria-label': 'Hand-over key', spellcheck: 'false' });
   const note = h('p', { class: 'small muted' });
   get('/api/handover').then((hv) => {
     if (hv.on && hv.registered === false) { note.className = 'small warn-text'; note.textContent = 'Another program owns this key, so it does not reach cuse. Pick another key, or use the Take over button on the run.'; }
   }).catch(() => {});
   return section('Desktop',
     h('label', { class: 'check' }, on, h('span', null, 'Pause when I use the mouse or keyboard')),
-    field('Key to take over and hand back', key, 'For example ctrl+alt+pause. While cuse works, this key pauses it; press it again to hand back.'),
+    field('Key to take over and hand back', key, 'For example alt+x. While cuse works, this key pauses it; press it again to hand back.'),
     note,
     h('div', { class: 'row' }, button('Save desktop', () => saveSettings({ desktop: { handover: on.checked ? 'on' : 'off', handover_key: key.value.trim() } }, 'Desktop'), { kind: 'primary' })));
 }

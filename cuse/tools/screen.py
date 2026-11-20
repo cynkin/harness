@@ -60,7 +60,7 @@ def _turn(ctx: Context) -> ToolResult | None:
     if desk.get("handover") != "on":
         return None
     from agent import presence
-    h = presence.shared(str(desk.get("handover_key") or "ctrl+alt+pause"))
+    h = presence.shared(str(desk.get("handover_key") or "alt+x"))
     began = time.monotonic()
     waited = h.paused or presence.hands()
     if not h.wait_turn(cancelled=ctx.cancel.is_set):

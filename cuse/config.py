@@ -66,7 +66,7 @@ class Config:
     screen: dict = field(default_factory=lambda: {"send": "window"})
     # [desktop] handover = "on" | "off", handover_key (core-next.md, C1): pause while the person
     # uses the PC; one key hands it back. A project file may only turn it on, never off.
-    desktop: dict = field(default_factory=lambda: {"handover": "off", "handover_key": "ctrl+alt+pause"})
+    desktop: dict = field(default_factory=lambda: {"handover": "off", "handover_key": "alt+x"})
     # What the working folder's .cuse/cuse.toml would run (docs/designs/platform.md, section 0).
     # Trusted content only, and kept apart from `hooks` and `mcp`: whoever runs it must run it
     # inside the sandbox. `untrusted` is what waits for the person: {kind, status, commands, value}.
@@ -225,6 +225,6 @@ def _load_home(path: Path | None = None) -> Config:
     screen = data.get("screen") or {}
     cfg.screen = {"send": "window", **(dict(screen) if isinstance(screen, dict) else {})}
     desktop = data.get("desktop") or {}
-    cfg.desktop = {"handover": "off", "handover_key": "ctrl+alt+pause",
+    cfg.desktop = {"handover": "off", "handover_key": "alt+x",
                    **(dict(desktop) if isinstance(desktop, dict) else {})}
     return cfg

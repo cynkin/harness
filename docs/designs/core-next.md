@@ -122,7 +122,7 @@ or the agent's in theirs. For "do it for me while I work" this is the blocker.
   in the app ("Paused while you use the mouse. Resume").
 - After its own input the agent checks the foreground window is still its target before the
   next key; a focus change it did not cause is a surprise, never typed into.
-- A global key (default Ctrl+Alt+Pause) pauses every run. Shown in the pointer's pill.
+- A global key (default Alt+X) pauses every run. Shown in the pointer's pill.
 
 **C2. The agent's own desktop (a spike first, as the sandbox was).**
 - Windows can hold several desktops in one session (`CreateDesktop`). Programs started on a
@@ -161,7 +161,7 @@ C2's spike whenever a builder is free; it changes nothing until its answers are 
 
 ## C1, added by the owner (17 Nov): one key hands the PC back to the agent
 
-- One key is the whole control. Default `Ctrl+Alt+Pause`, changeable in Settings
+- One key is the whole control. Default `Alt+X`, changeable in Settings
   (`[desktop] handover_key`). It is a toggle:
   - while the agent works: pressing it **takes** the PC (every run using real input pauses at
     once, in the middle of a plan or a list if need be);
@@ -172,8 +172,8 @@ C2's spike whenever a builder is free; it changes nothing until its answers are 
   under the pointer, the focus, the surface) before its next input, because the person may
   have moved things. A plan re-checks its current step's expected state and stops with
   "things changed while you had the PC" if it is not met.
-- The pointer's pill always shows the state and the key: "cuse is working - Ctrl+Alt+Pause
-  to take over" / "Paused for you - Ctrl+Alt+Pause to hand back".
+- The pointer's pill always shows the state and the key: "cuse is working - Alt+X
+  to take over" / "Paused for you - Alt+X to hand back".
 - The key is registered by the harness process only while a run uses real input, and is
   released when none does. If another program already owns the key, Settings says so and
   offers another; the run does not start by sight without a working key.

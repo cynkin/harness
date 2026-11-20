@@ -4,7 +4,7 @@ Two things live here:
 
   * `hands()`: has the person used the mouse or keyboard just now? The device layer calls
     `sent()` whenever it sends input of its own, so its own input is not taken for theirs.
-  * `Handover`: one key (default Ctrl+Alt+Pause) that takes the PC from the agent and hands it
+  * `Handover`: one key (default Alt+X) that takes the PC from the agent and hands it
     back. Paused, every real input waits in `wait_turn()`; the key, or `resume()`, lets it go on.
 
 Not wired yet: the device layer (agent/primitives.py and the screen tools) must call
@@ -23,7 +23,7 @@ WINDOWS = sys.platform == "win32"
 QUIET = 1.5                 # seconds without the person's input before the agent may act
 OWN = 0.35                  # input this soon after our own is ours
 MOD = {"alt": 0x1, "ctrl": 0x2, "shift": 0x4, "win": 0x8}
-KEYS = {"pause": 0x13, "scrolllock": 0x91, "f9": 0x78, "f10": 0x79, "f11": 0x7A, "f12": 0x7B, "esc": 0x1B}
+KEYS = {**{c: ord(c.upper()) for c in "abcdefghijklmnopqrstuvwxyz0123456789"}, "pause": 0x13, "scrolllock": 0x91, "f9": 0x78, "f10": 0x79, "f11": 0x7A, "f12": 0x7B, "esc": 0x1B}
 _last_sent = 0.0
 _lock = threading.Lock()
 
@@ -61,7 +61,7 @@ def hands(quiet: float = QUIET) -> bool:
 
 
 def parse_key(text: str) -> tuple[int, int]:
-    """("ctrl+alt+pause") -> (modifiers, virtual key). ValueError when it is not a key we take."""
+    """("alt+x") -> (modifiers, virtual key). ValueError when it is not a key we take."""
     parts = [p.strip().lower() for p in str(text).split("+") if p.strip()]
     mods = 0
     for p in parts[:-1]:
@@ -76,7 +76,7 @@ def parse_key(text: str) -> tuple[int, int]:
 class Handover:
     """The one key. `paused` is who has the PC: True, the person; False, the agent."""
 
-    def __init__(self, key: str = "ctrl+alt+pause", on_change=None):
+    def __init__(self, key: str = "alt+x", on_change=None):
         self.key, self.on_change = key, on_change
         self._go = threading.Event()
         self._go.set()
@@ -183,7 +183,7 @@ def label(handover: Handover) -> str:
 _shared: Handover | None = None
 
 
-def shared(key: str = "ctrl+alt+pause") -> Handover:
+def shared(key: str = "alt+x") -> Handover:
     """The one Handover of this process, its key registered on first use."""
     global _shared
     if _shared is None:
