@@ -160,7 +160,7 @@ register(Tool(
         "or with \"path\": \"a.b.0\", {\"if\": {\"missing\": name} | {\"equals\": [a, b]} | "
         "{\"contains\": [a, b]}, \"then\": \"stop\" | \"skip_row\" | [steps]}]. In text, {row.col}, "
         "{name} and {index} are filled in. check=true runs nothing and shows the first two rows' "
-        "calls. Prefer this over many single calls or do_steps lists when records are more than 3."),
+        "calls (whatever max_rows says). A file of rows is used as it is: never copy or split it. Prefer this over many single calls or do_steps lists when records are more than 3."),
     parameters={"type": "object", "properties": {
         "plan": {"type": "object", "description": "{rows, steps, max_rows?}"},
         "check": {"type": "boolean", "description": "true: run nothing, show the calls of the first two rows"}},

@@ -115,3 +115,13 @@ def test_all_well_passes(tmp_path):
         {"path": "r.csv", "format": "csv"}, {"path": "j.json", "format": "json"},
         {"path": "n.txt", "format": "number"}, {"path": "t.txt", "format": "text"}])
     assert acceptance.code_checks(doc, tmp_path) == []
+
+
+def test_a_pattern_is_met_by_any_match_and_never_read_as_a_file_name(tmp_path):
+    from cuse import acceptance
+    (tmp_path / "photos").mkdir()
+    (tmp_path / "photos" / "a.json").write_text("{}", encoding="utf-8")
+    doc = {"turns": [{"turn": 1, "exists": ["photos/*.json"], "outputs": [], "unchanged": []}]}
+    assert acceptance.code_checks(doc, tmp_path) == []
+    doc["turns"][0]["exists"] = ["photos/*.png"]
+    assert acceptance.code_checks(doc, tmp_path) == ["nothing matches photos/*.png."]

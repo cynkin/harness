@@ -216,6 +216,13 @@ def code_checks(doc: dict, workdir) -> list[str]:
     for item in outputs:
         try:
             path = item["path"]
+            if any(ch in str(path) for ch in "*?["):
+                # A pattern (photos/*.jpg): met when something matches; never a file name.
+                base = Path(path) if Path(path).is_absolute() else Path(workdir) / path
+                if not any(Path(base.anchor or ".").glob(str(base.relative_to(base.anchor))) if base.anchor
+                           else Path(".").glob(str(base))):
+                    problems.append(f"nothing matches {path}.")
+                continue
             p = _resolve(path, workdir)
             if str(p) in seen and not item.get("format"):
                 continue

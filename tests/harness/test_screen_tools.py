@@ -306,3 +306,13 @@ def test_click_report_says_what_changed(ctx, no_vision, hands):
     hands["after"] = [True]
     result = screen.screen_click({"target": "Emerald", "button": "left", "count": 1}, ctx)
     assert "Changed area: 40,100" in result.text
+
+
+def test_the_app_layer_refuses_real_input_while_the_person_has_the_pc(monkeypatch):
+    from agent import primitives
+    monkeypatch.setattr(primitives, "TURN", lambda: "the person has the PC")
+    import pytest as _pt
+    with _pt.raises(primitives.NotYourTurn):
+        primitives.check_turn()
+    monkeypatch.setattr(primitives, "TURN", lambda: "")
+    primitives.check_turn()

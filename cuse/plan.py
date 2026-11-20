@@ -231,7 +231,8 @@ def run(plan: dict, call, workdir, offered, check: bool = False, cancelled=lambd
     "vars": {...}}; with check=True nothing is run and "would" lists the first two rows' calls.
     """
     validate(plan, offered)
-    rows = load_rows(plan.get("rows"), workdir, call, plan.get("max_rows", 100))
+    # A preview runs nothing, so max_rows (a guard on what runs) never refuses it.
+    rows = load_rows(plan.get("rows"), workdir, call, MAX_ROWS if check else plan.get("max_rows", 100))
     report = {"rows": len(rows), "done": 0, "calls": 0, "stopped": "", "at": None, "last": "", "vars": {}}
     would = []
     for index, row in enumerate(rows, 1):

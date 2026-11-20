@@ -538,6 +538,7 @@ class Window:
         pauses, the app in front and the input sent, then the person's window
         and pointer put back where they were."""
         primitives.check_unlocked()     # keys sent behind the lock go into its password box
+        primitives.check_turn()         # the person has the PC: nothing is sent (core-next C1)
         if not self.background:
             self._front()
             yield

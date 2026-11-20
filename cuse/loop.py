@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import os
 import queue
 import threading
 import time
@@ -33,6 +34,8 @@ from . import acceptance, context, hooks, prompts, review, verify
 from .config import Config, load as load_config
 from .session import Session
 from .steps import STEP_TOOLS, Steps
+
+OUTSIDE_SETS = {"web", "browser", "mcp", "app", "screen", "mail"}
 from .tools import registry
 from .tools.core import render_plan
 from .types import Context, Decision, Tool, ToolCall, ToolResult, Usage
@@ -368,6 +371,16 @@ class Run:
         self.journal = journal.Journal(self.session.dir)
         self.journal_keys: dict[str, str] = {}      # call id -> its journal key
         self.progress = milestones.Progress.load(self.session.dir, int(ctx.config.limit("steps") or 60))
+        # Provenance (core-next.md, B): where each result's text came from, for the gate's
+        # from_content check. A sub-agent shares its parent's store (the same ctx.state key).
+        if (getattr(ctx.config, "desktop", None) or {}).get("handover") == "on":
+            # The app layer's real input asks whose turn it is, as the screen tools do.
+            from agent import primitives
+            from .tools.screen import _turn
+            primitives.TURN = lambda: (lambda r: r.text if r is not None else "")(_turn(ctx))
+        from . import provenance
+        if not isinstance(ctx.state.get("provenance"), provenance.Store):
+            ctx.state["provenance"] = provenance.Store()
 
     # ---- the loop ---------------------------------------------------------------------------
 
@@ -882,6 +895,7 @@ class Run:
         self.session.append("tool", call_id=call.id, name=call.name, args=args, content=text,
                             ok=result.ok, changed=result.changed, signature=result.signature,
                             seconds=seconds, saved=saved and str(saved), data=result.data, **timed)
+        self.label(call, result)
         k = self.journal_keys.pop(call.id, None)
         if k:
             self.journal.done(k) if result.ok else self.journal.failed(k)
@@ -899,6 +913,32 @@ class Run:
             self.watch(call, result)
         if ran and call.name != "finish":
             self.hook("after_tool", tool=call.name, args=call.args, result=result)
+
+    def label(self, call: ToolCall, result: ToolResult) -> None:
+        """Give a result's text to the provenance store under its source: pages, searches, MCP,
+        apps and the screen are "outside"; a file read from outside the working folder is
+        "private"; the run's own files, commands and notes are "own"."""
+        store = self.ctx.state.get("provenance") if isinstance(getattr(self.ctx, "state", None), dict) else None
+        tool = (getattr(self, "tools", None) or {}).get(call.name)
+        if store is None or tool is None or not result.ok or tool.toolset == "core" or not result.text:
+            return
+        source, where = "own", call.name
+        if tool.toolset in OUTSIDE_SETS or call.name.startswith(("mcp__", "web_", "browser_", "app_", "screen_")):
+            source = "outside"
+            where = str((result.data or {}).get("url") or call.args.get("url") or call.name) if isinstance(result.data, dict) else call.name
+        elif tool.toolset in ("files", "memory") and tool.effect == "read":
+            path = str(call.args.get("path") or "")
+            if path:
+                full = os.path.realpath(os.path.join(str(self.ctx.workdir), path))
+                root = os.path.realpath(str(self.ctx.workdir))
+                if os.path.commonpath([root, full]) != root:
+                    source, where = "private", path
+            if tool.toolset == "memory":
+                source = "private"
+        try:
+            store.saw(source, result.text, step=self.steps, where=where[:120])
+        except Exception:
+            pass                        # labelling never stops a run; the gate then sees less
 
     def sync_milestones(self) -> None:
         """The plan's steps are the milestones. A step the plan marks done closes its milestone
@@ -1184,6 +1224,9 @@ class Run:
         return self.end("out_of_budget", reply.content if reply else "")
 
     def end(self, status: str, answer: str = "") -> Outcome:
+        if (getattr(self.ctx.config, "desktop", None) or {}).get("handover") == "on":
+            from agent import primitives
+            primitives.TURN = None      # no run is using real input now
         u = self.usage
         usage = {"prompt": u.prompt, "cached": u.cached, "completion": u.completion,
                  "reasoning": u.reasoning, "cache_hit": round(u.cached / u.prompt, 3) if u.prompt else 0.0,

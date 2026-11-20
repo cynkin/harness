@@ -24,6 +24,23 @@ class ScreenLocked(Exception):
     """No real input was sent: the screen is locked (or Windows' secure screen is up)."""
 
 
+class NotYourTurn(RuntimeError):
+    """The person has the PC (docs/designs/core-next.md, C1): the input was not sent."""
+
+
+# Set by the harness while a run may use real input with the pause on: called before real
+# input is borrowed; returns "" to go ahead, or why nothing was sent. None: no pause.
+TURN = None
+
+
+def check_turn():
+    """Raise NotYourTurn when the harness says the person has the PC."""
+    if TURN is not None:
+        why = TURN()
+        if why:
+            raise NotYourTurn(why)
+
+
 def check_unlocked():
     """Raise ScreenLocked when the screen is locked. On Windows 11 the lock screen
     is on the desktop cuse types into: keys sent to it go into the password box,

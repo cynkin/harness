@@ -337,6 +337,8 @@ class Steps:
 
     def _log(self, outer: str, call: ToolCall, result: ToolResult, seconds: float, ran: bool) -> None:
         run = self.run
+        if ran and hasattr(run, "label"):
+            run.label(call, result)     # provenance, as for a call sent alone
         masked = call.id in run.masked
         if masked:
             run.log_args[outer] = self._masked_outer(outer, call)
