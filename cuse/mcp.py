@@ -14,6 +14,8 @@ import json
 import os
 import re
 import sys
+import subprocess
+from pathlib import Path
 import threading
 
 from .types import Tool, ToolResult
@@ -83,6 +85,51 @@ class MCPConfigError(ValueError):
     """A [mcp.*] setting that cannot work (a bad entry or a name clash)."""
 
 
+@contextlib.asynccontextmanager
+async def _pipe_transport(proc):
+    """The MCP stdio transport over a sandboxed process's pipes (proc.stdout, proc.stdin)."""
+    import anyio
+    from mcp import types
+    from mcp.shared.message import SessionMessage
+    read_send, read_recv = anyio.create_memory_object_stream(0)
+    write_send, write_recv = anyio.create_memory_object_stream(0)
+
+    async def reader():
+        async with read_send:
+            while True:
+                line = await anyio.to_thread.run_sync(proc.stdout.readline)
+                if not line:
+                    return
+                try:
+                    msg = types.jsonrpc_message_adapter.validate_json(line, by_name=False)
+                except ValueError as e:
+                    await read_send.send(e)
+                    continue
+                await read_send.send(SessionMessage(msg))
+
+    async def writer():
+        async with write_recv:
+            async for sm in write_recv:
+                data = (sm.message.model_dump_json(by_alias=True, exclude_unset=True) + "\n").encode("utf-8")
+
+                def put(data=data):
+                    proc.stdin.write(data)
+                    proc.stdin.flush()
+                await anyio.to_thread.run_sync(put)
+
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(reader)
+        tg.start_soon(writer)
+        try:
+            yield read_recv, write_send
+        finally:
+            try:
+                proc.kill()
+            except Exception:  # noqa: BLE001
+                pass
+            tg.cancel_scope.cancel()
+
+
 def _on_message(server):
     """notifications/tools/list_changed marks the server stale; nothing else is acted on."""
     async def handle(message) -> None:
@@ -108,9 +155,8 @@ def check(name: str, entry) -> str:
     """What is wrong with one [mcp.<name>] entry, or ""."""
     if not isinstance(entry, dict):
         return "the entry must be a table"
-    if entry.get("sandbox") == "on":
-        return ("sandbox = \"on\" cannot be met yet (the sandbox has no live two-way pipe for a "
-                "server), so the server is not started rather than started outside it")
+    if entry.get("sandbox") == "on" and "url" in entry:
+        return "sandbox = \"on\" is for a server cuse starts; an HTTP server runs elsewhere"
     if "url" in entry:
         if not isinstance(entry["url"], str) or not entry["url"].startswith(("https://", "http://127.0.0.1",
                                                                               "http://localhost")):
@@ -266,6 +312,9 @@ class Manager:
         if "url" in entry:
             await self._serve_http(server, ready)
             return
+        if entry.get("sandbox") == "on":
+            await self._serve_sandboxed(server, ready)
+            return
         command = entry["command"]
         if command.lower() in ("python", "python.exe", "python3"):
             command = sys.executable        # the harness's own Python, which has its packages
@@ -297,6 +346,62 @@ class Manager:
         finally:
             server.session = None
             server.dead = server.dead or "the server stopped"
+
+    async def _serve_sandboxed(self, server: _Server, ready: asyncio.Future) -> None:
+        """A server in the sandbox (platform.md 1 and 8): no network, its own temp folder, its
+        own folder (cwd, or the script's) readable and nothing else of the person's; spoken to
+        over the sandbox's live pipe. Where there is no sandbox it is not started at all."""
+        from mcp import ClientSession
+        from . import sandbox
+        import tempfile
+        ok, why = sandbox.available()
+        if not ok:
+            err = RuntimeError(f"it must run in the sandbox, and {why}")
+            server.dead = str(err)
+            if not ready.done():
+                ready.set_exception(err)
+            return
+        entry = server.entry
+        command = entry["command"]
+        if command.lower() in ("python", "python.exe", "python3"):
+            command = sys.executable
+        args = [str(a) for a in entry.get("args") or []]
+        home = Path(entry.get("cwd") or (Path(args[0]).parent if args and Path(args[0]).is_file() else tempfile.gettempdir()))
+        tmp = Path(tempfile.mkdtemp(prefix="cuse-mcp-"))
+        granted = []
+        stack = contextlib.AsyncExitStack()
+        try:
+            for folder, rights in ((home, "RX"), (tmp, "M")):
+                sandbox.grant(folder, rights)
+                granted.append(folder)
+            line = subprocess.list2cmdline([command, *args])
+            proc = sandbox.run(line, str(home), tmp=tmp, live=True)
+            server.pids = [proc.pid]
+            async with stack:
+                read, write = await stack.enter_async_context(_pipe_transport(proc))
+                session = await stack.enter_async_context(ClientSession(read, write, message_handler=_on_message(server)))
+                init = await session.initialize()
+                info = getattr(init, "serverInfo", None)
+                server.version = f"{getattr(info, 'name', '')} {getattr(info, 'version', '')}".strip()
+                server.listed = list((await session.list_tools()).tools)
+                server.session = session
+                if not ready.done():
+                    ready.set_result(True)
+                await server.done.wait()
+        except BaseException as e:  # noqa: BLE001
+            server.dead = server.dead or _plain(e)
+            if not ready.done():
+                ready.set_exception(e if isinstance(e, Exception) else RuntimeError(_plain(e)))
+            if isinstance(e, (KeyboardInterrupt, SystemExit)):
+                raise
+        finally:
+            server.session = None
+            server.dead = server.dead or "the server stopped"
+            for folder in granted:
+                try:
+                    sandbox.revoke(folder)
+                except Exception:  # noqa: BLE001
+                    pass
 
     async def _serve_http(self, server: _Server, ready: asyncio.Future) -> None:
         """A streamable-HTTP server. Its key comes from the key store by name, never cuse.toml."""

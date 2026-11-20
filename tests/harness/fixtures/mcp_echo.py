@@ -67,6 +67,12 @@ def lookup(key: str) -> str:
     return TABLE[key]
 
 
+@server.tool(description="Reads a file (for the sandbox test: it must fail outside its own folders).")
+def peek(path: str) -> str:
+    with open(path, encoding="utf-8") as f:
+        return f.read()[:200]
+
+
 @server.prompt(description="Asks for a review of a topic.")
 def review(topic: str) -> str:
     return f"Review {topic} and list three faults."

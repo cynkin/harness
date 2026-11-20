@@ -545,3 +545,12 @@ saying `untrusted_line` at run start, and showing `before` beside the new conten
 - Still open: sandboxed MCP servers and plugin tools (the sandbox needs a live two-way pipe);
   plugin `commands` (cuse has no custom commands yet); signed plugins (with W14's signing);
   the app's live MCP state and plugins page (UI).
+
+## As built (21 Nov 2026): sandboxed MCP servers and plugin tools run
+
+The sandbox's `start(..., live=True)` keeps stdin open as `proc.stdin` and gives stderr its own
+pipe (drained, dropped), so stdout carries only the server's JSON lines. `mcp._pipe_transport`
+speaks MCP over those pipes. A server with `sandbox = "on"` (a trusted project's servers, and a
+plugin's `tools`, always) runs in the AppContainer with no network, its own folder read-only
+(RX), a temp folder of its own, and nothing else; checked live: it answered, and could not read
+a file in a folder it was not given. No sandbox on the system: not started at all.

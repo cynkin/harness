@@ -49,12 +49,13 @@ def available() -> tuple[bool, str]:
     return _available
 
 
-def run(command_line: str, cwd, *, tmp: Path, network: bool = False, stdin: bytes | None = None):
+def run(command_line: str, cwd, *, tmp: Path, network: bool = False, stdin: bytes | None = None,
+        live: bool = False):
     """Start `command_line` in the sandbox in `cwd`, with TEMP and HOME at `tmp`. The caller has
     granted `cwd` and `tmp` (grant/revoke below)."""
     sb = get()
     env = {**sb.env(Path(tmp)), **package_env(Path(cwd), Path(tmp))}
-    return sb.start(command_line, cwd, env=env, network=network, stdin=stdin)
+    return sb.start(command_line, cwd, env=env, network=network, stdin=stdin, live=live)
 
 
 def package_env(cwd: Path, tmp: Path) -> dict:

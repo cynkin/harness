@@ -240,7 +240,7 @@ def test_pinning_holds_a_changed_or_new_tool_until_approved(monkeypatch, tmp_pat
 
 
 @pytest.mark.parametrize("entry_,why", [
-    ({"command": "x", "sandbox": "on"}, "not started rather than started outside it"),
+    ({"url": "https://x", "sandbox": "on"}, "an HTTP server runs elsewhere"),
     ({"url": "http://example.com/mcp"}, "url must be https://"),
     ({"url": "https://example.com/mcp", "token": "abc"}, "no token is written"),
     ({"url": "https://example.com/mcp", "headers": {"X-Token": "abc"}}, "no token is written"),
@@ -289,3 +289,20 @@ def test_a_list_changed_notice_marks_the_server_and_relist_reads_it_again(echo_t
     asyncio.run(mcp._on_message(server)(type("N", (), {"root": ToolListChangedNotification()})()))
     assert server.stale
     assert man.relist() == ["echo"] and not server.stale and server.listed
+
+
+def test_a_sandboxed_server_runs_and_cannot_read_the_persons_files(tmp_path):
+    from cuse import sandbox
+    if not sandbox.available()[0]:
+        pytest.skip(sandbox.available()[1])
+    secret = tmp_path / "private.txt"            # a folder the sandbox was never given
+    secret.write_text("private", encoding="utf-8")
+    m = mcp.Manager()
+    try:
+        tools = {t.name: t for t in m.tools(config(boxed=entry(sandbox="on")))}
+        assert m.status()["boxed"]["ok"]
+        assert tools["mcp_boxed_echo"].run({"text": "hi"}, None).text == "hi"
+        r = tools["mcp_boxed_peek"].run({"path": str(secret)}, None)
+        assert not r.ok and "private" not in r.text
+    finally:
+        m.stop()

@@ -428,10 +428,17 @@ class Sandbox:
     # ---------------------------------------------------------------- starting a process
 
     def start(self, command_line: str, cwd, *, env: dict, network: bool = False,
-              stdin: bytes | None = None) -> Process:
-        """Start `command_line` in the container, in a job, its output (stdout and stderr) on one pipe."""
+              stdin: bytes | None = None, live: bool = False) -> Process:
+        """Start `command_line` in the container, in a job, its output (stdout and stderr) on one pipe.
+        live=True: a two-way pipe for a long-lived program (an MCP server): `proc.stdin` stays
+        open for writing, and stderr has a pipe of its own, read and dropped."""
         sa = SECURITY_ATTRIBUTES(ctypes.sizeof(SECURITY_ATTRIBUTES), None, True)
         out_r, out_w, in_r, in_w = w.HANDLE(), w.HANDLE(), w.HANDLE(), w.HANDLE()
+        err_r, err_w = w.HANDLE(), w.HANDLE()
+        if live:
+            if not k32.CreatePipe(ctypes.byref(err_r), ctypes.byref(err_w), ctypes.byref(sa), 0):
+                raise ctypes.WinError(ctypes.get_last_error())
+            k32.SetHandleInformation(err_r, HANDLE_FLAG_INHERIT, 0)
         if not k32.CreatePipe(ctypes.byref(out_r), ctypes.byref(out_w), ctypes.byref(sa), 0):
             raise ctypes.WinError(ctypes.get_last_error())
         if not k32.CreatePipe(ctypes.byref(in_r), ctypes.byref(in_w), ctypes.byref(sa), 0):
@@ -446,7 +453,8 @@ class Sandbox:
             caps = (SID_AND_ATTRIBUTES * 1)(SID_AND_ATTRIBUTES(cap_sid, SE_GROUP_ENABLED))
             count = 1
         sc = SECURITY_CAPABILITIES(self.sid, caps, count, 0)
-        inherit = (w.HANDLE * 2)(in_r.value, out_w.value)
+        inherit = ((w.HANDLE * 3)(in_r.value, out_w.value, err_w.value) if live
+                   else (w.HANDLE * 2)(in_r.value, out_w.value))
         size = ctypes.c_size_t()
         k32.InitializeProcThreadAttributeList(None, 2, 0, ctypes.byref(size))
         attrs = ctypes.create_string_buffer(size.value)
@@ -462,7 +470,8 @@ class Sandbox:
             si = STARTUPINFOEXW()
             si.StartupInfo.cb = ctypes.sizeof(si)
             si.StartupInfo.dwFlags = STARTF_USESTDHANDLES
-            si.StartupInfo.hStdInput, si.StartupInfo.hStdOutput, si.StartupInfo.hStdError = in_r, out_w, out_w
+            si.StartupInfo.hStdInput, si.StartupInfo.hStdOutput, si.StartupInfo.hStdError = \
+                in_r, out_w, (err_w if live else out_w)
             si.lpAttributeList = ctypes.cast(attrs, ctypes.c_void_p)
             block = ctypes.create_unicode_buffer("".join(f"{k}={v}\0" for k, v in env.items()) + "\0")
             line = ctypes.create_unicode_buffer(command_line)
@@ -491,9 +500,18 @@ class Sandbox:
             k32.DeleteProcThreadAttributeList(attrs)
             k32.CloseHandle(out_w)                  # the child holds its own copies now
             k32.CloseHandle(in_r)
+            if live:
+                k32.CloseHandle(err_w)
 
         stdin_fd = msvcrt.open_osfhandle(in_w.value, 0)
         feed = os.fdopen(stdin_fd, "wb")
+        if live:
+            err = os.fdopen(msvcrt.open_osfhandle(err_r.value, os.O_RDONLY), "rb")
+            threading.Thread(target=lambda: [None for _ in iter(lambda: err.read1(65536), b"")],
+                             daemon=True).start()          # drained, never shown: a server's log
+            proc = Process(pi, job, msvcrt.open_osfhandle(out_r.value, os.O_RDONLY))
+            proc.stdin = feed
+            return proc
 
         def write_stdin():
             try:
