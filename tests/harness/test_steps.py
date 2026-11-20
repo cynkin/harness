@@ -209,7 +209,7 @@ def test_a_real_gate_sees_the_same_with_and_without_a_list(tmp_path, monkeypatch
     """The shipped gate and approve.decide, on file tools: identical decisions and approvals."""
     from cuse.gate import Gate as RealGate
     registry._tools.update({k: v for k, v in SHIPPED.items() if v.toolset == "files"})
-    calls = [("write_file", {"path": "a.txt", "content": "one"}), ("read_file", {"path": "a.txt", "offset": 0, "limit": 0}),
+    calls = [("write_file", {"path": "a.txt", "content": "one"}), ("read_file", {"path": "a.txt", "offset": 0, "limit": 0, "question": ""}),
              ("write_file", {"path": str(tmp_path / "elsewhere" / "b.txt"), "content": "two"}),
              ("list_dir", {"path": "."})]
 

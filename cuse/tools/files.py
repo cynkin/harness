@@ -158,6 +158,34 @@ def _seen_before(p: Path, data: bytes, span: tuple, ctx: Context) -> str:
 
 # ------------------------------------------------------------------ read_file
 
+IMAGES = (".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp")
+IMAGE_PROMPT = ("Describe this image for someone who cannot see it: every piece of text in it word for word, "
+                "what it shows, the layout, numbers, charts and their values. Plain text.")
+
+
+def _read_image(p, ctx: Context, question: str = "") -> ToolResult | None:
+    """An image (an attachment, a screenshot): the `vision` role describes it, since the driver
+    may not see. What comes back is the vision model's reading, marked as such."""
+    if not (getattr(ctx.config, "models", None) or {}).get("vision"):
+        return ToolResult(f"{p} is an image and no vision model is set ([models] vision), so it cannot be read.",
+                          ok=False)
+    from PIL import Image, UnidentifiedImageError
+    try:
+        Image.open(p).close()
+    except (UnidentifiedImageError, OSError):
+        return None
+    try:
+        with Image.open(p) as im:
+            im.load()
+            if max(im.size) > 2000:
+                im.thumbnail((2000, 2000))
+            from .screen import ask_vision
+            text = ask_vision(ctx, im, (question + "\n\n" if question else "") + IMAGE_PROMPT)
+    except Exception as e:  # noqa: BLE001
+        return ToolResult(f"{p} could not be read as an image: {type(e).__name__}: {e}", ok=False)
+    return ToolResult(f"{p} (an image, as the vision model reads it):\n{text.strip() or '(nothing described)'}")
+
+
 @safe("Check the path with list_dir or find_files.")
 def read_file(args: dict, ctx: Context) -> ToolResult:
     p = resolve(args["path"], ctx)
@@ -168,6 +196,10 @@ def read_file(args: dict, ctx: Context) -> ToolResult:
     offset = max(int(args.get("offset") or 0), 1)
     limit = int(args.get("limit") or 0) or READ_LINES
     suffix = p.suffix.lower()
+    if suffix in IMAGES:
+        got = _read_image(p, ctx, str(args.get("question") or ""))
+        if got is not None:                 # None: not a picture after all; read as any file
+            return got
     if suffix in (".pdf", ".docx"):
         from agent import files as documents
         text = documents.read(p)
@@ -446,12 +478,14 @@ def _path(desc: str) -> dict:
 
 register(Tool(
     name="read_file",
-    description="Read a text, code, PDF or Word (.docx) file, with line numbers. Long files come in pages: "
+    description="Read a text, code, PDF or Word (.docx) file, with line numbers, or an image (png, jpg...), "
+                "which a vision model describes (question: what to look for). Long files come in pages: "
                 "the result says how many lines there are and which offset reads on.",
     parameters=params({
         "path": _path("File path; relative paths start in the working folder; ~ and Desktop, Downloads... work."),
         "offset": {"type": "integer", "description": "First line to show (1-based); 0 = from the start."},
-        "limit": {"type": "integer", "description": "How many lines; 0 = 400."}}),
+        "limit": {"type": "integer", "description": "How many lines; 0 = 400."},
+        "question": {"type": "string", "description": "for an image: what to look for; \"\" otherwise"}}),
     run=read_file, toolset="files", effect="read", parallel_safe=True, facts=file_facts))
 
 register(Tool(

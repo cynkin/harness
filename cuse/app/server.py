@@ -868,6 +868,35 @@ def trust_remove(app, body, **_):
     return {"removed": trust.revoke(app.config().root, folder, str(kind) if kind else None)}
 
 
+@route("POST", "/api/attachments")
+def add_attachment(app, body, **_):
+    """A file the person attached in the composer: {name, data (base64), workdir?}. Saved in
+    <working folder>/attachments/ so the agent reads it with its own tools; returns its path
+    relative to the working folder, for the request ("Attached: attachments/x.png")."""
+    import base64
+    import re as _re
+    cfg = app.config()
+    name = _re.sub(r"[^A-Za-z0-9._ -]", "_", str((body or {}).get("name") or "")).strip(" .")[:120]
+    if not name:
+        raise ApiError(400, "name is the file's name")
+    try:
+        data = base64.b64decode(str((body or {}).get("data") or ""), validate=True)
+    except ValueError:
+        raise ApiError(400, "data is the file in base64") from None
+    if not data or len(data) > 25 * 1024 * 1024:
+        raise ApiError(400, "an attachment is 1 byte to 25 MB")
+    workdir = Path((body or {}).get("workdir") or app.runs.workdir(cfg)).resolve()
+    folder = workdir / "attachments"
+    folder.mkdir(parents=True, exist_ok=True)
+    target, n = folder / name, 1
+    while target.exists():
+        stem, dot, ext = name.rpartition(".")
+        target = folder / (f"{stem} ({n}).{ext}" if dot else f"{name} ({n})")
+        n += 1
+    target.write_bytes(data)
+    return {"path": target.relative_to(workdir).as_posix(), "bytes": len(data)}
+
+
 @route("GET", "/api/commands")
 def commands_list(app, **_):
     """The custom slash commands, for the composer's / menu."""
