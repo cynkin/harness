@@ -10,7 +10,7 @@ import { showResult, openDiagnostics } from './sheets.js';
 
 const SECTIONS = [
   ['models', 'Models and keys', 'cpu'], ['permissions', 'Permissions', 'shield'], ['signins', 'Sign-ins', 'key'], ['trust', 'Trust', 'shield'], ['limits', 'Limits', 'gauge'],
-  ['workspace', 'Workspace', 'folder'], ['memory', 'Memory', 'bookmark'], ['skills', 'Skills', 'book'], ['connections', 'Connections', 'branch'], ['appearance', 'Appearance', 'sun'], ['about', 'About', 'info'],
+  ['workspace', 'Workspace', 'folder'], ['memory', 'Memory', 'bookmark'], ['skills', 'Skills', 'book'], ['connections', 'Connections', 'branch'], ['plugins', 'Plugins', 'layers'],['appearance', 'Appearance', 'sun'], ['about', 'About', 'info'],
 ];
 // Where the agent browses, with what each choice means for the person.
 export const BROWSERS = [
@@ -55,7 +55,7 @@ function render() {
   clear(el.root, nav, h('div', { class: 'set-scroll' }, el.page));
   const title = SECTIONS.find(([k]) => k === state.section)?.[1] || '';
   el.page.append(h('h1', { class: 'set-title' }, title));
-  ({ models, permissions, signins, trust, limits, workspace, memory, skills, connections, appearance, about })[state.section]?.();
+  ({ models, permissions, signins, trust, limits, workspace, memory, skills, connections, plugins, appearance, about })[state.section]?.();
   if (had) (nav.querySelector(`[data-k="${had}"]`) || nav.querySelector('.set-link.on'))?.focus();
 }
 
@@ -485,15 +485,46 @@ async function signins() {
       h('label', { class: 'check' }, subs, h('span', null, 'Also its subdomains')), err, h('div', { class: 'row' }, save))));
 }
 
+// Plugins (W22): shown only. A capability is on when trusted; enabling stays in the terminal,
+// where `cuse plugin enable` shows exactly what will run.
+async function plugins() {
+  el.page.append(h('p', { class: 'small muted' }, 'Each plugin’s hooks, MCP servers and tools stay off until you enable them in a terminal with ',
+    h('code', null, 'cuse plugin enable <name> <capability>'), ', which shows exactly what will run first. A changed file turns it off again.'));
+  const slot = h('div', null, skeleton(2));
+  el.page.append(slot);
+  let list;
+  try { list = await get('/api/plugins'); } catch (e) { clear(slot, errorBox(e)); return; }
+  if (!list.length) { clear(slot, h('p', { class: 'empty' }, 'No plugins. Add one with cuse plugin add <folder>.')); return; }
+  const capWord = (v) => (v === 'trusted' ? ['on', 'On'] : String(v).startsWith('broken') ? ['bad', `Off (${String(v).replace(/^broken:?\s*/, '') || 'broken'})`]
+    : v === 'changed' ? ['off', 'Off (changed since enabled)'] : v === 'locked' ? ['off', 'Off (set by your organization)'] : ['off', 'Off']);
+  clear(slot, h('div', { class: 'signin-list' }, list.map((p) => h('div', { class: 'plugin-row' },
+    h('div', { class: 'mcp-line' }, h('strong', null, p.name), p.version ? h('span', { class: 'small muted mono' }, `v${p.version}`) : null),
+    p.description ? h('p', { class: 'small muted' }, p.description) : null,
+    p.problem ? h('p', { class: 'small error-text' }, `off: ${p.problem}`) : null,
+    h('dl', { class: 'plugin-caps' }, Object.entries(p.caps || {}).map(([k, v]) => {
+      const [cls, word] = capWord(v);
+      return h('div', { class: 'drow' }, h('dt', null, k === 'mcp' ? 'MCP servers' : k[0].toUpperCase() + k.slice(1)), h('dd', null, h('span', { class: `chip-state st-${cls}` }, word)));
+    })),
+    p.path ? h('p', { class: 'small muted mono wrap' }, p.path) : null))));
+}
+
 async function connections() {
   const servers = h('div', null, skeleton(2));
   const hooks = h('div', null, skeleton(2));
   el.page.append(
     h('p', { class: 'small muted' }, 'MCP servers and hooks are edited in cuse.toml in the data folder; this page only shows them.'),
     section('MCP servers', servers), section('Hooks', hooks));
+  // One chip per server: running, idle (stopped for idling, starts again on use), failed (off
+  // until the next run) or error; then version, tools, restarts and what is held for approval.
+  const chipOf = (s) => (s.failed ? ['failed', 'Failed'] : s.state === 'failed' ? ['error', 'Error'] : s.idle ? ['idle', 'Idle'] : s.state === 'running' ? ['running', 'Running'] : ['idle', 'Not started yet']);
   get('/api/mcp').then(({ servers: rows }) => clear(servers, rows.length ? h('dl', { class: 'details' }, rows.map((s) =>
     h('div', { class: 'drow' }, h('dt', { class: 'mono' }, s.name), h('dd', null,
-      h('div', null, s.state === 'running' ? `Running, ${s.tools.length} tool${s.tools.length === 1 ? '' : 's'}` : s.state === 'failed' ? 'Failed' : 'Not started yet'),
+      h('div', { class: 'mcp-line' }, h('span', { class: `chip-state st-${chipOf(s)[0]}` }, chipOf(s)[1]),
+        s.version ? h('span', { class: 'small muted mono' }, `v${s.version}`) : null,
+        h('span', { class: 'small muted' }, `${s.tools.length} tool${s.tools.length === 1 ? '' : 's'}`),
+        s.restarts ? h('span', { class: 'small muted' }, `${s.restarts} restart${s.restarts === 1 ? '' : 's'} this run`) : null),
+      s.failed ? h('div', { class: 'small error-text wrap' }, `Off until the next run: ${s.failed}`) : null,
+      s.held?.length ? h('div', { class: 'small warn-text wrap' }, `${s.held.length} held: ${s.held.join(', ')} — run `, h('code', null, `cuse mcp approve ${s.name}`)) : null,
       s.command ? h('div', { class: 'mono small muted wrap' }, s.command) : null,
       s.error ? h('div', { class: 'small error-text wrap' }, s.error) : null,
       s.tools.length ? h('div', { class: 'mono small muted wrap' }, s.tools.join(', ')) : null))))

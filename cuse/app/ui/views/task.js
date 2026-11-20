@@ -299,7 +299,7 @@ function tasksLine(list) {
   if (!list?.length) return '';
   const n = {};
   for (const t of list) n[t.state] = (n[t.state] || 0) + 1;
-  const parts = TASK_STATES.filter((k) => n[k]).map((k) => `${n[k]} ${k}`);
+  const parts = TASK_STATES.filter((k) => n[k]).map((k) => `${n[k]} ${k === 'waiting' ? 'waiting for you' : k}`);
   return `${list.length} task${list.length === 1 ? '' : 's'}: ${parts.join(', ')}`;
 }
 
@@ -311,7 +311,7 @@ function boardPane(id) {
   return h('div', { class: 'board' }, cols.map((k) => {
     const mine = list.filter((t) => t.state === k);
     return h('section', { class: `board-col st-${k}`, 'aria-label': k },
-      h('h3', { class: 'board-head' }, k, h('span', { class: 'num muted' }, String(mine.length))),
+      h('h3', { class: 'board-head' }, k === 'waiting' ? 'waiting for you' : k, h('span', { class: 'num muted' }, String(mine.length))),
       mine.map((t) => taskCard(id, t)));
   }));
 }

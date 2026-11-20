@@ -31,6 +31,8 @@ SIGN_INS = [{"id": "0000000a", "origin": "https://example.com", "user": "me@exam
 MOCK_TASKS = [
     {"id": 1, "title": "Collect prices from the three shops", "agent": "researcher", "state": "running", "budget": 40, "spent": 12,
      "claims": ["prices.csv"], "result": "", "steps": 9, "session": "child-1"},
+    {"id": 4, "title": "Download the rate sheet", "agent": "helper", "state": "waiting", "budget": 10, "spent": 2,
+     "claims": [], "result": "", "steps": 2, "session": "child-4"},
     {"id": 2, "title": "Draft the summary table", "agent": "writer", "state": "done", "budget": 20, "spent": 8,
      "claims": ["summary.md"], "result": "Wrote summary.md\nThree rows, cheapest first.", "steps": 6, "session": "child-2"},
     {"id": 3, "title": "Check the currency rates", "agent": "helper", "state": "done", "budget": 10, "spent": 3,
@@ -743,10 +745,20 @@ class Handler(BaseHTTPRequestHandler):
                 {"severity": "low", "what": "<b>the tools of app are not offered</b> (mock: markup shown as text)", "fix": "install uiautomation"}]})
         if key == ("GET", "mcp"):
             return self._send(200, {"servers": [
-                {"name": "files", "configured": True, "command": "python mcp_files.py", "state": "not started yet",
-                 "error": "", "tools": [], "skipped": []},
+                {"name": "files", "configured": True, "command": "python mcp_files.py", "state": "running",
+                 "error": "", "tools": ["read", "list", "search"], "skipped": [], "held": ["write", "delete"],
+                 "version": "1.2.0", "idle": False, "failed": "", "restarts": 1},
+                {"name": "notes", "configured": True, "command": "notes-mcp", "state": "running", "error": "",
+                 "tools": ["find"], "skipped": [], "held": [], "version": "0.4", "idle": True, "failed": "", "restarts": 0},
                 {"name": "broken", "configured": True, "command": "nope", "state": "failed",
-                 "error": "FileNotFoundError: <script>nope</script>", "tools": [], "skipped": []}]})
+                 "error": "FileNotFoundError: <script>nope</script>", "tools": [], "skipped": [], "held": [],
+                 "version": "", "idle": False, "failed": "crashed three times", "restarts": 3}]})
+        if key == ("GET", "plugins"):
+            return self._send(200, [
+                {"name": "pdf-tools", "version": "1.0.3", "description": "Read and split PDFs", "path": "C:/cuse/plugins/pdf-tools",
+                 "problem": "", "caps": {"tools": "trusted", "hooks": "new", "mcp": "changed"}},
+                {"name": "old-thing", "version": "0.1", "description": "", "path": "C:/cuse/plugins/old-thing",
+                 "problem": "a file changed since install", "caps": {"tools": "broken: hash mismatch"}}])
         if key == ("GET", "hooks"):
             return self._send(200, {"hooks": [{"on": "before_tool", "match": "shell_*", "run": "python check.py", "timeout": 10}]})
         if p[0] == "harness":

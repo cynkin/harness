@@ -619,7 +619,11 @@ def mcp_status(app, **_):
                      "command": str(spec.get("command") or "") if isinstance(spec, dict) else "",
                      "state": "not started yet" if info is None else "running" if info["ok"] else "failed",
                      "error": str((info or {}).get("error") or ""), "tools": list((info or {}).get("tools") or []),
-                     "skipped": list((info or {}).get("skipped") or [])})
+                     "skipped": list((info or {}).get("skipped") or []),
+                     # Live state (W20): tools held for approval, version, idle stop, failure, restarts.
+                     "held": list((info or {}).get("held") or []), "version": str((info or {}).get("version") or ""),
+                     "idle": bool((info or {}).get("idle")), "failed": str((info or {}).get("failed") or ""),
+                     "restarts": int((info or {}).get("restarts") or 0)})
     return {"servers": rows}
 
 
@@ -834,6 +838,13 @@ def trust_remove(app, body, **_):
     if not folder:
         raise ApiError(400, "Which folder?")
     return {"removed": trust.revoke(app.config().root, folder, str(kind) if kind else None)}
+
+
+@route("GET", "/api/plugins")
+def plugins_list(app, **_):
+    """Installed plugins: version, problem, and each capability's state (no command lines run)."""
+    from .. import plugins
+    return [{k: v for k, v in r.items() if k != "values"} for r in plugins.installed(Path(app.config().root))]
 
 
 @route("GET", "/api/profiles")
