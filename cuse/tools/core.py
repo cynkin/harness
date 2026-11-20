@@ -160,7 +160,9 @@ register(Tool(
         "or with \"path\": \"a.b.0\", {\"if\": {\"missing\": name} | {\"equals\": [a, b]} | "
         "{\"contains\": [a, b]}, \"then\": \"stop\" | \"skip_row\" | [steps]}]. In text, {row.col}, "
         "{name} and {index} are filled in. check=true runs nothing and shows the first two rows' "
-        "calls (whatever max_rows says). A file of rows is used as it is: never copy or split it. Prefer this over many single calls or do_steps lists when records are more than 3."),
+        "calls (whatever max_rows says): use it instead of doing a record by hand first, since a record done "
+        "by hand and then again by the plan is entered twice. A file of rows is used as it is: never copy or "
+        "split it. Prefer browser_fill_form for a form's fields in one step. Prefer this over many single calls or do_steps lists when records are more than 3."),
     parameters={"type": "object", "properties": {
         "plan": {"type": "object", "description": "{rows, steps, max_rows?}"},
         "check": {"type": "boolean", "description": "true: run nothing, show the calls of the first two rows"}},

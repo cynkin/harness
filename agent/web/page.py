@@ -74,6 +74,23 @@ ACT = """(a => {
   return {ok: true, x, y};
 })"""
 
+FILL_MANY = """(items => items.map(a => {
+  const c = window.__cuse, e = c && c.nodes.get(a.id);
+  if (!e || !e.isConnected) return {ok: false, why: 'gone'};
+  if (c.guard(e) !== a.guard) return {ok: false, why: 'changed'};
+  if (e.matches(':disabled') || !c.shown(e)) return {ok: false, why: 'disabled or hidden'};
+  const proto = e.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype
+              : e.tagName === 'INPUT' ? HTMLInputElement.prototype : null;
+  if (!proto) return {ok: false, why: 'not a plain field'};
+  e.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
+  e.focus();
+  Object.getOwnPropertyDescriptor(proto, 'value').set.call(e, a.text);
+  e.dispatchEvent(new InputEvent('input', {bubbles: true, inputType: 'insertText', data: a.text}));
+  e.dispatchEvent(new Event('change', {bubbles: true}));
+  e.blur();
+  return {ok: true, value: e.value};
+}))"""
+
 GESTURE = """(a => {
   const c = window.__cuse, e = c && c.nodes.get(a.id);
   if (!e || !e.isConnected) return {ok: false, why: 'gone'};
@@ -116,6 +133,7 @@ SCRIPTS = {
     "pulse": f"(() => {PULSE})",
     "watch": f"(() => {WATCH})",
     "act": ACT,
+    "fill_many": FILL_MANY,
     # A double-click, a hover or a drag: checked like ACT, the drop target too.
     "gesture": GESTURE,
     "value": VALUE,
@@ -768,6 +786,16 @@ class Page(Dom):
                               windowsVirtualKeyCode=46)
             detail["value"] = self.run("value", control["id"])
         return True, detail
+
+    def fill_many(self, pairs):
+        """Several plain fields of the top page in one call: [(control, text)] -> [(ok, detail)].
+        The value is set as the page's own setter would and input/change fired; a field that is
+        in a frame, or that does not keep the text, comes back not ok for the caller to type."""
+        items = [{"id": c["id"], "guard": c["guard"], "text": text} for c, text in pairs]
+        if pairs:
+            self._pointer_at(pairs[-1][0], "type")
+        out = self.run("fill_many", items) or []
+        return [(bool(d.get("ok")) and d.get("value") == text, d) for d, (_, text) in zip(out, pairs)] +                [(False, {"why": "gone"})] * (len(pairs) - len(out))
 
     def gesture(self, control, how, to=None):
         """A double-click, a hover, or a drag onto `to`, as mouse events at the

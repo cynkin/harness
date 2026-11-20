@@ -53,3 +53,14 @@ Replay saves model tokens and turns, not seconds, on a form this simple.
 - Rows typed by the model are a transcription risk at 40 rows (one duplicated): a replay that
   takes its rows from a file would remove it.
 - The helper model for mechanical steps (item 7) was not started.
+
+## 20 Nov (Opus): one-call form fill
+- `Page.fill_many` (agent/web/page.py, script FILL_MANY): plain text fields of the top page set in one
+  evaluate (the element's own value setter, input and change fired); any field not holding the
+  text afterwards, and secret, formatted or framed fields, are typed one by one as before.
+- run_plan's text now says to preview with check=true instead of doing a record by hand (one run
+  had entered the first person twice).
+- speed-register-40: pass, 20 steps, 159 s; the 40-row plan took 53 s for 117 calls; model 62 s.
+- Seen in that run: to check its work the driver found the bench server's process and read
+  bench/fixtures/sites.py outside its working folder, with no question asked. Open: reads of the
+  harness's own source from a run (see the handoff).

@@ -543,7 +543,22 @@ def browser_fill_form(args: dict, ctx: Context) -> ToolResult:
         todo.append((c, text))
     before = ctx.state["browser_seen"]
     done = []
+    # One page call for the plain fields of the top page (speed, second pass); any field it did
+    # not fill exactly, and secret, formatted or framed fields, are typed one by one as before.
+    quick = [(c, text) for c, text in todo if not c.get("frame") and not _secret(c) and not c.get("format")
+             and c.get("role") in ("textbox", "searchbox") and hasattr(page, "fill_many")]
+    filled = set()
+    if len(quick) > 1:
+        try:
+            for (c, text), (ok, detail) in zip(quick, page.fill_many(quick)):
+                if ok:
+                    filled.add(c["id"])
+        except PageChanged:
+            filled = set()
     for c, text in todo:
+        if c["id"] in filled:
+            done.append(_name(c))
+            continue
         ok, detail = _perform(ctx, page, lambda c=c, text=text: page.act(c, text=text))
         if not ok:
             r = _refused(c, detail, before)
