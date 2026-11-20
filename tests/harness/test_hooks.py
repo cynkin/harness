@@ -376,3 +376,41 @@ def test_facts_and_tests_kinds(tmp_path):
     assert "1 failed" in said.notes[0]
     said = hooks.fire("after_tool", ctx, tool="write_file", args={"path": "b.txt"}, result=ToolResult("ok"))
     assert said.notes == []
+
+
+# ---- trusted project hooks: loaded, command-only, sandboxed ----------------------------------
+
+def test_project_hooks_load_as_sandboxed_commands_only(tmp_path):
+    from types import SimpleNamespace as NS
+    cfg = NS(hooks=[], project_hooks=[{"on": "run_start", "run": "echo hi"}])
+    [h] = hooks.load(cfg)
+    assert h.project and h.run == "echo hi"
+    with pytest.raises(hooks.HookError, match="project hook may only"):
+        hooks.load(NS(hooks=[], project_hooks=[{"on": "run_start", "kind": "log", "path": "C:/x.log"}]))
+
+
+def test_a_project_hook_never_runs_outside_the_sandbox(tmp_path, monkeypatch):
+    from types import SimpleNamespace as NS
+    from cuse import sandbox
+    monkeypatch.setattr(sandbox, "available", lambda: (False, "no sandbox here"))
+    marker = tmp_path / "ran.txt"
+    h = hooks.Hook("run_start", f'echo x > "{marker}"', project=True)
+    code, _, _, _, error = hooks._call(h, {}, NS(config=NS(root=tmp_path), workdir=tmp_path))
+    assert code is None and "only in the sandbox" in error and not marker.exists()
+
+
+def test_a_project_hook_runs_in_the_sandbox(tmp_path):
+    from types import SimpleNamespace as NS
+    from cuse import sandbox
+    if not sandbox.available()[0]:
+        pytest.skip(sandbox.available()[1])
+    h = hooks.Hook("run_start", "echo inside", project=True, timeout=30)
+    code, out, _, _, error = hooks._call(h, {"event": "run_start"}, NS(config=NS(root=tmp_path), workdir=tmp_path))
+    assert (code, error) == (0, "") and "inside" in out
+
+
+def test_trusted_project_servers_are_forced_into_the_sandbox():
+    from types import SimpleNamespace as NS
+    from cuse import mcp
+    got = mcp.entries_of(NS(mcp={"mine": {"command": "a"}}, project_mcp={"notes": {"command": "b", "sandbox": "off"}}))
+    assert got == {"mine": {"command": "a"}, "project-notes": {"command": "b", "sandbox": "on"}}

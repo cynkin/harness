@@ -70,6 +70,9 @@ class Harness:
 
     def finished(self, sid, seconds=5.0):
         wait_for(lambda: not self.runs.running(sid), seconds)
+        # The run leaves the live list just before its last status is published: wait for its thread.
+        import threading
+        wait_for(lambda: not any(th.name == f"run-{sid}" for th in threading.enumerate()), seconds)
         return self.runs.status(sid)
 
 

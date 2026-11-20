@@ -69,6 +69,16 @@ def approve(root, server: str, digests: dict) -> None:
     write_pins(root, pins)
 
 
+
+def entries_of(config) -> dict:
+    """The servers to run: the person's [mcp.*], and a trusted project's, each forced into the
+    sandbox whatever its file says (so refused until the sandbox has a live pipe)."""
+    out = dict(getattr(config, "mcp", None) or {})
+    for name, spec in (getattr(config, "project_mcp", None) or {}).items():
+        if isinstance(spec, dict):
+            out.setdefault(f"project-{name}", {**spec, "sandbox": "on"})
+    return out
+
 class MCPConfigError(ValueError):
     """A [mcp.*] setting that cannot work (a bad entry or a name clash)."""
 
@@ -189,7 +199,7 @@ class Manager:
     def start(self, config) -> dict[str, str]:
         """Start every configured server not yet running, in parallel. Returns {server: error}
         for those that are not running."""
-        entries = dict(getattr(config, "mcp", None) or {})
+        entries = entries_of(config)
         with self._lock:
             self._config = config
             if self._reaper is None:
@@ -376,7 +386,7 @@ class Manager:
     # ------------------------------------------------------------------ tools
     def tools(self, config) -> list[Tool]:
         """One Tool per allowed tool of every configured server that is running."""
-        entries = dict(getattr(config, "mcp", None) or {})
+        entries = entries_of(config)
         if not entries:
             return []
         self.start(config)

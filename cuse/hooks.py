@@ -42,6 +42,7 @@ class Hook:
     kind: str = "command"               # command | log | tests | facts (platform.md, 3)
     path: str = ""                      # log: the file; facts: a file to read
     match_path: str = ""                # tests: which changed files start the tests
+    project: bool = False               # from a trusted project file: runs only in the sandbox
 
     def wants(self, event: str, tool: str = "") -> bool:
         if self.on != event:
@@ -62,10 +63,16 @@ class HookResult:
 def load(config) -> list[Hook]:
     """The hooks of cuse.toml, in file order. Raises HookError naming the first bad entry."""
     out = []
-    for n, entry in enumerate(getattr(config, "hooks", None) or [], 1):
-        where = f"cuse.toml [[hooks]] entry {n}"
+    rows = [(e, f"cuse.toml [[hooks]] entry {n}", False) for n, e in enumerate(getattr(config, "hooks", None) or [], 1)]
+    # A project's hooks, once the person trusted them to the character (config._project_trust):
+    # plain commands only, and they run in the sandbox (platform.md, sections 0, 1 and 3).
+    rows += [(e, f".cuse/cuse.toml [[hooks]] entry {n} (project)", True)
+             for n, e in enumerate(getattr(config, "project_hooks", None) or [], 1)]
+    for entry, where, project in rows:
         if not isinstance(entry, dict):
             raise HookError(f"{where} is not a table")
+        if project and entry.get("kind", "command") != "command":
+            raise HookError(f"{where}: a project hook may only be kind = \"command\"")
         on, run, kind = entry.get("on"), entry.get("run", ""), entry.get("kind", "command")
         if kind not in KINDS:
             raise HookError(f"{where}: kind = {kind!r}; it must be one of {', '.join(KINDS)}")
@@ -98,7 +105,7 @@ def load(config) -> list[Hook]:
             raise HookError(f"{where}: unknown key {sorted(unknown)[0]!r} (the keys are on, run, match, "
                             "timeout, kind, path, match_path)")
         out.append(Hook(on, str(run or "").strip(), match, min(float(timeout), MAX_TIMEOUT), kind,
-                        str(entry.get("path") or ""), str(entry.get("match_path") or "")))
+                        str(entry.get("path") or ""), str(entry.get("match_path") or ""), project))
     return out
 
 
@@ -293,6 +300,8 @@ def _call(hook: Hook, data: dict, ctx, cwd: str | None = None) -> tuple[int | No
     """(exit code or None, stdout, stderr, seconds, error). Through the system shell, in the
     home folder, with no window; on a timeout the hook and what it started are stopped by id."""
     start = time.monotonic()
+    if hook.project:
+        return _call_sandboxed(hook, data, ctx, start)
     root = cwd or str(getattr(ctx.config, "root", "") or os.getcwd())
     kw: dict = {}
     if sys.platform == "win32":
@@ -319,6 +328,42 @@ def _call(hook: Hook, data: dict, ctx, cwd: str | None = None) -> tuple[int | No
         return None, "", "", round(time.monotonic() - start, 2), f"{type(e).__name__}: {e}"
     seconds = round(time.monotonic() - start, 2)
     return (proc.returncode, out.decode("utf-8", "replace"), err.decode("utf-8", "replace"), seconds, "")
+
+
+def _call_sandboxed(hook: Hook, data: dict, ctx, start: float) -> tuple[int | None, str, str, float, str]:
+    """A project hook: in the sandbox, in the working folder, with its own temp folder. Where
+    there is no sandbox it does not run (and is never run outside it)."""
+    from . import sandbox
+    ok, why = sandbox.available()
+    if not ok:
+        return None, "", "", 0.0, f"a project hook runs only in the sandbox, and {why}"
+    import tempfile
+    from pathlib import Path
+    workdir = Path(getattr(ctx, "workdir", None) or os.getcwd())
+    tmp = Path(tempfile.mkdtemp(prefix="cuse-hook-"))
+    raw = json.dumps(data, ensure_ascii=False, default=str).encode("utf-8")
+    granted = []
+    try:
+        for folder in (workdir, tmp):
+            sandbox.grant(folder, "M")
+            granted.append(folder)
+        comspec = os.environ.get("ComSpec", r"C:\Windows\System32\cmd.exe")
+        proc = sandbox.run(subprocess.list2cmdline([comspec, "/d", "/c", hook.run]), str(workdir),
+                           tmp=tmp, stdin=raw)
+        try:
+            out, _ = proc.communicate(timeout=hook.timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            return None, "", "", round(time.monotonic() - start, 2), f"timed out after {hook.timeout:g} s"
+        return (proc.returncode, out.decode("utf-8", "replace"), "", round(time.monotonic() - start, 2), "")
+    except Exception as e:  # noqa: BLE001
+        return None, "", "", round(time.monotonic() - start, 2), f"the sandbox could not run it: {e}"
+    finally:
+        for folder in granted:
+            try:
+                sandbox.revoke(folder)
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def _stop(proc: subprocess.Popen) -> None:

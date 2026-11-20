@@ -503,6 +503,9 @@ saying `untrusted_line` at run start, and showing `before` beside the new conten
 - Agents and profiles from an intact plugin load like a project's (project agent, narrowing
   profile).
 - Not yet: skills and commands from plugins, fetching from git, `cuse plugin update` with a
-  capability diff, signed plugins, the app's plugin page. Found on the way: trusted
-  `project_hooks` / `project_mcp` from a project file are stored in Config but nothing reads
-  them yet.
+  capability diff, signed plugins, the app's plugin page.
+- Fixed on the way (20 Nov): trusted project hooks were stored but never loaded. Now
+  `hooks.load` adds them as `project` hooks: kind `command` only, run in the sandbox in the
+  working folder (never outside it; no sandbox, no run). A trusted project's MCP servers join
+  in `mcp.entries_of` as `project-<name>` with `sandbox = "on"` forced, so they stay refused
+  until the sandbox has a live pipe.
