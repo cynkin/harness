@@ -74,7 +74,7 @@ export function save(key, value) {
 }
 
 export function run(id) {
-  if (!state.runs.has(id)) state.runs.set(id, { events: [], seqs: new Set(), pending: [], status: null, load: 'idle', error: '', changes: null, shells: new Map() });
+  if (!state.runs.has(id)) state.runs.set(id, { events: [], seqs: new Set(), pending: [], status: null, load: 'idle', error: '', changes: null, shells: new Map(), tasks: null });
   return state.runs.get(id);
 }
 

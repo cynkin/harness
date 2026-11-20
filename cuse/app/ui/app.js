@@ -244,6 +244,15 @@ function onMessage(m) {
       if (m.done) { s.done = true; s.code = m.code ?? null; s.seconds = m.seconds ?? null; s.stopped = !!m.stopped; }
       if (m.session === state.current) touch('shell');
     }
+  } else if (m.type === 'task') {
+    // A background task's latest row (W21): the board and the strip's count follow it.
+    if (r && m.task) {
+      const list = r.tasks || [];
+      const i = list.findIndex((t) => t.id === m.task.id);
+      if (i >= 0) list[i] = m.task; else list.push(m.task);
+      r.tasks = list;
+      if (m.session === state.current) touch('tasks');
+    }
   } else if (m.type === 'status') {
     if (r) r.status = m.status;
     const s = state.sessions.find((x) => x.id === m.session);

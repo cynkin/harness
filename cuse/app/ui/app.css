@@ -1894,3 +1894,16 @@ ul.md-list ul.md-list { list-style-type: circle; }
 .why.rule { display: flex; align-items: center; gap: 6px; }
 .trust-diff { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .trust-diff pre, .card.trust pre { max-height: 220px; overflow: auto; }
+/* Background tasks (W21): the board pane, one column per state, and the strip's count. */
+.strip-tasks { flex: none; font-size: 12px; color: var(--text-2); background: none; border: 0; padding: 2px 6px; border-radius: 6px; cursor: pointer; white-space: nowrap; }
+.strip-tasks:hover { background: var(--bg-raised); color: var(--text); }
+.board { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(200px, 1fr); gap: 10px; padding: 10px; overflow-x: auto; align-items: start; }
+.board-col { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.board-head { display: flex; justify-content: space-between; font-size: 12px; font-weight: 600; text-transform: capitalize; margin-bottom: 2px; }
+.board-card { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--bg-raised); display: flex; flex-direction: column; gap: 4px; }
+.board-card-top { display: flex; justify-content: space-between; gap: 8px; }
+.board-title { font-weight: 600; font-size: 13px; overflow-wrap: anywhere; }
+.board-claims, .board-result { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-acts { display: flex; gap: 6px; }
+.st-failed .board-head { color: var(--bad, #c0392b); }
+.st-waiting .board-head, .st-blocked .board-head { color: var(--warn); }

@@ -28,6 +28,14 @@ REPO = UI.parents[2]
 TOKEN = "dev"
 WORKDIR = r"C:\Users\you\AppData\Roaming\cuse\work"
 SIGN_INS = [{"id": "0000000a", "origin": "https://example.com", "user": "me@example.com", "has_code": True, "subdomains": False, "added": "2026-11-19"}]
+MOCK_TASKS = [
+    {"id": 1, "title": "Collect prices from the three shops", "agent": "researcher", "state": "running", "budget": 40, "spent": 12,
+     "claims": ["prices.csv"], "result": "", "steps": 9, "session": "child-1"},
+    {"id": 2, "title": "Draft the summary table", "agent": "writer", "state": "done", "budget": 20, "spent": 8,
+     "claims": ["summary.md"], "result": "Wrote summary.md\nThree rows, cheapest first.", "steps": 6, "session": "child-2"},
+    {"id": 3, "title": "Check the currency rates", "agent": "helper", "state": "done", "budget": 10, "spent": 3,
+     "claims": [], "result": "Rates from the bank's page, 20 Nov.", "steps": 3, "session": "child-3"},
+]
 LOCK = threading.RLock()
 CLIENTS = []                # one queue per open event stream
 REQ_IDS = itertools.count(1)
@@ -613,6 +621,11 @@ class Handler(BaseHTTPRequestHandler):
         if not p:
             return self._err(404, "no such endpoint")
         key = (method, p[0])
+        if p[0] == "sessions" and len(p) >= 3 and p[2] == "tasks":     # W21 board
+            if method == "GET" and len(p) == 3:
+                return self._send(200, MOCK_TASKS)
+            if method == "POST" and len(p) == 5:
+                return self._send(200, {"ok": True})
         if p[0] == "sign_ins":           # saved sign-ins: secrets go in, never come back
             if method == "GET":
                 return self._send(200, {"locked": False, "items": SIGN_INS})

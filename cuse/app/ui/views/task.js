@@ -10,7 +10,7 @@ import { createSelect } from '../ui/select.js';
 import { createPanes } from '../ui/panes.js';
 import { md } from '../ui/markdown.js';
 import { openShortcuts } from '../ui/shortcuts.js';
-import { post, enc } from '../api.js';
+import { get, post, enc } from '../api.js';
 import { summarize } from '../summary.js';
 import { toast, loadRun, refreshSessions, openSettings, togglePinnedSession } from '../app.js';
 import { confirmSheet, openPreview } from './sheets.js';
@@ -30,9 +30,10 @@ const PANES = [
   { id: 'technical', title: 'Technical', icon: 'terminal', key: 'Alt+4' },
   { id: 'usage', title: 'Usage', icon: 'gauge', key: 'Alt+5' },
   { id: 'context', title: 'Context', icon: 'layers', key: 'Alt+6' },
+  { id: 'board', title: 'Board', icon: 'branch', key: 'Alt+7' },
 ];
 // The steps live in the conversation now, so "activity" means the thread.
-export const TAB_PANE = { technical: 'technical', files: 'files', progress: 'progress', usage: 'usage', context: 'context', details: 'usage' };
+export const TAB_PANE = { technical: 'technical', files: 'files', progress: 'progress', usage: 'usage', context: 'context', board: 'board', details: 'usage' };
 const DEFAULT_LAYOUT = {
   right: { size: 360, groups: [{ tabs: ['progress', 'files', 'usage', 'context', 'technical'], active: 'progress', grow: 1 }] },
   bottom: { size: 260, groups: [] },
@@ -80,6 +81,8 @@ export function mountTask(root) {
   on(['tab'], () => reveal(state.tab));
   on(['techTab'], () => views.technical?.draw());
   on(['events'], onEvents);
+  // A message being typed on a card is not wiped by the next live row.
+  on(['tasks'], () => { renderHead(); if (!document.activeElement?.classList.contains('board-msg')) el.panes.refresh('board'); });
   on(['pending'], () => { renderAttention(); renderHead(); el.dock.update(); schedule(); });
   on(['delta'], () => { renderStream(); views.technical?.stream(); });
   on(['shell'], () => { updateBlocks(); schedule(); if (el.panes.shown().includes('technical')) views.technical?.sync(); });
@@ -164,7 +167,9 @@ function renderHead() {
     started ? `started ${clockTime(started)}` : null,
   ].filter(Boolean);
   // The clock ticks every second: only the facts change then, so focus and an open menu stay put.
-  const sig = JSON.stringify([shown, goal, status, v, r.events.find((e) => e.type === 'start')?.sign_ins === true, !!(s?.folder || s?.workdir), (state.pinnedSessions || []).includes(shown)]);
+  loadTasks(shown);
+  const tl = tasksLine(runOf(shown).tasks);
+  const sig = JSON.stringify([shown, goal, status, v, tl, r.events.find((e) => e.type === 'start')?.sign_ins === true, !!(s?.folder || s?.workdir), (state.pinnedSessions || []).includes(shown)]);
   if (sig === headSig && el.head.firstChild) { const t = el.head.querySelector('.menu-trigger'); if (t) t.title = [goal, v?.[1], facts.join(' · '), hoverFacts(r, s)].filter(Boolean).join('\n'); return; }
   headSig = sig;
   const actions = [];
@@ -198,6 +203,7 @@ function renderHead() {
     kind !== 'done' && kind !== 'none' ? h('span', { class: `strip-mark k-${kind}`, role: 'img', 'aria-label': v?.[1] || '', title: v?.[1] || '' }, glyph(kind)) : null,
     ['need', 'unsure', 'doubt'].includes(kind) ? h('span', { class: `strip-word k-${kind}` }, v[1]) : null,
     menu,
+    tl ? h('button', { class: 'strip-tasks', type: 'button', title: 'Open the task board', onclick: () => el.panes.reveal('board') }, tl) : null,
     r.events.find((e) => e.type === 'start')?.sign_ins === true ? h('span', { class: 'strip-badge', title: 'This task may type your saved sign-ins and codes' }, 'Sign-ins on') : null,
     el.facts = h('span', { class: 'strip-facts num', hidden: true }),
     actions.length ? h('span', { class: 'strip-acts', role: 'group', 'aria-label': 'Run' }, actions) : null);
@@ -274,6 +280,65 @@ function trustCard(sid, start, u) {
     }), h('span', { class: 'spacer' }), button('Keep them off', close, { kind: 'quiet' })));
 }
 
+// --- background tasks (W21): the board and the strip's count ---
+
+const TASK_STATES = ['queued', 'running', 'waiting', 'blocked', 'done', 'failed', 'cancelled'];
+const tasksLoading = new Set();
+async function loadTasks(id) {
+  const r = runOf(id);
+  if (r.tasks !== null || tasksLoading.has(id)) return;
+  tasksLoading.add(id);
+  try { r.tasks = await get(`/api/sessions/${enc(id)}/tasks`); } catch { r.tasks = []; }
+  tasksLoading.delete(id);
+  if (id === shown) { renderHead(); el.panes.refresh('board'); }
+}
+
+/** "3 tasks: 1 running, 2 done", or "" when the session has none. */
+function tasksLine(list) {
+  if (!list?.length) return '';
+  const n = {};
+  for (const t of list) n[t.state] = (n[t.state] || 0) + 1;
+  const parts = TASK_STATES.filter((k) => n[k]).map((k) => `${n[k]} ${k}`);
+  return `${list.length} task${list.length === 1 ? '' : 's'}: ${parts.join(', ')}`;
+}
+
+function boardPane(id) {
+  const list = runOf(id).tasks;
+  if (list === null) return skeleton(3);
+  if (!list.length) return h('p', { class: 'empty small muted' }, 'No background tasks in this run.');
+  const cols = TASK_STATES.filter((k) => list.some((t) => t.state === k) || ['queued', 'running', 'done'].includes(k));
+  return h('div', { class: 'board' }, cols.map((k) => {
+    const mine = list.filter((t) => t.state === k);
+    return h('section', { class: `board-col st-${k}`, 'aria-label': k },
+      h('h3', { class: 'board-head' }, k, h('span', { class: 'num muted' }, String(mine.length))),
+      mine.map((t) => taskCard(id, t)));
+  }));
+}
+
+function taskCard(sid, t) {
+  const live = ['running', 'waiting', 'blocked'].includes(t.state);
+  const result = String(t.result || '').trim().split('\n').filter(Boolean).pop() || '';
+  const claims = Array.isArray(t.claims) ? t.claims : t.claims ? [String(t.claims)] : [];
+  // Message: a small field opens in the card; Enter sends, Escape closes. The words reach the
+  // task as the person's own note.
+  const field = h('input', { class: 'input board-msg', type: 'text', placeholder: 'Message to this task', 'aria-label': `Message to ${t.title || 'the task'}`, hidden: true });
+  field.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') { field.hidden = true; return; }
+    if (ev.key !== 'Enter' || !field.value.trim()) return;
+    const text = field.value.trim();
+    post(`/api/sessions/${enc(sid)}/tasks/${enc(t.id)}/message`, { text }).then(() => { field.value = ''; field.hidden = true; toast('Message sent to the task'); }, (e) => toast(e.message, 'error'));
+  });
+  const msg = () => { field.hidden = !field.hidden; if (!field.hidden) field.focus(); };
+  const cancel = () => post(`/api/sessions/${enc(sid)}/tasks/${enc(t.id)}/cancel`).then(() => toast('Cancelling the task'), (e) => toast(e.message, 'error'));
+  return h('article', { class: 'board-card' },
+    h('div', { class: 'board-card-top' }, h('span', { class: 'board-agent small muted' }, t.agent || 'agent'), t.steps != null ? h('span', { class: 'num small muted' }, `${t.steps} steps`) : null),
+    h('p', { class: 'board-title' }, t.title || `Task ${t.id}`),
+    claims.length ? h('p', { class: 'board-claims small mono muted', title: claims.join('\n') }, claims.join(', ')) : null,
+    result ? h('p', { class: 'board-result small' }, result) : null,
+    live ? h('div', { class: 'board-acts' }, button('Message', msg, { kind: 'quiet small' }), button('Cancel', cancel, { kind: 'quiet small' })) : null,
+    live ? field : null);
+}
+
 // --- panes ---
 
 function renderPane(id, body) {
@@ -284,6 +349,7 @@ function renderPane(id, body) {
   if (id === 'progress') clear(body, progressSection(r, s));
   else if (id === 'usage') clear(body, detailsParts(shown).usage);
   else if (id === 'context') clear(body, contextPane());
+  else if (id === 'board') clear(body, boardPane(shown));
   else if (id === 'files') drawFiles(shown, body);
   else if (id === 'technical') {
     if (!views.technical) views.technical = createTechnical(shown);
