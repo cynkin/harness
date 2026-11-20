@@ -411,6 +411,12 @@ class Run:
         self.progress = milestones.Progress.load(self.session.dir, int(ctx.config.limit("steps") or 60))
         # Provenance (core-next.md, B): where each result's text came from, for the gate's
         # from_content check. A sub-agent shares its parent's store (the same ctx.state key).
+        if (getattr(ctx.config, "desktop", None) or {}).get("own") == "on" and ctx.depth == 0:
+            from .tools import app as app_tools
+            why = app_tools.use_own_desktop()
+            self.own_desktop = not why
+            if why:
+                self.session.append("note", text=f"cuse's own desktop could not be made ({why}); apps open on yours")
         if (getattr(ctx.config, "desktop", None) or {}).get("handover") == "on":
             # The app layer's real input asks whose turn it is, as the screen tools do.
             from agent import primitives
@@ -1337,6 +1343,12 @@ class Run:
             shell.close(self.ctx)
         except Exception:
             pass
+        if getattr(self, "own_desktop", False):
+            try:
+                from .tools import app as app_tools
+                app_tools.leave_own_desktop()
+            except Exception:
+                pass
         helper = self.ctx.state.get("admin_helper")
         if helper is not None:                      # the helper lives only as long as the run
             try:

@@ -301,8 +301,12 @@ def _check_settings(body: dict, cfg) -> list[tuple[str, str, object]]:
         edits.append((f"models.{role}", "effort", level))
     if "desktop" in body:
         desk = body["desktop"] if isinstance(body["desktop"], dict) else None
-        if desk is None or set(desk) - {"handover", "handover_key"}:
-            raise ValueError("desktop takes handover (on/off) and handover_key")
+        if desk is None or set(desk) - {"handover", "handover_key", "own"}:
+            raise ValueError("desktop takes handover (on/off), handover_key and own (on/off)")
+        if "own" in desk:
+            if desk["own"] not in ("on", "off"):
+                raise ValueError("desktop.own is on or off")
+            edits.append(("desktop", "own", desk["own"]))
         if "handover" in desk:
             if desk["handover"] not in ("on", "off"):
                 raise ValueError("desktop.handover is on or off")

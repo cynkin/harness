@@ -60,3 +60,21 @@ with no operating-system input. It does not for toolkits that draw their own but
 nor for canvas apps. Next, to make it usable: a desktop backend for the `app` tools that starts
 programs on cuse's own desktop and acts only through UI Automation patterns and posted
 messages, never `SendInput`; then the screen bench's native tasks on that desktop.
+
+## 21 Nov 2026: built. `[desktop] own = "on"`
+
+`cuse/tools/own_desktop.py`: the run makes a desktop `cuse-agent-<pid>`; the app tools' `DESKTOP`
+is swapped for one whose every call runs on a thread attached to it; programs start there by
+CreateProcess with lpDesktop (a file or a name through `cmd /c start`; Store apps refused).
+`Window._borrowed` raises `NoRealInput` there, so only UI Automation patterns and posted
+messages act. At the end the processes it started are ended by handle and the desktop closed.
+
+Checked live (`tests/harness/test_own_desktop.py`): a WinForms window started there was listed by
+`app_list`, read by `app_read` (button "Press me", textbox) and clicked by `app_click`; the
+person's pointer did not move. Seen: the click counted twice, because the posted click changed
+nothing visible and the ladder then also used UI Automation. That ladder is the same on the
+person's desktop; worth a rule that a click that "changed nothing" is not repeated by another
+rung when the control is a plain button.
+
+Not yet: the screen tools (screen_find and the like capture the person's screen) are not moved
+to this desktop; a way for the person to look at it (a live picture in the app).

@@ -19,6 +19,7 @@ TABLES = {
     "screen": {"send": (str, ("window", "never"), "whether a window picture may go to a model"),
                "grid": (int, None, "the grounding model's answer grid, e.g. 1000")},
     "desktop": {"handover": (str, ("on", "off"), "pause while the person uses the PC"),
+                "own": (str, ("on", "off"), "work in apps on cuse's own desktop, off the person's screen"),
                 "handover_key": (str, None, "the key that takes and hands back the PC")},
     "skills": {"propose": (bool, None, "offer to save a skill after a run")},
 }

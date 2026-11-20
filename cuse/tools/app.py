@@ -216,6 +216,25 @@ class Desktop:
 
 
 DESKTOP = Desktop() if sys.platform == "win32" else None
+_PERSONS = DESKTOP
+
+
+def use_own_desktop() -> str:
+    """[desktop] own = "on": the app tools work on cuse's own desktop for this run. "" or why not."""
+    global DESKTOP
+    from . import own_desktop
+    try:
+        DESKTOP, _ = own_desktop.start(Desktop)
+    except OSError as e:
+        return str(e)
+    return ""
+
+
+def leave_own_desktop() -> None:
+    global DESKTOP
+    from . import own_desktop
+    own_desktop.stop()
+    DESKTOP = _PERSONS
 
 
 def available() -> bool:

@@ -537,6 +537,12 @@ class Window:
         """Real input, for a moment: after the person's own clicking or typing
         pauses, the app in front and the input sent, then the person's window
         and pointer put back where they were."""
+        if getattr(self, "own_desktop", False):
+            # Real input reaches only the person's desktop (docs/status/agent-desktop.md).
+            from cuse.tools.own_desktop import NoRealInput
+            raise NoRealInput("this control takes only the real mouse or keyboard, which cannot reach "
+                              "cuse's own desktop; use another control, the keyboard by a field, or ask "
+                              "the person to turn [desktop] own off for this app")
         primitives.check_unlocked()     # keys sent behind the lock go into its password box
         primitives.check_turn()         # the person has the PC: nothing is sent (core-next C1)
         if not self.background:
