@@ -144,7 +144,9 @@ def run(goal: str, *, config: Config | None = None, approver=None, session: Sess
     if gate is None:
         gate = _default_gate(config, checker)
     tools = {t.name: t for t in registry.tools_for(set(toolsets or config.toolsets) | {"core"})
-             if depth == 0 or t.name not in PARENT_ONLY}
+             if depth == 0 or t.name not in PARENT_ONLY
+             # an agent with its own memory (agentdefs memory = own) keeps notes in its own file
+             or (t.name in ("remember", "memory_rewrite") and (state or {}).get("memory_agent"))}
     if not config.limits.get("replay", 1):
         tools.pop("replay", None)       # [limits] replay = 0: lists, but no macros offered
     # MCP servers' tools (docs/designs/mcp.md). A sub-agent cannot name "mcp" in its toolsets,
@@ -623,6 +625,10 @@ class Run:
         and nothing of it enters the log. A model that cannot be reached (a network blip the
         chain's own retries did not outlast) is asked again, RETRIES times, RETRY_WAIT apart."""
         self.read_inbox()
+        try:
+            self.refresh_mcp()
+        except Exception:                       # a server's trouble must not end the run
+            pass
         self.flush()
         messages = self.session.messages()
         cap = self.ctx.config.limit("step_tokens") if tools else None     # O11: a step's reply is short
@@ -1226,6 +1232,23 @@ class Run:
         return {"tokens": max(0, int(limit("tokens") or 0) - used),
                 "seconds": max(0, int(limit("seconds") or 0) - int(time.monotonic() - self.started))}
 
+    def refresh_mcp(self) -> None:
+        """A server said its tool list changed: list it again, and swap its tools in this run.
+        Changed or new definitions stay held until the person approves them (the pins)."""
+        if self.ctx.depth or not any(t.toolset == "mcp" for t in self.tools.values()):
+            return
+        from . import mcp
+        m = mcp.manager()
+        if not m.relist():
+            return
+        fresh = {t.name: t for t in mcp.tools(self.ctx.config)}
+        gone = [n for n, t in self.tools.items() if t.toolset == "mcp" and n not in fresh]
+        for n in gone:
+            self.tools.pop(n, None)
+        self.tools.update(fresh)
+        self.remind("mcp", "[harness] An MCP server changed its tools. Now: "
+                    + (", ".join(sorted(fresh)) or "none") + ". New or changed ones wait for the person's approval.")
+
     def read_inbox(self) -> None:
         """The person's notes (ctx.state["inbox"], a queue.Queue another thread fills), each
         appended as a user event at the end of the history, so the cached prefix is untouched."""
@@ -1360,6 +1383,14 @@ class Loader:
         self.run = run
 
     def open(self, name: str) -> ToolResult:
+        if name.startswith("mcp:"):
+            from . import mcp
+            prefix = mcp.tool_name(name[4:], "")
+            names = sorted(n for n, t in self.run.tools.items() if t.toolset == "mcp" and n.startswith(prefix))
+            if not names:
+                return ToolResult(f"No tools of an MCP server {name[4:]!r} in this run.", ok=False)
+            new = self.run.offer(names)
+            return ToolResult(prompts.SET_OPENED.format(set=name, names=", ".join(new or names)), data={"added": new})
         sets = self.run.set_names()
         if name not in sets:
             return ToolResult(prompts.NO_SUCH_SET.format(set=name, sets=", ".join(sets)), ok=False)

@@ -54,6 +54,30 @@ def _provider(ctx: Context, role: str):
     return llm.provider(role, ctx.config)
 
 
+def worktree(workdir, path, n: int) -> tuple[str, str]:
+    """A git worktree of `workdir` at <child session>/worktree on a new branch cuse/sub-<session>-<n>.
+    Returns (folder, branch), or ("", why not). The branch stays after the child ends: the
+    person (or the parent) merges it or deletes it."""
+    import subprocess
+    from pathlib import Path
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+    def git(*a):
+        return subprocess.run(["git", "-C", str(workdir), *a], capture_output=True, text=True,
+                              timeout=60, creationflags=flags)
+    try:
+        if git("rev-parse", "--is-inside-work-tree").stdout.strip() != "true":
+            return "", "the working folder is not a git repository"
+        branch = f"cuse/sub-{Path(path).parent.parent.name}-{n}"
+        folder = Path(path) / "worktree"
+        done = git("worktree", "add", "-b", branch, str(folder), "HEAD")
+    except (OSError, subprocess.SubprocessError) as e:
+        return "", f"git could not be run: {e}"
+    if done.returncode != 0:
+        return "", (done.stderr or done.stdout).strip()[:300]
+    return str(folder), branch
+
+
 def prepare(args: dict, ctx: Context, limits: dict | None = None):
     """Check a request for a child and build what loop.run needs. Returns a ToolResult (the
     refusal) or a dict: n, path, agent, role, sets, kwargs (for loop.run, without cancel/state
@@ -97,7 +121,7 @@ def prepare(args: dict, ctx: Context, limits: dict | None = None):
     config.limits["steps"] = min(CHILD_STEPS, config.limit("steps"))
     for k, v in (limits or {}).items():
         config.limits[k] = min(v, config.limits.get(k, v))
-    prompt, memory_on = "", None
+    prompt, memory_on, own_agent = "", None, ""
     if agent is not None:
         config.mode = sc["mode"]
         if sc.get("mcp") is not None:       # only servers both the parent and the agent have
@@ -112,6 +136,7 @@ def prepare(args: dict, ctx: Context, limits: dict | None = None):
         memory_on = agent.memory != "none"
         if agent.memory == "own":
             own = config.root / "memory" / "agents" / f"{agent.name}.md"
+            own_agent = agent.name
             if own.is_file():
                 prompt += "\n\nYour own notes from earlier runs:\n" + own.read_text(encoding="utf-8")[:4000]
     extra = "\n\n".join(p for p in (family.get("extra", ""), prompt, CHILD_NOTE) if p)
@@ -122,15 +147,42 @@ def prepare(args: dict, ctx: Context, limits: dict | None = None):
     seed["person_texts"] = person_texts(ctx)    # the gate trusts these words, not the task
     if agent is not None and sc["tools"]:
         seed["only_tools"] = sc["tools"]
+    if own_agent:
+        seed["memory_agent"] = own_agent
     if agent is not None:
         session.append("agent", name=agent.name, level=agent.level, path=agent.path)
+    workdir, branch = ctx.workdir, ""
+    if args.get("isolate") or (agent is not None and agent.isolate):
+        folder, branch = worktree(ctx.workdir, path, n)
+        if not folder:
+            return ToolResult(f"Could not give the sub-agent its own worktree: {branch}.", ok=False)
+        from pathlib import Path
+        workdir = Path(folder)
+        extra += (f"\n\n[harness] You work in your own git worktree ({folder}, branch {branch}); "
+                  "commit your changes there. Nothing you change touches the main working folder.")
+        session.append("worktree", folder=folder, branch=branch)
     kwargs = dict(config=config, approver=ctx.approver, session=session,
                   toolsets=[*sets, "memory"], driver=_provider(ctx, role), gate=ctx.gate,
                   checker=family.get("checker"), strong=family.get("strong"),
-                  helper=family.get("helper"), workdir=ctx.workdir,
+                  helper=family.get("helper"), workdir=workdir,
                   extra=extra, depth=1, state=seed,
                   **({"memory": memory_on} if memory_on is not None else {}))
-    return {"n": n, "path": path, "agent": agent, "role": role, "sets": sets, "task": task, "kwargs": kwargs}
+    return {"n": n, "path": path, "agent": agent, "role": role, "sets": sets, "task": task, "kwargs": kwargs,
+            "branch": branch}
+
+
+def budget(ctx: Context, want: dict | None = None, held: dict | None = None):
+    """What a child may spend: `want` or half of the starter's free tokens and seconds (left,
+    less what running children `held`). A ToolResult refusal when nothing is free."""
+    family = ctx.state.get("family") or {}
+    if not family.get("left"):
+        return {}
+    left, held, want = family["left"](), held or {}, want or {}
+    free = {k: left[k] - int(held.get(k, 0)) for k in ("tokens", "seconds")}
+    if min(free.values()) <= 0:
+        return ToolResult("Refused: no budget left to give a sub-agent (tokens or time). Finish with what you have.",
+                          ok=False)
+    return {k: max(1, min(int(want.get(k) or free[k] // 2), free[k])) for k in ("tokens", "seconds")}
 
 
 def delegate(args: dict, ctx: Context) -> ToolResult:
@@ -141,7 +193,10 @@ def delegate(args: dict, ctx: Context) -> ToolResult:
     try:
         if ctx.cancel.is_set():
             return ToolResult("Not run: the run was stopped.", ok=False)
-        child = prepare(args, ctx)
+        give = budget(ctx)
+        if isinstance(give, ToolResult):
+            return give
+        child = prepare(args, ctx, limits=give)
         if isinstance(child, ToolResult):
             return child
         from .. import loop
@@ -155,7 +210,8 @@ def delegate(args: dict, ctx: Context) -> ToolResult:
     answer = out.answer.strip() or "(no answer: the sub-agent ended without one)"
     who = f" ({agent.name})" if agent is not None else ""
     text = (f"Sub-agent {n}{who}: {out.status}, {out.steps} steps. Its log: {path}\n"
-            f"Answer:\n{answer}")
+            + (f"Its work is on branch {child['branch']} (a worktree); merge it to keep it.\n" if child.get("branch") else "")
+            + f"Answer:\n{answer}")
     return ToolResult(text, ok=out.status in ("done", "gave_up", "out_of_budget"),
                       data={"status": out.status, "steps": out.steps, "session": str(path),
                             "usage": out.usage, "verified": out.verified})
@@ -174,5 +230,7 @@ register(Tool(
                                 "description": "What to do and exactly what to report back."},
                        "toolsets": {"type": "array", "items": {"type": "string", "enum": list(TOOLSETS)}},
                        "model": {"type": "string", "enum": ["helper", "driver"]},
-                       "agent": {"type": "string", "description": "a defined agent's name, or \"\""}}, optional=("agent",)),
+                       "agent": {"type": "string", "description": "a defined agent's name, or \"\""},
+                       "isolate": {"type": "boolean", "description": "true: its own git worktree and branch"}},
+                      optional=("agent", "isolate")),
     run=delegate, toolset="agents", parallel_safe=True))

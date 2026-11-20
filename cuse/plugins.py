@@ -99,8 +99,14 @@ def home(root: Path, name: str, version: str) -> Path:
 def add(root: Path, source: str | Path) -> dict:
     """Install from a folder or a .zip. Copies only; runs nothing. Returns the lock entry."""
     src = Path(source)
-    if str(source).startswith(("http://", "https://", "git@")) or str(source).endswith(".git"):
-        raise PluginError("fetching from git is not built yet: clone it yourself and add the folder")
+    if _is_git(source):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder, commit = clone(str(source), Path(tmp))
+            entry = add(root, folder)
+        lock = read_lock(root)
+        lock[entry["name"]].update(source=str(source), commit=commit)
+        _write_lock(root, lock)
+        return {**entry, "source": str(source), "commit": commit}
     with tempfile.TemporaryDirectory() as tmp:
         if src.is_file() and src.suffix.lower() == ".zip":
             with zipfile.ZipFile(src) as z:
@@ -127,6 +133,71 @@ def add(root: Path, source: str | Path) -> dict:
     lock[data["name"]] = entry
     _write_lock(root, lock)
     return {**entry, "name": data["name"], "replaced": old["version"] if old else ""}
+
+
+def _is_git(source) -> bool:
+    s = str(source)
+    return s.startswith(("https://", "http://", "git@", "ssh://")) or s.endswith(".git")
+
+
+def clone(url: str, into: Path) -> tuple[Path, str]:
+    """A shallow clone over https only, with git's hooks and its own commands for the repo off.
+    Nothing in the repo is run. Returns (folder without .git, the commit)."""
+    import subprocess
+    if not url.startswith("https://"):
+        raise PluginError("only https:// git URLs are fetched")
+    folder = into / "repo"
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    env = {**__import__("os").environ, "GIT_TERMINAL_PROMPT": "0"}
+    try:
+        done = subprocess.run(["git", "-c", "core.hooksPath=NUL", "-c", "protocol.file.allow=never",
+                               "clone", "--depth", "1", "--no-recurse-submodules", url, str(folder)],
+                              capture_output=True, text=True, timeout=180, creationflags=flags, env=env)
+        if done.returncode != 0:
+            raise PluginError(f"git clone failed: {(done.stderr or done.stdout).strip()[:300]}")
+        commit = subprocess.run(["git", "-C", str(folder), "rev-parse", "HEAD"], capture_output=True, text=True,
+                                timeout=30, creationflags=flags).stdout.strip()
+    except (OSError, subprocess.SubprocessError) as e:
+        raise PluginError(f"git could not be run: {e}") from None
+    shutil.rmtree(folder / ".git", ignore_errors=True)
+    return folder, commit
+
+
+def changes(root: Path, folder: Path) -> dict:
+    """What installing `folder` over the installed plugin of the same name would change: the
+    version, and for each capability whether it is new, changed, removed or the same (an
+    update never carries a yes over: every capability is off again until enabled)."""
+    new = manifest(folder)
+    entry = read_lock(root).get(new["name"])
+    out = {"name": new["name"], "from": entry["version"] if entry else "", "to": new["version"], "caps": {}}
+    fresh = {"path": str(folder), "version": new["version"]}
+    for cap in CAPABILITIES:
+        before = capability(entry, cap) if entry else None
+        after = capability(fresh, cap)
+        if cap == "tools" and after is not None and before is not None:
+            same = Path(str(before["args"][0])).read_bytes() == Path(str(after["args"][0])).read_bytes()
+        else:
+            same = before == after
+        out["caps"][cap] = ("" if before is None and after is None else "new" if before is None
+                            else "removed" if after is None else "same" if same else "changed")
+        if after is not None:
+            out.setdefault("values", {})[cap] = after
+    return out
+
+
+def update(root: Path, source) -> dict:
+    """Install a newer version in place of the installed one (the old version's folder goes)."""
+    old = None
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = clone(str(source), Path(tmp))[0] if _is_git(source) else Path(source)
+        name = manifest(folder)["name"]
+        old = read_lock(root).get(name)
+        entry = add(root, source)
+    if old and old["version"] != entry["version"]:
+        from . import trust
+        trust.revoke(root, old["path"])
+        shutil.rmtree(old["path"], ignore_errors=True)
+    return entry
 
 
 def remove(root: Path, name: str) -> bool:

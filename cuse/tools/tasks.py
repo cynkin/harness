@@ -62,6 +62,30 @@ class Board:
         return f"{len(self.tasks)} tasks: " + ", ".join(f"{n} {s}" for s, n in counts.items()) if counts else "no tasks"
 
 
+class _TaskApprover:
+    """A task child's approvals: they go to the person with the task's label in front, and the
+    card shows "waiting" while the person decides. No agent answers for another."""
+
+    def __init__(self, inner, b: "Board", task: dict):
+        self._inner, self._b, self._t = inner, b, task
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    def ask(self, tool, args, decision):
+        who = label(self._t)
+        try:
+            decision = type(decision)(**{**decision.__dict__, "reason": f"[{who}] " + str(decision.reason or "")})
+        except Exception:  # noqa: BLE001
+            pass
+        self._b.log(self._t, state="waiting")
+        try:
+            return self._inner.ask(tool, args, decision)
+        finally:
+            if self._t["state"] == "waiting":
+                self._b.log(self._t, state="running")
+
+
 def board(ctx: Context) -> Board:
     with _lock:
         b = ctx.state.get("board")
@@ -115,26 +139,21 @@ def task_start(args: dict, ctx: Context) -> ToolResult:
     if ctx.depth != 0:
         return ToolResult("A sub-agent cannot start tasks; use report to tell your starter.", ok=False)
     b = board(ctx)
-    if len(b.tasks) >= int(ctx.config.limits.get("tasks", MAX_TASKS) or MAX_TASKS):
-        return ToolResult(f"This session has started its {MAX_TASKS} tasks; wait for results instead.", ok=False)
+    cap = min(MAX_TASKS, int(ctx.config.limits.get("tasks", MAX_TASKS) or MAX_TASKS))
+    if len(b.tasks) >= cap:
+        return ToolResult(f"This session has started its {cap} tasks; wait for results instead.", ok=False)
     claims = [str(c) for c in args.get("claims") or [] if str(c).strip()]
-    for other in b.running():
+    for other in ([] if args.get("isolate") else b.running()):     # a worktree writes elsewhere
         hit = overlap(claims, other.get("claims") or [])
         if hit:
             return ToolResult(f"Refused: {label(other)} is running and writes the same files ({hit}). "
                               "Wait for it, or give this task other paths.", ok=False)
     family = ctx.state.get("family") or {}
-    give = {}
-    if family.get("left"):
-        left = family["left"]()
-        held = {k: sum(int((t.get("budget") or {}).get(k, 0)) for t in b.running()) for k in ("tokens", "seconds")}
-        free = {k: left[k] - held[k] for k in ("tokens", "seconds")}
-        if min(free.values()) <= 0:
-            return ToolResult("Refused: no budget left to give a task (tokens or time). Finish with what you have.",
-                              ok=False)
-        want = args.get("budget") or {}
-        give = {k: max(1, min(int(want.get(k) or free[k] // 2), free[k])) for k in ("tokens", "seconds")}
-    from .agents import _provider, _slots, prepare  # noqa: F401
+    from .agents import _slots, budget, prepare
+    held = {k: sum(int((t.get("budget") or {}).get(k, 0)) for t in b.running()) for k in ("tokens", "seconds")}
+    give = budget(ctx, args.get("budget") or {}, held)
+    if isinstance(give, ToolResult):
+        return give
     child = prepare(args, ctx, limits=give)
     if isinstance(child, ToolResult):
         return child
@@ -143,11 +162,14 @@ def task_start(args: dict, ctx: Context) -> ToolResult:
     stop, inbox = threading.Event(), queue.Queue()
     task = {"id": tid, "title": child["task"][:120], "agent": child["agent"].name if child["agent"] else "",
             "state": "queued", "parent": None, "budget": give, "spent": {}, "claims": claims,
-            "result": "", "steps": 0, "session": str(child["path"]), "_stop": stop, "_inbox": inbox}
+            "result": "", "steps": 0, "session": str(child["path"]), "branch": child.get("branch", ""),
+            "_stop": stop, "_inbox": inbox}
     with b.lock:
         b.tasks[tid] = task
     b.log(task)
     parent_inbox = ctx.state.setdefault("inbox", queue.Queue())
+    if child["kwargs"].get("approver") is not None:
+        child["kwargs"]["approver"] = _TaskApprover(child["kwargs"]["approver"], b, task)
     seed = child["kwargs"]["state"]
     seed["inbox"] = inbox
     seed["report_to"] = (parent_inbox, label(task))
@@ -290,9 +312,10 @@ register(Tool(
                        "agent": {"type": "string", "description": "a defined agent's name, or \"\""},
                        "claims": {"type": "array", "items": {"type": "string"}},
                        "background": {"type": "boolean"},
+                       "isolate": {"type": "boolean", "description": "true: its own git worktree and branch"},
                        "budget": {"type": "object", "properties": {"tokens": {"type": "integer"},
                                                                    "seconds": {"type": "integer"}}}},
-                      optional=("agent", "claims", "background", "budget")),
+                      optional=("agent", "claims", "background", "budget", "isolate")),
     run=task_start, toolset="agents"))
 register(Tool(name="task_list", description="The tasks you started and their state.",
               parameters=params({}), run=task_list, toolset="agents", effect="read"))

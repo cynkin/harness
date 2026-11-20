@@ -487,6 +487,26 @@ def plugin_command(rest: list[str]) -> int:
             print(f"Installed {e['name']} {e['version']}" + (f" (was {e['replaced']})" if e["replaced"] else "")
                   + ". Agents and profiles in it are on; hooks, servers and tools stay off until you enable each.")
             return 0
+        if act == "update" and len(args) == 1:
+            import tempfile
+            with tempfile.TemporaryDirectory() as tmp:
+                folder = plugins.clone(args[0], Path(tmp))[0] if plugins._is_git(args[0]) else Path(args[0])
+                diff = plugins.changes(root, folder)
+            if not diff["from"]:
+                print(f"{diff['name']} is not installed; use cuse plugin add.")
+                return 1
+            print(f"{diff['name']}: {diff['from']} -> {diff['to']}")
+            for cap, what in diff["caps"].items():
+                if what:
+                    print(f"  {cap}: {what}" + (f"\n{json.dumps(diff['values'][cap], indent=1)[:3000]}"
+                                               if what in ("new", "changed") else ""))
+            print("Every capability is off again after the update until you enable it.")
+            if input("Update? [y/N] ").strip().lower() != "y":
+                print("Left as it was.")
+                return 0
+            e = plugins.update(root, args[0])
+            print(f"Updated to {e['version']}.")
+            return 0
         if act == "list":
             rows = plugins.installed(root)
             for r in rows:
@@ -519,7 +539,7 @@ def plugin_command(rest: list[str]) -> int:
     except (plugins.PluginError, ValueError, OSError) as e:
         print(f"!! {e}")
         return 1
-    print("usage: cuse plugin add <folder|.zip> | list | enable <name> <hooks|mcp|tools> | disable <name> <cap> | remove <name>")
+    print("usage: cuse plugin add <folder|.zip|https git URL> | update <same> | list | enable <name> <hooks|mcp|tools> | disable <name> <cap> | remove <name>")
     return 2
 
 
@@ -566,5 +586,21 @@ def mcp_command(rest: list[str]) -> int:
             print("Left off.")
         m.stop()
         return 0
-    print("usage: cuse mcp list | cuse mcp approve <server>")
+    if rest[:1] == ["prompts"] and len(rest) == 2:
+        for p in m.prompts(rest[1]):
+            print(f"{p['name']}({', '.join(p['arguments'])}): {p['description']}")
+        m.stop()
+        return 0
+    if rest[:1] == ["prompt"] and len(rest) >= 3:
+        # The person runs a server's prompt; its text is printed for them to use as a goal.
+        args = dict(a.split("=", 1) for a in rest[3:] if "=" in a)
+        try:
+            print(m.prompt(rest[1], rest[2], args))
+        except Exception as e:  # noqa: BLE001
+            print(f"!! {e}")
+            m.stop()
+            return 1
+        m.stop()
+        return 0
+    print("usage: cuse mcp list | approve <server> | prompts <server> | prompt <server> <name> [key=value ...]")
     return 2

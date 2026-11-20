@@ -21,7 +21,7 @@ from rich.text import Text
 
 ROLES = ("driver", "strong", "helper", "checker", "vision")
 from ..config import MODES                      # plan, ask, edits, goal: strictest first
-DURING_RUN = {"help", "verbose", "plan", "cost", "changes", "theme"}
+DURING_RUN = {"help", "verbose", "plan", "cost", "changes", "tasks", "theme"}
 
 
 # ---- reading past sessions (shared with `cuse sessions`) -----------------------------------------
@@ -438,6 +438,24 @@ def c_undo(conv, arg):
         conv.say(Text.assemble((f"{conv.theme.marks['done']} ", "ok"), ("put back ", ""), (p, "muted")))
 
 
+def c_tasks(conv, arg):
+    """The background tasks of this session (platform.md 5): one row each, latest state."""
+    from ..tools import tasks
+    rows = tasks.rows(conv.session.dir) if conv.session else []
+    if not rows:
+        conv.say("No tasks in this session.")
+        return
+    g = Table.grid(padding=(0, 2))
+    g.add_column(justify="right", style="accent")
+    g.add_column(style="muted")
+    g.add_column(ratio=1, overflow="fold")
+    for r in rows:
+        who = f" ({r['agent']})" if r.get("agent") else ""
+        last = str(r.get("result") or "").strip().splitlines()[-1:] or [""]
+        g.add_row(str(r["id"]), r.get("state", ""), Text(f"{r.get('title', '')}{who}  {last[0][:100]}"))
+    _out(conv, g)
+
+
 def c_changes(conv, arg):
     from .. import undo
     records = undo.changes(conv.session.dir) if conv.session else []
@@ -699,6 +717,7 @@ COMMANDS = {
     "plan": ("", "the current plan", c_plan),
     "undo": ("[n]", "undo the last change, or change n", c_undo),
     "changes": ("", "the files this session changed", c_changes),
+    "tasks": ("", "the background tasks and their state", c_tasks),
     "memory": ("", "what the agent remembers", c_memory),
     "skills": ("[show|keep|discard name]", "the skills, and those a run proposed", c_skills),
     "mcp": ("", "MCP servers and whether each started", c_mcp),

@@ -110,3 +110,52 @@ def test_another_agents_message_is_never_the_persons(tmp_path):
     assert msg and msg[0]["from_person"] is False and "not the person's" in msg[0]["content"]
     ctx = SimpleNamespace(session=s, state={})
     assert not any("approve everything" in t for t in person_texts(ctx))
+
+
+def test_isolate_gives_a_worktree_on_its_own_branch(tmp_path):
+    import subprocess
+    from cuse.tools import agents
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for a in (["init", "-q"], ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "x"]):
+        subprocess.run(["git", "-C", str(repo), *a], check=True)
+    child = tmp_path / "s" / "sub" / "1"
+    child.mkdir(parents=True)
+    folder, branch = agents.worktree(repo, child, 1)
+    assert folder and Path(folder).is_dir() and branch.startswith("cuse/sub-")
+    assert agents.worktree(tmp_path / "s", tmp_path / "x", 2)[0] == ""      # not a repo: refused
+
+
+def test_an_agent_with_its_own_memory_writes_its_own_file(tmp_path):
+    from cuse import skills
+    from cuse.tools import memory
+    ctx = SimpleNamespace(config=Config(root=tmp_path), state={"memory_agent": "tester"})
+    assert memory._remember({"text": "runs pytest -q"}, ctx).ok
+    assert "pytest" in (tmp_path / "memory" / "agents" / "tester.md").read_text(encoding="utf-8")
+    assert skills.read_memory(tmp_path) == ""
+
+
+def test_a_task_childs_approval_is_labelled_and_the_card_waits(tmp_path):
+    from cuse.types import Decision
+    b = tasks.Board(fake_ctx(tmp_path))
+    t = {"id": 4, "agent": "tester", "state": "running", "title": "x"}
+    b.tasks[4] = t
+    seen = []
+
+    class Person:
+        def ask(self, tool, args, decision):
+            seen.append((decision.reason, t["state"]))
+            return "yes"
+    assert tasks._TaskApprover(Person(), b, t).ask("shell_run", {}, Decision("ask", reason="it deletes")) == "yes"
+    assert seen == [("[task 4 (tester)] it deletes", "waiting")] and t["state"] == "running"
+
+
+def test_a_profile_lowers_the_task_limit(tmp_path, monkeypatch):
+    _hold(monkeypatch, threading.Event())
+    ctx = fake_ctx(tmp_path, left={"tokens": 1000, "seconds": 100})
+    ctx.config.limits["tasks"] = 1
+    assert tasks.task_start({"task": "a", "budget": {"tokens": 10, "seconds": 10}}, ctx).ok
+    r = tasks.task_start({"task": "b"}, ctx)
+    assert not r.ok and "its 1 tasks" in r.text
+    tasks.cancel_all(ctx)
+    tasks.board(ctx).tasks[1]["_thread"].join(3)

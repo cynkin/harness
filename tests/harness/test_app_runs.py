@@ -164,7 +164,7 @@ def test_a_question_is_answered_with_text(tmp_path):
     def check(messages, tools):
         assert "blue" in messages[-1]["content"]
         return reply(done())
-    h = Harness(tmp_path, [reply(PLAN), reply(("ask_user", {"question": "Which colour?"})), check])
+    h = Harness(tmp_path, [reply(PLAN), reply(("ask_user", {"question": "Which colour?", "options": [], "multi": False})), check])
     sid = h.runs.start("paint")
     req = wait_for(lambda: h.runs.requests.pending(sid))[0]
     assert req == {"id": req["id"], "kind": "question", "question": "Which colour?"}

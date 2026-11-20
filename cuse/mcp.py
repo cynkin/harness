@@ -83,6 +83,15 @@ class MCPConfigError(ValueError):
     """A [mcp.*] setting that cannot work (a bad entry or a name clash)."""
 
 
+def _on_message(server):
+    """notifications/tools/list_changed marks the server stale; nothing else is acted on."""
+    async def handle(message) -> None:
+        root = getattr(message, "root", message)
+        if type(root).__name__ == "ToolListChangedNotification":
+            server.stale = True
+    return handle
+
+
 def tool_name(server: str, tool: str) -> str:
     return re.sub(r"[^a-z0-9_]", "_", f"mcp_{server}_{tool}".lower())
 
@@ -143,6 +152,7 @@ class _Server:
         self.task: asyncio.Task | None = None
         self.dead = ""                  # why the server stopped answering
         self.used = 0.0                 # time.monotonic() of the last call
+        self.stale = False              # it said its tool list changed: listed again at the next step
         self.version = ""               # the server's own name and version, as it reports them
 
 
@@ -269,7 +279,7 @@ class Manager:
                     before = {p.pid for p in psutil.Process().children()}
                     read, write = await stack.enter_async_context(stdio_client(params, errlog=errlog))
                     server.pids = [p.pid for p in psutil.Process().children() if p.pid not in before]
-                session = await stack.enter_async_context(ClientSession(read, write))
+                session = await stack.enter_async_context(ClientSession(read, write, message_handler=_on_message(server)))
                 init = await session.initialize()
                 info = getattr(init, "serverInfo", None)
                 server.version = f"{getattr(info, 'name', '')} {getattr(info, 'version', '')}".strip()
@@ -310,7 +320,7 @@ class Manager:
                 client = await stack.enter_async_context(create_mcp_http_client(headers=headers))
                 streams = await stack.enter_async_context(streamable_http_client(entry["url"], http_client=client))
                 read, write = streams[0], streams[1]
-                session = await stack.enter_async_context(ClientSession(read, write))
+                session = await stack.enter_async_context(ClientSession(read, write, message_handler=_on_message(server)))
                 init = await session.initialize()
                 info = getattr(init, "serverInfo", None)
                 server.version = f"{getattr(info, 'name', '')} {getattr(info, 'version', '')}".strip()
@@ -353,6 +363,42 @@ class Manager:
         self.idle_stopped.discard(name)
         errors = self.start(config)
         return errors.get(name, "")
+
+    def relist(self) -> list[str]:
+        """List the tools of every stale server again (pins then hold what changed). The
+        servers that were listed again."""
+        done = []
+        for name, s in list(self.servers.items()):
+            if s.stale and s.session is not None:
+                s.stale = False
+                try:
+                    s.listed = list(self._call(s.session.list_tools(), CALL_SECONDS).tools)
+                    done.append(name)
+                except Exception:  # noqa: BLE001
+                    pass
+        return done
+
+    def prompts(self, name: str) -> list[dict]:
+        """A server's prompts (name, description, arguments), for the person to run."""
+        server = self.servers.get(name)
+        if server is None or server.session is None:
+            return []
+        got = self._call(server.session.list_prompts(), CALL_SECONDS)
+        return [{"name": p.name, "description": clean_description(name, getattr(p, "description", "") or ""),
+                 "arguments": [a.name for a in getattr(p, "arguments", None) or []]}
+                for p in getattr(got, "prompts", []) or []]
+
+    def prompt(self, name: str, prompt: str, arguments: dict) -> str:
+        """The prompt's text, as the person's own request: only a person runs this (cuse mcp prompt)."""
+        server = self.servers.get(name)
+        if server is None or server.session is None:
+            raise MCPConfigError(f'the MCP server "{name}" is not running')
+        got = self._call(server.session.get_prompt(prompt, arguments), CALL_SECONDS)
+        parts = []
+        for m in getattr(got, "messages", []) or []:
+            c = getattr(m, "content", None)
+            parts.append(getattr(c, "text", None) or f"({getattr(c, 'type', 'content')} left out)")
+        return "\n\n".join(parts)
 
     def resources(self, name: str) -> ToolResult:
         server = self.servers.get(name)
@@ -506,7 +552,10 @@ class Manager:
             names = sorted(set(self.servers) | set(self.errors))
             return {n: {"ok": n in self.servers and not self.servers[n].dead,
                         "error": self.errors.get(n) or (self.servers[n].dead if n in self.servers else ""),
-                        "tools": list(self.exposed.get(n, [])), "skipped": list(self.skipped.get(n, []))}
+                        "tools": list(self.exposed.get(n, [])), "skipped": list(self.skipped.get(n, [])),
+                        "held": sorted((self.held.get(n) or {})), "version": getattr(self.servers.get(n), "version", ""),
+                        "idle": n in self.idle_stopped, "failed": self.failed.get(n, ""),
+                        "restarts": self.restarts.get(n, 0)}
                     for n in names}
 
     def pids(self) -> list[int]:

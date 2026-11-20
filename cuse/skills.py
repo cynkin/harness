@@ -28,7 +28,10 @@ NAME = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _lock = threading.Lock()            # parallel sub-agents may write at the same moment
 
 
-def memory_file(root: Path) -> Path:
+def memory_file(root: Path, agent: str = "") -> Path:
+    """The shared memory, or a defined agent's own notes (agentdefs: memory = own)."""
+    if agent:
+        return Path(root) / "memory" / "agents" / f"{agent}.md"
     return Path(root) / "memory" / "MEMORY.md"
 
 
@@ -38,9 +41,9 @@ def skills_dir(root: Path) -> Path:
 
 # ---------------------------------------------------------------- memory
 
-def read_memory(root: Path) -> str:
+def read_memory(root: Path, agent: str = "") -> str:
     """The memory file as written (uncleaned); "" when there is none."""
-    path = memory_file(root)
+    path = memory_file(root, agent)
     return path.read_text(encoding="utf-8") if path.is_file() else ""
 
 
@@ -49,28 +52,28 @@ def load_memory(root: Path) -> str:
     return clean(read_memory(root)).strip()[:MEMORY_CAP]
 
 
-def remember(root: Path, text: str) -> tuple[bool, str]:
+def remember(root: Path, text: str, agent: str = "") -> tuple[bool, str]:
     """Append one line. Over the cap nothing is written: the model must rewrite the whole shorter."""
     line = " ".join(str(text).split())
     if not line:
         return False, "Give the fact to remember."
     with _lock:
-        now = read_memory(root)
+        now = read_memory(root, agent)
         new = (now.rstrip("\n") + "\n" if now.strip() else "") + f"- {line}\n"
         if len(new) > MEMORY_CAP:
             return False, (f"Not saved: memory would be {len(new):,} characters, over the cap of "
                            f"{MEMORY_CAP:,}. Call memory_rewrite with the whole memory made shorter "
                            "(merge lines, drop stale ones) and this fact in it.")
-        _write(memory_file(root), new)
+        _write(memory_file(root, agent), new)
     return True, f"Remembered ({len(new):,} of {MEMORY_CAP:,} characters used). Later runs will see it."
 
 
-def rewrite_memory(root: Path, content: str) -> tuple[bool, str]:
+def rewrite_memory(root: Path, content: str, agent: str = "") -> tuple[bool, str]:
     content = str(content).strip()
     if len(content) > MEMORY_CAP:
         return False, f"Not saved: {len(content):,} characters, over the cap of {MEMORY_CAP:,}. Shorten it."
     with _lock:
-        _write(memory_file(root), content + "\n" if content else "")
+        _write(memory_file(root, agent), content + "\n" if content else "")
     return True, f"Memory rewritten ({len(content):,} of {MEMORY_CAP:,} characters)."
 
 
@@ -89,15 +92,26 @@ def _front(text: str) -> dict:
     return out
 
 
+def _bases(root: Path) -> list[Path]:
+    """The person's skills folder first, then each intact plugin's (read-only; a skill of the
+    person's own with the same name wins)."""
+    out = [skills_dir(root)]
+    try:
+        from . import plugins
+        out += plugins.folders(root, "skills")
+    except Exception:  # noqa: BLE001  (a broken plugin store never hides the person's skills)
+        pass
+    return out
+
+
 def skills(root: Path) -> list[tuple[str, str]]:
     """(name, description) of every skill, by name. A folder without SKILL.md is not a skill."""
-    base = skills_dir(root)
-    if not base.is_dir():
-        return []
-    out = []
-    for path in sorted(base.glob("*/SKILL.md")):
-        if not NAME.match(path.parent.name):        # _proposed and anything else not a skill name
+    out, seen = [], set()
+    paths = [p for base in _bases(root) if base.is_dir() for p in sorted(base.glob("*/SKILL.md"))]
+    for path in paths:
+        if not NAME.match(path.parent.name) or path.parent.name in seen:   # _proposed, or a shadowed one
             continue
+        seen.add(path.parent.name)
         try:
             meta = _front(path.read_text(encoding="utf-8"))
         except OSError:
@@ -123,10 +137,13 @@ def view(root: Path, name: str) -> str | None:
     name = str(name).strip()
     if not NAME.match(name):
         return None
-    path = skills_dir(root) / name / "SKILL.md"
-    if skills_dir(root).resolve() != path.resolve().parent.parent:     # a junction out, or into _proposed
-        return None
-    return clean(path.read_text(encoding="utf-8")) if path.is_file() else None
+    for base in _bases(root):
+        path = base / name / "SKILL.md"
+        if base.resolve() != path.resolve().parent.parent:     # a junction out, or into _proposed
+            continue
+        if path.is_file():
+            return clean(path.read_text(encoding="utf-8"))
+    return None
 
 
 def skill_path(root: Path, name: str) -> Path:

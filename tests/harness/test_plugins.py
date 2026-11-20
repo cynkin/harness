@@ -123,6 +123,37 @@ def test_a_zip_installs_and_a_zip_slip_is_refused(tmp_path, root):
     assert not (root.parent / "outside.txt").exists()
 
 
-def test_git_is_not_fetched(root):
+def test_a_bad_git_url_is_refused(root):
     with pytest.raises(plugins.PluginError, match="git"):
-        plugins.add(root, "https://example.com/kit.git")
+        plugins.add(root, "ssh://example.com/kit.git")
+
+
+def test_a_plugins_skills_are_offered_and_the_persons_own_win(tmp_path, root):
+    from cuse import skills
+    src = make(tmp_path, MANIFEST.replace("[contents]", '[contents]\nskills = ["skills/*"]'))
+    (src / "skills" / "tidy").mkdir(parents=True)
+    (src / "skills" / "tidy" / "SKILL.md").write_text("---\ndescription: from the kit\n---\nKit way.", encoding="utf-8")
+    plugins.add(root, src)
+    assert ("tidy", "from the kit") in skills.skills(root) and "Kit way." in skills.view(root, "tidy")
+    (root / "skills" / "tidy").mkdir(parents=True)
+    (root / "skills" / "tidy" / "SKILL.md").write_text("---\ndescription: my own\n---\nMy way.", encoding="utf-8")
+    assert ("tidy", "my own") in skills.skills(root) and "My way." in skills.view(root, "tidy")
+
+
+def test_update_shows_what_changes_and_turns_everything_off_again(tmp_path, root):
+    plugins.add(root, make(tmp_path))
+    plugins.enable(root, "kit", "mcp")
+    src = make(tmp_path / "v2", MANIFEST.replace("1.0.0", "1.1.0"))
+    (src / "hooks.toml").write_text('[[hooks]]\non = "run_start"\nrun = "echo changed"\n', encoding="utf-8")
+    diff = plugins.changes(root, src)
+    assert (diff["from"], diff["to"]) == ("1.0.0", "1.1.0")
+    assert diff["caps"] == {"hooks": "changed", "mcp": "same", "tools": ""}
+    plugins.update(root, src)
+    row = plugins.installed(root)[0]
+    assert row["version"] == "1.1.0" and row["caps"]["mcp"] == "new"
+    assert not (root / "plugins" / "kit" / "1.0.0").exists()
+
+
+def test_only_https_git_is_fetched(tmp_path):
+    with pytest.raises(plugins.PluginError, match="https"):
+        plugins.clone("git@example.com:kit.git", tmp_path)

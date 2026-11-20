@@ -33,7 +33,7 @@ load_dotenv(ROOT / ".env")
 DEFAULT_LIMITS = {
     "steps": 60, "seconds": 900, "tokens": 2_000_000,
     "result_chars": 6000, "context_tokens": 60_000, "approval_seconds": 300,
-    "step_tokens": 4000,
+    "step_tokens": 4000, "tasks": 20,
 }
 DEFAULT_TOOLSETS = ["core", "browser", "app", "shell", "files", "web", "system", "agents", "memory", "mcp",
                     "screen"]

@@ -522,3 +522,26 @@ saying `untrusted_line` at run start, and showing `before` beside the new conten
   picker in the app is with the UI session.
 - Also (21 Nov): `ask_user` takes `options` (2-6) and `multi`; a number answer becomes the
   option's words, own words are kept. The app gets them as buttons; the terminal as numbered lines.
+
+## As built (21 Nov 2026): gaps of W19-W22 closed
+
+- W19: `delegate` takes its budget from the parent's like a task (`agents.budget`: half of
+  what is free, refused when nothing is). `memory: own` gives the child `remember` and
+  `memory_rewrite` on `memory/agents/<name>.md` only. `isolate` (in a definition, or
+  `isolate=true` on delegate/task_start) gives the child a git worktree at
+  `<child session>/worktree` on branch `cuse/sub-<session>-<n>`; the branch stays for the
+  person to merge; an isolated task's claims do not block others.
+- W20: a server's `notifications/tools/list_changed` marks it stale; the loop lists it again
+  at its next step and swaps its tools (changed or new definitions stay held by the pins).
+  `use_tools("mcp:<server>")` offers one server's tools. Prompts: `cuse mcp prompts <server>`
+  and `cuse mcp prompt <server> <name> key=value`, run by the person only, print the text.
+- W21: a task child's approval reaches the person with "[task N (agent)]" in front, and the
+  card is `waiting` while they decide. `/tasks` in the terminal. `[limits] tasks` (default
+  20) is a limit a profile may lower.
+- W22: an intact plugin's `skills` are offered (the person's own skill of the same name
+  wins). `cuse plugin add|update <https git URL>`: shallow clone with hooks off, `.git`
+  dropped, the commit recorded. `cuse plugin update` shows each capability as new, changed,
+  removed or same, asks, and turns every capability off again.
+- Still open: sandboxed MCP servers and plugin tools (the sandbox needs a live two-way pipe);
+  plugin `commands` (cuse has no custom commands yet); signed plugins (with W14's signing);
+  the app's live MCP state and plugins page (UI).

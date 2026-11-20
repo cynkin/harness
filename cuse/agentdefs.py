@@ -53,6 +53,7 @@ class Agent:
     budget: dict = field(default_factory=dict)
     memory: str = "read"
     mcp: list[str] | None = None                 # servers it may use; None: the parent's
+    isolate: bool = False                        # works in its own git worktree of the working folder
 
 
 def _value(text: str):
@@ -121,8 +122,7 @@ def parse(text: str, path: str, level: str) -> Agent:
     a.memory = "none" if level == "project" else str(meta.get("memory") or "read")
     if a.memory not in MEMORY:
         raise AgentError(f"{path}: memory must be one of {', '.join(MEMORY)}")
-    if meta.get("isolate"):
-        raise AgentError(f"{path}: isolate (a git worktree) is not built yet; leave it out")
+    a.isolate = bool(meta.get("isolate"))
     return a
 
 

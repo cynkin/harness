@@ -205,7 +205,7 @@ def test_a_question_answered_over_http(make):
     def check(messages, tools):
         assert "Tuesday" in messages[-1]["content"]
         return reply(done())
-    c = make([reply(PLAN), reply(("ask_user", {"question": "Which day?"})), check])
+    c = make([reply(PLAN), reply(("ask_user", {"question": "Which day?", "options": [], "multi": False})), check])
     sid = c.call("POST", "/api/sessions", {"goal": "book"})[1]["id"]
     req = wait_for(lambda: c.call("GET", f"/api/sessions/{sid}/events")[1]["pending"])[0]
     assert req["kind"] == "question" and req["question"] == "Which day?"

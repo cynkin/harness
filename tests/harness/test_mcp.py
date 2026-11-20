@@ -273,3 +273,19 @@ def test_an_idle_stop_always_starts_again(monkeypatch):
     m.restarts["s"] = 3                                  # tries used up: an idle stop is not a death
     monkeypatch.setattr(m, "start", lambda cfg: {})
     assert m._revive("s") == "" and "s" not in m.idle_stopped
+
+
+def test_prompts_are_listed_and_given_to_the_person(echo_tools, man):
+    assert {"name": "review", "description": "(from the MCP server \"echo\") Asks for a review of a topic.", "arguments": ["topic"]} in man.prompts("echo")
+    assert man.prompt("echo", "review", {"topic": "the gate"}) == "Review the gate and list three faults."
+
+
+def test_a_list_changed_notice_marks_the_server_and_relist_reads_it_again(echo_tools, man):
+    import asyncio
+
+    class ToolListChangedNotification:
+        pass
+    server = man.servers["echo"]
+    asyncio.run(mcp._on_message(server)(type("N", (), {"root": ToolListChangedNotification()})()))
+    assert server.stale
+    assert man.relist() == ["echo"] and not server.stale and server.listed

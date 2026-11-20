@@ -41,7 +41,7 @@ def test_a_project_agent_gets_no_memory_and_no_provider():
     assert agentdefs.parse(GOOD.replace("model: strong", "model: deepseek:x"), "h.md", "home").model == "deepseek:x"
 
 
-@pytest.mark.parametrize("change,why", [("mode: plan", "mode: yolo"), ("memory: own", "isolate: true"),
+@pytest.mark.parametrize("change,why", [("mode: plan", "mode: yolo"), ("memory: own", "memory: lots"),
                                         ("effort: high", "colour: red")])
 def test_bad_definitions_are_named(change, why):
     with pytest.raises(agentdefs.AgentError):

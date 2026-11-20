@@ -25,12 +25,12 @@ def _root(ctx: Context):
 
 
 def _remember(args: dict, ctx: Context) -> ToolResult:
-    ok, text = skills.remember(_root(ctx), args.get("text", ""))
+    ok, text = skills.remember(_root(ctx), args.get("text", ""), ctx.state.get("memory_agent", ""))
     return ToolResult(text, ok=ok)
 
 
 def _rewrite(args: dict, ctx: Context) -> ToolResult:
-    ok, text = skills.rewrite_memory(_root(ctx), args.get("content", ""))
+    ok, text = skills.rewrite_memory(_root(ctx), args.get("content", ""), ctx.state.get("memory_agent", ""))
     return ToolResult(text, ok=ok)
 
 
@@ -48,7 +48,7 @@ def _save(args: dict, ctx: Context) -> ToolResult:
 
 
 def _memory_facts(args: dict, ctx: Context) -> dict:
-    path = skills.memory_file(_root(ctx))
+    path = skills.memory_file(_root(ctx), ctx.state.get("memory_agent", ""))
     return {"path": str(path.resolve()), "exists": path.exists()}
 
 

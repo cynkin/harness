@@ -67,5 +67,10 @@ def lookup(key: str) -> str:
     return TABLE[key]
 
 
+@server.prompt(description="Asks for a review of a topic.")
+def review(topic: str) -> str:
+    return f"Review {topic} and list three faults."
+
+
 if __name__ == "__main__":
     server.run("stdio")
