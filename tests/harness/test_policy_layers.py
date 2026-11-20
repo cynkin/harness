@@ -215,3 +215,29 @@ def test_a_lower_layer_never_widens(world, tmp_path):
             if top.source == "organization" and top.verdict in ("deny", "ask"):
                 d = fresh(gate, ctx, t, a)
                 assert RANK[d.verdict] >= RANK[top.verdict], (org, user, allow, project, t.name, top, d)
+
+
+def test_a_broken_organization_file_stops_the_run_before_its_first_step(tmp_path, monkeypatch):
+    from cuse import loop, policy
+    from cuse.config import Config
+    bad = tmp_path / "org.toml"
+    bad.write_text("this is = = not toml", encoding="utf-8")
+    monkeypatch.setattr(policy, "org_path", lambda: bad)
+    calls = []
+
+    class Driver:
+        def chat(self, *a, **k):
+            calls.append(1)
+            raise AssertionError("the driver must not be asked")
+    out = loop.run("do something", config=Config(root=tmp_path), driver=Driver(), checker=None,
+                   toolsets=["files"])
+    assert out.status == "error" and "policy file is not valid" in out.answer and not calls
+
+
+def test_policy_explain_and_trust_commands(tmp_path, monkeypatch, capsys):
+    from cuse import cli, policy
+    monkeypatch.setattr(policy, "org_path", lambda: tmp_path / "none.toml")
+    assert cli.main(["policy", "explain"]) == 0
+    assert "Organization file" in capsys.readouterr().out
+    assert cli.main(["trust", "list"]) == 0
+    assert cli.main(["trust", "bogus"]) == 2

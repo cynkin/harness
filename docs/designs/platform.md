@@ -353,3 +353,15 @@ nothing enforces them yet.
 Left for the Opus lead: the prompts that call `trust.grant` (the app, the terminal; never a
 tool, a hook, `--yes`, a scheduled or a remote run), `cuse trust list|remove`, the Trust page,
 saying `untrusted_line` at run start, and showing `before` beside the new content.
+
+
+### As built, 20 Nov (Opus), W16 remainder part 1
+- A run refuses to start when `policy.layers(config).problem` is set (`loop.run`, main agent): it
+  ends `error` with the reason before any model call.
+- `cuse policy explain`: every rule by verdict and layer with where it was written, then the locks.
+- `cuse trust list` and `cuse trust remove <folder> [kind]`. Granting stays with the app's and the
+  terminal's prompts only.
+- Still left: the `cuse.toml` schema and `cuse config check|schema`; the provenance line and the
+  hidden "Always" in approval prompts; locked settings greyed in Settings; the doctor check on the
+  organization file's permissions; enforcing `plugins_allowed`, `project_trust`, `remote`; the
+  trust prompts and the Trust page.

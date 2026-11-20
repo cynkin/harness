@@ -107,6 +107,18 @@ def run(goal: str, *, config: Config | None = None, approver=None, session: Sess
         from .config import ignored_line
         if line := ignored_line(config):   # the project file tried to widen: said once, at run start
             session.append("project_settings", ignored=list(config.ignored), note=line)
+    if depth == 0:
+        # A broken organization policy file stops the run before its first step, with the
+        # reason (platform.md, W16), instead of every call being refused one by one.
+        from . import policy
+        try:
+            problem = policy.layers(config).problem
+        except Exception as e:                  # an unreadable policy fails closed too
+            problem = f"the policy could not be read, so nothing is run: {type(e).__name__}"
+        if problem:
+            session.append("end", status="error", answer=problem[0].upper() + problem[1:] + ".",
+                           steps=0, seconds=0, usage={}, verified="")
+            return Outcome("error", problem, 0, 0.0, {}, session.id)
     if toolsets is None:                # the driver's profile (which includes its provider's)
         chain = config.chain("driver")
         toolsets = ((_from_llm("profile", chain[0], config) if chain else None) or {}).get("toolsets") \

@@ -72,7 +72,7 @@ def ask_user(question: str) -> str:
         return ""
 
 
-SUBCOMMANDS = ("sessions", "search", "doctor", "schedule", "run-scheduled", "stats")
+SUBCOMMANDS = ("sessions", "search", "doctor", "schedule", "run-scheduled", "stats", "policy", "trust")
 
 
 def main(argv=None) -> int:
@@ -220,6 +220,10 @@ def subcommand(name: str, rest: list[str]) -> int:
         return schedule_command(name, rest)
     if name == "stats":
         return stats_command(rest)
+    if name == "policy":
+        return policy_command(rest)
+    if name == "trust":
+        return trust_command(rest)
     from rich.console import Console
     from rich.padding import Padding
     from .tui import commands, theme
@@ -340,3 +344,50 @@ def schedule_command(name: str, rest: list[str], root: Path | None = None) -> in
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+def policy_command(rest: list[str]) -> int:
+    """`cuse policy explain`: every rule in force, by layer, with where it was written, and the
+    organization's locks (platform.md, W16)."""
+    from . import policy
+    if rest[:1] != ["explain"]:
+        print("usage: cuse policy explain")
+        return 2
+    cfg = config_module.load(workdir=Path.cwd())
+    lay = policy.layers(cfg)
+    print(f"Organization file: {policy.org_path()}")
+    if lay.problem:
+        print(f"!! {lay.problem}")
+        return 1
+    any_rule = False
+    for verdict in policy.VERDICTS:
+        rules = lay.of(verdict) + [policy.Rule(r, verdict, "project") for r in
+                                   (getattr(cfg, "extra_rules", {}) or {}).get(verdict, []) if isinstance(r, str)]
+        for r in rules:
+            any_rule = True
+            print(f"{verdict:<5} {r.source:<12} {r.text}" + (f"   ({r.where})" if r.where else ""))
+    if not any_rule:
+        print("No rules: the mode's defaults decide.")
+    for k, v in sorted(lay.locks.items()):
+        print(f"lock  {k} = {v}")
+    return 0
+
+
+def trust_command(rest: list[str]) -> int:
+    """`cuse trust list` and `cuse trust remove <folder> [kind]`: the project files this person
+    has trusted. Granting is only ever done from the app's or the terminal's prompt."""
+    from . import trust
+    cfg = config_module.load()
+    if rest[:1] == ["list"]:
+        items = trust.entries(cfg.root)
+        if not items:
+            print("Nothing is trusted.")
+        for e in items:
+            print(f"{e['kind']:<8} {e['path']}  sha256 {e['sha256'][:12]}")
+        return 0
+    if rest[:1] == ["remove"] and len(rest) in (2, 3):
+        n = trust.revoke(cfg.root, rest[1], rest[2] if len(rest) == 3 else None)
+        print(f"Removed {n} trusted entr{'y' if n == 1 else 'ies'}.")
+        return 0
+    print("usage: cuse trust list | cuse trust remove <folder> [kind]")
+    return 2
