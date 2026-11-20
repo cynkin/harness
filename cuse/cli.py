@@ -62,17 +62,20 @@ def show(event: dict) -> None:
         print(f"  ~~ history shortened (stage {event.get('stage')})")
 
 
-def ask_user(question: str) -> str:
+def ask_user(question: str, options: list[str] | None = None, multi: bool = False) -> str:
     """The person's answer, from the terminal. No terminal: no answer."""
     if not sys.stdin.isatty():
         return ""
+    if options:
+        from .tools.core import options_text
+        question = f"{question}\n{options_text(options, multi)}"
     try:
         return input(f"\n  The agent asks: {question}\n  > ")
     except EOFError:
         return ""
 
 
-SUBCOMMANDS = ("sessions", "search", "doctor", "schedule", "run-scheduled", "stats", "policy", "trust", "config", "profiles", "mcp", "plugin")
+SUBCOMMANDS = ("sessions", "search", "doctor", "schedule", "run-scheduled", "stats", "policy", "trust", "config", "profiles", "mcp", "plugin", "hooks")
 
 
 def main(argv=None) -> int:
@@ -237,6 +240,8 @@ def subcommand(name: str, rest: list[str]) -> int:
         return mcp_command(rest)
     if name == "plugin":
         return plugin_command(rest)
+    if name == "hooks":
+        return hooks_command(rest)
     if name == "profiles":
         from . import profiles
         for p in profiles.listing(config_module.load().root, Path.cwd()):
@@ -436,6 +441,37 @@ def config_command(rest: list[str]) -> int:
         for p in problems:
             print(f"  - {p}")
         bad += len(problems)
+    return 1 if bad else 0
+
+
+def hooks_command(rest: list[str]) -> int:
+    """`cuse hooks verify-log [file]`: check the chain of a log hook's file (each line holds the
+    SHA-256 of the one before). Without a file: every log hook in cuse.toml."""
+    from . import hooks
+    if rest[:1] != ["verify-log"]:
+        print("usage: cuse hooks verify-log [file]")
+        return 2
+    if len(rest) > 1:
+        files = [rest[1]]
+    else:
+        cfg = config_module.load()
+        files = [str(h.get("path")) for h in (cfg.hooks or []) if isinstance(h, dict) and h.get("kind") == "log"]
+        if not files:
+            print("No log hooks in cuse.toml.")
+            return 0
+    bad = 0
+    for f in files:
+        try:
+            n = hooks.verify_log(Path(f).read_text(encoding="utf-8"))
+        except OSError as e:
+            print(f"{f}: cannot be read ({e.strerror or e})")
+            bad += 1
+            continue
+        if n < 0:
+            print(f"{f}: BROKEN: a line was changed, removed or put in out of order")
+            bad += 1
+        else:
+            print(f"{f}: intact, {n} lines")
     return 1 if bad else 0
 
 

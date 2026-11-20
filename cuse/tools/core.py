@@ -52,14 +52,45 @@ NO_ANSWER = ("If the question is about something only the person has (a password
              "else. Otherwise decide on your own and go on.")
 
 
+MAX_OPTIONS = 6
+
+
+def chosen(answer: str, options: list[str]) -> str:
+    """The person's answer to a question with options: "2" or "1, 3" become those options'
+    words; anything else (their own words) is kept as typed."""
+    answer = str(answer or "").strip()
+    picks = [p.strip() for p in answer.replace(";", ",").split(",") if p.strip()]
+    if options and picks and all(p.isdigit() and 1 <= int(p) <= len(options) for p in picks):
+        return ", ".join(options[int(p) - 1] for p in picks)
+    return answer
+
+
+def options_text(options: list[str], multi: bool) -> str:
+    """The options as numbered lines, for a surface that shows plain text."""
+    lines = [f"  {n}. {o}" for n, o in enumerate(options, 1)]
+    hint = "numbers, comma-separated, or" if multi else "a number, or"
+    return "\n".join(lines) + f"\n  ({hint} your own answer)"
+
+
 def ask_user(args: dict, ctx: Context) -> ToolResult:
     question = str(args.get("question", "")).strip()
     if not question:
         return ToolResult("Ask a question.", ok=False)
+    options = [str(o).strip()[:200] for o in args.get("options") or [] if str(o).strip()]
+    if len(options) > MAX_OPTIONS or len(options) == 1:
+        return ToolResult(f"Give 2 to {MAX_OPTIONS} options, or none for an open question.", ok=False)
+    multi = bool(args.get("multi")) and bool(options)
     ask = ctx.state.get("ask_user")
     if ask is None:
         return ToolResult("No person is available to answer. " + NO_ANSWER, ok=False)
-    answer = str(ask(question) or "").strip()
+    if options:
+        try:
+            raw = ask(question, options=options, multi=multi)
+        except TypeError:                   # a surface that takes text only: the options as lines
+            raw = ask(question + "\n" + options_text(options, multi))
+        answer = chosen(str(raw or ""), options)
+    else:
+        answer = str(ask(question) or "").strip()
     return ToolResult(f"The person answered: {answer}" if answer else "The person gave no answer. " + NO_ANSWER)
 
 
@@ -204,8 +235,13 @@ register(Tool(
 register(Tool(
     name="ask_user",
     description=("Ask the person something only they know or can do: sign in, solve a CAPTCHA, "
-                 "pay, or choose where the goal leaves a choice open."),
-    parameters=params({"question": {"type": "string"}}),
+                 "pay, or choose where the goal leaves a choice open. When the likely answers are "
+                 "known, give them as options (2 to 6 short choices, best first); the person can "
+                 "still answer in their own words (options [] for an open question). multi=true lets them pick several."),
+    parameters=params({"question": {"type": "string"},
+                       "options": {"type": "array", "items": {"type": "string"},
+                                   "description": "2 to 6 choices, or [] for an open question"},
+                       "multi": {"type": "boolean", "description": "true: several may be picked"}}),
     run=ask_user, toolset="core"))
 
 register(Tool(

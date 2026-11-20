@@ -46,7 +46,8 @@ def cut(text: str, n: int = OUTPUT_CHARS) -> str:
 
 
 def shell_facts(args: dict, ctx: Context) -> dict:
-    return {"command": args.get("command", ""), "shell": args.get("shell", ""), "cwd": str(ctx.workdir)}
+    return {"command": args.get("command", ""), "shell": args.get("shell", ""), "cwd": str(ctx.workdir),
+            **({"admin": True} if args.get("admin") is True else {})}
 
 
 def _kill_tree(pid: int) -> None:
@@ -154,9 +155,32 @@ def _stopped(output: str, data: dict) -> ToolResult:
 
 # ------------------------------------------------------------------ in the foreground
 
+def _admin_run(command: str, ctx: Context, timeout: int) -> ToolResult:
+    """Through the administrator helper (cuse/elevated.py), after the gate's yes. The helper is
+    started once a session; Windows asks the owner, who clicks; nothing here touches that prompt."""
+    from .. import elevated, policy
+    try:
+        locks = policy.read_org()[1]
+    except policy.PolicyError:
+        locks = {"admin_helper": False}
+    helper = ctx.state.get("admin_helper")
+    if helper is None:
+        helper = ctx.state["admin_helper"] = elevated.Helper(ctx.session.dir)
+    why = helper.start(ctx.state, ctx.depth, locks)
+    if why:
+        return ToolResult(f"Not run as administrator: {why}.", ok=False)
+    got = helper.run(command, str(ctx.workdir), timeout or elevated.TIMEOUT)
+    text = str(got.get("text") or got.get("output") or "")
+    code = got.get("exit")
+    return ToolResult((f"exit {code} (as administrator)\n" if code is not None else "") + (text or "(printed nothing)"),
+                      ok=bool(got.get("ok", code == 0)), data={"exit": code, "admin": True})
+
+
 @safe("Check the command and the shell.")
 def shell_run(args: dict, ctx: Context) -> ToolResult:
     command, shell = (args.get("command") or "").strip(), (args.get("shell") or "").strip().lower()
+    if args.get("admin") is True:
+        return _admin_run(command, ctx, int(args.get("timeout") or 0))
     if not WINDOWS and not shell:
         shell = "bash"
     if shell not in SHELLS:
@@ -437,7 +461,10 @@ register(Tool(
                   "description": "powershell or bash." if WINDOWS else "bash."},
         "timeout": {"type": "integer", "description": f"Seconds before it is killed; 0 = {DEFAULT_TIMEOUT}, "
                                                       f"at most {MAX_TIMEOUT}. Ignored in the background."},
-        "background": {"type": "boolean", "description": "true: start it and return an id at once."}}),
+        "background": {"type": "boolean", "description": "true: start it and return an id at once."},
+        "admin": {"type": "boolean", "description": "true: run as administrator through the helper, only when "
+                  "the person allowed administrator commands for this task; otherwise leave it out."}},
+        optional=("admin",)),
     run=shell_run, toolset="shell", effect="exec", facts=shell_facts))
 
 register(Tool(

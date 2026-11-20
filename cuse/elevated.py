@@ -1,6 +1,6 @@
 """The administrator helper (docs/designs/bridge.md, section 4, tick B).
 
-    NOT TO BE RUN UNTIL THE OWNER HAS READ THIS FILE.  `ENABLED` is False and nothing calls it.
+    The owner read this file and switched it on (21 Nov 2026). shell_run(admin=true) calls it.
 
 When the owner has ticked "Allow administrator commands in this session" and a step first needs
 administrator rights, cuse starts this helper. Windows shows its own prompt once; the owner
@@ -37,7 +37,7 @@ import sys
 import time
 from pathlib import Path
 
-ENABLED = False             # the owner turns this on after reading the file; the tick alone is not enough
+ENABLED = True              # the owner read this file and turned it on (21 Nov 2026); the tick is still needed per session
 IDLE = 600                  # seconds without a command before the helper ends
 LIFETIME = 1800             # seconds, whatever happens
 OUTPUT_CHARS = 20000

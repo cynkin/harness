@@ -105,9 +105,12 @@ class TuiApprover(Approver):
         self._panel("Allow this?", body)
         return normalise(self._wait("approval"))
 
-    def ask_user(self, question: str) -> str:
-        self._panel("The agent asks", [Text(str(question)), Text(""),
-                                       Text("Type your answer and press Enter.", style="muted")])
+    def ask_user(self, question: str, options: list[str] | None = None, multi: bool = False) -> str:
+        lines = [Text(str(question)), Text("")]
+        if options:
+            from ..tools.core import options_text
+            lines += [Text(options_text(options, multi)), Text("")]
+        self._panel("The agent asks", lines + [Text("Type your answer and press Enter.", style="muted")])
         return (self._wait("question") or "").strip()
 
     # ---- the input line answers

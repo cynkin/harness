@@ -1278,6 +1278,12 @@ class Run:
             shell.close(self.ctx)
         except Exception:
             pass
+        helper = self.ctx.state.get("admin_helper")
+        if helper is not None:                      # the helper lives only as long as the run
+            try:
+                helper.stop()
+            except Exception:
+                pass
         try:
             from .tools import browser
             browser.close(self.ctx)

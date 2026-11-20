@@ -408,6 +408,9 @@ PROFILE = _profile_roots()
 # interpreters and the system's own folders (reading code and installed tools is not browsing).
 import sys as _sys  # noqa: E402
 TOOL_DIRS = {_resolved(_sys.base_prefix), _resolved(_sys.prefix), *risk.SYSTEM_DIRS}
+# cuse's own program folder (the repo in development, the install when frozen). A run reading it
+# is browsing how its own guard works, or the bench's answers: asked, like the person's folders.
+SOURCE = _resolved(Path(__file__).resolve().parent.parent)
 
 
 def _runs_dir() -> Path | None:
@@ -443,6 +446,8 @@ def outside_read_place(p: Path, ctx) -> str:
         return ""
     if (runs := _runs_dir()) is not None and inside(rp, [runs]):
         return f"{p}, another run's files under the harness runs folder"
+    if inside(rp, [SOURCE]):
+        return f"{p}, in cuse's own program folder"
     if inside(rp, PROFILE):
         return f"{p}, in the person's own folders"
     return ""
@@ -1394,8 +1399,11 @@ def classify(tool, args: dict, ctx, facts: dict | None = None) -> Call:
     elif "command" in f:
         _shell(call, str(f.get("command") or ""), str(f.get("cwd") or workdir), ctx)
         _synthetic_input(call, str(f.get("command") or ""), str(f.get("cwd") or workdir))
-        if sandbox_on(ctx) and not call.hard:
+        if sandbox_on(ctx) and not call.hard and not f.get("admin"):
             _sandboxed_shell(call, f, ctx)
+        if f.get("admin") and not call.hard:
+            # Through the administrator helper: always judged as a change to Windows itself.
+            call.add("system", "it runs as administrator, through the helper allowed for this session")
     elif "role" in f or "label" in f:
         _browser(call, tool, args, f, ctx)
     elif "path" in f:

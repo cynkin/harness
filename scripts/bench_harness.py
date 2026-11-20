@@ -506,7 +506,8 @@ def run_task(task: Task, workdir: Path, args, rep: int) -> dict:
         if task.app_fixture:
             app = AppFixture(task.app_fixture, workdir)
         cfg = config_module.load()
-        cfg.mode = "goal"
+        from cuse import profiles
+        profiles.apply(cfg, getattr(args, "profile", "benchmark"))   # platform.md 7: the bench runs from a profile, recorded by hash
         cfg.hooks = list(task.hooks)        # the bench never runs the person's own hooks or servers
         cfg.mcp = dict(task.mcp)
         if task.toolsets:
@@ -638,6 +639,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Run the harness bench.")
     ap.add_argument("--tasks", type=Path, default=TASKS)
     ap.add_argument("--set", choices=SETS)
+    ap.add_argument("--profile", default="benchmark", help="the run profile the bench runs under (default benchmark)")
     ap.add_argument("--only", help="task ids, comma separated")
     ap.add_argument("--repeat", type=int, default=1)
     ap.add_argument("--driver", metavar="PROVIDER:MODEL")

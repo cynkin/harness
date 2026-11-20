@@ -1,2 +1,2 @@
-description = "What the bench sets run with."
-mode = "ask"
+description = "What the bench sets run with: no questions (the bench approver answers), the person's own hooks and servers left out by the bench itself."
+mode = "goal"

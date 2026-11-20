@@ -509,3 +509,16 @@ saying `untrusted_line` at run start, and showing `before` beside the new conten
   working folder (never outside it; no sandbox, no run). A trusted project's MCP servers join
   in `mcp.entries_of` as `project-<name>` with `sandbox = "on"` forced, so they stay refused
   until the sandbox has a live pipe.
+
+## As built (21 Nov 2026): gaps of W16, W17, W18 closed
+
+- W16: reading anything in cuse's own program folder (`gate.SOURCE`, the repo or the install)
+  outside the run's own folders and the interpreter is an `outside_read` ask, like the
+  person's folders. The harness's own settings files keep their own rule.
+- W17: `cuse hooks verify-log [file]` checks a log hook's chain (every log hook in cuse.toml
+  when no file is named); exit 1 when a line was changed, removed or reordered.
+- W18: the bench applies a profile (`--profile`, default `benchmark`, now `mode = "goal"`, what
+  the bench always set), so each bench session records the profile's name and hash. The
+  picker in the app is with the UI session.
+- Also (21 Nov): `ask_user` takes `options` (2-6) and `multi`; a number answer becomes the
+  option's words, own words are kept. The app gets them as buttons; the terminal as numbered lines.

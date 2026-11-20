@@ -484,3 +484,13 @@ a mail tab; the header badge; the administrator helper (reviewed by the lead bef
   cannot be read), the page is read-only with "Your organization does not allow this" and the
   writes answer 403.
 - Tests: `tests/harness/test_app_server.py` (`..._never_return_their_secrets`, `..._read_only_when_the_organization_locks_them`).
+
+## 21 Nov 2026: the administrator helper is switched on
+
+The owner read `cuse/elevated.py` and asked for it on. `ENABLED = True`. It is reached only by
+`shell_run(admin=true)`; `may_start` still needs the person's tick for that task (`admin_auto`,
+the app's `admin` start option), the main agent, a visible session that is not scheduled or
+remote, and no organization lock. The gate always judges such a command as `system` (hard
+denies still apply); the sandbox is not used for it. Windows asks once per run; the owner
+clicks; the helper stops when the run closes. The service with the countdown (tick C) is still
+design only.

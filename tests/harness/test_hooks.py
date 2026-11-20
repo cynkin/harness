@@ -414,3 +414,13 @@ def test_trusted_project_servers_are_forced_into_the_sandbox():
     from cuse import mcp
     got = mcp.entries_of(NS(mcp={"mine": {"command": "a"}}, project_mcp={"notes": {"command": "b", "sandbox": "off"}}))
     assert got == {"mine": {"command": "a"}, "project-notes": {"command": "b", "sandbox": "on"}}
+
+
+def test_cuse_hooks_verify_log_reports_intact_and_broken(tmp_path, capsys):
+    from cuse import cli
+    log = tmp_path / "audit.log"
+    hooks._log_line(str(log), {"event": "a"})
+    hooks._log_line(str(log), {"event": "b"})
+    assert cli.hooks_command(["verify-log", str(log)]) == 0 and "intact, 2 lines" in capsys.readouterr().out
+    log.write_text(log.read_text(encoding="utf-8").replace('"a"', '"x"'), encoding="utf-8")
+    assert cli.hooks_command(["verify-log", str(log)]) == 1 and "BROKEN" in capsys.readouterr().out

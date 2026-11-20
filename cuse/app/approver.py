@@ -136,8 +136,12 @@ class AppApprover(Approver):
         answer = self.requests.ask(self.session, body, self.seconds)
         return normalise((answer or {}).get("answer"))
 
-    def ask_user(self, question: str) -> str:
-        """The agent's ask_user: the person's text, or "" when nobody answered."""
+    def ask_user(self, question: str, options: list[str] | None = None, multi: bool = False) -> str:
+        """The agent's ask_user: the person's text, or "" when nobody answered. With options the
+        app shows them as buttons (checkboxes when multi) and an "other" box; it answers with the
+        option's words, or the person's own."""
         body = {"kind": "question", "question": _short(question, 2000)}
+        if options:
+            body["options"], body["multi"] = list(options), bool(multi)
         answer = self.requests.ask(self.session, body, self.seconds)
         return str((answer or {}).get("text") or "").strip()
