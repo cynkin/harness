@@ -298,6 +298,58 @@ risks are very different. Both are:
 - `CLAUDE.md`'s rule "the harness never elevates" becomes: "elevates only through the
   session's helper, after the owner's own click on the Windows prompt".
 
+### Tick C (designed 20 Nov, owner's request): the administrator service, with a countdown
+
+The owner asked for administrator commands without the Windows prompt each task, and for a
+visible chance to stop each one. This is that design. Not built; tick B's helper stays the
+default, and `cuse/elevated.py` stays off until the owner has read it.
+
+- **Installed once, by the owner.** The installer has an unticked box "Let cuse run
+  administrator commands without a Windows prompt". Ticking it installs the service
+  `cuse Admin Service`; Windows asks once, at install, and the owner clicks Yes on the
+  installer's own prompt. Settings shows whether it is installed; uninstalling cuse, or a
+  button in Settings (which itself asks Windows once), removes it. Nothing else installs it.
+- **What it is:** a Windows service in the install folder, started on demand, never from
+  the working folder. It listens on a named pipe whose access list allows only the owner's
+  account, and it accepts a client only when the client process is the installed, signed cuse
+  program (image path in the install folder and a valid signature). No network listener.
+- **Still per task.** The task's tick "Allow administrator commands in this task" must be on,
+  the session visible and the main agent; never scheduled, remote, headless or a sub-agent;
+  the organization lock `admin_helper = false` turns it off. Every command passes the gate
+  first, and the service checks it again against the never-allowed table (as `elevated.refusal`).
+- **The countdown, before every command.** A service cannot draw on the owner's screen, so
+  the service itself starts a small overlay program in the owner's desktop session
+  (`WTSQueryUserToken` + `CreateProcessAsUser`) and waits for it; cuse's own process cannot
+  skip or shorten it. The overlay is a top-most bar, centred at the top of the screen:
+
+      cuse will run as administrator: installing Windows service "Contoso Updater"
+      in 5 ...            Press X to cancel          [Cancel]
+
+  It counts 5, 4, 3, 2, 1. Pressing **X** (registered as a key only while the bar is shown),
+  **Esc**, or clicking **Cancel** stops the command: the service refuses it and the agent is
+  told "the person cancelled this administrator command"; it may not send the same command
+  again without asking (the journal). At zero the bar shows "running..." until the command
+  ends, then "done" or "failed" for two seconds.
+- **The words come from the command, not the model.** The bar's description is made by the
+  service from the command itself: a known form gets a plain sentence (New-Service or
+  `sc create` -> "installing Windows service <name>"; msiexec/an installer -> "installing
+  <file name>"; Set-Service/Stop-Service -> "changing Windows service <name>"; registry under
+  HKLM -> "changing system settings in <key>"); anything else shows "running an administrator
+  command:" and its first 80 characters. A model cannot choose a friendly label.
+- **When the bar cannot be shown** (screen locked, nobody signed in, the overlay did not
+  report itself visible within two seconds), the command is refused. No countdown, no command.
+- **Logged** before it runs, chained, in `%ProgramData%\cusedmin-log.jsonl`, with whether
+  the person cancelled.
+- **Said plainly:** this is always-installed administrator power. A program already running
+  as the owner cannot pass the signature check, but if cuse itself is fooled, the countdown
+  is the person's last chance, and it only helps when someone is watching. That is why it is
+  off unless the owner ticks it at install, and still needs the per-task tick.
+
+Done when (tick C): installed only by the installer's box; a harmless command runs after a
+5-second bar; X, Esc and Cancel each stop one; a locked screen refuses; a client that is not
+the signed cuse program is refused; a hard-denied command is refused before any bar; the bar's
+words come from the command; uninstall leaves no service.
+
 ### Done when
 
 - A sign-in on a fixture site with a vault entry: the password is in no message, log, event
