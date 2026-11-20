@@ -38,19 +38,21 @@ export function renderHome(root, goal = null) {
   const browserUse = cfg.browser?.use || 'own';
   const browser = select('Browser', BROWSERS, browserUse);
   // Tick A (docs/designs/bridge.md 4): this task only, off for every new task, never remembered.
+  const locks = state.info?.locks || {};
   const signIns = h('input', { type: 'checkbox' });
   const signInsWhy = h('span', { class: 'nt-hint' });
   const syncSignIns = () => {
-    const hidden = browser.value === 'headless';
-    signIns.disabled = hidden;
-    if (hidden) signIns.checked = false;
-    signInsWhy.textContent = hidden ? 'Only in a browser you can see: pick a visible browser first.' : 'Uses your saved sign-ins (Settings › Sign-ins) in this task only.';
+    const hidden = browser.value === 'headless', org = locks.security_auto === false;
+    signIns.disabled = hidden || org;
+    if (signIns.disabled) signIns.checked = false;
+    signInsWhy.textContent = org ? 'Set by your organization: sign-ins are not handled by the agent.' : hidden ? 'Only in a browser you can see: pick a visible browser first.' : 'Uses your saved sign-ins (Settings › Sign-ins) in this task only.';
   };
   browser.addEventListener('change', syncSignIns); syncSignIns();
   const folder = h('input', { class: 'input mono', type: 'text', value: state.info?.workdir || '', 'aria-label': 'Working folder', spellcheck: 'false' });
-  const on = new Set(cfg.toolsets || Object.keys(TOOLSETS));
+  const denied = new Set(locks.toolsets_denied || []);
+  const on = new Set((cfg.toolsets || Object.keys(TOOLSETS)).filter((k) => !denied.has(k)));
   const chips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Tool sets' }, Object.entries(TOOLSETS).map(([k, label]) =>
-    h('label', { class: 'chip' }, h('input', { type: 'checkbox', checked: on.has(k), value: k, disabled: k === 'core' }), h('span', null, label))));
+    h('label', { class: 'chip' }, h('input', { type: 'checkbox', checked: on.has(k), value: k, disabled: k === 'core' || denied.has(k) }), h('span', { title: denied.has(k) ? 'Set by your organization' : null }, label))));
   const err = h('p', { class: 'error-text', role: 'alert', hidden: true });
   const start = button('Start task', () => go(), { kind: 'primary big', icon: 'play', 'aria-keyshortcuts': 'Control+Enter', title: 'Start task (Ctrl+Enter)' });
   const go = async () => {

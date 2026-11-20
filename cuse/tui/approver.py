@@ -89,8 +89,14 @@ class TuiApprover(Approver):
             body.append(Text(second, style="muted"))
         reason = decision.reason or (decision.kind or "action").replace("_", " ")
         body.append(Text(reason))
+        from ..app.approver import always_allowed, rule_line
+        line = rule_line(decision)
+        if line:
+            body.append(Text(line, style="muted"))
+        self.no_always = not always_allowed(decision)
+        shown = [c for c in CHOICES if c[1] != "always" or not self.no_always]
         keys = Text()
-        for i, (key, words) in enumerate(CHOICES):
+        for i, (key, words) in enumerate(shown):
             if i:
                 keys.append("   ")
             keys.append(key, style="accent.b")
@@ -116,7 +122,10 @@ class TuiApprover(Approver):
             p = self.pending
             if p is None or p.done.is_set():
                 return False
-            p.answer = KEYS.get(value, value) if p.kind == "approval" else value
+            said = KEYS.get(value, value) if p.kind == "approval" else value
+            if p.kind == "approval" and said == "always" and getattr(self, "no_always", False):
+                return False                # not offered for this one: an unseen answer is no answer
+            p.answer = said
             p.done.set()
         return True
 

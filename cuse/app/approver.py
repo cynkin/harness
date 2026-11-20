@@ -104,6 +104,25 @@ def why(decision) -> str:
     return _short(decision.reason or (decision.kind or "action").replace("_", " "), WHAT_CHARS)
 
 
+def rule_line(decision) -> str:
+    """Which rule decided, and where it was written (policy.provenance), or ""."""
+    from .. import policy
+    try:
+        return _short(policy.provenance(decision), WHAT_CHARS)
+    except Exception:
+        return ""
+
+
+def always_allowed(decision) -> bool:
+    """Is "Always" worth offering? Not when the gate would not save it (Gate.can_always: an
+    organization's or a project's ask, a kind no rule may allow)."""
+    from ..gate import Gate
+    try:
+        return bool(Gate.can_always(Gate.__new__(Gate), decision))
+    except Exception:
+        return False
+
+
 class AppApprover(Approver):
     """The gate's "ask" for one session, answered in the app."""
 
@@ -112,7 +131,8 @@ class AppApprover(Approver):
 
     def ask(self, tool, args, decision) -> str:
         body = {"kind": "approval", "tool": tool.name, "args": shown_args(args),
-                "what": what(tool, args), "why": why(decision), "decision": decision.kind or ""}
+                "what": what(tool, args), "why": why(decision), "decision": decision.kind or "",
+                "rule": rule_line(decision), "always": always_allowed(decision)}
         answer = self.requests.ask(self.session, body, self.seconds)
         return normalise((answer or {}).get("answer"))
 

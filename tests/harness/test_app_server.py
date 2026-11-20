@@ -459,3 +459,55 @@ def test_saved_sign_ins_are_read_only_when_the_organization_locks_them(make, tmp
     status, err, _ = c.call("POST", "/api/sign_ins", {"site": "https://a.org", "user": "u", "password": "p"})
     assert status == 403 and "organization" in json.dumps(err)
     assert c.call("DELETE", "/api/sign_ins/abcd")[0] == 403
+
+
+def test_project_content_is_trusted_only_as_shown_and_listed_and_removed(make, tmp_path, monkeypatch):
+    from cuse import config as config_module, policy
+    monkeypatch.setattr(policy, "org_path", lambda: tmp_path / "no-org.toml")
+    proj = tmp_path / "proj"
+    (proj / ".cuse").mkdir(parents=True)
+    hooks = '[[hooks]]\non = "after_tool"\nmatch = "file_write"\nrun = "python check.py"\n'
+    (proj / ".cuse" / "cuse.toml").write_text(hooks, encoding="utf-8")
+    c = make()
+
+    def cfg_for(workdir=None):
+        cfg = config_module.load(tmp_path / "cuse.toml", workdir=workdir)
+        cfg.root = tmp_path
+        return cfg
+    c.app.runs.config = cfg_for
+    from cuse.app.runs import untrusted_for_prompt
+    shown = untrusted_for_prompt(cfg_for(proj.resolve()), proj.resolve())
+    assert [(u["kind"], u["status"]) for u in shown] == [("project-hooks", "new")]
+    assert "python check.py" in shown[0]["commands"][0]
+    body = {"folder": str(proj), "kind": "project-hooks", "digest": shown[0]["digest"]}
+    assert c.call("POST", "/api/trust", {**body, "digest": "0" * 64})[0] == 409
+    (proj / ".cuse" / "cuse.toml").write_text(hooks.replace("check.py", "other.py"), encoding="utf-8")
+    assert c.call("POST", "/api/trust", body)[0] == 409          # changed after it was shown
+    (proj / ".cuse" / "cuse.toml").write_text(hooks, encoding="utf-8")
+    status, got, _ = c.call("POST", "/api/trust", body)
+    assert status == 200 and got["kind"] == "project-hooks"
+    items = c.call("GET", "/api/trust")[1]["items"]
+    assert [i["kind"] for i in items] == ["project-hooks"]
+    assert c.call("POST", "/api/trust/remove", {"folder": items[0]["folder"], "kind": "project-hooks"})[1] == {"removed": 1}
+    assert c.call("GET", "/api/trust")[1]["items"] == []
+
+
+def test_locks_reach_the_state_and_trust_is_refused_when_locked(make, tmp_path, monkeypatch):
+    from cuse import policy
+    org = tmp_path / "org.toml"
+    org.write_text('[locks]\nmode_max = "ask"\nproject_trust = false\n', encoding="utf-8")
+    monkeypatch.setattr(policy, "org_path", lambda: org)
+    c = make()
+    assert c.call("GET", "/api/state")[1]["locks"] == {"mode_max": "ask", "project_trust": False}
+    assert c.call("GET", "/api/trust")[1]["locked"] is True
+
+
+def test_approval_requests_carry_the_rule_and_whether_always_is_offered():
+    from types import SimpleNamespace as NS
+    from cuse.app.approver import always_allowed, rule_line
+    org = NS(kind="shell", source="organization", rule="shell: Remove-Item *", where="C:/org.toml:3", reason="", verdict="ask")
+    mine = NS(kind="shell", source="user", rule="shell: git push*", where="policy.toml:2", reason="")
+    assert always_allowed(org) is False and always_allowed(mine) is True
+    assert always_allowed(NS(kind="from_content", source="", rule="", where="", reason="")) is False
+    assert "organization" in rule_line(org) and "Remove-Item" in rule_line(org)
+    assert rule_line(NS(kind="shell", source="", rule="", where="", reason="")) == ""

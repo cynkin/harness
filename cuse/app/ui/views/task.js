@@ -240,12 +240,39 @@ function renderAttention() {
     if (!cardFor.has(q.id)) cardFor.set(q.id, q.kind === 'question' ? questionCard(q) : approvalCard(q));
     return cardFor.get(q.id);
   });
-  clear(el.attn, cards);
-  el.attn.hidden = !cards.length;
+  const start = r.events.find((e) => e.type === 'start');
+  const trusts = (start?.untrusted || []).filter((u) => !TRUST_DONE.has(`${shown}|${u.kind}|${u.digest}`)).map((u) => trustCard(shown, start, u));
+  clear(el.attn, trusts, cards);
+  el.attn.hidden = !cards.length && !trusts.length;
   if (cards.length > had) {
     el.attn.scrollTop = 0;
     el.live.textContent = r.pending[0].kind === 'question' ? 'The agent asked you a question.' : 'The agent is waiting for your permission.';
   }
+}
+
+// The project file's hooks or MCP servers that are off until the person trusts them
+// (platform.md W16). Granted only by this click; it applies from the next run in that folder.
+const TRUST_DONE = new Set();
+function trustCard(sid, start, u) {
+  const key = `${sid}|${u.kind}|${u.digest}`;
+  const what = u.kind === 'project-hooks' ? 'hooks' : 'MCP servers';
+  const locked = u.status === 'locked';
+  const close = () => { TRUST_DONE.add(key); renderAttention(); };
+  const cmds = u.commands?.length ? h('pre', { class: 'mono code' }, u.commands.join('
+')) : null;
+  const diff = u.status === 'changed' && u.before ? h('div', { class: 'trust-diff' },
+    h('div', null, h('p', { class: 'small muted' }, 'Trusted before'), h('pre', { class: 'mono code' }, u.before)),
+    h('div', null, h('p', { class: 'small muted' }, 'Now'), h('pre', { class: 'mono code' }, u.content))) : h('details', null, h('summary', { class: 'small' }, 'The content'), h('pre', { class: 'mono code' }, u.content));
+  return h('section', { class: 'card ask trust', role: 'group', 'aria-label': 'Project content to trust' },
+    h('div', { class: 'card-head' }, icon('shield'), h('h2', null, `This project's ${what} are off`)),
+    h('p', { class: 'what' }, start.untrusted_line || ''),
+    h('p', { class: 'why small muted mono' }, u.folder),
+    cmds ? h('p', { class: 'small' }, 'They would run:') : null, cmds, diff,
+    h('div', { class: 'card-actions' }, locked ? h('span', { class: 'small muted' }, 'Set by your organization') : button('Trust these', async (ev) => {
+      ev.currentTarget.disabled = true;
+      try { await post('/api/trust', { folder: u.folder, kind: u.kind, digest: u.digest }); toast(`Trusted. The ${what} run from the next task in this folder.`); close(); }
+      catch (e) { toast(e.message, 'error'); ev.currentTarget.disabled = false; }
+    }), h('span', { class: 'spacer' }), button('Keep them off', close, { kind: 'quiet' })));
 }
 
 // --- panes ---

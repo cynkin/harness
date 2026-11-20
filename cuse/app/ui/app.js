@@ -467,7 +467,7 @@ function onKey(ev) {
     const q = r?.pending.find((p) => p.kind === 'approval');
     const card = q && document.querySelector(`.card.ask[data-rid="${CSS.escape(q.id)}"]`);
     const age = card ? performance.now() - (+card.dataset.shown || 0) : 0;
-    if (q && state.view === 'run' && card && age > 800) { ev.preventDefault(); card.querySelectorAll('.card-actions button')[+ev.key - 1]?.click(); }
+    if (q && state.view === 'run' && card && age > 800) { ev.preventDefault(); card.querySelector(`.card-actions button[aria-keyshortcuts="${ev.key}"]`)?.click(); }
   }
 }
 

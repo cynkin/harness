@@ -310,7 +310,17 @@ def state(app, **_):
     return {"version": app.version, "home": str(cfg.root), "workdir": str(app.runs.workdir(cfg)),
             "first_run": first_run(cfg),
             "config": {**store.settings(cfg), "max_running": app.runs.max_running},
-            "providers": _providers(cfg)}
+            "providers": _providers(cfg), "locks": org_locks()}
+
+
+def org_locks() -> dict:
+    """The organization's locks (policy.py LOCKS), for Settings to grey what they set. A file that
+    cannot be read locks what it could have: security_auto, admin_helper and project trust."""
+    from .. import policy
+    try:
+        return dict(policy.read_org()[1])
+    except Exception:
+        return {"security_auto": False, "admin_helper": False, "project_trust": False, "unreadable": True}
 
 
 _first = {"at": -1e9, "value": None, "key": None}
@@ -736,11 +746,7 @@ def put_settings(app, body, **_):
 
 def _sign_ins_locked() -> bool:
     """True when the organization's policy locks security_auto off (or cannot be read)."""
-    from .. import policy
-    try:
-        return policy.read_org()[1].get("security_auto") is False
-    except Exception:
-        return True
+    return org_locks().get("security_auto") is False
 
 
 # Saved sign-ins (docs/designs/bridge.md, "As built, 20 Nov: browser_sign_in"). The password and
@@ -772,6 +778,47 @@ def remove_sign_in(app, sid, **_):
     if not vault.remove(app.config().root, sid):
         raise ApiError(404, "No such saved sign-in.")
     return {"ok": True}
+
+
+# Trust (docs/designs/platform.md, W16): a project's hooks and MCP servers run only once the
+# person has trusted exactly that content. Granted only here, on the person's own click in the
+# app; never from a tool, a hook, --yes, a scheduled or a remote run.
+@route("GET", "/api/trust")
+def trust_list(app, **_):
+    from .. import trust
+    return {"locked": org_locks().get("project_trust") is False,
+            "items": [{"folder": e["path"], "kind": e["kind"], "date": e.get("date", "")}
+                      for e in trust.entries(app.config().root)]}
+
+
+@route("POST", "/api/trust")
+def trust_grant(app, body, **_):
+    """{folder, kind, digest}: trust what the folder's project file holds now, only when it is
+    what the person was shown (the digest), so a file changed after the prompt is not granted."""
+    from .. import trust
+    folder, kind, seen = str(body.get("folder") or ""), str(body.get("kind") or ""), str(body.get("digest") or "")
+    if not folder or not Path(folder).is_dir():
+        raise ApiError(400, "No such folder.")
+    cfg = app.runs.config(workdir=Path(folder).resolve())
+    item = next((u for u in getattr(cfg, "untrusted", None) or [] if u["kind"] == kind), None)
+    if item is None:
+        raise ApiError(404, "Nothing of that kind waits for trust in this folder.")
+    try:
+        if not seen or trust.digest(kind, item["value"]) != seen:
+            raise ApiError(409, "The project file changed since it was shown. Look at it again.")
+        entry = trust.grant(cfg.root, Path(folder).resolve(), kind, item["value"], org_locks())
+    except ValueError as e:
+        raise ApiError(400, f"Not trusted: {e}") from None
+    return {"folder": entry["path"], "kind": entry["kind"], "date": entry["date"]}
+
+
+@route("POST", "/api/trust/remove")
+def trust_remove(app, body, **_):
+    from .. import trust
+    folder, kind = str(body.get("folder") or ""), body.get("kind")
+    if not folder:
+        raise ApiError(400, "Which folder?")
+    return {"removed": trust.revoke(app.config().root, folder, str(kind) if kind else None)}
 
 
 @route("PUT", "/api/keys/{provider}")

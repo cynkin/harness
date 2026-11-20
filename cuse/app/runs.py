@@ -16,7 +16,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .. import loop, undo
+from .. import config as config_mod, loop, undo
 from ..config import EFFORTS, MODES, Config, load as load_config
 from ..live_output import ShellStream, known_keys
 from ..session import Session
@@ -25,6 +25,24 @@ from .approver import AppApprover, Requests
 MAX_RUNNING = 3
 STOP_WAIT = 5.0             # seconds a stopping run gets to close its browsers and write its end
 FINAL = ("done", "doubted", "gave_up", "stopped", "error", "out_of_budget")
+
+def untrusted_for_prompt(cfg, workdir) -> list[dict]:
+    """What the project file carries that is off (config.untrusted), as the trust prompt shows
+    it: kind, status, every command in full, the content now, what was trusted before and the
+    digest the person's click must match (so a file changed after it was shown is not granted)."""
+    from .. import trust
+    out = []
+    for u in getattr(cfg, "untrusted", None) or []:
+        try:
+            now, sha = trust.canonical(u["value"]), trust.digest(u["kind"], u["value"])
+        except (ValueError, TypeError):
+            now, sha = "", ""
+        out.append({"kind": u["kind"], "status": u["status"], "commands": list(u.get("commands") or []),
+                    "content": now[:trust.TEXT_CHARS], "digest": sha,
+                    "before": trust.before(cfg.root, workdir, u["kind"]) if u["status"] == "changed" else "",
+                    "folder": str(workdir)})
+    return out
+
 OPTIONS = ("mode", "driver", "workdir", "toolsets", "browser", "effort", "sign_ins")
 
 
@@ -437,7 +455,9 @@ class Runs:
         workdir = Path(options["workdir"]).resolve() if options.get("workdir") else self.workdir(cfg)
         start = {**session._events[0], "mode": cfg.mode, "workdir": str(workdir),
                  "toolsets": list(cfg.toolsets), "model": (cfg.chain("driver") or [None])[0],
-                 "sign_ins": options.get("sign_ins") is True}
+                 "sign_ins": options.get("sign_ins") is True,
+                 "untrusted": untrusted_for_prompt(cfg, workdir),
+                 "untrusted_line": config_mod.untrusted_line(cfg)}
         line = json.dumps(start, ensure_ascii=False, default=str)
         (session.dir / "events.jsonl").write_text(line + "\n", encoding="utf-8")
         session._events[0] = json.loads(line)

@@ -1880,3 +1880,10 @@ ul.md-list ul.md-list { list-style-type: circle; }
 .signin-row { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
 .signin-site { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .signin-form { display: grid; gap: 8px; max-width: 420px; }
+/* Organization locks (platform.md W16) */
+.org-set { display: flex; align-items: center; gap: 6px; }
+.org-locks { margin: 0; padding-left: 18px; }
+.radio.locked, .provider.locked { opacity: .55; cursor: not-allowed; }
+.why.rule { display: flex; align-items: center; gap: 6px; }
+.trust-diff { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.trust-diff pre, .card.trust pre { max-height: 220px; overflow: auto; }

@@ -9,7 +9,7 @@ import { skeleton, errorBox } from './run.js';
 import { showResult, openDiagnostics } from './sheets.js';
 
 const SECTIONS = [
-  ['models', 'Models and keys', 'cpu'], ['permissions', 'Permissions', 'shield'], ['signins', 'Sign-ins', 'key'], ['limits', 'Limits', 'gauge'],
+  ['models', 'Models and keys', 'cpu'], ['permissions', 'Permissions', 'shield'], ['signins', 'Sign-ins', 'key'], ['trust', 'Trust', 'shield'], ['limits', 'Limits', 'gauge'],
   ['workspace', 'Workspace', 'folder'], ['memory', 'Memory', 'bookmark'], ['skills', 'Skills', 'book'], ['connections', 'Connections', 'branch'], ['appearance', 'Appearance', 'sun'], ['about', 'About', 'info'],
 ];
 // Where the agent browses, with what each choice means for the person.
@@ -55,7 +55,7 @@ function render() {
   clear(el.root, nav, h('div', { class: 'set-scroll' }, el.page));
   const title = SECTIONS.find(([k]) => k === state.section)?.[1] || '';
   el.page.append(h('h1', { class: 'set-title' }, title));
-  ({ models, permissions, signins, limits, workspace, memory, skills, connections, appearance, about })[state.section]?.();
+  ({ models, permissions, signins, trust, limits, workspace, memory, skills, connections, appearance, about })[state.section]?.();
   if (had) (nav.querySelector(`[data-k="${had}"]`) || nav.querySelector('.set-link.on'))?.focus();
 }
 
@@ -70,6 +70,20 @@ function trapIn(ev, box) {
 const section = (title, ...kids) => h('section', { class: 'set-section' }, title ? h('h2', null, title) : null, kids);
 const field = (label, control, hint) => h('label', { class: 'field' }, h('span', { class: 'field-label' }, label), control, hint ? h('span', { class: 'small muted' }, hint) : null);
 const fail = (e) => toast(e.message, 'error');
+// What the organization's policy file locks (GET /api/state `locks`); shown greyed, never editable.
+const locks = () => state.info?.locks || {};
+const ORG = 'Set by your organization';
+const orgNote = () => h('p', { class: 'small muted org-set' }, icon('shield'), ORG);
+const MODE_KEYS = ['plan', 'ask', 'edits', 'goal'];
+const LOCK_WORDS = {
+  mode_max: (v) => `Mode at most: ${v}`, toolsets_denied: (v) => `Tool sets off: ${v.join(', ')}`,
+  sandbox_shell: (v) => `Shell sandbox: ${v}`, providers_allowed: (v) => `Providers allowed: ${v.join(', ') || 'none'}`,
+  mcp_servers_allowed: (v) => `MCP servers allowed: ${v.join(', ') || 'none'}`, plugins_allowed: (v) => `Plugins allowed: ${v.join(', ') || 'none'}`,
+  project_trust: (v) => v ? 'Project hooks and servers may be trusted' : 'Project hooks and servers may not be trusted',
+  remote: (v) => v ? 'Remote access allowed' : 'Remote access off', security_auto: (v) => v ? 'Sign-ins may be handled' : 'Sign-ins may not be handled by the agent',
+  admin_helper: (v) => v ? 'Administrator helper allowed' : 'Administrator helper off',
+  unreadable: () => 'The organization file could not be read, so the safest choice is used',
+};
 
 async function saveSettings(patch, what) {
   try { await put('/api/settings', patch); await refreshInfo(); toast(`${what} saved.`); }
@@ -146,6 +160,9 @@ function providerCard(p) {
     try { showResult(result, await post(`/api/providers/${enc(p.name)}/test`)); } catch (e) { showResult(result, { ok: false, detail: e.message }); }
     ev.currentTarget.disabled = false;
   }, { kind: 'quiet' });
+  const allowed = locks().providers_allowed;
+  if (allowed && !allowed.includes(p.name)) return h('div', { class: 'provider locked', title: ORG },
+    h('div', { class: 'provider-head' }, h('strong', null, p.name)), orgNote());
   return h('div', { class: 'provider' },
     h('div', { class: 'provider-head' },
       h('div', null, h('div', { class: 'provider-name' }, p.name), h('div', { class: 'small muted mono' }, p.url)),
@@ -173,10 +190,14 @@ const LISTS = [['deny', 'Never allow', 'Blocked whatever the goal says.'], ['ask
 
 async function permissions() {
   const cfg = state.info?.config || {};
+  const cap = locks().mode_max;
+  const over = (k) => cap && MODE_KEYS.indexOf(k) > MODE_KEYS.indexOf(cap);
+  const lockRows = Object.entries(locks()).map(([k, v]) => LOCK_WORDS[k]?.(v)).filter(Boolean);
+  if (lockRows.length) el.page.append(section(ORG, h('ul', { class: 'org-locks' }, lockRows.map((t) => h('li', { class: 'muted' }, t)))));
   const radios = h('div', { class: 'radios', role: 'radiogroup', 'aria-label': 'Mode' }, MODE_INFO.map(([k, t, d]) =>
-    h('label', { class: 'radio' }, h('input', { type: 'radio', name: 'mode', value: k, checked: cfg.mode === k }),
+    h('label', { class: `radio${over(k) ? ' locked' : ''}`, title: over(k) ? ORG : null }, h('input', { type: 'radio', name: 'mode', value: k, checked: cfg.mode === k, disabled: over(k) }),
       h('span', null, h('span', { class: 'radio-title' }, t), h('span', { class: 'small muted' }, d)))));
-  el.page.append(section('Mode', radios, h('div', { class: 'row' }, button('Save mode', () => {
+  el.page.append(section('Mode', radios, cap ? orgNote() : null, h('div', { class: 'row' }, button('Save mode', () => {
     const v = radios.querySelector('input:checked')?.value; if (v) saveSettings({ mode: v }, 'Mode');
   }, { kind: 'primary' }))));
   const rules = h('div', null, skeleton(4));
@@ -419,6 +440,20 @@ function about() {
 
 // Saved sign-ins (docs/designs/bridge.md, "As built, 20 Nov: browser_sign_in"). The password and
 // code secret only go in: the server never sends them back, and the form clears after saving.
+// Trusted project content (platform.md W16): listed with Remove; granting is only the run's prompt.
+async function trust() {
+  el.page.append(h('p', { class: 'muted' }, 'A project’s own hooks and MCP servers run only after you trust exactly that content. If it changes, it is off again until you look at it.'));
+  const slot = h('div', null, skeleton(2));
+  el.page.append(slot);
+  let data;
+  try { data = await get('/api/trust'); } catch (e) { clear(slot, errorBox(e)); return; }
+  clear(slot, data.locked ? orgNote() : null, section('Trusted', data.items.length ? h('div', { class: 'signin-list' }, data.items.map((e) => h('div', { class: 'signin-row' },
+    h('span', { class: 'signin-site mono' }, e.folder), h('span', null, e.kind.replace('project-', '')), h('span', { class: 'small muted' }, e.date),
+    button('Remove', async () => {
+      try { await post('/api/trust/remove', { folder: e.folder, kind: e.kind }); toast('Trust removed'); render(); } catch (x) { fail(x); }
+    }, { kind: 'quiet small' })))) : h('p', { class: 'small muted' }, 'Nothing trusted.')));
+}
+
 async function signins() {
   el.page.append(h('p', { class: 'muted' }, 'A task you tick “Handle sign-ins and codes” for may type these on their own site, in a browser you can see. The agent never sees the password or the code.'));
   const slot = h('div', null, skeleton(2));

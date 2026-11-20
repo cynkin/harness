@@ -359,13 +359,16 @@ export function approvalCard(q) {
     btns.forEach((b) => { b.disabled = true; });
     answer(q.id, { answer: a }).then(() => { if (state.runs.get(state.current)?.pending.some((p) => p.id === q.id)) btns.forEach((b) => { b.disabled = false; }); });
   };
-  const actions = h('div', { class: 'card-actions' }, CHOICES.map(([a, label], i) =>
+  // "Always" only where the gate would save it (q.always is false for an organization's or a
+  // project's rule, and kinds no rule may allow). Each answer keeps its own key.
+  const actions = h('div', { class: 'card-actions' }, CHOICES.map(([a, label], i) => a === 'always' && q.always === false ? null :
     h('button', { class: `btn ${i === 0 ? 'primary' : ''} ${a === 'no' ? 'deny' : ''}`, type: 'button', onclick: () => pick(a), 'aria-keyshortcuts': String(i + 1) },
       h('kbd', null, String(i + 1)), h('span', null, label))));
   return h('section', { class: 'card ask', role: 'group', 'aria-label': 'Permission needed', dataset: { rid: q.id, shown: String(firstSeen(q.id)) } },
     h('div', { class: 'card-head' }, icon('shield'), h('h2', null, 'Allow this action?')),
     h('p', { class: 'what' }, q.what || s.text),
     q.why ? h('p', { class: 'why' }, q.why) : null,
+    q.rule ? h('p', { class: 'why rule small muted' }, icon('shield'), q.rule) : null,
     h('div', { class: 'card-tool' }, icon(s.icon), h('span', { class: 'mono' }, q.tool || ''), s.detail ? h('span', { class: 'mono muted ell' }, s.detail) : null, h('span', { class: 'spacer' }), toggle),
     details,
     actions,

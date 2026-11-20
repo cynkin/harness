@@ -376,3 +376,19 @@ saying `untrusted_line` at run start, and showing `before` beside the new conten
   nothing to enforce: no remote access is built yet (mobile.md); it must be checked there first.
 - Still left (UI): the provenance line and hidden "Always" in approval prompts, locked settings
   greyed in Settings, the trust prompts and the Trust page.
+
+### As built, 20 Nov (Opus), W16 remainder part 3: the UI
+- Approval prompts (app and terminal) carry `rule` (`policy.provenance`) and `always`
+  (`Gate.can_always`). "Always" is not shown when it is false; the terminal also refuses its key
+  then, and the app's digit keys follow each button's own number. No answer was added or
+  pre-selected; the gate still ignores an "always" it would not save.
+- `GET /api/state` carries `locks` (an unreadable organization file: security_auto, admin_helper
+  and project_trust off). Settings › Permissions lists them under "Set by your organization" and
+  greys modes beyond `mode_max`; providers outside `providers_allowed` are greyed; the new-task
+  form greys `toolsets_denied` and the sign-ins tick under `security_auto = false`. No
+  administrator tick exists in the app yet: when it is built it must read `locks.admin_helper`.
+- Trust: the start event carries `untrusted` (kind, status, commands, content, `before` when
+  changed, digest, folder) and `untrusted_line`; the task shows a card per kind with "Trust these"
+  and "Keep them off". `POST /api/trust {folder, kind, digest}` grants only when the folder's
+  project file still matches the digest shown (409 otherwise); `GET /api/trust` and
+  `POST /api/trust/remove` back Settings › Trust. Nothing else grants.
