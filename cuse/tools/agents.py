@@ -60,11 +60,23 @@ def delegate(args: dict, ctx: Context) -> ToolResult:
     task = str(args.get("task", "")).strip()
     sets = [str(s) for s in args.get("toolsets") or []]
     role = args.get("model")
+    agent = None
+    if str(args.get("agent") or "").strip():
+        from .. import agentdefs
+        defs, _ = agentdefs.load_all(ctx.config.root, ctx.workdir)
+        agent = defs.get(str(args["agent"]).strip())
+        if agent is None:
+            return ToolResult(f"No agent {args['agent']!r}. The agents are: {', '.join(defs) or 'none'}.", ok=False)
+        mine_sets = (ctx.state.get("family") or {}).get("toolsets") or set(TOOLSETS)
+        sc = agentdefs.scope(agent, {s for s in mine_sets if s in TOOLSETS}, ctx.config.mode,
+                             dict(ctx.config.limits))
+        sets = [s for s in sc["toolsets"] if s in TOOLSETS] or sets
+        role = agent.model if agent.model in ("helper", "driver", "strong") else "driver"
     if not task:
         return ToolResult("Say what the sub-agent should do and what it should report back.", ok=False)
     if not sets or any(s not in TOOLSETS for s in sets):
         return ToolResult(f"toolsets must be a non-empty list from: {', '.join(TOOLSETS)}.", ok=False)
-    if role not in ("helper", "driver"):
+    if role not in ("helper", "driver") and not (agent is not None and role == "strong"):
         return ToolResult('model must be "helper" or "driver".', ok=False)
     family = ctx.state.get("family") or {}
     mine = family.get("toolsets")
@@ -85,25 +97,47 @@ def delegate(args: dict, ctx: Context) -> ToolResult:
         n, path = _next_dir(ctx)
         session = Session(f"{ctx.session.id}/sub/{n}", path)
         session.append("start", goal=task)
-        config = dataclasses.replace(ctx.config, limits=dict(ctx.config.limits))
+        config = dataclasses.replace(ctx.config, limits=dict(ctx.config.limits), effort=dict(ctx.config.effort),
+                                     models=dict(ctx.config.models))
         config.limits["steps"] = min(CHILD_STEPS, config.limit("steps"))
-        extra = "\n\n".join(p for p in (family.get("extra", ""), CHILD_NOTE) if p)
+        prompt, memory_on = "", None
+        if agent is not None:
+            config.mode = sc["mode"]
+            for k, v in sc["limits"].items():
+                config.limits[k] = min(v, config.limits.get(k, v))
+            if agent.effort:
+                config.effort["driver"] = agent.effort
+            if ":" in agent.model and agent.level == "home":
+                config.models["driver"] = [agent.model]
+            prompt = f"[agent {agent.name}" + (", project agent" if agent.level == "project" else "") + f"]\n{agent.prompt}"
+            memory_on = agent.memory != "none"
+            if agent.memory == "own":
+                own = config.root / "memory" / "agents" / f"{agent.name}.md"
+                if own.is_file():
+                    prompt += "\n\nYour own notes from earlier runs:\n" + own.read_text(encoding="utf-8")[:4000]
+        extra = "\n\n".join(p for p in (family.get("extra", ""), prompt, CHILD_NOTE) if p)
         # A fresh state: nothing of the parent's browser link, plan or notes. Only a caller's own
         # model factory carries over, so a test's scripted child stays scripted.
         seed = {"provider_for": ctx.state["provider_for"]} if "provider_for" in ctx.state else {}
         from ..gate import person_texts
         seed["person_texts"] = person_texts(ctx)    # the gate trusts these words, not the task
+        if agent is not None and sc["tools"]:
+            seed["only_tools"] = sc["tools"]
+        if agent is not None:
+            session.append("agent", name=agent.name, level=agent.level, path=agent.path)
         out = loop.run(task, config=config, approver=ctx.approver, session=session,
                        toolsets=[*sets, "memory"], driver=_provider(ctx, role), gate=ctx.gate,
                        checker=family.get("checker"), strong=family.get("strong"),
                        helper=family.get("helper"), cancel=ctx.cancel, workdir=ctx.workdir,
-                       extra=extra, depth=1, state=seed)
+                       extra=extra, depth=1, state=seed,
+                       **({"memory": memory_on} if memory_on is not None else {}))
     finally:
         slots.release()
     if family.get("add"):
         family["add"](out.usage)
     answer = out.answer.strip() or "(no answer: the sub-agent ended without one)"
-    text = (f"Sub-agent {n}: {out.status}, {out.steps} steps. Its log: {path}\n"
+    who = f" ({agent.name})" if agent is not None else ""
+    text = (f"Sub-agent {n}{who}: {out.status}, {out.steps} steps. Its log: {path}\n"
             f"Answer:\n{answer}")
     return ToolResult(text, ok=out.status in ("done", "gave_up", "out_of_budget"),
                       data={"status": out.status, "steps": out.steps, "session": str(path),
@@ -116,9 +150,12 @@ register(Tool(
                  "its answer comes back. For a side question whose reading would flood your context, "
                  "or independent parts that can run at once (call it several times in one reply, up "
                  "to three run together). Never for one quick lookup. toolsets: only ones you have "
-                 "yourself. model: helper (cheap) or driver."),
+                 "yourself. model: helper (cheap) or driver. agent: a name from the agents list in "
+                 "your first message to use its own prompt and narrower scope (its tool sets and "
+                 "model then replace yours), or \"\"."),
     parameters=params({"task": {"type": "string",
                                 "description": "What to do and exactly what to report back."},
                        "toolsets": {"type": "array", "items": {"type": "string", "enum": list(TOOLSETS)}},
-                       "model": {"type": "string", "enum": ["helper", "driver"]}}),
+                       "model": {"type": "string", "enum": ["helper", "driver"]},
+                       "agent": {"type": "string", "description": "a defined agent's name, or \"\""}}, optional=("agent",)),
     run=delegate, toolset="agents", parallel_safe=True))

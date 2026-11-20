@@ -173,6 +173,20 @@ Exists: `delegate` (a generic child), depth and concurrency limits.
   description. Shipped: `reviewer` (read-only), `researcher` (web and read), `tester` (shell
   in the sandbox, files in the working folder).
 
+### As built, 20 Nov (Opus), W19
+- `cuse/agentdefs.py`: markdown definitions in `<home>/agents/` and `<workdir>/.cuse/agents/`
+  (project: memory none, no provider:model, marked "project agent"; the home one of a name wins).
+- `delegate(..., agent="name")`: tool sets are the parent's intersected with the definition's,
+  the `tools` allowlist goes to the child as `only_tools` (core tools stay), the mode only ever
+  stricter, steps/tokens/seconds the smaller of the two, its role (helper/driver/strong) or a
+  home definition's provider:model, its effort, its prompt before the child note; `memory: own`
+  reads `<home>/memory/agents/<name>.md`, `none` turns memory off. The child's log gets an
+  `agent` event. The main run's first message lists the agents by name and description.
+- Shipped: `reviewer`, `researcher`, `tester` in `agents/`.
+- Not done: `isolate` (a git worktree) is refused with a plain message; the child's own
+  `remember` writing to its own memory file; skills' and plugins' `agents/` folders; budget
+  taken out of the parent's remaining budget (section 5).
+
 ## 5. Background work, the task board, teams (P1)
 
 Exists: `delegate` (blocking), background shells, `read_inbox`.

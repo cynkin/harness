@@ -106,7 +106,7 @@ def search(tools: list[Tool], words: str, limit: int = 5) -> list[Tool]:
     return [t for _, _, t in sorted(scored, key=lambda x: x[:2])[:limit]]
 
 
-def params(required: dict[str, dict]) -> dict:
-    """A flat schema in which every property is required."""
-    return {"type": "object", "properties": required, "required": list(required),
+def params(required: dict[str, dict], optional: tuple[str, ...] = ()) -> dict:
+    """A flat schema in which every property is required, except those named in `optional`."""
+    return {"type": "object", "properties": required, "required": [k for k in required if k not in optional],
             "additionalProperties": False}

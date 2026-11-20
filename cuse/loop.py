@@ -157,15 +157,25 @@ def run(goal: str, *, config: Config | None = None, approver=None, session: Sess
             for server, info in sorted(mcp.status().items()):
                 if server in config.mcp and not info["ok"]:
                     session.append("mcp", server=server, ok=False, error=info["error"])
+    only = (state or {}).get("only_tools")
+    if only:                            # an agent definition's allowlist, inside its tool sets
+        tools = {n: t for n, t in tools.items() if n in only or t.toolset == "core"}
     if extra is None:
         from . import instructions, skills
         # Project instructions (F1) only at the start of a new run: a resume or a follow-up
         # already has its first message.
         fresh = follow_up is None and not any(e["type"] == "system" for e in session.events())
         rules = instructions.load(config.root, Path(workdir or Path.cwd())) if fresh else ""
+        agents_line = ""
+        if "delegate" in tools and depth == 0:
+            from . import agentdefs
+            defs, problems = agentdefs.load_all(config.root, Path(workdir or Path.cwd()))
+            agents_line = agentdefs.listing(defs)
+            for p in problems:
+                session.append("agent_definition", ok=False, error=p)
         extra = "\n\n".join(p for p in (rules, skills.extra(
             config.root, memory=config.memory if memory is None else memory,
-            skills_index="skill_view" in tools)) if p)
+            skills_index="skill_view" in tools), agents_line) if p)
     ctx = Context(goal=session.goal or goal, session=session, workdir=Path(workdir or Path.cwd()),
                   config=config, cancel=cancel or threading.Event(), state=dict(state or {}),
                   gate=gate, approver=approver, depth=depth)

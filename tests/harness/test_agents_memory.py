@@ -307,3 +307,25 @@ def test_no_finish_reminder_when_the_finish_comes_in_the_next_reply(tmp_path):
     out, _, s = go(tmp_path, reply(PLAN), reply(finished, ("echo", {"text": "x"})), reply(done()))
     assert out.status == "done"
     assert not [e for e in s.events() if e["type"] == "reminder"]
+
+
+def test_delegate_to_a_defined_agent_takes_its_prompt_role_and_narrower_tools(tmp_path):
+    (tmp_path / "agents").mkdir()
+    (tmp_path / "agents" / "rev.md").write_text(
+        "---\nname: rev\ndescription: Reads.\ntoolsets: [files]\ntools: [echo]\nmodel: strong\n---\nReview carefully.\n",
+        encoding="utf-8")
+    made, seen = [], []
+
+    def children(role):
+        made.append(role)
+        d = Driver(*child_script())
+        seen.append(d)
+        return d
+    call = ("delegate", {"task": "check it", "toolsets": ["files"], "model": "helper", "agent": "rev"})
+    out, parent, s = go(tmp_path, reply(PLAN), reply(call), reply(done("7")), children=children)
+    assert made == ["strong"] and "Sub-agent 1 (rev): done" in results(s)[1]["content"]
+    first = seen[0].seen[0]
+    assert "Review carefully." in str(first["messages"])
+    assert names(first) - {t for t in names(first) if t in ("update_plan", "finish", "note", "ask_user",
+                                                             "do_steps", "replay", "run_plan", "wait")} <= {"echo"}
+    assert "Agents you can hand work to" in str(parent.seen[0]["messages"])
