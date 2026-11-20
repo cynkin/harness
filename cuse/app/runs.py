@@ -158,6 +158,7 @@ class Live:
     control: dict = field(default_factory=dict)     # loop.Run.control: in_call, a compaction asked for
     running: dict = field(default_factory=dict)     # call id -> stop, for the commands going now (live-view.md A)
     secrets: list = field(default_factory=list)     # the goal secrets the loop typed: masked in live output
+    boards: dict = field(default_factory=dict)      # "board": the run's task board, once a task starts
 
 
 class Runs:
@@ -489,7 +490,9 @@ class Runs:
                                 # in a browser they can see. Off unless the start says true.
                                 "security_auto": options.get("sign_ins") is True,
                                 "visible": cfg.browser.get("use") != "headless",
-                                "scheduled": bool(options.get("scheduled"))},
+                                "scheduled": bool(options.get("scheduled")),
+                                "board_box": live.boards,
+                                "on_task": lambda row: self.hub.publish({"type": "task", "session": sid, "task": row})},
                          cancel=live.cancel, workdir=workdir, follow_up=follow_up, **self.inject())
             except Exception as e:      # the loop's own errors end it; this is the unexpected rest
                 session.append("end", status="error", answer=f"The run failed: {type(e).__name__}: {str(e)[:300]}",
@@ -592,6 +595,25 @@ class Runs:
         shutil.rmtree(path)
 
     # ---- changes and files
+
+    def tasks(self, sid: str) -> list[dict]:
+        from ..tools import tasks
+        return tasks.rows(self.dir(sid))
+
+    def task_act(self, sid: str, tid: int, act: str, text: str = "") -> dict:
+        """The board's buttons: Message and Cancel, on a running session's task."""
+        from ..tools import tasks
+        live = self.live.get(sid)
+        board = live.boards.get("board") if live else None
+        t = board.tasks.get(int(tid)) if board else None
+        if t is None or t["state"] in tasks.ENDED:
+            raise Refused("that task is not running", 404)
+        if act == "cancel":
+            t["_stop"].set()
+        else:
+            # The person's own words, so they reach the child as the person's note.
+            t["_inbox"].put(str(text or ""))
+        return {"ok": True}
 
     def changes(self, sid: str) -> list[dict]:
         return [{"n": r["n"], "tool": r.get("tool", ""), "paths": list(r.get("kept") or {}) + list(r.get("not_kept") or []),

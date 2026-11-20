@@ -450,6 +450,21 @@ def delete(app, sid, **_):
     return {"ok": True}
 
 
+@route("GET", "/api/sessions/{sid}/tasks")
+def tasks_list(app, sid, **_):
+    return app.runs.tasks(sid)
+
+
+@route("POST", "/api/sessions/{sid}/tasks/{tid}/cancel")
+def task_cancel(app, sid, tid, **_):
+    return app.runs.task_act(sid, tid, "cancel")
+
+
+@route("POST", "/api/sessions/{sid}/tasks/{tid}/message")
+def task_message(app, sid, tid, body=None, **_):
+    return app.runs.task_act(sid, tid, "message", (body or {}).get("text", ""))
+
+
 @route("GET", "/api/sessions/{sid}/changes")
 def changes(app, sid, **_):
     return app.runs.changes(sid)

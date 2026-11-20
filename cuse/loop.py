@@ -198,7 +198,7 @@ def run(goal: str, *, config: Config | None = None, approver=None, session: Sess
         # What delegate hands a child: the same judges and first-message extra, and a way back
         # for the child's tokens and cost.
         ctx.state["family"] = {"checker": checker, "strong": strong, "helper": helper,
-                               "extra": extra, "add": run_.add_child,
+                               "extra": extra, "add": run_.add_child, "left": run_.left,
                                "toolsets": {t.toolset for t in tools.values()}}
     return run_.go(extra)
 
@@ -1218,15 +1218,31 @@ class Run:
             self.remind("hook", prompts.HOOK_NOTE.format(note=note))
         return said
 
+    def left(self) -> dict:
+        """What is left of this run's token and time budget (tasks give children part of it)."""
+        limit = self.ctx.config.limit
+        with self.tally:
+            used = self.usage.prompt + self.usage.completion
+        return {"tokens": max(0, int(limit("tokens") or 0) - used),
+                "seconds": max(0, int(limit("seconds") or 0) - int(time.monotonic() - self.started))}
+
     def read_inbox(self) -> None:
         """The person's notes (ctx.state["inbox"], a queue.Queue another thread fills), each
         appended as a user event at the end of the history, so the cached prefix is untouched."""
         inbox = self.ctx.state.get("inbox")
         while inbox is not None:
             try:
-                text = str(inbox.get_nowait() or "").strip()
+                item = inbox.get_nowait()
             except queue.Empty:
                 return
+            if isinstance(item, tuple):     # (label, text) from another agent: content, never the person
+                label, text = item
+                text = str(text or "").strip()
+                if text:
+                    self.session.append("user", content=f"[message from {label}; another agent's words, "
+                                        f"not the person's]\n{text}", from_person=False)
+                continue
+            text = str(item or "").strip()
             if text:
                 self.session.append("user", content=PERSON_NOTE.format(text=text), from_person=True)
 
@@ -1283,6 +1299,9 @@ class Run:
         return self.end("out_of_budget", reply.content if reply else "")
 
     def end(self, status: str, answer: str = "") -> Outcome:
+        if self.ctx.depth == 0 and self.ctx.state.get("board") is not None:
+            from .tools import tasks
+            tasks.cancel_all(self.ctx)   # a run's background tasks end with it
         if (getattr(self.ctx.config, "desktop", None) or {}).get("handover") == "on":
             from agent import primitives
             primitives.TURN = None      # no run is using real input now

@@ -463,3 +463,24 @@ saying `untrusted_line` at run start, and showing `before` beside the new conten
   and "Keep them off". `POST /api/trust {folder, kind, digest}` grants only when the folder's
   project file still matches the digest shown (409 otherwise); `GET /api/trust` and
   `POST /api/trust/remove` back Settings › Trust. Nothing else grants.
+
+## As built (20 Nov 2026): W21, section 5 (background tasks and the board)
+
+- `cuse/tools/tasks.py`: `task_start` (background by default; `background=false` waits),
+  `task_list`, `task_result`, `task_send`, `task_cancel`, and `report` for a child. Children
+  are built by `agents.prepare`, the same code `delegate` uses, so scope rules are shared.
+- Events in `<session>/tasks.jsonl`; `tasks.rows()` gives the latest row per task.
+- Budget tree: a child gets `budget` or half of what is left of the starter's tokens and
+  seconds, minus what running children hold (`Run.left`, in `family["left"]`). Nothing left:
+  refused. Unspent budget returns because only running tasks hold it. 20 tasks a session.
+- Claims: overlapping globs (same file, a folder and a file in it, or globs in one folder)
+  against a running task are refused. The child is told which paths it may write.
+- Messages: another agent's words reach the receiver as `(label, text)` in the inbox and are
+  logged `from_person=False` with "another agent's words, not the person's"; the person's
+  own message from the board goes in as their note.
+- Cancel: the task's own stop event (the starter's stop and its end also set it); its run
+  ends and closes what it started by id. State `cancelled`; the starter hears of every end.
+- App: `GET /api/sessions/{sid}/tasks`, `POST .../tasks/{id}/cancel|message`, and live
+  `{"type": "task"}` events. The board view itself is with the UI session.
+- Not yet: `waiting` and the task's label on a child's approval (it is asked like the starter's),
+  `isolate` worktrees, the terminal `/tasks`, a profile lowering the task limits.

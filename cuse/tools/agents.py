@@ -54,13 +54,17 @@ def _provider(ctx: Context, role: str):
     return llm.provider(role, ctx.config)
 
 
-def delegate(args: dict, ctx: Context) -> ToolResult:
+def prepare(args: dict, ctx: Context, limits: dict | None = None):
+    """Check a request for a child and build what loop.run needs. Returns a ToolResult (the
+    refusal) or a dict: n, path, agent, role, sets, kwargs (for loop.run, without cancel/state
+    extras the caller adds). `limits`: a budget the caller gives the child (tasks), lowered
+    further by the definition's own."""
     if ctx.depth != 0:
         return ToolResult("A sub-agent cannot delegate; do the task yourself.", ok=False)
     task = str(args.get("task", "")).strip()
     sets = [str(s) for s in args.get("toolsets") or []]
-    role = args.get("model")
-    agent = None
+    role = args.get("model") or "driver"
+    agent, sc = None, None
     if str(args.get("agent") or "").strip():
         from .. import agentdefs
         defs, _ = agentdefs.load_all(ctx.config.root, ctx.workdir)
@@ -84,7 +88,52 @@ def delegate(args: dict, ctx: Context) -> ToolResult:
         # A child never gets more than its parent: a run without the browser has no child with one.
         return ToolResult(f"This run has only these toolsets to give: "
                           f"{', '.join(s for s in TOOLSETS if s in mine) or 'none'}.", ok=False)
+    from ..session import Session
+    n, path = _next_dir(ctx)
+    session = Session(f"{ctx.session.id}/sub/{n}", path)
+    session.append("start", goal=task)
+    config = dataclasses.replace(ctx.config, limits=dict(ctx.config.limits), effort=dict(ctx.config.effort),
+                                 models=dict(ctx.config.models))
+    config.limits["steps"] = min(CHILD_STEPS, config.limit("steps"))
+    for k, v in (limits or {}).items():
+        config.limits[k] = min(v, config.limits.get(k, v))
+    prompt, memory_on = "", None
+    if agent is not None:
+        config.mode = sc["mode"]
+        if sc.get("mcp") is not None:       # only servers both the parent and the agent have
+            config.mcp = {k: v for k, v in (ctx.config.mcp or {}).items() if k in sc["mcp"]}
+        for k, v in sc["limits"].items():
+            config.limits[k] = min(v, config.limits.get(k, v))
+        if agent.effort:
+            config.effort["driver"] = agent.effort
+        if ":" in agent.model and agent.level == "home":
+            config.models["driver"] = [agent.model]
+        prompt = f"[agent {agent.name}" + (", project agent" if agent.level == "project" else "") + f"]\n{agent.prompt}"
+        memory_on = agent.memory != "none"
+        if agent.memory == "own":
+            own = config.root / "memory" / "agents" / f"{agent.name}.md"
+            if own.is_file():
+                prompt += "\n\nYour own notes from earlier runs:\n" + own.read_text(encoding="utf-8")[:4000]
+    extra = "\n\n".join(p for p in (family.get("extra", ""), prompt, CHILD_NOTE) if p)
+    # A fresh state: nothing of the parent's browser link, plan or notes. Only a caller's own
+    # model factory carries over, so a test's scripted child stays scripted.
+    seed = {"provider_for": ctx.state["provider_for"]} if "provider_for" in ctx.state else {}
+    from ..gate import person_texts
+    seed["person_texts"] = person_texts(ctx)    # the gate trusts these words, not the task
+    if agent is not None and sc["tools"]:
+        seed["only_tools"] = sc["tools"]
+    if agent is not None:
+        session.append("agent", name=agent.name, level=agent.level, path=agent.path)
+    kwargs = dict(config=config, approver=ctx.approver, session=session,
+                  toolsets=[*sets, "memory"], driver=_provider(ctx, role), gate=ctx.gate,
+                  checker=family.get("checker"), strong=family.get("strong"),
+                  helper=family.get("helper"), workdir=ctx.workdir,
+                  extra=extra, depth=1, state=seed,
+                  **({"memory": memory_on} if memory_on is not None else {}))
+    return {"n": n, "path": path, "agent": agent, "role": role, "sets": sets, "task": task, "kwargs": kwargs}
 
+
+def delegate(args: dict, ctx: Context) -> ToolResult:
     slots = _slots(ctx)
     while not slots.acquire(timeout=0.2):           # a fourth waits; a stop ends the wait
         if ctx.cancel.is_set():
@@ -92,51 +141,17 @@ def delegate(args: dict, ctx: Context) -> ToolResult:
     try:
         if ctx.cancel.is_set():
             return ToolResult("Not run: the run was stopped.", ok=False)
+        child = prepare(args, ctx)
+        if isinstance(child, ToolResult):
+            return child
         from .. import loop
-        from ..session import Session
-        n, path = _next_dir(ctx)
-        session = Session(f"{ctx.session.id}/sub/{n}", path)
-        session.append("start", goal=task)
-        config = dataclasses.replace(ctx.config, limits=dict(ctx.config.limits), effort=dict(ctx.config.effort),
-                                     models=dict(ctx.config.models))
-        config.limits["steps"] = min(CHILD_STEPS, config.limit("steps"))
-        prompt, memory_on = "", None
-        if agent is not None:
-            config.mode = sc["mode"]
-            if sc.get("mcp") is not None:       # only servers both the parent and the agent have
-                config.mcp = {k: v for k, v in (ctx.config.mcp or {}).items() if k in sc["mcp"]}
-            for k, v in sc["limits"].items():
-                config.limits[k] = min(v, config.limits.get(k, v))
-            if agent.effort:
-                config.effort["driver"] = agent.effort
-            if ":" in agent.model and agent.level == "home":
-                config.models["driver"] = [agent.model]
-            prompt = f"[agent {agent.name}" + (", project agent" if agent.level == "project" else "") + f"]\n{agent.prompt}"
-            memory_on = agent.memory != "none"
-            if agent.memory == "own":
-                own = config.root / "memory" / "agents" / f"{agent.name}.md"
-                if own.is_file():
-                    prompt += "\n\nYour own notes from earlier runs:\n" + own.read_text(encoding="utf-8")[:4000]
-        extra = "\n\n".join(p for p in (family.get("extra", ""), prompt, CHILD_NOTE) if p)
-        # A fresh state: nothing of the parent's browser link, plan or notes. Only a caller's own
-        # model factory carries over, so a test's scripted child stays scripted.
-        seed = {"provider_for": ctx.state["provider_for"]} if "provider_for" in ctx.state else {}
-        from ..gate import person_texts
-        seed["person_texts"] = person_texts(ctx)    # the gate trusts these words, not the task
-        if agent is not None and sc["tools"]:
-            seed["only_tools"] = sc["tools"]
-        if agent is not None:
-            session.append("agent", name=agent.name, level=agent.level, path=agent.path)
-        out = loop.run(task, config=config, approver=ctx.approver, session=session,
-                       toolsets=[*sets, "memory"], driver=_provider(ctx, role), gate=ctx.gate,
-                       checker=family.get("checker"), strong=family.get("strong"),
-                       helper=family.get("helper"), cancel=ctx.cancel, workdir=ctx.workdir,
-                       extra=extra, depth=1, state=seed,
-                       **({"memory": memory_on} if memory_on is not None else {}))
+        out = loop.run(child["task"], cancel=ctx.cancel, **child["kwargs"])
     finally:
         slots.release()
+    family = ctx.state.get("family") or {}
     if family.get("add"):
         family["add"](out.usage)
+    n, path, agent = child["n"], child["path"], child["agent"]
     answer = out.answer.strip() or "(no answer: the sub-agent ended without one)"
     who = f" ({agent.name})" if agent is not None else ""
     text = (f"Sub-agent {n}{who}: {out.status}, {out.steps} steps. Its log: {path}\n"
