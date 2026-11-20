@@ -183,6 +183,18 @@ def doctor_rows(cfg) -> list[tuple[str, bool | None, str]]:
             rows.append(("Ollama", False, f"{type(e).__name__}: {str(e)[:120]}"))
     else:
         rows.append(("Ollama", None, "not used by any role"))
+    try:
+        from .. import policy
+        writers = policy.org_writers()
+        if writers is None:
+            rows.append(("organization policy", None, f"no file at {policy.org_path()}"))
+        elif writers:
+            rows.append(("organization policy", False, f"{', '.join(writers)} can change {policy.org_path()}: "
+                         "only administrators should"))
+        else:
+            rows.append(("organization policy", True, f"{policy.org_path()}: only administrators can change it"))
+    except Exception as e:
+        rows.append(("organization policy", False, f"cannot check: {type(e).__name__}"))
     size = shutil.get_terminal_size((80, 24))
     rows.append(("terminal", True, f"{size.columns}x{size.lines}, output {getattr(sys.stdout, 'encoding', '?')}"))
     return rows

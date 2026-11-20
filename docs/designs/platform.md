@@ -365,3 +365,14 @@ saying `untrusted_line` at run start, and showing `before` beside the new conten
   hidden "Always" in approval prompts; locked settings greyed in Settings; the doctor check on the
   organization file's permissions; enforcing `plugins_allowed`, `project_trust`, `remote`; the
   trust prompts and the Trust page.
+
+### As built, 20 Nov (Opus), W16 remainder part 2
+- `cuse/schema.py` and `cuse config check [file]` / `cuse config schema`: a setting cuse does not
+  read (a typo), a wrong type or a value outside its choices is named; the owner's real
+  cuse.toml checks clean.
+- `policy.org_writers()` and a `cuse doctor` row: anyone but administrators who can change the
+  organization file is named.
+- `project_trust` and `plugins_allowed` were already enforced in `trust.status`. `remote` has
+  nothing to enforce: no remote access is built yet (mobile.md); it must be checked there first.
+- Still left (UI): the provenance line and hidden "Always" in approval prompts, locked settings
+  greyed in Settings, the trust prompts and the Trust page.

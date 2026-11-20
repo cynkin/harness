@@ -72,7 +72,7 @@ def ask_user(question: str) -> str:
         return ""
 
 
-SUBCOMMANDS = ("sessions", "search", "doctor", "schedule", "run-scheduled", "stats", "policy", "trust")
+SUBCOMMANDS = ("sessions", "search", "doctor", "schedule", "run-scheduled", "stats", "policy", "trust", "config")
 
 
 def main(argv=None) -> int:
@@ -224,6 +224,8 @@ def subcommand(name: str, rest: list[str]) -> int:
         return policy_command(rest)
     if name == "trust":
         return trust_command(rest)
+    if name == "config":
+        return config_command(rest)
     from rich.console import Console
     from rich.padding import Padding
     from .tui import commands, theme
@@ -391,3 +393,31 @@ def trust_command(rest: list[str]) -> int:
         return 0
     print("usage: cuse trust list | cuse trust remove <folder> [kind]")
     return 2
+
+
+def config_command(rest: list[str]) -> int:
+    """`cuse config check [file]` (the home cuse.toml and this folder's .cuse/cuse.toml when no
+    file is given) and `cuse config schema`."""
+    import os
+    from . import schema
+    if rest[:1] == ["schema"]:
+        print(schema.describe())
+        return 0
+    if rest[:1] != ["check"]:
+        print("usage: cuse config check [file] | cuse config schema")
+        return 2
+    files = [Path(rest[1])] if len(rest) > 1 else [
+        Path(os.getenv("CUSE_CONFIG") or config_module.ROOT / "cuse.toml"), Path.cwd() / config_module.PROJECT_FILE]
+    bad = 0
+    for f in files:
+        if not f.is_file():
+            if len(rest) > 1:
+                print(f"{f}: no such file")
+                bad += 1
+            continue
+        problems = schema.check(f.read_text(encoding="utf-8"))
+        print(f"{f}: " + ("no problems" if not problems else f"{len(problems)} problem(s)"))
+        for p in problems:
+            print(f"  - {p}")
+        bad += len(problems)
+    return 1 if bad else 0

@@ -230,3 +230,32 @@ def provenance(decision) -> str:
     verb = {"deny": "Refused", "ask": "Asked", "allow": "Allowed"}.get(decision.verdict, "Decided")
     where = getattr(decision, "where", "")
     return f"{verb} because of the rule `{rule}` {whose}" + (f" ({where})" if where and source != "session" else "") + "."
+
+
+ADMIN_PRINCIPALS = ("BUILTIN\\Administrators", "NT AUTHORITY\\SYSTEM", "NT SERVICE\\TrustedInstaller",
+                    "CREATOR OWNER")
+
+
+def org_writers(path: Path | None = None) -> list[str] | None:
+    """Who besides administrators may change the organization file (a rule anyone can rewrite
+    is no rule). [] when only administrators may; None when there is no file or it cannot be
+    read. Windows only; elsewhere None."""
+    import subprocess
+    import sys
+    path = Path(path or org_path())
+    if sys.platform != "win32" or not path.exists():
+        return None
+    try:
+        out = subprocess.run(["icacls", str(path)], capture_output=True, text=True, timeout=10,
+                             creationflags=0x08000000).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    writers = []
+    for line in out.splitlines():
+        line = line.replace(str(path), "").strip()
+        who, _, rights = line.partition(":")
+        if not rights or who in ADMIN_PRINCIPALS:
+            continue
+        if any(f"({r})" in rights for r in ("F", "M", "W")) or "WD" in rights or "AD" in rights:
+            writers.append(who)
+    return writers

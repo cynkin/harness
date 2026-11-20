@@ -241,3 +241,19 @@ def test_policy_explain_and_trust_commands(tmp_path, monkeypatch, capsys):
     assert "Organization file" in capsys.readouterr().out
     assert cli.main(["trust", "list"]) == 0
     assert cli.main(["trust", "bogus"]) == 2
+
+
+
+def test_org_writers_names_anyone_but_administrators(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+    from cuse import policy
+    f = tmp_path / "policy.toml"
+    f.write_text("x = 1", encoding="utf-8")
+    sep = chr(92)
+    lines = [f"{f} NT AUTHORITY{sep}SYSTEM:(I)(F)", f"   BUILTIN{sep}Administrators:(I)(F)",
+             f"   BUILTIN{sep}Users:(I)(RX)", f"   PC{sep}someone:(I)(M)", "", "Successfully processed 1 files"]
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, chr(10).join(lines), ""))
+    assert policy.org_writers(f) == [f"PC{sep}someone"]
+    assert policy.org_writers(tmp_path / "missing.toml") is None
