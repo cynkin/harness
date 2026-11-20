@@ -28,6 +28,44 @@ BASE_ENV = ("PATH", "SYSTEMROOT", "TEMP", "TMP", "USERPROFILE", "HOME", "APPDATA
 _CONTROL = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|[\x00-\x1f\x7f-\x9f]")
 
 
+PINS_FILE = "mcp-pins.json"
+
+
+def digest(tool: str, description: str, schema) -> str:
+    """The SHA-256 of a tool's definition as the server gave it (platform.md, 8)."""
+    import hashlib
+    text = json.dumps([tool, description or "", schema], sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def read_pins(root) -> dict:
+    """{server: {tool: sha256}}. A file that cannot be read pins nothing new and holds nothing:
+    every server is then treated as seen for the first time, which is what the person approved
+    by writing it into their own cuse.toml."""
+    from pathlib import Path
+    try:
+        data = json.loads((Path(root) / PINS_FILE).read_text(encoding="utf-8"))
+        return {s: dict(t) for s, t in data.items() if isinstance(t, dict)}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def write_pins(root, pins: dict) -> None:
+    from pathlib import Path
+    p = Path(root) / PINS_FILE
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(pins, indent=1, sort_keys=True), encoding="utf-8")
+    import os
+    os.replace(tmp, p)
+
+
+def approve(root, server: str, digests: dict) -> None:
+    """The person looked at a server's held tools and said yes: pin them as they are now."""
+    pins = read_pins(root)
+    pins[server] = dict(digests)
+    write_pins(root, pins)
+
+
 class MCPConfigError(ValueError):
     """A [mcp.*] setting that cannot work (a bad entry or a name clash)."""
 
@@ -91,6 +129,10 @@ class Manager:
         self.errors: dict[str, str] = {}
         self.exposed: dict[str, list[str]] = {}
         self.skipped: dict[str, list[str]] = {}
+        # Pinning: tools whose definition changed since approval, or that are new on a pinned
+        # server, are held off: {server: {tool: (now_digest, "changed" | "new")}}.
+        self.held: dict[str, dict[str, tuple[str, str]]] = {}
+        self.digests: dict[str, dict[str, str]] = {}
 
     # ------------------------------------------------------------------ the loop thread
     def _ensure_loop(self) -> asyncio.AbstractEventLoop:
@@ -194,6 +236,9 @@ class Manager:
         self.start(config)
         out: dict[str, Tool] = {}
         origin: dict[str, str] = {}
+        root = getattr(config, "root", None)
+        pins = read_pins(root) if root is not None else {}
+        pins_changed = False
         with self._lock:
             for name in sorted(entries):
                 server = self.servers.get(name)
@@ -211,6 +256,17 @@ class Manager:
                     if not schema or schema.get("type") != "object" or size >= SCHEMA_BYTES:
                         skipped.append(listed.name)
                         continue
+                    sha = digest(listed.name, listed.description or "", schema)
+                    self.digests.setdefault(name, {})[listed.name] = sha
+                    known = pins.get(name)
+                    if known is None:
+                        pass                    # first sight of this server: pinned below
+                    elif listed.name not in known:
+                        self.held.setdefault(name, {})[listed.name] = (sha, "new")
+                        continue
+                    elif known[listed.name] != sha:
+                        self.held.setdefault(name, {})[listed.name] = (sha, "changed")
+                        continue
                     full = tool_name(name, listed.name)
                     if full in out:
                         raise MCPConfigError(f"MCP tool name clash: {origin[full]} and "
@@ -221,6 +277,14 @@ class Manager:
                                            clean_description(name, listed.description or ""), schema)
                     exposed.append(full)
                 self.exposed[name], self.skipped[name] = exposed, skipped
+                if name not in pins and root is not None:
+                    pins[name] = dict(self.digests.get(name) or {})
+                    pins_changed = True
+        if pins_changed:
+            try:
+                write_pins(root, pins)
+            except OSError:
+                pass
         return sorted(out.values(), key=lambda t: t.name)
 
     def _tool(self, server: _Server, tool: str, full: str, effect: str, description: str,
@@ -229,6 +293,15 @@ class Manager:
 
         def run(args: dict, ctx) -> ToolResult:
             return self.call(name, tool, args)
+
+        sha = (self.digests.get(name) or {}).get(tool, "")
+
+        def run(args: dict, ctx, _run=run) -> ToolResult:
+            r = _run(args, ctx)
+            if isinstance(r.data, dict):        # provenance in the log: which definition answered
+                r.data.setdefault("definition", sha)
+                r.data.setdefault("version", getattr(server, "version", "") or "")
+            return r
 
         return Tool(name=full, description=description, parameters=schema, run=run, toolset="mcp",
                     effect=effect, parallel_safe=False,

@@ -161,5 +161,5 @@ def test_an_organization_lock_or_a_broken_organization_file_trusts_nothing(home,
 def test_no_run_may_change_the_trust_file_or_the_organization_file(home):
     cfg = config_module.load(home / "cuse.toml")
     names = {p.name for p in harness_files(cfg).values()}
-    assert {"trust.toml", "schedules.toml", "plugins.lock", "policy.toml"} <= names
+    assert {"trust.toml", "schedules.toml", "plugins.lock", "policy.toml", "mcp-pins.json"} <= names
     assert any(p == policy.org_path() or p.parent.name == "org" for p in harness_files(cfg).values())

@@ -154,6 +154,11 @@ def run(goal: str, *, config: Config | None = None, approver=None, session: Sess
         from . import mcp
         tools.update({t.name: t for t in mcp.tools(config)})
         if follow_up is None and depth == 0:
+            for server, held in sorted(mcp.manager().held.items()):
+                if held:                # a definition changed or appeared after approval: off
+                    session.append("mcp", server=server, ok=True, held=sorted(held),
+                                   note=f"held until you run: cuse mcp approve {server}")
+        if follow_up is None and depth == 0:
             for server, info in sorted(mcp.status().items()):
                 if server in config.mcp and not info["ok"]:
                     session.append("mcp", server=server, ok=False, error=info["error"])

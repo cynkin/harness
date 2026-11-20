@@ -299,7 +299,7 @@ def _cred_hard(what: str, verb: str = "reaches") -> str:
 # The harness's settings, rules, keys, hooks and session index: a run never writes, moves or deletes
 # them, by any tool or command (a run must not rewrite its own permissions or hooks). The settings and
 # rules may be read; the keys may not.
-HARNESS_NAMES = ("cuse.toml", "policy.toml", "keys.dat", ".env", "trust.toml", "schedules.toml", "plugins.lock", "vault.dat")
+HARNESS_NAMES = ("cuse.toml", "policy.toml", "keys.dat", ".env", "trust.toml", "schedules.toml", "plugins.lock", "vault.dat", "mcp-pins.json")
 HARNESS_SECRET = {"keys.dat", ".env", "vault.dat"}
 INDEX_NAMES = ("index.db", "index.db-wal", "index.db-shm", "index.db-journal")
 OWN_SETTINGS = "; they are the person's to edit, never a run's"

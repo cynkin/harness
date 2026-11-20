@@ -72,7 +72,7 @@ def ask_user(question: str) -> str:
         return ""
 
 
-SUBCOMMANDS = ("sessions", "search", "doctor", "schedule", "run-scheduled", "stats", "policy", "trust", "config", "profiles")
+SUBCOMMANDS = ("sessions", "search", "doctor", "schedule", "run-scheduled", "stats", "policy", "trust", "config", "profiles", "mcp")
 
 
 def main(argv=None) -> int:
@@ -233,6 +233,8 @@ def subcommand(name: str, rest: list[str]) -> int:
         return trust_command(rest)
     if name == "config":
         return config_command(rest)
+    if name == "mcp":
+        return mcp_command(rest)
     if name == "profiles":
         from . import profiles
         for p in profiles.listing(config_module.load().root, Path.cwd()):
@@ -433,3 +435,50 @@ def config_command(rest: list[str]) -> int:
             print(f"  - {p}")
         bad += len(problems)
     return 1 if bad else 0
+
+
+def mcp_command(rest: list[str]) -> int:
+    """`cuse mcp list`: each server's tools, and those held because their definition changed
+    or appeared after approval. `cuse mcp approve <server>`: show the held definitions and pin
+    them on the person's own yes, typed here. Never from a run, a hook or --yes."""
+    from . import mcp
+    cfg = config_module.load(workdir=Path.cwd())
+    if not cfg.mcp:
+        print("No MCP servers in cuse.toml.")
+        return 0
+    m = mcp.manager()
+    try:
+        m.tools(cfg)
+    except mcp.MCPConfigError as e:
+        print(f"!! {e}")
+        return 1
+    if rest[:1] == ["list"] or not rest:
+        for name in sorted(cfg.mcp):
+            print(f"{name}: {len(m.exposed.get(name) or [])} tools on" + (f"; error: {m.errors[name]}" if name in m.errors else ""))
+            for tool, (_, why) in sorted((m.held.get(name) or {}).items()):
+                print(f"  held: {tool} ({why} since you approved this server): cuse mcp approve {name}")
+        m.stop()
+        return 0
+    if rest[:1] == ["approve"] and len(rest) == 2:
+        name = rest[1]
+        held = m.held.get(name) or {}
+        if not held:
+            print(f"Nothing of {name} is held.")
+            m.stop()
+            return 0
+        server = m.servers.get(name)
+        for listed in getattr(server, "listed", []) or []:
+            if listed.name in held:
+                schema = getattr(listed, "input_schema", None) or getattr(listed, "inputSchema", None)
+                print(f"--- {listed.name} ({held[listed.name][1]})\n{listed.description or ''}\n"
+                      f"{json.dumps(schema, indent=1)[:2000]}")
+        answer = input(f"Turn these tools of {name} on as they are now? [y/N] ").strip().lower()
+        if answer == "y":
+            mcp.approve(cfg.root, name, m.digests.get(name) or {})
+            print("Approved.")
+        else:
+            print("Left off.")
+        m.stop()
+        return 0
+    print("usage: cuse mcp list | cuse mcp approve <server>")
+    return 2

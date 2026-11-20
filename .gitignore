@@ -24,3 +24,4 @@ desktop/src-tauri/gen/
 packaging/tools/
 
 schedules.toml
+mcp-pins.json

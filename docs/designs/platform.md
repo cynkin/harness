@@ -330,6 +330,20 @@ start at run begin, kept for the process.
 - **Scope:** a run profile lists the servers it enables; a sub-agent gets the servers its
   definition and its parent both allow.
 
+### As built, 20 Nov (Opus), W20 part 1: pinning
+- `mcp.digest` is the SHA-256 of a tool's name, description and schema as the server gave them.
+  A server's first sight pins every allowed tool in `<home>/mcp-pins.json` (writing it into
+  your own cuse.toml was the approval). Afterwards a tool whose digest changed, or a new tool on
+  a pinned server, is held off (`Manager.held`); the run's log gets an `mcp` event naming them.
+- `cuse mcp list` and `cuse mcp approve <server>` (shows each held definition, pins on a typed
+  `y`; never from a run, a hook or --yes). `mcp-pins.json` is in the gate's list of files no run
+  may change, and in .gitignore.
+- Each MCP result's data carries `definition` (the digest) and `version`.
+- Already true before: results over `result_chars` are saved to a file by the loop's cut.
+- Not done: `sandbox = "on"` per server; HTTP transport with a key; stopping after 10 idle
+  minutes and restarting up to three times; `list_changed`; `mcp_read` and prompts;
+  `use_tools("mcp:<server>")` discovery; profiles and agent definitions naming servers.
+
 ## Done when
 
 - 2: the property test passes; a project file that adds an allow, a hook or a server changes
