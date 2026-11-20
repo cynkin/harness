@@ -111,3 +111,8 @@ Each release:
    ```
 The app checks at start and once a day, asks before installing, and refuses a file whose
 signature does not match the public key. Sessions and settings in `%APPDATA%\cuse` stay.
+
+Done by `scripts\release.ps1 -Notes "..." [-Upload]` (21 Nov 2026): it builds with `-Release`, takes
+the NSIS installer and its `.sig`, writes `dist\release\latest.json`, and with `-Upload` puts the
+installer and then `latest.json` into the R2 bucket `cuse` under `cuse/` with wrangler. Bucket
+`cuse` (APAC) with `updates.cynkin.in` connected is live. Set its minimum TLS to 1.2.

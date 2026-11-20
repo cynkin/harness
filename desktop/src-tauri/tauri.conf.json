@@ -50,7 +50,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "PASTE_THE_PUBLIC_KEY_FROM_tauri_signer_generate",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDg5NDcxQjE1MTRCNkM5RkMKUldUOHliWVVGUnRIaVY5cnF0T05HZ3dMSjMybnZVSDl4a0Z2eGVvSVdsVjBIQ2MrYXVkWFk5ekcK",
       "endpoints": [
         "https://updates.cynkin.in/cuse/latest.json"
       ],

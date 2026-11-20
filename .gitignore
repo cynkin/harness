@@ -25,3 +25,7 @@ packaging/tools/
 
 schedules.toml
 mcp-pins.json
+
+# a signing key made by mistake inside the repo; never commit it
+desktop/%USERPROFILE%/
+*.key
