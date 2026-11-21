@@ -662,6 +662,22 @@ globalThis.__cuseRun = {
   }
   return {ok: true, x, y};
 }),
+  "fill_many": (items => items.map(a => {
+  const c = window.__cuse, e = c && c.nodes.get(a.id);
+  if (!e || !e.isConnected) return {ok: false, why: 'gone'};
+  if (c.guard(e) !== a.guard) return {ok: false, why: 'changed'};
+  if (e.matches(':disabled') || !c.shown(e)) return {ok: false, why: 'disabled or hidden'};
+  const proto = e.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype
+              : e.tagName === 'INPUT' ? HTMLInputElement.prototype : null;
+  if (!proto) return {ok: false, why: 'not a plain field'};
+  e.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
+  e.focus();
+  Object.getOwnPropertyDescriptor(proto, 'value').set.call(e, a.text);
+  e.dispatchEvent(new InputEvent('input', {bubbles: true, inputType: 'insertText', data: a.text}));
+  e.dispatchEvent(new Event('change', {bubbles: true}));
+  e.blur();
+  return {ok: true, value: e.value};
+})),
   "gesture": (a => {
   const c = window.__cuse, e = c && c.nodes.get(a.id);
   if (!e || !e.isConnected) return {ok: false, why: 'gone'};

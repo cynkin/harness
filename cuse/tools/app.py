@@ -208,6 +208,61 @@ class Desktop:
         else:
             subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{spec['id']}"])
 
+    def survey(self, hwnd) -> dict:
+        """An app's menus and the shortcuts they show (bridge.md 5, "Unknown apps"), read with
+        UI Automation only: each top menu is expanded by its pattern, read and collapsed again.
+        {"menus": [{"name", "key", "items": [{"name", "key"}]}], "shortcuts": [(name, key)]}."""
+        import time as _t
+        import uiautomation as auto
+        root = auto.ControlFromHandle(hwnd)
+        out = {"menus": [], "shortcuts": []}
+        bars = [c for c in root.GetChildren() if c.ControlTypeName == "MenuBarControl"]
+        for bar in bars[:2]:
+            for top in [c for c in bar.GetChildren() if c.ControlTypeName == "MenuItemControl"][:12]:
+                menu = {"name": top.Name, "key": top.AccessKey or "", "items": []}
+
+                def take(items):
+                    for it in items:
+                        if it.ControlTypeName == "MenuItemControl" and it.Name:
+                            menu["items"].append({"name": it.Name, "key": it.AcceleratorKey or ""})
+                take(top.GetChildren())             # many toolkits list a menu's items unopened
+                if not menu["items"]:
+                    try:
+                        pat = top.GetExpandCollapsePattern()
+                    except Exception:  # noqa: BLE001
+                        pat = None
+                    if pat is not None:
+                        try:
+                            pat.Expand()
+                            _t.sleep(0.3)
+                            pid = root.ProcessId
+                            popups = [m for m in auto.GetRootControl().GetChildren()      # a menu opened
+                                      if m.ControlTypeName in ("MenuControl", "WindowControl")   # as a popup
+                                      and m.ProcessId == pid and m.NativeWindowHandle != hwnd]
+                            take(top.GetChildren())
+                            for m in popups + [c for c in top.GetChildren() if c.ControlTypeName == "MenuControl"]:
+                                take(m.GetChildren())
+                        except Exception:  # noqa: BLE001
+                            pass
+                        finally:
+                            try:
+                                pat.Collapse()
+                            except Exception:  # noqa: BLE001
+                                pass
+                out["menus"].append(menu)
+        def walk(c, depth):
+            if depth > 6:
+                return
+            for k in c.GetChildren():
+                if k.AcceleratorKey and k.Name and k.ControlTypeName != "MenuItemControl":
+                    out["shortcuts"].append((k.Name, k.AcceleratorKey))
+                walk(k, depth + 1)
+        try:
+            walk(root, 0)
+        except Exception:  # noqa: BLE001
+            pass
+        return out
+
     def window(self, hwnd) -> "Window":
         """The Window for one top-level window: pinned to it, read quietly, patterns first."""
         win = Window(self.pid(hwnd), anchor=hwnd, only_anchor=True, quiet_read=True, patterns_first=True)
@@ -1184,6 +1239,77 @@ def _facts_here(ctx: Context) -> tuple[str, str]:
     return DESKTOP.app_of(hwnd), clean(DESKTOP.title(hwnd))[:120]
 
 
+def app_survey(args: dict, ctx: Context) -> ToolResult:
+    """Menus and shortcuts of an app window, read once and kept for the run: prefer a shortcut
+    or a menu path over hunting for a control."""
+    hwnd, r = _window_arg(ctx, args.get("window", 0))
+    if r:
+        return r
+    if (r := _guard(ctx, hwnd)):
+        return r
+    kept = _st(ctx).setdefault("app_surveys", {})
+    if hwnd not in kept:
+        try:
+            kept[hwnd] = DESKTOP.survey(hwnd)
+        except Exception as e:  # noqa: BLE001
+            return _refuse(f"the window's menus could not be read: {type(e).__name__}: {e}")
+    s = kept[hwnd]
+    lines = [f'MENUS of "{DESKTOP.title(hwnd)}"']
+    for m in s["menus"]:
+        items = ", ".join(i["name"] + (f" ({i['key']})" if i["key"] else "") for i in m["items"]) or "(not read)"
+        lines.append(f"- {m['name']}" + (f" [{m['key']}]" if m["key"] else "") + f": {items}")
+    if s["shortcuts"]:
+        lines.append("SHORTCUTS: " + ", ".join(f"{n} = {k}" for n, k in s["shortcuts"][:30]))
+    if len(lines) == 1:
+        lines.append("(no menu bar or shortcuts this app reports; use app_read)")
+    lines.append("Press a shortcut with app_key; a menu item by clicking it after opening its menu.")
+    _touch(ctx, hwnd)
+    return ToolResult("\n".join(lines), data={"hwnd": hwnd})
+
+
+FILE_FIELD = re.compile(r"file\s*name|^name$|^path$", re.I)
+FILE_BUTTON = re.compile(r"^(save|open|ok|upload|select|choose)$", re.I)
+
+
+def app_file_dialog(args: dict, ctx: Context) -> ToolResult:
+    """A Save, Open or upload dialog: the whole path typed into its file-name field and the
+    dialog's own button pressed (bridge.md 5): never clicked through folders."""
+    path = str(args.get("path") or "").strip()
+    if not path:
+        return _refuse("give the full path of the file")
+    hwnd = _current(ctx)
+    if not hwnd:
+        return _refuse("no app window has been used: open the dialog first")
+    if (r := _guard(ctx, hwnd)):
+        return r
+    win = _surface(ctx, hwnd)
+    state = _observe(ctx, hwnd, win)
+    controls = _st(ctx)["app_seen"]["controls"]
+    field = next((c for c in controls.values() if c["kind"] == "fill" and FILE_FIELD.search(c.get("label") or "")), None)
+    if field is None:
+        return _refuse("the window in front has no file-name field; is the file dialog open? app_read it")
+    filled = app_fill({"id": field["sid"], "text": path}, ctx)
+    if not filled.ok:
+        return filled
+    controls = _st(ctx)["app_seen"]["controls"]
+    button = next((c for c in controls.values() if c["kind"] == "click"
+                   and FILE_BUTTON.search((c.get("label") or "").replace("&", "").strip())), None)
+    if button is None:
+        r = app_key({"keys": "enter"}, ctx)
+        return ToolResult(f"typed {path} into the file name and pressed Enter.\n{r.text}", ok=r.ok, changed=r.changed)
+    clicked = app_click({"id": button["sid"]}, ctx)
+    return ToolResult(f"typed {path} into the file name and pressed {button.get('label')}.\n{clicked.text}",
+                      ok=clicked.ok, changed=clicked.changed, data=clicked.data)
+
+
+def dialog_facts(args: dict, ctx: Context) -> dict:
+    """A path given to a file dialog is judged as a write there (a save can replace a file)."""
+    p = Path(str(args.get("path") or "")).expanduser()
+    if not p.is_absolute():
+        p = Path(ctx.workdir) / p
+    return {"path": str(p), "exists": p.exists()}
+
+
 def control_facts(args: dict, ctx: Context) -> dict:
     """What the gate needs about the control a call acts on, from the last read."""
     app, title = _facts_here(ctx)
@@ -1252,6 +1378,12 @@ ID = {"type": "integer", "description": "a control's id from the last app_read"}
 WINDOW = {"type": "integer", "description": "a window's number from app_list, or 0 for the window last used"}
 
 TOOLS = [
+    ("app_survey", "An app window's menus with their items and the shortcuts they show, read once and kept: "
+     "prefer a shortcut (app_key) or a menu path over hunting for a control.",
+     {"window": WINDOW}, app_survey, "read", None),
+    ("app_file_dialog", "In an open Save, Open or upload dialog: type the full path into its file name and "
+     "press its Save/Open button. Never click through folders.",
+     {"path": {"type": "string", "description": "the full path of the file"}}, app_file_dialog, "write", dialog_facts),
     ("app_list", "List the open app windows with numbers for app_read; marks the ones this run opened.",
      {}, app_list, "read", None),
     ("app_open", "Start an app by its name (as the Start menu shows it), an .exe, or open a file or folder "

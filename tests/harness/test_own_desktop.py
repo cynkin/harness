@@ -64,3 +64,34 @@ def test_a_winforms_window_is_listed_read_and_clicked_off_screen():
     from agent import presence
     if presence.idle_seconds() >= time.monotonic() - began:    # the person did not touch the PC meanwhile
         assert before == (pt.x, pt.y)
+
+
+def test_survey_and_a_real_save_dialog_off_screen():
+    import re
+    from cuse.tools import app
+    work = Path(tempfile.mkdtemp(prefix="cuse-dlg-"))
+    ready, target = work / "ready.txt", work / "out.txt"
+    fixture = Path(__file__).parent / "fixtures" / "winforms_dialog.ps1"
+    assert app.use_own_desktop() == ""
+    try:
+        ps = str(Path(os.environ["SystemRoot"]) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe")
+        app.DESKTOP.launch({"how": "exe", "path": ps, "args": ["-NoProfile", "-ExecutionPolicy", "Bypass",
+                                                               "-File", str(fixture), str(ready)]})
+        for _ in range(80):
+            if ready.exists():
+                break
+            time.sleep(0.25)
+        time.sleep(1.5)
+        ctx = NS(state={}, config=Config(root=work), workdir=work, cancel=threading.Event(), depth=0,
+                 session=NS(dir=work, id="t"))
+        app.app_list({}, ctx)
+        assert "File [Alt+f]: Save As..., Exit" in app.app_survey({"window": 1}, ctx).text
+        r = app.app_read({"window": 1, "mode": "controls"}, ctx)
+        sid = int(re.search(r'\[(\d+)\] button "Save as"', r.text).group(1))
+        assert "Save As" in app.app_click({"id": sid}, ctx).text
+        time.sleep(1)
+        assert app.app_file_dialog({"path": str(target)}, ctx).ok
+        time.sleep(1.5)
+        assert target.read_text().strip() == "saved"
+    finally:
+        app.leave_own_desktop()

@@ -506,3 +506,15 @@ design only.
   at least 0.1 s less per such action, about 8 s on the forty-record task (80 of them).
 - Not built: replay offering a plan; the screen second pass (app_survey, file-dialog and
   new-window routines, the visual claim check, the native pointer).
+
+## 21 Nov 2026: screen second pass, part 1
+
+- `app_survey(window)`: a window's menus and their items (read unopened where the toolkit lists
+  them, else expanded by pattern, read and collapsed) and the shortcuts controls report; kept for
+  the run. On cuse's own desktop it runs on that desktop's thread.
+- `app_file_dialog(path)`: in an open Save/Open dialog, the whole path typed into the file-name
+  field and the dialog's own button pressed; judged by the gate as a write to that path.
+- Checked live on cuse's own desktop with a real WinForms Save dialog (tests/harness/
+  test_own_desktop.py): the survey listed File: Save As..., Exit; the dialog saved the file.
+- Still open from the list: new-window and download events, the visual claim check, the native
+  pointer, checking an outside effect before the journal closes it.
