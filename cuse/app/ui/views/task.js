@@ -656,14 +656,23 @@ function meter(m, compact = false) {
   const step = m.pct > 85 ? ' bad' : m.pct >= 60 ? ' warn' : '';
   // A small ring and the percentage; the tokens and the breakdown are in the hover card.
   const C = 2 * Math.PI * 6.5;
-  const ring = `<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="6.5" class="ring-bg"/><circle cx="8" cy="8" r="6.5" class="ring-fg" stroke-dasharray="${(C * p / 100).toFixed(2)} ${C.toFixed(2)}" transform="rotate(-90 8 8)"/></svg>`;
+  // Built node by node: no HTML strings in this code (test_live_shell_ui).
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg');
+  for (const [k, v] of [['viewBox', '0 0 16 16'], ['width', '16'], ['height', '16'], ['aria-hidden', 'true']]) svg.setAttribute(k, v);
+  for (const [cls, dash] of [['ring-bg', null], ['ring-fg', `${(C * p / 100).toFixed(2)} ${C.toFixed(2)}`]]) {
+    const c = document.createElementNS(NS, 'circle');
+    for (const [k, v] of [['cx', '8'], ['cy', '8'], ['r', '6.5'], ['class', cls]]) c.setAttribute(k, v);
+    if (dash) { c.setAttribute('stroke-dasharray', dash); c.setAttribute('transform', 'rotate(-90 8 8)'); }
+    svg.append(c);
+  }
   const btn = h('button', {
     class: `ctx-meter ring${step}${compact ? ' slim' : ''}`, type: 'button', title: `Context\n${count(m.used)} of ${count(m.limit)} tokens (${Math.round(m.pct)} %)\n\n${ctxBreakdown(shown)}`,
     'aria-label': `Context ${Math.round(m.pct)} percent full, ${count(m.used)} of ${count(m.limit)} tokens. Open the context view`,
     onclick: () => el.panes.reveal('context'),
   }, h('span', { class: 'ctx-ring' }), h('span', { class: 'ctx-meter-text num' }, `${Math.round(m.pct)}%`),
   compact ? null : h('span', { class: 'ctx-meter-sub num' }, `${kTokens(m.used)} of ${kTokens(m.limit)} tokens`));
-  btn.querySelector('.ctx-ring').innerHTML = ring;
+  btn.querySelector('.ctx-ring').append(svg);
   return btn;
 }
 
