@@ -142,10 +142,34 @@ def turn_events(events: list[dict]) -> list[dict]:
 def needed(events: list[dict], answer: str) -> bool:
     """Whenever the run wrote a file or ran a command, or its answer states a value (a digit in
     it). Not for a plain question answered from reading, which keeps the one cheap check."""
+    ran = False
     for e in turn_events(events):
-        if e.get("type") == "tool" and e.get("ok") and (e.get("name") in WRITE_TOOLS or e.get("name") == "shell_run"):
+        if e.get("type") == "tool" and e.get("ok") and e.get("name") in WRITE_TOOLS:
             return True
-    return any(ch.isdigit() for ch in answer or "")
+        if e.get("type") == "tool" and e.get("ok") and e.get("name") == "shell_run":
+            if not _reads_only(e.get("args")):
+                return True
+            ran = True
+    # A run that only read (files, pages, read-only commands) keeps the one cheap check, which
+    # judges the answer against what those reads returned: a reviewer re-running the same reads
+    # cost about half of a simple question's price (21 Nov: "ethernet or wifi", 5 of 10 calls).
+    return any(ch.isdigit() for ch in answer or "") and not ran
+
+
+def _reads_only(args) -> bool:
+    """A shell command the gate finds only reads: no kind of change and no system change."""
+    from . import gate
+    if isinstance(args, str):
+        import ast
+        try:
+            args = ast.literal_eval(args)
+        except (ValueError, SyntaxError):
+            return False
+    command = str((args or {}).get("command") or "")
+    try:
+        return bool(command) and not gate.shell_kinds(command, ".") and not gate._changes_system(command, ".")
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def written(events: list[dict], workdir, since: float) -> list[str]:

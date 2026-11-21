@@ -41,3 +41,21 @@ def test_reading_cuses_own_source_asks_but_its_work_folder_does_not(tmp_path):
     assert gate.outside_read_place(Path(__import__("sys").prefix) / "Lib" / "os.py", c) == ""
     inside = NS(workdir=gate.SOURCE / "work", session=None, state={})
     assert gate.outside_read_place(gate.SOURCE / "work" / "a.txt", inside) == ""
+
+
+def test_netsh_show_is_a_read_and_saved_wifi_passwords_are_refused():
+    from cuse import gate
+    assert not gate._changes_system("netsh wlan show interfaces", ".")
+    assert gate._changes_system("netsh advfirewall set allprofiles state off", ".")
+    assert gate._changes_system("netsh wlan show profiles; netsh wlan delete profile x", ".")
+    assert gate.cred_store("netsh wlan show profile name=Home key=clear")
+    assert not gate.cred_store("netsh wlan show profiles")
+
+
+def test_a_read_only_run_keeps_the_cheap_check():
+    from cuse import review
+    reads = [{"type": "tool", "ok": True, "name": "shell_run", "args": {"command": "Get-NetAdapter | Format-List"}}]
+    writes = [{"type": "tool", "ok": True, "name": "shell_run", "args": {"command": "Remove-Item x.txt"}}]
+    assert not review.needed(reads, "Use Wi-Fi: 192.168.1.6")
+    assert review.needed(writes, "done")
+    assert review.needed([], "it is 42")

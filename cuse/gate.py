@@ -247,6 +247,7 @@ CRED_CALL = re.compile(        # DPAPI / OS secret-store calls and the tools tha
     r"Crypt(?:Un)?ProtectData\b|\bwin32crypt\b|\.Cryptography\.ProtectedData\b|\bProtectedData\.Unprotect\b"
     r"|\bvaultcmd\b|\bGet-StoredCredential\b|\bcmdkey(?:\.exe)?\s+/list\b|\bimport\s+keyring\b"
     r"|\bkeyring\.get_password\b|\bkeyring\s+get\b|\bsecurity\s+find-(?:generic|internet)-password\b"
+    r"|\bnetsh(?:\.exe)?\s+wlan\s+(?:show|export)\s+profiles?\b[^\n;|&]*\bkey\s*=\s*clear\b"   # saved Wi-Fi passwords
     r"|\bmimikatz\b|\bsekurlsa\b|\blsadump\b|\bProtect-CmsMessage\b|\bUnprotect-CmsMessage\b", re.I)
 CRED_DIR = re.compile(         # a browser profile, the Windows credential folders, key folders
     r"(?:Chrome|Chromium|Edge|Brave(?:Software)?|Opera|Vivaldi)[\\/](?:[^\\/\r\n\"']+[\\/])*?User Data"

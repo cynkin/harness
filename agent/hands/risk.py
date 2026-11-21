@@ -26,7 +26,7 @@ SYSTEM = re.compile(
     r"\b(Set-ItemProperty|New-ItemProperty|Remove-ItemProperty|Set-Item\s+['\"]?(HK|Registry::)"
     r"|winget\s+(install|uninstall|upgrade)|choco\s+(install|uninstall|upgrade)|msiexec|dism|sfc\s+/scannow"
     r"|pip\s+(install|uninstall)|npm\s+(install|uninstall|i)\s+-g|Disable-|Enable-|Set-NetFirewall"
-    r"|netsh|Set-MpPreference|Add-MpPreference|bcdedit|vssadmin|wmic\s+\S+\s+(delete|call)"
+    r"|netsh(?![^\n;|&]*\b(?:show|dump)\b)|Set-MpPreference|Add-MpPreference|bcdedit|vssadmin|wmic\s+\S+\s+(delete|call)"
     r"|Set-Date|Set-TimeZone|powercfg\s+/(delete|setactive)|Format-Volume|Clear-Disk|Initialize-Disk)\b",
     re.I)
 # Folders where a write is a change to Windows or an installed program.
