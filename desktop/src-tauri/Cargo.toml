@@ -1,6 +1,6 @@
 [package]
 name = "cuse"
-version = "0.1.0"
+version = "0.1.1"
 description = "The cuse desktop shell: a native window over the local cuse server"
 edition = "2021"
 publish = false
