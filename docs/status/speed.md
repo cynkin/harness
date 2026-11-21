@@ -64,3 +64,9 @@ Replay saves model tokens and turns, not seconds, on a form this simple.
 - Seen in that run: to check its work the driver found the bench server's process and read
   bench/fixtures/sites.py outside its working folder, with no question asked. Open: reads of the
   harness's own source from a run (see the handoff).
+
+## 21 Nov (Opus): quick settle inside plans, measured
+speed-register-40: pass, 13 steps, **92 s** (was 159 s on 20 Nov), $0.0077 (was $0.0200).
+Split: model 30.3 s over 13 replies (was 62 s, 20), tool 43.3 s, wait 12.5 s (was 20.0 s),
+other 2.4 s (was 19.0 s). The wait fell as the code predicted (fills and selects in the plan
+settle on 0.05 s); fewer replies is this run's model behaviour and may vary between runs.
