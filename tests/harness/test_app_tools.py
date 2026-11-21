@@ -469,8 +469,9 @@ def test_a_blind_click_that_did_nothing_goes_up_the_ladder(ctx, desk):
     w = desk.surfaces[10]
     w.rung = "dead"                         # the posted click lands nowhere
     r = call(ctx, "app_click", id=sid(ctx, "Add"))
+    assert w.escalated == [] and "check with app_read before pressing it again" in r.text   # never twice by itself
+    r = call(ctx, "app_click", id=sid(ctx, "Add"))      # asked again, having looked: a rung up
     assert w.escalated == ["Add"] and r.changed is True
-    assert "by a window message, then with the real pointer" in r.text
     assert "pointer and keyboard were borrowed" in r.text
 
 

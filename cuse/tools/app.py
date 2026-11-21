@@ -637,6 +637,9 @@ def _report(ctx: Context, hwnd: int, win, before: dict, before_windows: set, sta
     return ToolResult("\n".join(out), changed=changed, signature=state["fingerprint"], data=data)
 
 
+REPEATABLE = {"tab", "listitem", "treeitem", "radio"}     # pressing twice selects the same thing
+
+
 def _act(ctx: Context, hwnd: int, win, c: dict, act, did, extra=None, click: bool = False) -> ToolResult:
     """The shared path of click, fill and select: the input, a settled read, and for a click
     that went by a window message (which says nothing of whether it landed) and changed
@@ -653,7 +656,18 @@ def _act(ctx: Context, hwnd: int, win, c: dict, act, did, extra=None, click: boo
         return state is None or state["fingerprint"] != before.get("fingerprint") or \
             bool(_new_windows(ctx, hwnd, DESKTOP.pid(hwnd), before_windows))
 
-    if click:
+    # A second press of a button, checkbox, menu item or link may do the thing twice (send
+    # twice, toggle back): such a click that "changed nothing" is not pressed again by another
+    # rung; the model is told to look first. Selecting a tab, row or radio twice is harmless.
+    again = c.get("role") in REPEATABLE
+    if click and not again and not moved() and rungs[-1] == "posted":
+        _st(ctx).setdefault("pressed_once", {})[c["sid"]] = hwnd     # a second app_click goes a rung up
+        lines_once = ["It was pressed once and nothing visible changed. It may still have worked "
+                      "(something saved or sent with no change on screen): check with app_read before "
+                      "pressing it again."]
+    else:
+        lines_once = []
+    if click and again:
         for _ in range(2):
             if moved() or rungs[-1] not in ("posted", "refused"):
                 break
@@ -669,7 +683,7 @@ def _act(ctx: Context, hwnd: int, win, c: dict, act, did, extra=None, click: boo
             rungs.append(d2.get("rung") or "real")
             state = _settle(ctx, hwnd, win, before.get("fingerprint"))
     rungs = [r for r in rungs if r != "refused"]
-    lines = list(extra(detail) if extra else [])
+    lines = list(extra(detail) if extra else []) + lines_once
     if detail.get("waiting"):
         lines.append("The app is still answering the press (it may have opened something that waits).")
     return _report(ctx, hwnd, win, before, before_windows, state, did, rungs, lines)
@@ -824,6 +838,14 @@ def app_click(args: dict, ctx: Context) -> ToolResult:
     if c.get("opens"):
         # An outline's row: no input at all, the next read lists that part whole.
         return _act(ctx, hwnd, win, c, lambda ctl: (win.act(ctl)[0], {"rung": "none"}), f"opened {_name(c)}")
+    once = _st(ctx).setdefault("pressed_once", {})
+    if once.pop(c["sid"], None) == hwnd:
+        # Pressed once already with no sign it landed, and the model, having looked, asks again:
+        # this time on the next rung (the control's pattern, then the real pointer), not the same.
+        def up(ctl):
+            latest = _st(ctx)["app_seen"]["controls"].get(c["sid"]) or ctl
+            return win.escalate(latest)
+        return _act(ctx, hwnd, win, c, up, f"clicked {_name(c)} again, another way", click=True)
     return _act(ctx, hwnd, win, c, lambda ctl: win.act(ctl), f"clicked {_name(c)}", click=True)
 
 
