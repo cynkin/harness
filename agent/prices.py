@@ -7,7 +7,7 @@ cached-input price and off-peak hours) and TypeSafe's Jev (typesafe/jev-...).
 policy.toml [prices] says where the table is, how often it is fetched again,
 and any model's price set by hand over it (per million tokens).
 
-A model on the person's own host (Ollama, laya) costs nothing per call. A
+A model on the person's own host (Ollama) costs nothing per call. A
 hosted model the table does not price is said to have no price, never 0: a
 cost that is not known is not reported as free.
 

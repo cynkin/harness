@@ -27,12 +27,6 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest"]
-# The second decision model, run on this machine (agent/laya.py, behind
-# agent/decide.py). Kept optional because it pulls torch and downloads weights;
-# CUSE_DECIDER=jev never needs it.
-laya = ["laya>=0.3.5"]
-# The retired engine under legacy/ (legacy/README.md): its LangGraph graph.
-legacy = ["langgraph"]
 
 [project.scripts]
 cuse = "cuse.cli:main"

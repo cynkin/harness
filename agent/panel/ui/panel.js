@@ -329,7 +329,7 @@ function classify(text) {
   if (/^(DONE|ANSWER|ROW)\b|^\s+ROW:/.test(text)) return { cls: "win", html: esc(text.trim()) };
   if (/^NOT DONE|^\s*!! (?!.*(allow|handing))|error|traceback/i.test(text)) return { cls: "bad", html: esc(text.trim()) };
   if (/refused|allow\?|approval|the person (said|answered)|policy|blocked|needs? (a |your )?yes|handing over|consent|answered in the cuse panel/i.test(text)) return { cls: "safe", html: esc(text.trim()) };
-  if (/\b(qwen\S*|deepseek|jev|mai-ui|ollama|advisor|planner|laya|model)\b/i.test(text)) return { cls: "model", html: esc(text.trim()) };
+  if (/\b(qwen\S*|deepseek|jev|mai-ui|ollama|advisor|planner|model)\b/i.test(text)) return { cls: "model", html: esc(text.trim()) };
   if (/^\s+\S.*\s{2,}\d+\.\d+(\s+\d+)?\s*$|where the time went|not counted$/.test(text)) return { cls: "dim", html: esc(text.trim()) };
   if (/^\s*(\$|>|PS )/.test(text)) return { cls: "act", html: esc(text.trim()) };
   return { cls: "", html: esc(text.trim()) };

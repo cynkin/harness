@@ -1,16 +1,8 @@
-"""Which decision model the engine asks, and the contract both back ends keep.
+"""The decision model the engine asks (TypeSafe's Jev, agent/jev.py), and its contract.
 
-Two models answer the same questions. TypeSafe's Jev (agent/jev.py) answers over
-HTTPS; Laya (agent/laya.py) answers on this machine, with open weights. Both are
-System One models: they take a state and a set of typed questions — Choice (one
-of these options) and Noul (yes or no) — and return a probability for every
-option, all questions in one pass, no text generated. Nothing else in the engine
-knows which one answered.
-
-Jev is the decider (the owner, 28 Sept: "the main and only decider at all
-times"); CUSE_DECIDER=laya runs the open-weights copy for the course. The back end is
-imported the first time it is asked, so choosing Jev never pays for loading
-torch, and choosing Laya never needs a TypeSafe key.
+Jev is a System One model: it takes a state and a set of typed questions — Choice (one of
+these options) and Noul (yes or no) — and returns a probability for every option, all
+questions in one pass, no text generated. It is imported the first time it is asked.
 
 The question builders and the answer check live here because they are the
 contract, not either model's business.
@@ -19,7 +11,7 @@ import importlib
 import math
 import os
 
-BACKENDS = ("jev", "laya")
+BACKENDS = ("jev",)
 
 
 class DecisionError(RuntimeError):
