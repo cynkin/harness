@@ -636,7 +636,9 @@ const shortModel = (m) => String(m || '').split(/[:/]/).pop();
 // The Context pane: the instrument on top, then Drop and Compact.
 function contextPane() {
   const m = meterInfo(shown);
-  return h('div', { class: 'ctx-pane' }, m ? meter(m) : null, detailsParts(shown).ctx);
+  // The pane's own Context section holds the figure; the header's ring is the at-a-glance one.
+  void m;
+  return h('div', { class: 'ctx-pane' }, detailsParts(shown).ctx);
 }
 
 // The context meter: a slim bar, used / limit and the percentage; calm under 60 %, amber to
@@ -652,14 +654,17 @@ function ctxBreakdown(id) {
 function meter(m, compact = false) {
   const p = Math.min(100, Math.max(0, m.pct));
   const step = m.pct > 85 ? ' bad' : m.pct >= 60 ? ' warn' : '';
-  return h('button', {
-    class: `ctx-meter${step}${compact ? ' slim' : ''}`, type: 'button', title: `Context: ${count(m.used)} of ${count(m.limit)} tokens (${Math.round(m.pct)} %)\n${ctxBreakdown(shown)}`,
+  // A small ring and the percentage; the tokens and the breakdown are in the hover card.
+  const C = 2 * Math.PI * 6.5;
+  const ring = `<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="6.5" class="ring-bg"/><circle cx="8" cy="8" r="6.5" class="ring-fg" stroke-dasharray="${(C * p / 100).toFixed(2)} ${C.toFixed(2)}" transform="rotate(-90 8 8)"/></svg>`;
+  const btn = h('button', {
+    class: `ctx-meter ring${step}${compact ? ' slim' : ''}`, type: 'button', title: `Context\n${count(m.used)} of ${count(m.limit)} tokens (${Math.round(m.pct)} %)\n\n${ctxBreakdown(shown)}`,
     'aria-label': `Context ${Math.round(m.pct)} percent full, ${count(m.used)} of ${count(m.limit)} tokens. Open the context view`,
     onclick: () => el.panes.reveal('context'),
-  },
-  h('span', { class: 'ctx-meter-bar', 'aria-hidden': 'true' }, h('span', { class: 'ctx-meter-fill', style: `width:${p.toFixed(1)}%` }),
-    h('i', { class: 'ctx-mark warn', style: 'left:60%' }), h('i', { class: 'ctx-mark bad', style: 'left:85%' })),
-  h('span', { class: 'ctx-meter-text num' }, `${kTokens(m.used)} / ${kTokens(m.limit)}`, h('b', null, ` · ${Math.round(m.pct)}%`)));
+  }, h('span', { class: 'ctx-ring' }), h('span', { class: 'ctx-meter-text num' }, `${Math.round(m.pct)}%`),
+  compact ? null : h('span', { class: 'ctx-meter-sub num' }, `${kTokens(m.used)} of ${kTokens(m.limit)} tokens`));
+  btn.querySelector('.ctx-ring').innerHTML = ring;
+  return btn;
 }
 
 // --- the composer: a note to a running task, or the next request in this task ---

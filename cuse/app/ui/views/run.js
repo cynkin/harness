@@ -364,15 +364,35 @@ export function approvalCard(q) {
   const actions = h('div', { class: 'card-actions' }, CHOICES.map(([a, label], i) => a === 'always' && q.always === false ? null :
     h('button', { class: `btn ${i === 0 ? 'primary' : ''} ${a === 'no' ? 'deny' : ''}`, type: 'button', onclick: () => pick(a), 'aria-keyshortcuts': String(i + 1) },
       h('kbd', null, String(i + 1)), h('span', null, label))));
-  return h('section', { class: 'card ask', role: 'group', 'aria-label': 'Permission needed', dataset: { rid: q.id, shown: String(firstSeen(q.id)) } },
-    h('div', { class: 'card-head' }, icon('shield'), h('h2', null, 'Allow this action?')),
-    h('p', { class: 'what' }, q.what || s.text),
+  // Compact, in the run's flow: a plain title, the reason as one line, the exact subject in a
+  // code block clamped to three lines ("Show all"), then the answers in one row. The amber
+  // frame, the equal-size buttons and the key guard stay: compact is not quieter.
+  const subject = String(q.args?.command ?? q.args?.cmd ?? q.args?.path ?? q.args?.url ?? q.what ?? s.text ?? '');
+  const code = h('pre', { class: 'mono code ask-subject clamp' }, subject);
+  const more = h('button', { class: 'link small', type: 'button', hidden: true, onclick: () => { const open = code.classList.toggle('clamp'); more.textContent = open ? 'Show all' : 'Show less'; } }, 'Show all');
+  requestAnimationFrame(() => { if (code.scrollHeight > code.clientHeight + 2) more.hidden = false; });
+  return h('section', { class: 'card ask compact', role: 'group', 'aria-label': 'Permission needed', dataset: { rid: q.id, shown: String(firstSeen(q.id)) } },
+    h('div', { class: 'card-head' }, icon('shield'), h('h2', null, askTitle(q.tool, s))),
     q.why ? h('p', { class: 'why' }, q.why) : null,
     q.rule ? h('p', { class: 'why rule small muted' }, icon('shield'), q.rule) : null,
-    h('div', { class: 'card-tool' }, icon(s.icon), h('span', { class: 'mono' }, q.tool || ''), s.detail ? h('span', { class: 'mono muted ell' }, s.detail) : null, h('span', { class: 'spacer' }), toggle),
+    code,
+    h('div', { class: 'ask-links' }, more, h('span', { class: 'spacer' }), toggle),
     details,
     actions,
     secs ? h('p', { class: 'card-timeout' }, `No answer in ${duration(secs)} counts as don't allow.`) : null);
+}
+
+// The card's title: what kind of thing is asked, in plain words.
+function askTitle(tool, s) {
+  const t = String(tool || '');
+  if (/shell|command|powershell|cmd/.test(t)) return 'Run a command?';
+  if (/delete|remove/.test(t)) return 'Delete this?';
+  if (/write|edit|move|copy|file/.test(t)) return 'Change a file?';
+  if (/download/.test(t)) return 'Download this?';
+  if (/browser|web|page|click|type/.test(t)) return 'Act in the browser?';
+  if (/app|window|uia/.test(t)) return 'Act in an app?';
+  if (/send|mail|message|post/.test(t)) return 'Send this?';
+  return `${(s?.text || t.replace(/_/g, ' ')).replace(/\.$/, '')}?`;
 }
 
 export function questionCard(q) {

@@ -1875,6 +1875,23 @@ ul.md-list ul.md-list { list-style-type: circle; }
 .det-summary { display: flex; flex-direction: column; padding: 4px 2px; }
 .det-group { margin-bottom: var(--head-gap, 20px); }
 .det-h { font-size: 12px; font-weight: 600; letter-spacing: .02em; color: var(--text-2); margin-bottom: 8px; }
+/* Compact ask cards (approval and questions): one type scale, sits in the run's flow. The amber
+   frame stays and the four answers stay the same size: compact, never quieter. */
+.card.ask.compact, .card.ask.question { padding: 14px 16px 12px 18px; border-left-width: 4px; border-radius: 12px; }
+.card.ask.compact .card-head h2, .card.ask.question .card-head h2 { font: 600 14px/1.3 var(--display); letter-spacing: 0; text-transform: none; color: var(--text); }
+.card.ask.compact .card-head .icon, .card.ask.question .card-head .icon { width: 16px; height: 16px; color: var(--warn); }
+.card.ask.compact .why { margin: 4px 0 0; font-size: 13px; color: var(--text-2); }
+.card.ask .ask-subject { margin: 10px 0 0; padding: 8px 10px; font-size: 12.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg-sunk); border: 1px solid var(--line); border-radius: 8px; }
+.card.ask .ask-subject.clamp { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.ask-links { display: flex; align-items: center; gap: 8px; margin-top: 4px; font-size: 12px; }
+.card.ask.compact .card-actions { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+@container attn (max-width: 560px) { .card.ask.compact .card-actions { grid-template-columns: 1fr 1fr; } }
+.card.ask.compact .card-actions .btn { height: 36px; font-size: 13px; border-radius: 8px; white-space: nowrap; }
+.card.ask.compact .card-actions kbd, .card.ask.question kbd { font-size: 10px; min-width: 16px; height: 16px; padding: 0 4px; }
+.card.ask.compact .card-timeout, .card.ask.question .card-timeout { margin-top: 8px; font-size: 12px; color: var(--text-3); }
+.card.ask.question .what { margin: 8px 0 4px; font: 400 14px/1.45 var(--sans, inherit); }
+.card.ask.question .card-actions .btn { height: 34px; font-size: 13px; }
+.card.ask.question .choice-list .btn { height: 32px; font-size: 13px; }
 /* Composer: the "/" menu's level tag, the paperclip and attachment chips */
 .cmd-level { margin-left: auto; font-size: 10.5px; padding: 0 6px; border-radius: 999px; border: 1px solid var(--line-strong); color: var(--text-3); }
 .nt-goal-wrap { position: relative; }
@@ -1902,6 +1919,45 @@ ul.md-list ul.md-list { list-style-type: circle; }
   .strip-tasks { max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
 }
 @media (max-width: 900px) { .ctx-meter.slim .ctx-meter-bar { display: none; } }
+/* Command rows: a disclosure with the exact command and its output */
+.act-do.has-cmd, .act-gate.has-cmd { flex-wrap: wrap; }
+.act-do .act-cmd, .act-gate .act-cmd { grid-column: 1 / -1; }
+.act-text .act-cmd-toggle { margin-left: 8px; vertical-align: middle; }
+.act-cmd-toggle { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 46%; height: 22px; padding: 0 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg-sunk); color: var(--text-2); font-size: 12px; cursor: pointer; }
+.act-cmd-toggle .icon { width: 12px; height: 12px; flex: none; transition: transform var(--m, 150ms); }
+.act-cmd-toggle[aria-expanded="true"] .icon { transform: rotate(180deg); }
+.act-cmd-toggle:hover { color: var(--text); border-color: var(--line-strong); }
+.act-cmd { flex-basis: 100%; margin: 6px 0 4px 26px; display: grid; gap: 4px; }
+.act-cmd-head { display: flex; align-items: center; justify-content: space-between; }
+.act-cmd pre { margin: 0; padding: 8px 10px; font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow: auto; background: var(--bg-sunk); border: 1px solid var(--line); border-radius: 6px; }
+/* "Working on": the step number as a small badge, the title at normal weight. */
+.now .now-step { align-items: center; gap: 10px; margin-top: 6px; font: 400 15px/1.45 var(--sans, inherit); letter-spacing: 0; color: var(--text); }
+.now .now-n { flex: none; display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 999px; font-size: 11.5px; font-weight: 600; background: var(--accent-soft); color: var(--accent); font-variant-numeric: tabular-nums; }
+.now.k-need .now-n { background: color-mix(in srgb, var(--warn) 14%, transparent); color: var(--warn); }
+/* Context pane: one type scale; section headers share --head-gap; rows like a table. */
+.ctx-pane .tech-sec { margin-bottom: var(--head-gap, 20px); }
+.ctx-pane .tech-h { font: 600 12px/1.2 var(--display); letter-spacing: .02em; text-transform: none; color: var(--text-2); margin-bottom: 8px; }
+.ctx-pane .tech-big { font-size: 20px; font-weight: 600; margin-bottom: 8px; }
+.ctx-pane .tech-big .muted { font-size: 13px; font-weight: 400; }
+.ctx-pane, .ctx-pane .num, .ctx-legend .num { font-variant-numeric: tabular-nums; }
+.ctx-pane .ctx-legend li .num { text-align: right; min-width: 64px; }
+.ctx-pane .ctx-bigs { gap: 0; }
+.ctx-pane .ctx-big { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.ctx-pane .ctx-big:last-child { border-bottom: 0; }
+.ctx-pane .ctx-big .btn { justify-self: end; }
+.ctx-pane p { font-size: 13px; line-height: 1.5; }
+/* Context meter as a ring (like a quiet progress dial): % beside it, colours only past 60 %. */
+.ctx-meter.ring { gap: 6px; height: 24px; padding: 0 6px; color: var(--text-2); font-size: 12px; }
+.ctx-ring { display: inline-flex; }
+.ctx-ring .ring-bg { fill: none; stroke: var(--line-strong); stroke-width: 2.25; }
+.ctx-ring .ring-fg { fill: none; stroke: var(--text-3); stroke-width: 2.25; stroke-linecap: round; transition: stroke-dasharray var(--m, 200ms) ease; }
+.ctx-meter.ring.warn .ring-fg { stroke: var(--warn-dot); }
+.ctx-meter.ring.bad .ring-fg { stroke: var(--bad); }
+.ctx-meter.ring .ctx-meter-text { font-weight: 500; color: var(--text-2); }
+.ctx-meter.ring.warn .ctx-meter-text { color: var(--warn); }
+.ctx-meter.ring.bad .ctx-meter-text { color: var(--bad); }
+.ctx-meter-sub { color: var(--text-3); font-size: 12px; }
+.ctx-pane .ctx-meter.ring { height: 28px; padding: 0; }
 /* The run header's meter: slim, no marks. */
 .ctx-meter.slim { height: 24px; font-size: 11.5px; }
 .ctx-meter.slim .ctx-meter-bar { width: 64px; height: 4px; box-shadow: none; background: var(--bg-hover); border-radius: 2px; }

@@ -65,6 +65,26 @@ export function createActivity(sid, { onInspect }) {
 
 const isTurnStart = (e) => e.type === 'start' || (e.type === 'user' && e.follow_up);
 
+// A command row's disclosure: collapsed by default; open, the exact command (wrapped, with
+// Copy) and, once it has run, its output.
+const commandOf = (args) => (typeof args?.command === 'string' && args.command.trim() ? args.command : typeof args?.cmd === 'string' && args.cmd.trim() ? args.cmd : '');
+function disclose(cmd, output) {
+  const out = String(output || '').trim();
+  const copy = h('button', { class: 'link small', type: 'button', onclick: async (ev) => {
+    ev.stopPropagation();
+    try { await navigator.clipboard.writeText(cmd); ev.currentTarget.textContent = 'Copied'; } catch { ev.currentTarget.textContent = 'Copy failed'; }
+  } }, 'Copy');
+  const panel = h('div', { class: 'act-cmd', hidden: true },
+    h('div', { class: 'act-cmd-head' }, h('span', { class: 'small muted' }, 'Command'), copy),
+    h('pre', { class: 'mono code act-cmd-text' }, cmd),
+    out ? h('div', { class: 'act-cmd-head' }, h('span', { class: 'small muted' }, 'Output')) : null,
+    out ? h('pre', { class: 'mono code act-cmd-out' }, out.length > 6000 ? `${out.slice(0, 6000)}\n…` : out) : null);
+  const toggle = h('button', { class: 'act-cmd-toggle', type: 'button', 'aria-expanded': 'false', title: 'Show the exact command', onclick: () => {
+    panel.hidden = !panel.hidden; toggle.setAttribute('aria-expanded', String(!panel.hidden));
+  } }, h('span', { class: 'mono ell' }, cmd.split('\n')[0]), icon('chevronDown'));
+  return { toggle, panel };
+}
+
 function entry(e, ctx, sid, onInspect) {
   switch (e.type) {
     case 'start':
@@ -81,18 +101,23 @@ function entry(e, ctx, sid, onInspect) {
       if (e.name === 'finish') return null;
       const s = summarize(e.name, e.args, e.content, e.data);
       const failed = e.ok === false;
-      return h('li', { class: `act-do${failed ? ' failed' : ''}${e.name === 'update_plan' ? ' quiet' : ''}` },
+      const cmd = commandOf(e.args);
+      const more = cmd ? disclose(cmd, e.content) : null;
+      return h('li', { class: `act-do${failed ? ' failed' : ''}${e.name === 'update_plan' ? ' quiet' : ''}${more ? ' has-cmd' : ''}` },
         h('span', { class: 'act-icon' }, icon(failed ? 'alert' : s.icon)),
-        h('span', { class: 'act-text' }, h('span', null, s.text), s.detail ? h('span', { class: 'act-detail mono' }, s.detail) : null),
+        h('span', { class: 'act-text' }, h('span', null, s.text), s.detail && !cmd ? h('span', { class: 'act-detail mono' }, s.detail) : null, more ? more.toggle : null),
         failed ? h('span', { class: 'act-flag bad' }, 'Failed') : e.changed === false ? h('span', { class: 'act-flag' }, 'No change') : null,
         h('span', { class: 'act-time' }, timeOf(e)),
-        h('button', { class: 'act-inspect', type: 'button', 'aria-label': `Inspect: ${s.text}`, title: 'Inspect in Technical', onclick: () => onInspect(e.seq) }, icon('chevronRight')));
+        h('button', { class: 'act-inspect', type: 'button', 'aria-label': `Inspect: ${s.text}`, title: 'Inspect in Technical', onclick: () => onInspect(e.seq) }, icon('chevronRight')),
+        more ? more.panel : null);
     }
     case 'approval': {
       if (e.verdict === 'allow') return null;
-      if (e.verdict === 'deny') return h('li', { class: 'act-gate deny' }, icon('shield'), h('span', null, h('strong', null, 'Blocked: '), e.reason || 'the rules do not allow this'));
+      const cmd = commandOf(e.args);
+      const more = cmd ? disclose(cmd, '') : null;
+      if (e.verdict === 'deny') return h('li', { class: `act-gate deny${more ? ' has-cmd' : ''}` }, icon('shield'), h('span', null, h('strong', null, 'Blocked: '), e.reason || 'the rules do not allow this'), more?.toggle, more?.panel);
       if (!e.answer) return null;
-      return h('li', { class: `act-gate${e.answer === 'no' ? ' deny' : ''}` }, icon('shield'), h('span', null, h('strong', null, `${ANSWER[e.answer] || e.answer}: `), e.reason || e.tool || ''));
+      return h('li', { class: `act-gate${e.answer === 'no' ? ' deny' : ''}${more ? ' has-cmd' : ''}` }, icon('shield'), h('span', null, h('strong', null, `${ANSWER[e.answer] || e.answer}: `), e.reason || e.tool || ''), more?.toggle, more?.panel);
     }
     case 'verify':
       return e.ok ? null : note(noteText(e));
