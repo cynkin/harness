@@ -494,3 +494,15 @@ remote, and no organization lock. The gate always judges such a command as `syst
 denies still apply); the sandbox is not used for it. Windows asks once per run; the owner
 clicks; the helper stops when the run closes. The service with the countdown (tick C) is still
 design only.
+
+## 21 Nov 2026: the rest of section 2 built
+
+- Stalls: the same core call with the same arguments three times running is a stall (it was
+  only checked for tools that touch a surface).
+- Drift: every 25 steps the checker is asked whether the last ten actions still serve the
+  request; a no logs a `drift` event and asks for a new plan.
+- `profiles/long.toml`: 600 steps, two hours, 20M tokens; milestones keep their own share.
+- Speed: inside run_plan and do_steps a fill or select settles on a 0.05 s quiet (cap 0.4 s);
+  at least 0.1 s less per such action, about 8 s on the forty-record task (80 of them).
+- Not built: replay offering a plan; the screen second pass (app_survey, file-dialog and
+  new-window routines, the visual claim check, the native pointer).

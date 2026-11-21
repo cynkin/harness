@@ -623,3 +623,22 @@ def test_a_step_with_done_when_closes_only_when_its_file_is_there(tmp_path):
     assert not milestones.file_check(p.items[0].check, tmp_path)[0]
     (tmp_path / "out.csv").write_text("a,b\n", encoding="utf-8")
     assert milestones.file_check(p.items[0].check, tmp_path)[0]
+
+
+def test_the_same_core_call_three_times_is_a_stall():
+    from types import SimpleNamespace as NS
+    from cuse.types import ToolCall, ToolResult
+    run = NS(tools={"note": NS(toolset="core")}, last_steps=[], waited=False, core_same=(None, 0), stall="")
+    for _ in range(3):
+        loop.Run.watch(run, ToolCall("c", "note", {"text": "same"}), ToolResult("ok"))
+    assert "same note call 3 times" in run.stall
+
+
+def test_a_drift_no_forces_a_replan():
+    from types import SimpleNamespace as NS
+    said = []
+    run = NS(checker=NS(yes_no=lambda q, facts: (False, 0.9, "it is browsing news")), ctx=NS(goal="fix the bug"),
+             last_steps=["browser_open(news)"], session=NS(append=lambda *a, **k: None), think_next=False,
+             remind=lambda kind, text: said.append((kind, text)))
+    loop.Run.drift(run, "[>] fix it")
+    assert said and said[0][0] == "drift" and "browsing news" in said[0][1] and run.think_next

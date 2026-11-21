@@ -42,6 +42,8 @@ from .types import Context, Decision, Tool, ToolCall, ToolResult, Usage
 from .verify import ProviderError
 
 PLAN_EVERY = 8          # steps between plan reminders
+DRIFT_EVERY = 25        # steps between asking the checker whether the work still serves the request
+SAME_CORE = 3           # the same core call (a note, a plan) this many times running is a stall
 MAX_SILENT = 3          # replies in a row without a tool call before the run gives up
 MAX_REFUSALS = 2        # finish refusals sent back to the model; the next finish ends the run
 MAX_ROUNDS = 2          # finishes the review or the code checks turn down; the second ends it doubted
@@ -399,6 +401,7 @@ class Run:
         self.unchanged = 0
         self.stall = ""                 # what was seen in this reply, if anything
         self.stalls = 0
+        self.core_same: tuple = (None, 0)            # (core call and args, times running)
         self.last_steps: deque = deque(maxlen=10)   # one line per call, for the strong model
         self.prompt_blocked = ""        # a prompt hook's reason, when it stopped the request
         if ctx.approver is not None and not isinstance(ctx.approver, _HookedApprover):
@@ -1160,8 +1163,19 @@ class Run:
         if call.name == "wait" and result.ok:
             self.waited = True          # the next read is the check after waiting, not a repeat
             return
-        if tool is None or tool.toolset == "core":
+        if tool is not None and tool.toolset == "core":
+            # bridge.md 2: the same call with the same arguments repeated is a stall whatever the
+            # tool (a local model sent one `note` fifteen times and nothing caught it).
+            same = (call.name, json.dumps(call.args, sort_keys=True))
+            n = self.core_same[1] + 1 if same == self.core_same[0] else 1
+            self.core_same = (same, n)
+            if n >= SAME_CORE:
+                self.stall = f"you sent the same {call.name} call {n} times in a row."
+                self.core_same = (None, 0)
             return
+        if tool is None:
+            return
+        self.core_same = (None, 0)
         waited, self.waited = self.waited, False
         key = (call.name, json.dumps(call.args, sort_keys=True), self.signature)
         if self.signature is not None and key in self.tried and not waited:
@@ -1216,6 +1230,26 @@ class Run:
             self.done_since = None
             if self.steps % PLAN_EVERY == 0 and self.ctx.state.get("plan"):
                 self.remind("plan", prompts.PLAN_NOW.format(plan=plan))
+        if self.steps and self.steps % DRIFT_EVERY == 0:
+            self.drift(plan)
+
+    def drift(self, plan: str) -> None:
+        """bridge.md 2: every DRIFT_EVERY steps the checker is asked whether the last actions
+        still serve the request. A no forces a replan; a checker that cannot answer changes nothing."""
+        ask = getattr(self.checker, "yes_no", None)
+        if ask is None:
+            return
+        facts = (f"Request: {self.ctx.goal}\nPlan:\n{plan}\nLast actions:\n" + "\n".join(list(self.last_steps)[-10:]))
+        try:
+            ok, _, why = ask("Do these last actions still serve the request, on the way to doing it?", facts)
+        except Exception:
+            return
+        self.session.append("drift", ok=bool(ok), why=str(why or "")[:300])
+        if not ok:
+            self.think_next = True
+            self.remind("drift", "[harness] A check of your last actions says they drift from the request"
+                        + (f" ({str(why)[:200]})" if why else "") + ". Make a new plan for what is left "
+                        "with update_plan, then go on.")
 
     def advise(self, plan: str) -> None:
         """One call to the strong role for advice; a failure just means no advice."""

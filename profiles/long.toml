@@ -1,0 +1,5 @@
+description = "Long work: a session budget of 600 steps and two hours; each milestone keeps its own share, so one stuck step cannot spend the run."
+[limits]
+steps = 600
+seconds = 7200
+tokens = 20000000
