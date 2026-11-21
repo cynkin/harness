@@ -344,14 +344,22 @@ def _perform(ctx: Context, page: Page, act):
         return act()
 
 
+QUICK = {"quiet": 0.05, "cap": 0.4}     # a fill or select inside a plan or list (bridge.md 3)
+
+
 def _report(ctx: Context, page: Page, before: dict, did: str, extra: list[str] = (),
-            scrolled: bool = False) -> ToolResult:
+            scrolled: bool = False, quick: bool = False) -> ToolResult:
     """What an action did: took effect or not, what changed, a dialog or a new
     tab, and the controls that are new. The whole page only after moving to a new one."""
     dialog = page.dialog()
     new_tab = False
     if not dialog:
-        page.settle()
+        # Inside run_plan or do_steps a field filled or an option picked does not load a page:
+        # a short quiet is enough, and the plan's own `expect` checks what matters.
+        if quick and ctx.state.get("fast_steps"):
+            page.settle(**QUICK)
+        else:
+            page.settle()
         new_tab = page.follow_new_tab()
     after = _look(ctx, page)
     changed = new_tab or _sign(after) != _sign(before)
@@ -402,7 +410,7 @@ def _new_controls(before: dict | None, after: dict, scrolled: bool) -> list[str]
     return out
 
 
-def _act_on(args: dict, ctx: Context, check, act, describe) -> ToolResult:
+def _act_on(args: dict, ctx: Context, check, act, describe, quick: bool = False) -> ToolResult:
     """The shared path of click, fill and select: find the control in the last
     read, check it suits the tool, make the input, report."""
     page = _page(ctx)
@@ -420,7 +428,7 @@ def _act_on(args: dict, ctx: Context, check, act, describe) -> ToolResult:
     if not ok:
         return _refused(c, detail, before)
     did, extra = describe(c, detail)
-    return _report(ctx, page, before, did, extra)
+    return _report(ctx, page, before, did, extra, quick=quick)
 
 
 def _name(c: dict) -> str:
@@ -512,7 +520,7 @@ def browser_fill(args: dict, ctx: Context) -> ToolResult:
                      "the text, so typing it again will not help."]
         return f"filled {_name(c)}" + (" and pressed Enter" if submit else ""), extra
 
-    return _act_on(args, ctx, check, act, describe)
+    return _act_on(args, ctx, check, act, describe, quick=not submit)
 
 
 def browser_fill_form(args: dict, ctx: Context) -> ToolResult:
@@ -569,7 +577,7 @@ def browser_fill_form(args: dict, ctx: Context) -> ToolResult:
             done.append(_name(c))
         else:
             done.append(f"{_name(c)} (holds {render.quote(held, 60)}, not what was typed)")
-    return _report(ctx, page, before, f"filled {len(done)} fields", ["- " + d for d in done])
+    return _report(ctx, page, before, f"filled {len(done)} fields", ["- " + d for d in done], quick=True)
 
 
 def form_facts(args: dict, ctx: Context) -> dict:
@@ -608,7 +616,8 @@ def browser_select(args: dict, ctx: Context) -> ToolResult:
         return ""
 
     return _act_on(args, ctx, check, lambda page, c: page.act(c, option=chosen["option"]),
-                   lambda c, d: (f"selected {render.quote(chosen['option']['label'])} in {_name(c)}", []))
+                   lambda c, d: (f"selected {render.quote(chosen['option']['label'])} in {_name(c)}", []),
+                   quick=True)
 
 
 def _keys(text: str) -> list[str]:
