@@ -14,7 +14,8 @@ $root = Split-Path $PSScriptRoot -Parent
 if (-not $env:TAURI_SIGNING_PRIVATE_KEY) { throw "Set TAURI_SIGNING_PRIVATE_KEY (and its password) first; see the top of this file." }
 
 $conf = Get-Content (Join-Path $root "desktop\src-tauri\tauri.conf.json") -Raw | ConvertFrom-Json
-$version = $conf.version
+# The build takes its version from pyproject.toml (desktop/build.ps1); so does this script.
+$version = (Select-String -Path (Join-Path $root "pyproject.toml") -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
 if ($conf.plugins.updater.pubkey -like "PASTE*") { throw "Put the public key in tauri.conf.json first." }
 
 & powershell -ExecutionPolicy Bypass -File (Join-Path $root "desktop\build.ps1") -Release

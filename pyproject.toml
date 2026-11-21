@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cuse"
-version = "0.1.0"
+version = "0.1.1"
 description = "A general agent harness for a Windows PC: a hosted model drives typed tools for the browser, apps, files and the shell, behind a policy gate."
 license = "MIT"
 license-files = ["LICENSE"]
