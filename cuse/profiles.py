@@ -111,6 +111,12 @@ def _set(cfg: Config, data: dict, path: Path) -> None:
             raise ProfileError(f"{path}: models.{role} must be a list of \"provider:model\"")
         cfg.models[role] = list(chain)
     for k, n in (data.get("limits") or {}).items():
+        if k == "limit_by" and n in ("tokens", "cost"):
+            cfg.limits[k] = n
+            continue
+        if k == "cost" and not isinstance(n, bool) and isinstance(n, (int, float)) and n > 0:
+            cfg.limits[k] = float(n)
+            continue
         if k not in DEFAULT_LIMITS or isinstance(n, bool) or not isinstance(n, int) or n <= 0:
             raise ProfileError(f"{path}: limits.{k} must be a known limit and a whole number above 0")
         cfg.limits[k] = n

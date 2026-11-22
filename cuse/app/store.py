@@ -249,7 +249,7 @@ PROVIDER_FIELDS = {"kind": str, "url": str, "key_env": str, "timeout": (int, flo
 
 
 def settings(cfg) -> dict:
-    return {"mode": cfg.mode, "toolsets": list(cfg.toolsets), "limits": dict(cfg.limits),
+    return {"mode": cfg.mode, "toolsets": list(cfg.toolsets), "limits": {**cfg.limits, "limit_by": cfg.limit_by(), "cost": cfg.cost_cap()},
             "browser": dict(cfg.browser), "memory": cfg.memory, "desktop": dict(cfg.desktop),
             "models": {role: list(chain) for role, chain in cfg.models.items()},
             "effort": {role: cfg.effort_of(role) for role in ("driver", "strong", "checker", "helper")}}
@@ -273,6 +273,16 @@ def _check_settings(body: dict, cfg) -> list[tuple[str, str, object]]:
             raise ValueError(f"toolsets must be a list drawn from {', '.join(sorted(known))}")
         edits.append(("", "toolsets", sorted(set(sets) | {"core"}, key=config_module.DEFAULT_TOOLSETS.index)))
     for name, value in (body.get("limits") or {}).items():
+        if name == "limit_by":
+            if value not in config_module.LIMIT_BY:
+                raise ValueError(f"limits.limit_by must be one of {', '.join(config_module.LIMIT_BY)}")
+            edits.append(("limits", name, value))
+            continue
+        if name == "cost":
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+                raise ValueError("limits.cost: a number of US dollars above 0")
+            edits.append(("limits", name, float(value)))
+            continue
         if name not in config_module.DEFAULT_LIMITS or not isinstance(value, int) or isinstance(value, bool) \
                 or value <= 0:
             raise ValueError(f"limits.{name}: a known limit with a whole number above 0")

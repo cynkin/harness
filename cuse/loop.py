@@ -570,6 +570,9 @@ class Run:
         used = {"steps": (self.steps, limit("steps")),
                 "seconds": (int(time.monotonic() - self.started), limit("seconds")),
                 "tokens": (self.usage.prompt + self.usage.completion, limit("tokens"))}
+        if self.ctx.config.limit_by() == "cost":    # [limits] limit_by = "cost": USD caps, not tokens
+            del used["tokens"]
+            used["cost"] = (round(self.cost, 4), self.ctx.config.cost_cap())
         for name, (n, cap) in used.items():
             if n >= cap:
                 return name

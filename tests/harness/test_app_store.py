@@ -117,7 +117,7 @@ def test_settings_round_trip_and_keep_comments(tmp_path):
     new = config_module.load(path)
     assert store.settings(new) == {
         "mode": "goal", "toolsets": ["core", "files", "web"], "memory": False, "desktop": {"handover": "off", "handover_key": "alt+x"},
-        "limits": {**config_module.DEFAULT_LIMITS, "steps": 30, "seconds": 120},
+        "limits": {**config_module.DEFAULT_LIMITS, "steps": 30, "seconds": 120, "limit_by": "tokens", "cost": 0.0},
         "browser": {"use": "headless"},
         "models": {"driver": ["deepseek:deepseek-v4-pro"], "checker": ["deepseek:deepseek-flash"]},
         "effort": {"driver": None, "strong": None, "checker": None, "helper": None}}
@@ -127,6 +127,7 @@ def test_settings_round_trip_and_keep_comments(tmp_path):
 @pytest.mark.parametrize("body", [
     {"mode": "yolo"}, {"limits": {"steps": -1}}, {"limits": {"nope": 3}}, {"toolsets": ["rm"]},
     {"models": {"driver": ["nobody:m"]}}, {"browser": {"use": "chrome"}}, {"memory": "yes"},
+    {"limits": {"limit_by": "money"}}, {"limits": {"cost": 0}}, {"limits": {"cost": "5"}},
 ])
 def test_wrong_settings_write_nothing(tmp_path, body):
     path = tmp_path / "cuse.toml"

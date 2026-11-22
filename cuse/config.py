@@ -35,6 +35,7 @@ DEFAULT_LIMITS = {
     "result_chars": 6000, "context_tokens": 60_000, "approval_seconds": 300,
     "step_tokens": 4000, "tasks": 20,
 }
+LIMIT_BY = ("tokens", "cost")                   # [limits] limit_by: what caps a run's spend
 DEFAULT_TOOLSETS = ["core", "browser", "app", "shell", "files", "web", "system", "agents", "memory", "mcp",
                     "screen"]
 # The permission modes, strictest first: a project file may only move a run to the left.
@@ -83,6 +84,18 @@ class Config:
 
     def limit(self, name: str) -> int:
         return int(self.limits.get(name, DEFAULT_LIMITS[name]))
+
+    def limit_by(self) -> str:
+        """[limits] limit_by: "tokens" (default) or "cost"; "cost" needs [limits] cost (USD) above 0."""
+        by = str(self.limits.get("limit_by", "tokens")).lower()
+        return "cost" if by == "cost" and self.cost_cap() > 0 else "tokens"
+
+    def cost_cap(self) -> float:
+        """[limits] cost: the most a run may spend, in USD; 0 when unset."""
+        try:
+            return max(0.0, float(self.limits.get("cost", 0) or 0))
+        except (TypeError, ValueError):
+            return 0.0
 
     def tool_loading(self) -> str:
         """[limits] tool_loading: "auto" (default), "lazy" or "all" (local-harness.md section 3)."""
