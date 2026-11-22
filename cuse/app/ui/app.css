@@ -1875,6 +1875,18 @@ ul.md-list ul.md-list { list-style-type: circle; }
 .det-summary { display: flex; flex-direction: column; padding: 4px 2px; }
 .det-group { margin-bottom: var(--head-gap, 20px); }
 .det-h { font-size: 12px; font-weight: 600; letter-spacing: .02em; color: var(--text-2); margin-bottom: 8px; }
+/* Settings as a centred overlay (not a side pane), opened from the sidebar's footer. */
+.set-shade { inset: 0; justify-content: center; align-items: center; padding: 32px; }
+.set-shade .settings { width: min(980px, 100%); height: min(760px, 100%); border: 1px solid var(--line-strong); border-radius: 14px; overflow: hidden; animation: m-dialog var(--m) var(--ease-out) both; }
+@keyframes m-dialog { from { opacity: 0; transform: translateY(8px) scale(.985); } to { opacity: 1; transform: none; } }
+/* The sidebar's footer: the profile chip and Settings, bottom left. */
+.tcol-foot { margin-top: auto; display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-top: 1px solid var(--line); }
+.tcol-me { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 6px; border: 0; border-radius: 8px; background: transparent; color: var(--text); cursor: pointer; text-align: left; }
+.tcol-me:hover, .tcol-foot .tb-btn:hover { background: var(--bg-hover); }
+.tcol-avatar { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 11px; font-weight: 600; }
+.tcol-me-text { display: grid; min-width: 0; line-height: 1.2; }
+.tcol-me-name { font-size: 12.5px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tcol-me-sub { font-size: 11px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Workspaces: the list's filter box, the new-task picker and its add form */
 .ws-filter-row { display: flex; align-items: center; gap: 6px; margin: 4px 10px 6px; padding: 0 8px; height: 28px; border: 1px solid var(--line); border-radius: 6px; color: var(--text-3); }
 .ws-filter-row:focus-within { border-color: var(--accent); }

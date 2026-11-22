@@ -26,7 +26,7 @@ export function mountNav(places, end, column) {
   el.settings = tb('settings', 'Settings (Ctrl+,)', () => (state.view === 'settings' ? closeSettings() : openSettings()), { 'aria-keyshortcuts': 'Control+,' });
   clear(places, h('span', { class: 'tb-group' }, el.back, el.fwd),
     h('div', { class: 'switch', role: 'group', 'aria-label': 'Places' }, el.tasks, el.harness),
-    h('span', { class: 'tb-group' }, el.toggle, el.settings, tb('question', 'Help: where things are, and keyboard shortcuts (?)', () => openHelp(), { 'aria-keyshortcuts': '?' })));
+    h('span', { class: 'tb-group' }, el.toggle, tb('question', 'Help: where things are, and keyboard shortcuts (?)', () => openHelp(), { 'aria-keyshortcuts': '?' })));
 
   el.need = h('button', { class: 'need-jump', type: 'button', onclick: nextNeedsYou, 'aria-keyshortcuts': 'Control+J', title: 'Go to the next task that needs you (Ctrl+J)', hidden: true });
   clear(end, el.need);
@@ -43,7 +43,19 @@ export function mountNav(places, end, column) {
       h('button', { class: 'tcol-new', type: 'button', onclick: () => openNewTask(), 'aria-keyshortcuts': 'Control+N', title: 'New task (Ctrl+N)' }, icon('plus'), h('span', null, 'New task')),
       h('button', { class: 'tcol-find', type: 'button', onclick: () => openPalette(), 'aria-keyshortcuts': 'Control+K', title: 'Search tasks and commands (Ctrl+K)' }, icon('search'), h('span', null, 'Search'), h('kbd', null, 'Ctrl K'))),
     h('div', { class: 'ws-filter-row' }, icon('folder'), el.wsFilter),
-    el.list);
+    el.list,
+    // Bottom left: who is using cuse on this PC, and Settings (an overlay).
+    el.foot = h('div', { class: 'tcol-foot' },
+      el.me = h('button', { class: 'tcol-me', type: 'button', title: 'Your profile and this PC (Settings › About)', onclick: () => openSettings('about') }),
+      el.settings));
+  const drawMe = () => {
+    const name = state.info?.user || 'You';
+    const initials = name.split(/[\s._-]+/).filter(Boolean).slice(0, 2).map((x) => x[0].toUpperCase()).join('') || 'Y';
+    const prof = state.info?.config?.profile;
+    clear(el.me, h('span', { class: 'tcol-avatar', 'aria-hidden': 'true' }, initials),
+      h('span', { class: 'tcol-me-text' }, h('span', { class: 'tcol-me-name' }, name), h('span', { class: 'tcol-me-sub' }, prof ? `Profile: ${prof}` : 'This PC')));
+  };
+  on(['info'], drawMe); drawMe();
   on(['workspaces'], schedule);
   on(['sessions', 'sessionsStatus', 'current', 'view', 'pinnedSessions', 'pending', 'events', 'runstatus'], schedule);
   on(['view', 'current', 'panels', 'history', 'sessions', 'runstatus'], renderBar);

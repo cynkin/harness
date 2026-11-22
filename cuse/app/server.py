@@ -310,7 +310,16 @@ def state(app, **_):
     return {"version": app.version, "home": str(cfg.root), "workdir": str(app.runs.workdir(cfg)),
             "first_run": first_run(cfg),
             "config": {**store.settings(cfg), "max_running": app.runs.max_running},
-            "providers": _providers(cfg), "locks": org_locks()}
+            "providers": _providers(cfg), "locks": org_locks(), "user": _user_name()}
+
+
+def _user_name() -> str:
+    """The Windows account's name, for the sidebar's profile chip (this PC only)."""
+    import getpass
+    try:
+        return getpass.getuser()
+    except Exception:
+        return ""
 
 
 def org_locks() -> dict:
