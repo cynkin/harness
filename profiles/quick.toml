@@ -1,0 +1,7 @@
+description = "A quick answer or a small action: low effort, a short budget."
+mode = "edits"
+toolsets = ["core", "web", "files", "browser", "app", "shell"]
+effort = "low"
+[limits]
+steps = 15
+seconds = 180

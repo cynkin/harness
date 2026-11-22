@@ -978,6 +978,17 @@ def profiles_list(app, **_):
             for p in profiles.listing(Path(cfg.root), app.runs.workdir(cfg))]
 
 
+@route("POST", "/api/presets")
+def presets_create(app, body, **_):
+    """Save settings as a new preset (a home profile): name, description, brief, mode, toolsets,
+    effort, limits, memory; overwrite=true replaces one of the same name."""
+    from .. import profiles
+    try:
+        return profiles.create(Path(app.config().root), body or {})
+    except profiles.ProfileError as e:
+        raise ApiError(400, str(e)) from None
+
+
 @route("PUT", "/api/keys/{provider}")
 def put_key(app, provider, body, **_):
     store.set_key(provider, body.get("key", ""), app.config().root)

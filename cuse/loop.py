@@ -185,7 +185,8 @@ def run(goal: str, *, config: Config | None = None, approver=None, session: Sess
             agents_line = agentdefs.listing(defs)
             for p in problems:
                 session.append("agent_definition", ok=False, error=p)
-        extra = "\n\n".join(p for p in (rules, skills.extra(
+        brief = f"This run's preset: {config.profile['brief']}" if fresh and config.profile.get("brief") else ""
+        extra = "\n\n".join(p for p in (rules, brief, skills.extra(
             config.root, memory=config.memory if memory is None else memory,
             skills_index="skill_view" in tools), agents_line) if p)
     ctx = Context(goal=session.goal or goal, session=session, workdir=Path(workdir or Path.cwd()),

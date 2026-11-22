@@ -1,0 +1,8 @@
+description = "Code in the working folder: read, edit, run the tests; shell outside the sandbox asks."
+brief = "Coding: read the code before changing it, keep changes small, run the project's tests after each change, and report what passed."
+mode = "edits"
+toolsets = ["core", "files", "shell", "web", "agents", "memory"]
+effort = "high"
+[limits]
+steps = 200
+seconds = 3600

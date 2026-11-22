@@ -1,0 +1,4 @@
+description = "Builds its own tools: may write skills, plugins, commands and agent definitions as it needs them (each write outside the working folder passes the gate)."
+brief = "You may extend yourself. When a reusable procedure would help, write it: a skill as {home}/skills/<name>/SKILL.md, a slash command as {home}/commands/<name>.md, an agent definition as {home}/agents/<name>.md, a plugin with `cuse plugin new <name>` (then edit {home}/plugins/<name>). Keep each one small and say in the answer what you added."
+mode = "edits"
+toolsets = ["core", "files", "shell", "web", "browser", "agents", "memory"]

@@ -1,0 +1,7 @@
+description = "Research on the web: read widely, compare sources, write a cited report in the working folder."
+brief = "Research: read several independent sources, prefer primary ones, and cite each fact with its URL. Write the report to a markdown file in the working folder."
+mode = "edits"
+toolsets = ["core", "web", "browser", "files", "memory", "agents"]
+effort = "medium"
+[limits]
+steps = 120

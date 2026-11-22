@@ -18,7 +18,7 @@ from pathlib import Path
 from .config import DEFAULT_LIMITS, EFFORTS, MODES, PROJECT_FILE, Config, narrow
 
 NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,40}$")
-KEYS = {"description", "mode", "toolsets", "effort", "models", "limits", "sandbox", "memory", "mcp"}
+KEYS = {"description", "brief", "mode", "toolsets", "effort", "models", "limits", "sandbox", "memory", "mcp"}
 LATER = {"agents", "hooks"}            # in the design; not applied yet, named when present
 
 
@@ -82,12 +82,15 @@ def apply(cfg: Config, name: str, workdir: Path | None = None) -> dict:
     if level == "project":
         shaped = {k: v for k, v in data.items() if k in ("mode", "toolsets", "limits", "memory")}
         narrow(cfg, shaped)
-        for k in set(data) - set(shaped) - {"description", "mcp"}:
+        for k in set(data) - set(shaped) - {"description", "mcp", "brief"}:
             cfg.ignored.append(f"profile {name}: {k} (a profile in the working folder may only narrow)")
     else:
         _set(cfg, data, path)
     info = {"name": name, "sha256": hashlib.sha256(raw).hexdigest(), "level": level, "path": str(path),
             "later": sorted(set(data) & LATER)}
+    if level == "home" and isinstance(data.get("brief"), str) and data["brief"].strip():
+        # A line for the first message: what this preset is for. {home} is the cuse home folder.
+        info["brief"] = data["brief"].strip().replace("{home}", str(Path(cfg.root)))[:2000]
     cfg.profile = info
     return info
 
@@ -127,3 +130,35 @@ def _set(cfg: Config, data: dict, path: Path) -> None:
         cfg.sandbox = {**(cfg.sandbox or {}), "shell": shell}
     if "memory" in data:
         cfg.memory = bool(data["memory"])
+
+
+CREATE_KEYS = {"name", "description", "brief", "mode", "toolsets", "effort", "limits", "memory", "overwrite"}
+
+
+def create(root: Path, body: dict) -> dict:
+    """Write <home>/profiles/<name>.toml from a settings body (POST /api/presets). Checked by
+    applying it to a fresh Config first: nothing is written when any part is wrong."""
+    from .app.store import _value
+    if not isinstance(body, dict) or set(body) - CREATE_KEYS:
+        raise ProfileError(f"a preset takes {', '.join(sorted(CREATE_KEYS - {'overwrite'}))}")
+    name = str(body.get("name") or "")
+    if not NAME.match(name):
+        raise ProfileError(f"{name!r} is not a preset name (lower-case letters, digits, - and _)")
+    path = Path(root) / "profiles" / f"{name}.toml"
+    if path.exists() and not body.get("overwrite"):
+        raise ProfileError(f"a preset {name!r} exists; send overwrite=true to replace it")
+    lines, tables = [], []
+    for k in ("description", "brief", "mode", "toolsets", "effort", "memory"):
+        if body.get(k) is not None:
+            lines.append(f"{k} = {_value(body[k])}")
+    limits = body.get("limits") or {}
+    if not isinstance(limits, dict):
+        raise ProfileError("limits is a table of limits")
+    if limits:
+        tables.append("[limits]\n" + "\n".join(f"{k} = {_value(v)}" for k, v in limits.items()))
+    text = "\n".join(lines + tables) + "\n"
+    data = tomllib.loads(text)
+    _set(Config(root=Path(root)), data, path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return {"name": name, "level": "home", "description": str(body.get("description") or ""), "path": str(path)}
