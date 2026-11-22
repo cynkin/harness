@@ -154,7 +154,7 @@ def task_start(args: dict, ctx: Context) -> ToolResult:
     give = budget(ctx, args.get("budget") or {}, held)
     if isinstance(give, ToolResult):
         return give
-    child = prepare(args, ctx, limits=give)
+    child = prepare(args, ctx, limits=give, kind="task")
     if isinstance(child, ToolResult):
         return child
     with b.lock:
@@ -162,7 +162,7 @@ def task_start(args: dict, ctx: Context) -> ToolResult:
     stop, inbox = threading.Event(), queue.Queue()
     task = {"id": tid, "title": child["task"][:120], "agent": child["agent"].name if child["agent"] else "",
             "state": "queued", "parent": None, "budget": give, "spent": {}, "claims": claims,
-            "result": "", "steps": 0, "session": str(child["path"]), "branch": child.get("branch", ""),
+            "result": "", "steps": 0, "session": str(child["path"]), "session_id": child["session_id"], "branch": child.get("branch", ""),
             "_stop": stop, "_inbox": inbox}
     with b.lock:
         b.tasks[tid] = task

@@ -47,8 +47,8 @@ def test_a_task_runs_and_its_answer_comes_back(tmp_path):
 def _hold(monkeypatch, started):
     """prepare and loop.run replaced: the child just waits for its stop event."""
     from cuse.tools import agents
-    monkeypatch.setattr(agents, "prepare", lambda args, ctx, limits=None: {
-        "n": 1, "path": ctx.session.dir, "agent": None, "task": args["task"],
+    monkeypatch.setattr(agents, "prepare", lambda args, ctx, limits=None, kind="delegate": {
+        "n": 1, "path": ctx.session.dir, "session_id": "child", "agent": None, "task": args["task"],
         "kwargs": {"state": {}, "extra": ""}})
 
     def run(task, cancel, **kw):

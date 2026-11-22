@@ -145,3 +145,11 @@ Built and tested in code (`tests/test_processes.py`, `tests/harness/test_cost_li
   had no screen tools and guessed app_click_at coordinates (9 misses in one run); and provenance
   crashed the run on a file read on another drive (commonpath ValueError, now "private").
   In `ask` mode with nobody at the prompt, screen_click is asked (by_sight) and refused: correct.
+
+## 23 Nov: delegated work is its own conversation
+
+`docs/designs/child-sessions.md`. `delegate` and `task_start` children are top-level sessions
+next to the parent (start event `parent`, `parent_n`, `kind`, `agent`; same workdir). The parent's
+log gets a `child` event. Session summaries carry `parent` and `children`. A child shows as running
+while its parent runs. Tests: `tests/test_child_sessions.py`. Live-run: two delegates showed as two
+linked sessions, and one was continued with `follow_up`. Not done: the UI links (UI session).
