@@ -52,6 +52,7 @@ UNCHANGED = 3           # this many actions in a row that changed nothing is a s
 ADVICE_WORDS = 120
 RETRIES = 3             # a model call that could not reach any model is tried again this often
 RETRY_WAIT = 30         # seconds between those tries
+CACHE_HITTING = 0.5     # the last call's cached share at which early stubs are skipped (compact())
 # A sub-agent cannot spawn its own, cannot ask the person, and leaves memory and skills alone.
 PARENT_ONLY = {"delegate", "ask_user", "remember", "memory_rewrite", "skill_save"}
 # A note the person sent while the run works (the desktop app puts it in ctx.state["inbox"]).
@@ -366,6 +367,7 @@ class Run:
         self.children = 0               # sub-agents that ran
         self.tally = threading.Lock()   # children report from their own threads
         self.last_prompt = None         # (real prompt tokens, messages sent) of the last reply
+        self.last_hit = 0.0             # the last reply's cached share of its prompt
         self.compacted_at = None        # the prompt size just after the last compaction
         self.over_limit_logged = False
         self.early_at = None            # the prompt size after the last early stub pass (O4)
@@ -598,7 +600,11 @@ class Run:
         size = context.tokens(messages, self.last_prompt)
         # Stage 0 (O4): past half the limit, old long results become stubs early. Once per
         # crossing: again only after the prompt has grown by a sixth of the limit since.
-        if size > limit // 2 and (self.early_at is None or size >= self.early_at + limit // 6):
+        # Not while the provider's cache is hitting (22 Nov): a stub rewrites the middle of the
+        # history, so everything after it is sent again at the full price (DeepSeek: a cached
+        # token is 2% of a missed one); the stubs never earn that back before compaction.
+        hitting = getattr(self, "last_hit", 0.0) >= CACHE_HITTING
+        if size > limit // 2 and not hitting and (self.early_at is None or size >= self.early_at + limit // 6):
             before = context.estimate(messages)
             if context.early(self.session):
                 self.last_prompt = None
@@ -685,6 +691,7 @@ class Run:
             if cap and reply.usage.completion >= cap and any(c.error for c in reply.tool_calls):
                 self.remind("cut", prompts.REPLY_CUT.format(cap=cap))
         self.last_prompt = (reply.usage.prompt, len(messages))
+        self.last_hit = reply.usage.cached / reply.usage.prompt if reply.usage.prompt else 0.0
         if tools and self.profile.get("parallel_calls") is False and len(reply.tool_calls) > 1:
             # One call per reply: the first runs; the rest are dropped from the log too, so
             # every logged call has its result (a hosted fallback refuses one without).
@@ -1149,6 +1156,14 @@ class Run:
         (folder / str(n)).mkdir(parents=True, exist_ok=True)
         log = Session(f"{self.session.id}/review/{n}", folder / str(n))
         files = review.written(self.session.events(), self.ctx.workdir, self.turn_started)
+        lines = list(turn.get("lines") or [])
+        try:
+            quick = review.quick_pass(turn["request"], lines, files, answer, self.checker)
+        except Exception:               # the reviewer decides, as before
+            quick = None
+        if quick is not None:
+            log.append("review_verdict", lines=quick.lines, steps=0, seconds=quick.seconds, quick=True)
+            return quick
         return review.review(turn["request"], list(turn.get("lines") or []), files, answer,
                              reviewer=self.reviewer, ctx=self.ctx, parent_tools=self.tools,
                              background=background, count=self.count, log=log)

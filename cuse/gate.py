@@ -684,6 +684,67 @@ def mask(text: str) -> str:
     return "".join(out)
 
 
+# ---------------------------------------------------------------- pure reads (speed, 22 Nov)
+# A line made only of commands that read is allowed without the checker's question: that question
+# cost about a second per command and raised plain reads to "ask" (21 Nov: Get-NetIPConfiguration
+# and Test-Connection were asked as "changes Windows"). Strict: any word not known to read sends
+# the line to the checker as before, so a miss here only costs the old second.
+READ_VERBS = {"get", "test", "select", "format", "where", "sort", "measure", "group", "compare",
+              "find", "resolve", "convertto", "convertfrom", "join", "split"}
+READ_VERB_NOUNS = {"write-output", "write-host", "write-verbose", "write-information", "out-string",
+                   "out-host", "out-null", "foreach-object", "import-module"}
+READ_HEADS = {"ls", "dir", "gci", "cat", "gc", "type", "echo", "pwd", "whoami", "hostname", "systeminfo",
+              "tasklist", "netstat", "ping", "tracert", "nslookup", "where", "where.exe", "which", "wc", "head",
+              "tail", "sort", "uniq", "findstr", "grep", "rg", "tree", "date", "ver", "select", "sls", "ft", "fl",
+              "if", "else", "elseif", "foreach", "for", "in", "true", "false", "null", "-not", "!"}
+READ_GIT = re.compile(r"^git\s+(?:status|log|diff|show|blame|rev-parse|ls-files|describe|shortlog"
+                      r"|remote\s+-v|branch(?:\s+(?:-a|-r|-v|-vv|--list|--show-current))*)\b(?!.*\s-[dDmM]\b)")
+READ_IPCONFIG = re.compile(r"^ipconfig(?:\s+/all)?\s*$", re.I)
+VERB_NOUN = re.compile(r"(?<![\w$.\-])([A-Za-z]+)-([A-Za-z][\w]*)(?![\w-])")
+CHANGING_CALL = re.compile(r"(?:\.|::)(?:Delete|Remove|Kill|Stop|Start|Move|Copy|Create|Write|Append|Set|"
+                           r"Replace|Encrypt|Decrypt|Save|Close|Dispose|Invoke|Execute|Open)\w*\s*\(", re.I)
+PIECES = re.compile(r"(;|\|\||&&|\||\{|\}|\(|\)|\n|=)")
+
+
+def pure_read(command: str, cwd: str) -> bool:
+    """True when every command of the line only reads (Get-*, Select-*, ls, git status, ...),
+    nothing is redirected into a file, and no method that changes things is called."""
+    text = (command or "").strip()
+    if not text or len(text) > 4000:
+        return False
+    masked = mask(text)
+    if CHANGING_CALL.search(masked) or re.search(r"(?<![\w-])(?:iex|invoke-expression)\b|`", masked, re.I):
+        return False
+    for seg in segments(text, cwd):
+        if seg.writes or seg.deletes:
+            return False
+    for m in VERB_NOUN.finditer(masked):
+        verb, whole = m.group(1).lower(), m.group(0).lower()
+        if verb not in READ_VERBS and whole not in READ_VERB_NOUNS:
+            return False
+    parts = PIECES.split(masked)
+    for i in range(0, len(parts), 2):
+        piece = parts[i].strip()
+        if not piece:
+            continue
+        after = parts[i + 1] if i + 1 < len(parts) else ""
+        head = piece.split()[0].lower()
+        if after == "=" and re.fullmatch(r"[$@]?[\w.:]+", piece):
+            continue                            # a variable or a hash key being given a value
+        if head[0] in "$'\"@[0123456789," or head in ("-and", "-or", "-eq", "-ne", "-match", "-like"):
+            continue                            # a value, a variable or an operator, not a command
+        if READ_GIT.match(piece) or READ_IPCONFIG.match(piece):
+            continue
+        m = VERB_NOUN.fullmatch(head)
+        if m and (m.group(1).lower() in READ_VERBS or head in READ_VERB_NOUNS):
+            continue
+        if head not in READ_HEADS:
+            return False
+        if head in ("find",) and re.search(r"-delete|-exec", piece):
+            return False
+    return True
+
+
 # Calls in code (a script, python -c "...") that change files; the shell's own commands are read
 # from the parsed line instead. Redirect-like `>` in code is a comparison, never a write.
 CODE_KINDS = [
@@ -1079,6 +1140,8 @@ def _shell(call: Call, command: str, cwd: str, ctx) -> None:
     if written and not deletes and not sends and all(inside(p, roots) and _named_by_person(p, ctx)
                                                      for p in written):
         return
+    if not call.kinds and pure_read(command, cwd):
+        return                                  # only reads: no checker question (speed, 22 Nov)
     if all(DEFAULT.get(k) == "allow" for k in call.kinds):
         mine = [str(p) for p in map(Path, created) if any(_key(p) == _key(q) for q in deletes + changed)]
         facts = (f"Request: {getattr(ctx, 'goal', '')}\nCommand: {command}\nFolder: {cwd}\n"

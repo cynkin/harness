@@ -22,6 +22,7 @@ different model from the driver's is used whenever cuse.toml's checker chain nam
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import threading
 import time
@@ -376,6 +377,64 @@ def _parse(args: dict, lines: list[str]) -> list[dict]:
     return [{"n": i, "line": line, "verdict": got.get(i, ("cannot_tell", ""))[0],
              "evidence": got.get(i, ("", "the reviewer gave no verdict on this line"))[1]}
             for i, line in enumerate(lines, 1)]
+
+
+# ---- the quick pass: Jev on the files as written (speed, 22 Nov) --------------------------------
+# The reviewer's replies took 10 to 16 seconds. Before it runs, code reads the files the run wrote
+# and Jev (0.3 s a question, all lines at once) is asked whether they show each line. Only a sure
+# yes on every line ends the review here; anything less, and any line that needs a value
+# recomputed from the source, goes to the reviewer exactly as before. Jev never fails a line.
+JEV_MET = 0.9
+QUICK_FILES = 6
+QUICK_CHARS = 2500
+COMPUTED = re.compile(r"\b(?:counts?|sums?|totals?|average|mean|median|how many|number of|calculat\w*|comput\w*"
+                      r"|rank\w*|percent\w*|differen\w*|cheapest|fastest|slowest|largest|smallest|highest"
+                      r"|lowest|most|least|correct\w*|accurate\w*|match\w*|equals?|runs?|passe?s?|works?"
+                      r"|tests?|fail\w*|fix\w*)\b", re.I)
+QUICK_QUESTION = ("Do the files below, as they are on disk now, show by themselves that this is true: {line} "
+                  "The agent's answer is its own claim and proves nothing.")
+
+
+def _quick_facts(request: str, files: list[str], answer: str) -> str:
+    parts = [f"Request: {request.strip()}", f"The agent's answer (a claim, not proof): {str(answer or '')[:800]}"]
+    shown = 0
+    for s in files:
+        if shown >= QUICK_FILES:
+            break
+        p = Path(s)
+        try:
+            if not p.is_file() or p.stat().st_size > 2_000_000:
+                continue
+            text = p.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if "\x00" in text[:2000]:
+            continue
+        cut = text[:QUICK_CHARS] + (f"\n...({len(text) - QUICK_CHARS} more characters)" if len(text) > QUICK_CHARS else "")
+        parts.append(f"--- file {p} ({len(text)} characters) ---\n{cut}")
+        shown += 1
+    return "\n\n".join(parts) if shown else ""
+
+
+def quick_pass(request: str, lines: list[str], files: list[str], answer: str, checker) -> Verdict | None:
+    """Every line met by Jev's sure yes on the written files, or None (the reviewer decides)."""
+    if not lines or not hasattr(checker, "jev_p") or any(COMPUTED.search(line) for line in lines):
+        return None
+    if not any(getattr(m, "kind", "") == "jev" for m in getattr(checker, "models", []) or []):
+        return None
+    facts = _quick_facts(request, files, answer)
+    if not facts:
+        return None
+    started = time.monotonic()
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=min(8, len(lines))) as pool:
+        ps = list(pool.map(lambda line: checker.jev_p(QUICK_QUESTION.format(line=line), facts), lines))
+    if any(p is None or p < JEV_MET for p in ps):
+        return None
+    return Verdict(lines=[{"n": i, "line": line, "verdict": "met",
+                           "evidence": f"the files as written show it (Jev, p={p:.2f})"}
+                          for i, (line, p) in enumerate(zip(lines, ps), 1)],
+                   steps=0, seconds=round(time.monotonic() - started, 1))
 
 
 def review(request: str, lines: list[str], files: list[str], answer: str, *, reviewer, ctx: Context,

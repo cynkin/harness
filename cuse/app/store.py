@@ -45,7 +45,13 @@ chain = ["deepseek:deepseek-v4-pro"]
 chain = ["deepseek:deepseek-flash"]
 
 [models.checker]
-chain = ["deepseek:deepseek-flash"]
+chain = ["jev:jev-latest", "deepseek:deepseek-flash"]   # Jev answers in 0.3 s (Flash 0.7-1 s); no Jev key: Flash
+
+[providers.jev]
+kind = "jev"
+url = "https://api.typesafe.ai/v1/systemone"
+key_env = "JEV_API_KEY"
+timeout = 20
 
 [providers.deepseek]
 kind = "openai"
