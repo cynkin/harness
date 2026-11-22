@@ -105,3 +105,23 @@ went to DeepSeek. The bench's approver had said yes to every question. See "Fixe
 - `--yes` answers every approval; it is for sandboxes, not for real accounts.
 - Undo does not remove files a change newly created.
 - `scripts/bench.py` `open_page` still starts an unseeded browser profile on every run.
+
+## 22 Nov: held processes, cost limit, presets, plugins, clean answers
+
+Built and tested in code (`tests/test_processes.py`, `tests/harness/test_cost_limit.py`,
+`tests/test_presets.py`, `tests/test_plugin_create.py`, `tests/test_answer_format.py`). Not live-run.
+
+- Held processes (`docs/designs/held-processes.md`): background shell commands and app launches
+  are registered per run (`ctx.state["started_pids"]`, `<session>/processes.json`); tools
+  `process_list`, `process_stop`; `GET /api/processes`, `POST /api/processes/<pid>/stop`. A stop is
+  by registered pid only, and refused when the pid has been reused. Untested live: an app_open of a
+  single-instance app that was already running (should not register).
+- `[limits] limit_by = "tokens" | "cost"` and `[limits] cost` (USD) (`docs/designs/cost-limit.md`).
+- Presets `creator`, `research`, `coder`, `quick`; profile key `brief`; `POST /api/presets`
+  (`docs/designs/presets.md`). The creator's writes to the home folders ask as `outside_workdir`
+  (allowed without a question in goal mode).
+- Plugins `page-tools` and `form-helpers` in `plugins/defaults/`; `cuse plugin new <name>`,
+  `cuse plugin defaults`, `POST /api/plugins` (`docs/designs/plugin-create.md`).
+- finish's answer is asked for as clean markdown: result line, bullets of what changed, files and
+  commands. Not yet seen on a live run.
+- UI for all of these: the UI session's.

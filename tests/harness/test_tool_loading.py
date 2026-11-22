@@ -48,7 +48,7 @@ def names(tools):
     return [t["function"]["name"] for t in tools]
 
 
-CORE = ["ask_user", "do_steps", "finish", "note", "replay", "run_plan", "tool_search", "update_plan", "use_tools", "wait"]
+CORE = ["ask_user", "do_steps", "finish", "note", "process_list", "process_stop", "replay", "run_plan", "tool_search", "update_plan", "use_tools", "wait"]
 
 
 def test_lazy_starts_with_core_and_the_set_list(tmp_path, monkeypatch):
@@ -135,7 +135,7 @@ def test_off_is_todays_list_and_messages(tmp_path, monkeypatch):
     _, off, _ = go(tmp_path, reply(PLAN), reply(done()), loading="all")
     assert auto.seen[0]["wire"] == off.seen[0]["wire"]
     assert auto.seen[0]["messages"] == off.seen[0]["messages"]
-    assert names(off.seen[0]["tools"]) == ["ask_user", "do_steps", "finish", "note", "read_file", "replay", "run_plan", "update_plan",
+    assert names(off.seen[0]["tools"]) == ["ask_user", "do_steps", "finish", "note", "process_list", "process_stop", "read_file", "replay", "run_plan", "update_plan",
                                            "wait", "web_search", "write_file"]
 
 

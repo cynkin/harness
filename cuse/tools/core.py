@@ -262,7 +262,10 @@ register(Tool(
     description=('End the run. status "done" with the answer and the evidence from tool results, '
                  'or "cannot" with what blocked the goal. The answer is checked against the goal.'),
     parameters=params({"status": {"type": "string", "enum": ["done", "cannot"]},
-                       "answer": {"type": "string"},
+                       "answer": {"type": "string", "description":
+                                  "clean markdown: a short result line first; then \"- \" bullets of what "
+                                  "changed; then the files (`path`) and commands run, if any. No "
+                                  "preamble, no restating the goal"},
                        "evidence": {"type": "string"}}),
     run=finish, toolset="core"))
 

@@ -77,7 +77,8 @@ NO_TOOL_CALL = ("[harness] Your reply called no tool. Keep working with tools; t
                 "through finish (or ask_user, when only the person can help).")
 BUDGET_WARNING = "[harness] {used} of {cap} {name} used. Head for finish soon."
 OUT_OF_BUDGET = ("[harness] The {name} budget is used up and no more tools can run. Write a short "
-                 "summary: what was done, what was not, and any values found (only ones the tool "
+                 "summary as clean markdown: one line with where it stands, \"- \" bullets of what "
+                 "was done and what was not, then the files and commands, and any values found (only ones the tool "
                  "results showed).")
 PLAN_NOW = "[harness] Your plan as it stands. Update it if it no longer fits:\n{plan}"
 STALL = ("[harness] You seem stuck: {fact} Read the surface again, then change your approach "

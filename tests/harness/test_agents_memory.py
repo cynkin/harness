@@ -327,5 +327,5 @@ def test_delegate_to_a_defined_agent_takes_its_prompt_role_and_narrower_tools(tm
     first = seen[0].seen[0]
     assert "Review carefully." in str(first["messages"])
     assert names(first) - {t for t in names(first) if t in ("update_plan", "finish", "note", "ask_user",
-                                                             "do_steps", "replay", "run_plan", "wait")} <= {"echo"}
+                                                             "do_steps", "process_list", "process_stop", "replay", "run_plan", "wait")} <= {"echo"}
     assert "Agents you can hand work to" in str(parent.seen[0]["messages"])
