@@ -35,9 +35,9 @@ def _last_end(events: list[dict]) -> dict | None:
 def worth_proposing(session) -> bool:
     """A depth-0 run that ended done and verified, and stalled, had a finish refused, failed one
     tool three times, or took more than LONG_RUN steps."""
-    if "/sub/" in str(session.id).replace("\\", "/"):
-        return False
     events = session.events()
+    if "/sub/" in str(session.id).replace("\\", "/") or (events and events[0].get("parent")):
+        return False
     end = _last_end(events)
     if not end or end.get("status") != "done" or end.get("verified") != "yes":
         return False

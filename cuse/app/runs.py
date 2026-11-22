@@ -563,6 +563,9 @@ class Runs:
         except (Refused, OSError):
             return "error"
         end = next((e for e in reversed(events) if e["type"] == "end"), None)
+        parent = events[0].get("parent") if events else None
+        if end is None and parent and parent in self.live and self.running(parent):
+            return "running"            # a delegated child, run inside its parent's thread
         return end["status"] if end and end.get("status") in FINAL else "stopped"
 
     def summary(self, sid: str) -> dict:
@@ -577,7 +580,9 @@ class Runs:
                 "steps": end.get("steps") if end else sum(e["type"] == "assistant" for e in events),
                 "seconds": end.get("seconds") if end else None,
                 "cost": ((end or {}).get("usage") or {}).get("cost"),
-                "verified": (end or {}).get("verified", "")}
+                "verified": (end or {}).get("verified", ""),
+                # delegated work is its own conversation (child-sessions.md): links both ways
+                "parent": start.get("parent"), "children": [e["session"] for e in events if e["type"] == "child"]}
 
     def details(self, sid: str, start: dict | None = None) -> dict:
         """folder, mode, workdir, toolsets, model: from the start event (None for older sessions)."""
