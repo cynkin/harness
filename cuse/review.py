@@ -282,10 +282,21 @@ VERDICT_TOOL = Tool(
     run=lambda a, c: ToolResult("ok"), toolset="review", effect="read")
 
 
-def _absent(name: str, why: str) -> Tool:
-    return Tool(name=name, description=f"{name}: not available in this run ({why}).",
-                parameters=params({}), run=lambda a, c: ToolResult(f"{name} is not available in this run.", ok=False),
-                toolset="review", effect="read")
+ABSENT = "review-absent"                # the toolset of a tool the run cannot have
+
+
+def _absent(name: str, why: str, like: Tool | None = None) -> Tool:
+    """A tool this run cannot have. With `like` it keeps that tool's description and parameters, so
+    the schema bytes (and the cached prefix) are the same whether or not the run has it; only a call
+    answers that it is not available."""
+    return Tool(name=name, description=like.description if like else f"{name}: not available in this run ({why}).",
+                parameters=like.parameters if like else params({}),
+                run=lambda a, c: ToolResult(f"{name} is not available in this run ({why}).", ok=False),
+                toolset=ABSENT, effect="read")
+
+
+SURFACE_NOTE = "Read the page or window the run last worked in, as it is now."
+COMMAND_PARAMS = params({"command": {"type": "string", "description": "One PowerShell command."}})
 
 
 def tools_for(ctx: Context, parent_tools: dict[str, Tool] | None = None) -> dict[str, Tool]:
@@ -306,22 +317,25 @@ def tools_for(ctx: Context, parent_tools: dict[str, Tool] | None = None) -> dict
         if n in pool and pool[n].effect == "read" and not (no_web and n.startswith("web_")):
             tools[n] = pool[n]
         else:
-            tools[n] = _absent(n, "the run had no such tool")
+            tools[n] = _absent(n, "the run had no such tool", pool.get(n))
     if callable(ctx.state.get("surface_read")):
         read = ctx.state["surface_read"]
         tools["read_surface"] = Tool(
-            name="read_surface", description="Read the page or window the run last worked in, as it is now.",
+            name="read_surface", description=SURFACE_NOTE,
             parameters=params({}), run=lambda a, c: ToolResult(str(read() or "(empty)")),
             toolset="review", effect="read")
     else:
-        tools["read_surface"] = _absent("read_surface", "the run used no page or window")
+        tools["read_surface"] = _absent("read_surface", "the run used no page or window",
+                                        Tool(name="read_surface", description=SURFACE_NOTE, parameters=params({}),
+                                             run=None, toolset="review", effect="read"))
     if _sandbox_on(ctx.config):
         tools["run_check"] = Tool(
             name="run_check", description=RUN_CHECK_NOTE,
-            parameters=params({"command": {"type": "string", "description": "One PowerShell command."}}),
-            run=run_check, toolset="review", effect="read")
+            parameters=COMMAND_PARAMS, run=run_check, toolset="review", effect="read")
     else:
-        tools["run_check"] = _absent("run_check", "no sandbox")
+        tools["run_check"] = _absent("run_check", "no sandbox",
+                                     Tool(name="run_check", description=RUN_CHECK_NOTE, parameters=COMMAND_PARAMS,
+                                          run=None, toolset="review", effect="read"))
     return tools
 
 
@@ -494,7 +508,7 @@ def review(request: str, lines: list[str], files: list[str], answer: str, *, rev
                                                           workdir=ctx.workdir, background=background)}]
     if log is not None:
         log.append("review_start", first=messages[1]["content"],
-                   tools=sorted(n for n, t in tools.items() if "not available" not in t.description))
+                   tools=sorted(n for n, t in tools.items() if t.toolset != ABSENT))
     out = Verdict(shell=_sandbox_on(ctx.config))
     for step in range(STEPS):
         if ctx.cancel.is_set():

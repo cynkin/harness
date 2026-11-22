@@ -69,6 +69,7 @@ class ReviewerTally:
 
     def __init__(self):
         self.prompt = self.cached = self.completion = self.calls = 0
+        self.per_call: list[list[int]] = []     # [prompt, cached] of each reviewer call
 
     def install(self):
         from cuse import review
@@ -81,6 +82,7 @@ class ReviewerTally:
                 tally.prompt += int(getattr(usage, "prompt", 0) or 0)
                 tally.cached += int(getattr(usage, "cached", 0) or 0)
                 tally.completion += int(getattr(usage, "completion", 0) or 0)
+                tally.per_call.append([int(getattr(usage, "prompt", 0) or 0), int(getattr(usage, "cached", 0) or 0)])
                 if count is not None:
                     count(usage, model)
             return original(*a, count=both, **kw)
@@ -113,7 +115,7 @@ def cuse_row(task: bh.Task, args, tally: ReviewerTally, rep: int) -> dict:
         "tokens": r["prompt"] + r["completion"], "cost": r["cost"],
         "cache_hit": hit(r["cached"], r["prompt"]),
         "driver_cache_hit": hit(dc, dp), "reviewer_cache_hit": hit(rc, rp),
-        "reviewer_calls": tally.calls, "reviewer_prompt": rp,
+        "reviewer_calls": tally.calls, "reviewer_prompt": rp, "reviewer_per_call": list(tally.per_call),
         # Questions the person would have been asked: every gate question of the run.
         "questions": len(r.get("asked") or []),
         "asked": r.get("asked") or [],
