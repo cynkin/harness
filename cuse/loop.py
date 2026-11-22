@@ -1008,7 +1008,11 @@ class Run:
             if path:
                 full = os.path.realpath(os.path.join(str(self.ctx.workdir), path))
                 root = os.path.realpath(str(self.ctx.workdir))
-                if os.path.commonpath([root, full]) != root:
+                try:
+                    inside = os.path.commonpath([root, full]) == root
+                except ValueError:          # another drive (C: and E:) is never inside the folder
+                    inside = False
+                if not inside:
                     source, where = "private", path
             if tool.toolset == "memory":
                 source = "private"

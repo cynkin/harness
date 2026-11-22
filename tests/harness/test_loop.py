@@ -642,3 +642,14 @@ def test_a_drift_no_forces_a_replan():
              remind=lambda kind, text: said.append((kind, text)))
     loop.Run.drift(run, "[>] fix it")
     assert said and said[0][0] == "drift" and "browsing news" in said[0][1] and run.think_next
+
+
+def test_a_file_read_on_another_drive_is_private_not_a_crash():
+    from types import SimpleNamespace as NS
+    from cuse.types import ToolCall
+    saw = []
+    store = NS(saw=lambda source, text, **k: saw.append(source))
+    run = NS(ctx=NS(state={"provenance": store}, workdir="C:/work"), steps=1,
+             tools={"read_file": NS(toolset="files", effect="read")})
+    loop.Run.label(run, ToolCall("c", "read_file", {"path": "E:/other/x.txt"}), ToolResult("text"))
+    assert saw == ["private"]

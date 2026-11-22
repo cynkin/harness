@@ -2208,3 +2208,80 @@ h1, h2, h3 { font-family: var(--display); letter-spacing: -.005em; }
 }
 .pn-grip { width: 16px; font-size: 12px; opacity: .45; }
 .pn-tab:hover .pn-grip, .pn-tab.on .pn-grip { opacity: 1; }
+
+/* ==== v5: the minimal look the owner chose (22 Nov): neutral greys, few lines, one quiet purple ==== */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    --bg: #18181a; --bg-side: #1c1c1e; --bg-raised: #2a2a2d; --bg-sunk: #141416;
+    --bg-hover: #2a2a2c; --bg-sel: #303033; --line: #2a2a2c; --line-strong: #3d3d41;
+    --text: #ececee; --text-2: #c2c2c7; --text-3: #9c9ca3;
+    --accent: #8b7cf0; --accent-hover: #9d90f3; --accent-text: #ffffff; --accent-soft: #2c2840;
+    --focus: #8b7cf0; --link: #a99ef5; --bar-bg: #18181a;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #18181a; --bg-side: #1c1c1e; --bg-raised: #2a2a2d; --bg-sunk: #141416;
+  --bg-hover: #2a2a2c; --bg-sel: #303033; --line: #2a2a2c; --line-strong: #3d3d41;
+  --text: #ececee; --text-2: #c2c2c7; --text-3: #9c9ca3;
+  --accent: #8b7cf0; --accent-hover: #9d90f3; --accent-text: #ffffff; --accent-soft: #2c2840;
+  --focus: #8b7cf0; --link: #a99ef5; --bar-bg: #18181a;
+}
+:root[data-theme="black"] { --bg-raised: #161618; --bg-hover: #1c1c1e; --bg-sel: #242427; --accent: #8b7cf0; --accent-hover: #9d90f3; --accent-text: #ffffff; --accent-soft: #221f33; }
+:root:not([data-theme]), :root[data-theme="light"] { --bg: #ffffff; --bg-side: #f7f7f8; --bg-raised: #f2f2f4; --bg-hover: #ececef; --bg-sel: #e5e5e9; --line: #e8e8ec; --line-strong: #d3d3d9; --text: #1b1b1f; --text-2: #4b4b53; --text-3: #6e6e77; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme]) { --bg: #18181a; --bg-side: #1c1c1e; --bg-raised: #2a2a2d; --bg-hover: #2a2a2c; --bg-sel: #303033; --line: #2a2a2c; --line-strong: #3d3d41; --text: #ececee; --text-2: #c2c2c7; --text-3: #9c9ca3; } }
+.theme-card[data-theme-value="dark"] .theme-swatch i:nth-child(1) { background: #1c1c1e; }
+.theme-card[data-theme-value="dark"] .theme-swatch i:nth-child(2) { background: #2a2a2d; }
+.theme-card[data-theme-value="dark"] .theme-swatch i:nth-child(3), .theme-card[data-theme-value="black"] .theme-swatch i:nth-child(3), .theme-card[data-theme-value="system"] .theme-swatch i:nth-child(3) { background: #8b7cf0; }
+
+/* Buttons: primary is a filled grey with a thin edge; purple only where it says "go". */
+.btn.primary { background: var(--bg-raised); border: 1px solid var(--line-strong); color: var(--text); }
+.btn.primary:hover:not(:disabled) { background: var(--bg-sel); }
+.btn.primary kbd { color: var(--text-3); border-color: var(--line-strong); }
+
+/* Sidebar */
+.tcol { background: var(--bg-side); border-right: 1px solid var(--line); }
+.tcol-top { padding: 14px 14px 10px; }
+.tcol-new { flex: 1; justify-content: center; height: 38px; border-radius: 10px; background: var(--bg-raised); border: 1px solid var(--line-strong); color: var(--text); font-weight: 500; font-size: 13.5px; }
+.tcol-new:hover { background: var(--bg-sel); }
+.tcol-links { display: grid; gap: 2px; padding: 4px 8px 12px; }
+.tcol-link { display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px; border: 0; border-radius: 8px; background: transparent; color: var(--text); font-size: 13.5px; text-align: left; cursor: pointer; }
+.tcol-link:hover { background: var(--bg-hover); }
+.tcol-link .icon { width: 16px; height: 16px; color: var(--text-2); }
+.tcol-ws-head { display: flex; align-items: center; gap: 2px; padding: 4px 10px 6px 18px; color: var(--text-3); font-size: 13px; }
+.tcol-ws-head span { flex: 1; }
+.tcol-ws-head .tb-btn { color: var(--text-3); }
+.tcol-ws-head .tb-btn:hover { color: var(--text); background: var(--bg-hover); }
+.ws-filter-row { margin: 0 14px 8px; }
+.tlist .tgroup-head { display: flex; align-items: center; gap: 8px; padding: 8px 18px 4px; font: 400 13.5px/1.3 var(--font); letter-spacing: 0; text-transform: none; color: var(--text); }
+.tlist .tgroup.ws .tgroup-head .icon { width: 16px; height: 16px; color: var(--text-2); }
+.tlist .tgroup.ws .tgroup-n { display: none; }
+.tlist .tgroup.ws .trow { margin-left: 22px; }
+.tlist .trow { border-radius: 8px; }
+.tlist .trow.on, .tlist .trow[aria-current="true"] { background: var(--bg-hover); box-shadow: none; outline: 0; }
+
+/* New task: centred, pills above one box, a round send */
+.nt.nt-min { max-width: 900px; margin: 0 auto; min-height: 100%; display: flex; flex-direction: column; justify-content: center; padding: 48px 24px; gap: 12px; }
+.nt-min .nt-head { text-align: center; margin-bottom: 8px; }
+.nt-min .nt-title { font: 600 28px/1.2 var(--display); letter-spacing: -.01em; }
+.nt-pills { display: flex; gap: 6px; padding-left: 6px; }
+.nt-pill { display: inline-flex; align-items: center; gap: 6px; color: var(--text); font-weight: 600; font-size: 13.5px; }
+.nt-pill > .icon { width: 15px; height: 15px; color: var(--text-2); }
+.nt-pill .sel, .nt-pill select, .nt-pill .sel-btn { border: 0 !important; background: transparent !important; box-shadow: none !important; font-weight: 600; color: var(--text); padding-left: 2px; min-height: 0; height: 28px; }
+.nt-pill.quiet .sel, .nt-pill.quiet .sel-btn, .nt-pill.quiet select { font-weight: 500; color: var(--text-2); }
+.nt-min .nt-sheet { background: var(--bg-raised); border: 1px solid var(--line); border-radius: 18px; padding: 12px 12px 10px 16px; box-shadow: none; }
+.nt-min .nt-goal { background: transparent; border: 0; box-shadow: none; resize: none; min-height: 56px; padding: 4px 0; font-size: 14px; color: var(--text); }
+.nt-min .nt-goal:focus { outline: none; box-shadow: none; }
+.nt-bar { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.nt-bar-fill { flex: 1; }
+.nt-min .nt-attach { margin: 0; }
+.nt-min .attach-btn { width: 30px; height: 30px; border-radius: 50%; border: 1px solid var(--line-strong); }
+.nt-send { flex: none; width: 36px; height: 36px; border-radius: 50%; border: 0; display: grid; place-items: center; background: var(--accent); color: var(--accent-text); cursor: pointer; }
+.nt-send:hover { background: var(--accent-hover); }
+.nt-send:disabled { opacity: .5; cursor: default; }
+.nt-send .icon { width: 18px; height: 18px; stroke-width: 2; }
+.nt-send:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.nt-min .nt-modeline { justify-content: center; color: var(--text-3); font-size: 12.5px; }
+.nt-min .nt-more { align-self: center; }
+.nt-min .nt-ideas { margin-top: 8px; }
+.nt-min .nt-idea-row { justify-content: center; }
+.nt-min .nt-idea { border-radius: 999px; background: transparent; border: 1px solid var(--line-strong); }
