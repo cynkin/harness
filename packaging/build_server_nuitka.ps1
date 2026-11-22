@@ -45,6 +45,7 @@ if ($Variant -eq "sitepkgs") {
     "--include-data-files=$root\cuse.toml=defaults/cuse.toml" `
     "--include-data-files=$root\policy.toml=defaults/policy.toml" `
     "--include-data-dir=$root\skills=defaults/skills" `
+    "--include-data-dir=$root\plugins\defaults=plugins/defaults" `
     "--include-data-files=$root\agent\web\*.js=agent/web/" `
     "--include-data-files=$root\cuse\sandbox\site\sitecustomize.py=cuse/sandbox/site/sitecustomize.py" `
     (Join-Path $PSScriptRoot "server_entry.py")

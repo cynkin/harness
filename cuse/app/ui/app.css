@@ -2193,3 +2193,18 @@ h1, h2, h3 { font-family: var(--display); letter-spacing: -.005em; }
 .tick-list { display: grid; gap: 6px; margin-bottom: 12px; }
 .tick-row { align-items: flex-start; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; }
 .tick-row .block { display: block; margin-top: 2px; }
+/* Two groups side by side on the right need the room: the dock may take all but 360 px of the chat. */
+.pn-right.pn-row { width: min(var(--pn-right, 560px), calc(100% - 360px)); }
+.pn-right.pn-row .pn-group { min-width: 200px; }
+.pn-pane .ctx-big, .pn-pane .tech-big { min-width: 0; overflow-wrap: anywhere; }
+/* Narrow groups: pane content shrinks to the group instead of a 300 px minimum. */
+.tech-grid { grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); }
+.pn-group { container-type: inline-size; }
+@container (max-width: 320px) {
+  .ctx-pane .ctx-big { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .ctx-pane .ctx-big .btn { justify-self: start; }
+  .ctx-compact { flex-wrap: wrap; }
+  .ctx-compact > .input { flex-basis: 100%; }
+}
+.pn-grip { width: 16px; font-size: 12px; opacity: .45; }
+.pn-tab:hover .pn-grip, .pn-tab.on .pn-grip { opacity: 1; }

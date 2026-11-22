@@ -12,6 +12,7 @@ datas = [
     (str(ROOT / "cuse.toml"), "defaults"),
     (str(ROOT / "policy.toml"), "defaults"),
     (str(ROOT / "skills"), "defaults/skills"),
+    (str(ROOT / "plugins" / "defaults"), "plugins/defaults"),   # cuse.plugins.DEFAULTS: the shipped plugins
 ]
 datas += [(str(p), "agent/web") for p in (ROOT / "agent" / "web").glob("*.js")]
 datas += collect_data_files("uiautomation")        # its UIAutomationCore helper DLLs
