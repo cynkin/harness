@@ -541,7 +541,31 @@ function outcome(r, s, v, end, onPath) {
     end?.answer ? h('div', { class: 'msg-text md' }, md(end.answer, { onPath })) : null,
     end?.error && kind === 'stop' && end.error.trim().includes('\n') ? h('pre', { class: 'answer-error mono' }, end.error) : null,
     !end?.answer && !end?.error && kind !== 'stop' ? h('p', { class: 'muted' }, 'The run ended without an answer.') : null,
+    summaryFoot(r, end, onPath),
     next.length ? h('div', { class: 'next-row' }, next) : null);
+}
+
+// Under the final answer, like a change summary: the files this turn changed and the commands
+// it ran, each opening to the list (a file opens its preview).
+const CHANGES = /write|edit|create|move|copy|rename|delete|remove|append/;
+function summaryFoot(r, end, onPath) {
+  const endAt = r.events.indexOf(end);
+  let from = endAt;
+  while (from > 0 && !['start', 'user'].includes(r.events[from - 1].type)) from--;
+  const turn = r.events.slice(Math.max(0, from), endAt < 0 ? undefined : endAt);
+  const files = [...new Set(turn.filter((e) => e.type === 'tool' && e.ok !== false && CHANGES.test(e.name || '') && (e.args?.path || e.args?.dest))
+    .map((e) => String(e.args.dest || e.args.path)))];
+  const cmds = turn.filter((e) => e.type === 'tool' && typeof e.args?.command === 'string' && e.args.command.trim()).map((e) => ({ cmd: e.args.command, ok: e.ok !== false }));
+  if (!files.length && !cmds.length) return null;
+  const root = String(currentSession()?.workdir || '').replace(/[\\/]+$/, '');
+  const rel = (p) => (root && p.toLowerCase().startsWith(root.toLowerCase() + '\\') ? p.slice(root.length + 1) : p);
+  const part = (label, n, body) => h('details', { class: 'sum-part' }, h('summary', null, icon('chevronRight'), h('span', null, label), h('span', { class: 'num muted' }, String(n))), body);
+  return h('div', { class: 'sum-foot' },
+    files.length ? part('Changed files', files.length, h('ul', { class: 'sum-list' }, files.map((p) => {
+      const open = onPath?.(p);
+      return h('li', { title: p }, open ? h('button', { class: 'link mono', type: 'button', onclick: open }, rel(p)) : h('span', { class: 'mono' }, rel(p)));
+    }))) : null,
+    cmds.length ? part('Commands', cmds.length, h('ul', { class: 'sum-list' }, cmds.map((c) => h('li', { class: c.ok ? '' : 'bad' }, h('code', { class: 'mono' }, c.cmd))))) : null);
 }
 
 function lastAction(r) {

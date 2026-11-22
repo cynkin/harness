@@ -1875,6 +1875,18 @@ ul.md-list ul.md-list { list-style-type: circle; }
 .det-summary { display: flex; flex-direction: column; padding: 4px 2px; }
 .det-group { margin-bottom: var(--head-gap, 20px); }
 .det-h { font-size: 12px; font-weight: 600; letter-spacing: .02em; color: var(--text-2); margin-bottom: 8px; }
+/* The final summary: markdown headings, and a compact Changed files / Commands footer */
+h1.md-h { font-size: 20px; } h2.md-h { font-size: 18px; }
+.sum-foot { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); font-size: 12.5px; }
+.sum-part { min-width: 0; }
+.sum-part > summary { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; color: var(--text-2); list-style: none; }
+.sum-part > summary::-webkit-details-marker { display: none; }
+.sum-part > summary .icon { width: 12px; height: 12px; transition: transform var(--m-fast, 150ms); }
+.sum-part[open] { flex-basis: 100%; }
+.sum-part[open] > summary .icon { transform: rotate(90deg); }
+.sum-list { list-style: none; margin: 6px 0 0; padding: 0 0 0 18px; display: grid; gap: 3px; }
+.sum-list code { font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-2); }
+.sum-list li.bad code { color: var(--bad); }
 /* Limits: spend by Cost ($) or Tokens */
 .limit-by { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; font-size: 13px; }
 .segmented.locked { opacity: .55; }
