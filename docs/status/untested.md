@@ -73,3 +73,5 @@ terminal ssh/cd/echo, triple-click, Shift+click, emergency stop, how-to
 notes, and the demos keys, hover, drag, double, right, wait, tabs, find,
 embed, closewin, fields, frame, section, checklist, stars, godel, flights,
 weather, raft.
+
+- h2h bench: the DeepSeek harness side (owner runs `docs/h2h-run-deepseek.md`); Claude Code, OpenCode, Hermes not run yet; computer-use tasks to rerun after vision-chrome.
