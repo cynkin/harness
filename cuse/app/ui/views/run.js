@@ -100,6 +100,11 @@ export function previewOf(s) {
   if (s.status === 'done' && s.verified !== 'yes') return end?.answer ? `May be wrong · ${firstLine(end.answer)}` : 'May be wrong';
   // Worked, or ended badly (the red mark says which): what it said. Counts of steps and seconds
   // are in the task itself, not repeated per row.
+  if (kindOf(s) === 'stop') {
+    // Ended badly: why, when it is known; otherwise what kind of end it was.
+    const why = end?.error || end?.answer || s.error || s.reason || '';
+    return why ? firstLine(why) : (s.status === 'stopped' ? 'You stopped it before it finished.' : s.status === 'out_of_budget' ? 'It used up its budget before finishing.' : s.status === 'gave_up' ? 'It could not find a way to finish.' : 'It hit an error before finishing.');
+  }
   return end?.answer ? firstLine(end.answer) : end?.error ? firstLine(end.error) : '';
 }
 
@@ -229,7 +234,8 @@ function storedShell(e) {
 export function termBlock({ sid, call, shell = null, e = null, flat = false }) {
   const fixed = shell ? null : storedShell(e);
   const cur = () => shell || fixed;
-  let expanded = flat, follow = true, finalDrawn = false, queued = false;
+  // Every line shows, in a box that scrolls and follows the end while you are at the bottom.
+  let expanded = true, follow = true, finalDrawn = false, queued = false;
   const prompt = h('div', { class: 'term-prompt mono' });
   const pre = h('pre', { class: 'term-out mono', tabindex: '0', 'aria-label': 'Command output' });
   pre.addEventListener('scroll', () => { follow = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 8; });

@@ -84,37 +84,33 @@ export function renderHome(root, goal = null) {
   const NEW = '__new__';
   let wsPick = { value: '' };
   const wsSlot = h('span', { class: 'ws-slot' });
-  const wsName = h('input', { class: 'input', type: 'text', placeholder: 'Workspace name', 'aria-label': 'Workspace name', spellcheck: 'false' });
-  const wsNote = h('p', { class: 'nt-hint', hidden: true });
-  const wsForm = h('div', { class: 'ws-new', hidden: true },
-    wsName,
-    h('span', { class: 'field-inline' }, folder, button('Browse', (ev) => pickFolder(folder, ev.currentTarget), { kind: 'quiet small', icon: 'folder' })),
-    button('Add workspace', () => addWorkspace(), { kind: 'quiet small', icon: 'plus' }), wsNote);
-  folder.value = '';
-  folder.placeholder = 'Folder, for example C:\\Users\\you\\Projects\\site';
+  // Add workspace: Windows' folder picker opens; the folder's name is the workspace's name.
+  const wsForm = h('div', { hidden: true });
   const lastWs = () => { try { return localStorage.getItem('cuse.workspace') || ''; } catch { return ''; } };
+  let shownWs = '';
   function drawWorkspaces(select = lastWs()) {
     const list = state.workspaces || [];
-    const options = [...list.map((w) => [w.folder, w.name, w.folder]), [NEW, 'New workspace…', 'A name and a folder']];
-    const pick = select === NEW || list.some((w) => w.folder === select) ? select : (list[0]?.folder || NEW);
+    const options = [...list.map((w) => [w.folder, w.name, w.folder]), [NEW, 'Add workspace…', 'Pick a folder']];
+    const pick = list.some((w) => w.folder === select) ? select : (list[0]?.folder || NEW);
     wsPick = select_('Workspace', options, pick);
-    wsPick.addEventListener('change', () => { wsForm.hidden = wsPick.value !== NEW; if (wsPick.value === NEW) wsName.focus(); });
-    wsForm.hidden = wsPick.value !== NEW;
+    shownWs = pick;
+    wsPick.addEventListener('change', () => { if (wsPick.value === NEW) addWorkspace(); else shownWs = wsPick.value; });
     clear(wsSlot, wsPick);
   }
   async function addWorkspace() {
-    wsNote.hidden = true;
+    const back = shownWs;
+    let path = '';
+    try { ({ path } = await post('/api/pick-folder', { start: '' })); } catch (e) { toast(e.message, 'error'); }
+    if (!path) { drawWorkspaces(back); return; }
+    const name = path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path;
     try {
-      const w = await post('/api/workspaces', { name: wsName.value.trim(), folder: folder.value.trim() });
+      const w = await post('/api/workspaces', { name, folder: path });
       await loadWorkspaces();
       drawWorkspaces(w.folder);
-      wsNote.textContent = w.new ? '' : `That folder is already the workspace “${w.name}”: selected it.`;
-      wsNote.hidden = w.new;
-      if (!w.new) toast(wsNote.textContent);
-      wsName.value = ''; folder.value = '';
-    } catch (e) { wsNote.textContent = e.message; wsNote.hidden = false; }
-  }
-  const chosenFolder = () => (wsPick.value && wsPick.value !== NEW ? wsPick.value : '');
+      try { localStorage.setItem('cuse.workspace', w.folder); } catch { /* only for now */ }
+      toast(w.new ? `Workspace “${w.name}” added.` : `That folder is already the workspace “${w.name}”: selected it.`);
+    } catch (e) { toast(e.message, 'error'); drawWorkspaces(back); }
+  }  const chosenFolder = () => (wsPick.value && wsPick.value !== NEW ? wsPick.value : '');
   const fresh = wantNewWs; wantNewWs = false;
   drawWorkspaces(fresh ? NEW : lastWs());
   loadWorkspaces().then(() => { drawWorkspaces(fresh || wsPick.value === NEW ? NEW : (wsPick.value || lastWs())); if (fresh) wsName.focus(); });
@@ -180,5 +176,5 @@ export function renderHome(root, goal = null) {
 
 // The sidebar's New workspace: the New task screen with the add form open.
 let wantNewWs = false;
-export function openNewWorkspace() { wantNewWs = true; openNewTask(); }
+export function openNewWorkspace() { wantNewWs = true; openNewTask(); }   // opens the folder picker once the screen is drawn
 export const focusNewTask = () => el?.goal?.focus();

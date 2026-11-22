@@ -64,7 +64,7 @@ function commands() {
 }
 
 export function openPalette() {
-  const input = h('input', { class: 'palette-input', type: 'text', placeholder: 'Search tasks, or type > for commands', 'aria-label': 'Search tasks and commands', role: 'combobox', 'aria-expanded': 'true', 'aria-controls': 'palette-list', autofocus: true, spellcheck: 'false' });
+  const input = h('input', { class: 'palette-input', type: 'text', placeholder: 'Search tasks and workspaces, or type > for commands', 'aria-label': 'Search tasks, workspaces and commands', role: 'combobox', 'aria-expanded': 'true', 'aria-controls': 'palette-list', autofocus: true, spellcheck: 'false' });
   const chips = h('div', { class: 'pal-filters', role: 'group', 'aria-label': 'Show tasks' });
   const list = h('ul', { class: 'palette-list', id: 'palette-list', role: 'listbox', 'aria-label': 'Results' });
   let items = [], sel = 0, found = null, timer = null, asked = '';
@@ -93,12 +93,16 @@ export function openPalette() {
     let tasks = [];
     if (!onlyCmds) {
       const byId = new Map();
-      for (const s of state.sessions) if (matchesFilter(s) && (!q || s.goal.toLowerCase().includes(q))) byId.set(s.id, { s, snips: null });
+      const wsName = (s) => String(s.workdir || '').split(/[\\/]/).filter(Boolean).pop()?.toLowerCase() || '';
+      for (const s of state.sessions) if (matchesFilter(s) && (!q || s.goal.toLowerCase().includes(q) || wsName(s).includes(q))) byId.set(s.id, { s, snips: null });
       for (const s of found || []) if (matchesFilter(s)) byId.set(s.id, { s: state.sessions.find((x) => x.id === s.id) || s, snips: s.snippets });
       tasks = [...byId.values()].slice(0, q ? 30 : 8)
         .map(({ s, snips }) => ({ t: s.goal, k: shortDate(s.started), s, snips, fn: () => openTask(s.id, { focus: true }), kind: 'run' }));
     }
-    items = [...tasks, ...(q || onlyCmds ? cmds : cmds.slice(0, 6))];
+    // Workspaces by name or folder: choosing one starts a new task in it.
+    const spaces = onlyCmds || !q ? [] : (state.workspaces || []).filter((w) => w.name.toLowerCase().includes(q) || String(w.folder).toLowerCase().includes(q))
+      .map((w) => ({ t: w.name, k: '', ws: w, fn: () => { try { localStorage.setItem('cuse.workspace', w.folder); } catch { /* only for now */ } openNewTask(); }, kind: 'ws' }));
+    items = [...tasks, ...spaces, ...(q || onlyCmds ? cmds : cmds.slice(0, 6))];
     sel = Math.min(sel, Math.max(0, items.length - 1));
     let i = -1;
     const opt = (it) => {
@@ -108,22 +112,23 @@ export function openPalette() {
         id: `pal-${n}`, role: 'option', 'aria-selected': String(n === sel), class: `pal-item ${it.kind}${n === sel ? ' on' : ''}`,
         onmousemove: () => { if (sel !== n) { sel = n; mark(); } }, onclick: () => choose(n),
       },
-      it.kind === 'run' ? (kindGlyph(kindOf(it.s)) || h('span', { class: 'kglyph-none', 'aria-hidden': 'true' })) : h('span', { class: 'pal-cmd-icon', 'aria-hidden': 'true' }, icon(cmdIcon(it.t))),
+      it.kind === 'run' ? (kindGlyph(kindOf(it.s)) || h('span', { class: 'kglyph-none', 'aria-hidden': 'true' })) : h('span', { class: 'pal-cmd-icon', 'aria-hidden': 'true' }, icon(it.kind === 'ws' ? 'folder' : cmdIcon(it.t))),
       h('span', { class: 'pal-text' }, h('span', { class: 'pal-title ell' }, it.t),
         it.kind === 'run' ? h('span', { class: `pal-sub ell k-${kindOf(it.s)}` }, it.snips?.length ? snippet(it.snips.find(Boolean) || '')
           : h('span', null, h('span', { class: 'pal-state' }, KIND_WORD[kindOf(it.s)]), previewRest(it.s))) : null),
       it.k ? (it.kind === 'run' ? h('span', { class: 'pal-key num' }, it.k) : h('span', { class: 'pal-key pal-keys' }, keyChips(it.k.replace(/ /g, '+').replace('Ctrl+Shift+', 'Ctrl+Shift+')))) : null);
     };
-    const runs = items.filter((x) => x.kind === 'run'), acts = items.filter((x) => x.kind === 'action');
+    const runs = items.filter((x) => x.kind === 'run'), acts = items.filter((x) => x.kind === 'action'), wss = items.filter((x) => x.kind === 'ws');
     // Tasks in the groups the task column uses, so a task is found where it is expected.
     const groupOf = (x) => (x.s.status === 'waiting' ? 'Needs you' : isLive(x.s.status) ? 'Running' : q ? 'Tasks' : 'Recent');
     const order = ['Needs you', 'Running', 'Tasks', 'Recent'];
     runs.sort((a, b) => order.indexOf(groupOf(a)) - order.indexOf(groupOf(b)));
-    items = [...runs, ...acts];
+    items = [...runs, ...wss, ...acts];
     let last = '';
     const runRows = runs.flatMap((x) => { const g = groupOf(x); const head = g !== last ? h('li', { class: `pal-group g-${g === 'Needs you' ? 'need' : 'plain'}`, role: 'presentation' }, g) : null; last = g; return [head, opt(x)]; });
     clear(list,
       runRows,
+      wss.length ? h('li', { class: 'pal-group', role: 'presentation' }, 'Workspaces') : null, wss.map(opt),
       acts.length ? h('li', { class: 'pal-group', role: 'presentation' }, 'Commands') : null, acts.map(opt),
       !items.length ? h('li', { class: 'empty' }, 'Nothing matches.') : null);
     input.setAttribute('aria-activedescendant', items.length ? `pal-${sel}` : '');

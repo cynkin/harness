@@ -2285,3 +2285,151 @@ h1, h2, h3 { font-family: var(--display); letter-spacing: -.005em; }
 .nt-min .nt-ideas { margin-top: 8px; }
 .nt-min .nt-idea-row { justify-content: center; }
 .nt-min .nt-idea { border-radius: 999px; background: transparent; border: 1px solid var(--line-strong); }
+
+/* ==== Panes v3 (23 Nov): a dock is columns of stacked groups; icon-only strip; a name header ==== */
+.pn-dock, .pn-right, .pn-bottom { flex-direction: row; }
+.pn-col { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.pn-group { flex: 1 1 0; min-width: 0; min-height: 0; }
+.pn-right.pn-stacked .pn-group, .pn-right.pn-stacked .pn-body { flex: 1 1 0; }
+.pn-gsplit-row { width: 1px; height: auto; align-self: stretch; cursor: col-resize; }
+.pn-gsplit-col { height: 1px; width: auto; cursor: row-resize; }
+.pn-bar { height: 34px; padding: 0 4px; gap: 0; align-items: center; border-bottom: 0; }
+.pn-tab { height: 28px; border-radius: 6px; align-items: center; }
+.pn-tab::after, .pn-tab.on::after { content: none; }
+.pn-tab-btn { width: 26px; height: 26px; padding: 0; justify-content: center; border-radius: 6px; color: var(--text-3); gap: 0; }
+.pn-tab-btn .icon { width: 15px; height: 15px; color: inherit; }
+.pn-tab-btn:hover { color: var(--text); background: var(--bg-hover); }
+.pn-tab.on .pn-tab-btn { color: var(--text); background: var(--bg-sel); }
+.pn-tab.on .pn-tab-btn .icon { color: var(--accent); }
+.pn-tab .pn-tab-name { display: none; }
+.pn-badge { position: absolute; top: 0; right: -2px; min-width: 14px; height: 14px; font-size: 9.5px; padding: 0 3px; background: var(--accent); color: var(--accent-text); }
+.pn-tab-btn { position: relative; }
+.pn-grip { width: 8px; height: 22px; font-size: 13px; letter-spacing: 0; color: var(--text-3); opacity: 0; cursor: grab; display: inline-flex; align-items: center; justify-content: center; touch-action: none; user-select: none; }
+.pn-tab:hover .pn-grip { opacity: .9; }
+.pn-grip:hover { color: var(--accent); opacity: 1; }
+.pn-head { flex: none; display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 8px 0 14px; border-bottom: 1px solid var(--line); }
+.pn-head-name { flex: 1; min-width: 0; font: 600 13px/1 var(--display); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pn-head .pn-x { opacity: 1; width: 22px; height: 22px; margin: 0; }
+.pn-pane { padding: 12px 14px 20px; }
+.pn-ghost { display: inline-flex; align-items: center; gap: 6px; }
+.pn-ghost .icon { width: 14px; height: 14px; }
+.pn-dock.pn-right.pn-leave, .pn-group.pn-leave { animation-duration: var(--m-fast); }
+.pn-col { min-width: 200px; }
+@container (max-width: 320px) {
+  .details .drow, dl.details > div { display: block; }
+  .details dd { margin: 2px 0 8px; }
+}
+/* Commands in the chat: live output scrolls in its own box and follows the end; a finished
+   command's output sits in its disclosure the same way. */
+.term-out { max-height: 260px; overflow: auto; overscroll-behavior: contain; background: var(--bg-sunk); }
+.act-cmd-out { max-height: 260px; overflow: auto; overscroll-behavior: contain; }
+.now .term { margin-top: 10px; border-radius: 10px; overflow: hidden; border: 1px solid var(--line); }
+
+/* ==== 23 Nov round ==== */
+/* Sidebar: <icon> <name> rows; one gap scale; a handle on the right edge resizes it. */
+.tcol { position: relative; }
+.tcol-top { display: none; }
+.tcol-links { display: grid; gap: 1px; padding: 12px 8px 14px; }
+.tcol-link { height: 32px; gap: 10px; padding: 0 10px; font-size: 13.5px; border-radius: 8px; }
+.tcol-link .icon { width: 16px; height: 16px; }
+.tcol-ws-head { padding: 6px 8px 4px 18px; font-size: 12.5px; }
+.tcol-ws-head .tb-btn { width: 24px; height: 24px; }
+.tcol-resize { position: absolute; top: 0; right: -3px; width: 6px; height: 100%; cursor: col-resize; z-index: 5; }
+.tcol-resize:hover, .tcol-resize:focus-visible, .pn-resizing .tcol-resize { background: color-mix(in srgb, var(--accent) 45%, transparent); }
+.tlist .tgroup { margin-bottom: 6px; }
+.tlist .tgroup-head { padding: 6px 18px 4px; }
+.tlist .trow { margin: 1px 8px; }
+.tlist .tgroup.ws .trow { margin-left: 26px; }
+.trow-main { padding: 7px 10px; gap: 2px 8px; }
+.trow-preview { gap: 6px; font-size: 12px; line-height: 1.35; }
+/* A task that ended badly: a red word and why, not a bare mark. */
+.trow.k-stop .trow-mark { background: transparent; box-shadow: none; }
+.trow-fail { flex: none; display: inline-flex; align-items: center; gap: 4px; padding: 0 6px; height: 18px; border-radius: 999px; font-size: 11px; font-weight: 600; color: var(--bad); background: color-mix(in srgb, var(--bad) 14%, transparent); }
+.trow-fail .icon { width: 11px; height: 11px; }
+.trow.k-stop .trow-preview-text { color: var(--text-3); }
+
+/* Scheduled */
+.sched-list { display: grid; gap: 8px; padding: 4px 0; min-width: min(560px, 80vw); }
+.sched-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }
+.sched-icon .icon { width: 16px; height: 16px; color: var(--text-2); }
+.sched-goal { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sheet-title { font: 600 16px/1.2 var(--display); margin: 0 0 12px; }
+
+/* Attachments: "+" to add; pictures show themselves; documents show their type and name. */
+.attach-chips { gap: 8px; margin: 10px 0 2px; }
+.attach-tile { position: relative; display: inline-flex; align-items: center; gap: 8px; height: 56px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--bg-sunk); overflow: hidden; }
+.attach-tile.img { width: 56px; }
+.attach-tile.img img { width: 100%; height: 100%; object-fit: cover; }
+.attach-tile.doc { max-width: 220px; padding: 0 28px 0 8px; }
+.attach-doc { flex: none; position: relative; display: grid; place-items: center; width: 34px; height: 40px; border-radius: 6px; background: var(--bg-hover); color: var(--text-2); }
+.attach-doc .icon { width: 18px; height: 18px; }
+.attach-ext { position: absolute; bottom: 2px; font-size: 8.5px; font-weight: 700; letter-spacing: .02em; color: var(--accent); }
+.attach-tile .attach-name { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attach-tile .attach-x { position: absolute; top: 3px; right: 3px; width: 18px; height: 18px; padding: 0; display: grid; place-items: center; border-radius: 50%; background: color-mix(in srgb, var(--bg) 75%, transparent); color: var(--text); }
+.attach-tile .attach-x .icon { width: 11px; height: 11px; }
+.attach-tile.pending { opacity: .55; }
+.nt-min .attach-btn .icon, .dock .attach-btn .icon { width: 16px; height: 16px; }
+
+/* Model and effort read as words: no chevrons. */
+.nt-pill.quiet .sel-chev, .dock .sel-chev, .dock-model .sel-chev { display: none; }
+.nt-pill.quiet .sel-btn, .nt-pill.quiet .sel { padding-right: 4px; }
+
+/* Send: one hover state, no jump. */
+.nt-send { transition: background-color var(--m-fast, 150ms) ease; transform: none !important; box-shadow: none !important; border: 0 !important; outline-offset: 2px; }
+.nt-send:hover, .nt-send:active { background: var(--accent-hover); color: var(--accent-text); }
+.nt-send .icon { pointer-events: none; }
+
+/* Model, browser and tools: a quiet card of labelled rows; switches; tool sets as toggle pills. */
+.nt-min .nt-more { align-self: stretch; margin: 0; }
+.nt-min .nt-more summary { justify-content: center; width: 100%; color: var(--text-3); font-size: 13px; }
+.nt-min .nt-more summary:hover { color: var(--text); }
+.nt-min .nt-more-body { margin-top: 10px; padding: 16px 18px; border: 1px solid var(--line); border-radius: 14px; background: var(--bg-side); display: grid; gap: 16px; }
+.nt-min .nt-more-body .nt-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.nt-min .nt-more-body .nt-label { display: block; margin-bottom: 6px; font-size: 11.5px; font-weight: 600; letter-spacing: .02em; text-transform: none; color: var(--text-3); }
+.nt-min .nt-signins { display: grid; grid-template-columns: auto 1fr; column-gap: 10px; row-gap: 2px; align-items: center; margin: 0; }
+.nt-min .nt-signins .nt-hint { grid-column: 2; margin: 0; font-size: 12px; color: var(--text-3); }
+.nt-min .nt-signins input[type="checkbox"] { appearance: none; width: 30px; height: 18px; border-radius: 999px; background: var(--bg-hover); border: 1px solid var(--line-strong); position: relative; cursor: pointer; margin: 0; }
+.nt-min .nt-signins input[type="checkbox"]::after { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--text-3); transition: transform var(--m-fast, 150ms) ease; }
+.nt-min .nt-signins input[type="checkbox"]:checked { background: var(--accent); border-color: var(--accent); }
+.nt-min .nt-signins input[type="checkbox"]:checked::after { transform: translateX(12px); background: var(--accent-text); }
+.nt-min .nt-signins input:disabled { opacity: .5; cursor: not-allowed; }
+.nt-min .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.nt-min .chip { position: relative; height: 28px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--line-strong); background: transparent; color: var(--text-3); font-size: 12.5px; }
+.nt-min .chip input { position: absolute; opacity: 0; pointer-events: none; }
+.nt-min .chip:has(input:checked) { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 55%, transparent); color: var(--text); }
+.nt-min .chip:has(input:disabled) { cursor: default; opacity: .75; }
+.nt-min .chip:hover { border-color: var(--text-3); }
+
+/* Spacing: one rhythm on the New task screen and in the chat. */
+.nt.nt-min { gap: 14px; }
+.nt-min .nt-head { margin-bottom: 6px; }
+.nt-min .nt-pills { gap: 14px; padding-left: 4px; }
+.nt-min .nt-sheet { padding: 14px 14px 12px 18px; }
+.nt-min .nt-goal { line-height: 1.55; }
+.nt-min .nt-bar { gap: 6px; margin-top: 10px; }
+.nt-min .nt-modeline { margin-top: 2px; }
+.nt-min .nt-ideas { margin-top: 4px; }
+.nt-min .nt-idea-row { gap: 8px; }
+.nt-min .nt-idea { height: 34px; padding: 0 14px; gap: 8px; font-size: 13px; }
+.thread { gap: 18px; }
+.msg p, .act-say-text p { margin: 0 0 8px; line-height: 1.6; }
+.msg p:last-child, .act-say-text p:last-child { margin-bottom: 0; }
+
+/* OLED2: Black, with signal colours. Blue when there is room, yellow for doubts and the
+   middle of the context, red when the context is nearly used up or something failed. */
+:root[data-signals="on"] { --sig-room: #4c9dff; --sig-mid: #f5c542; --sig-full: #ff5a5f; --warn: #f5c542; --warn-dot: #f5c542; --bad: #ff5a5f; --ok: #3ddc84; }
+:root[data-signals="on"] .ctx-ring .ring-fg { stroke: var(--sig-room); }
+:root[data-signals="on"] .ctx-meter.ring.warn .ring-fg { stroke: var(--sig-mid); }
+:root[data-signals="on"] .ctx-meter.ring.bad .ring-fg { stroke: var(--sig-full); }
+:root[data-signals="on"] .ctx-meter .ctx-meter-text { color: var(--sig-room); }
+:root[data-signals="on"] .ctx-meter.warn .ctx-meter-text { color: var(--sig-mid); }
+:root[data-signals="on"] .ctx-meter.bad .ctx-meter-text { color: var(--sig-full); }
+:root[data-signals="on"] .ctx-meter-fill { background: var(--sig-room); }
+:root[data-signals="on"] .ctx-meter.warn .ctx-meter-fill { background: var(--sig-mid); }
+:root[data-signals="on"] .ctx-meter.bad .ctx-meter-fill { background: var(--sig-full); }
+:root[data-signals="on"] .kglyph.k-doubt, :root[data-signals="on"] .kglyph.k-unsure, :root[data-signals="on"] .trow.k-doubt .trow-preview-text, :root[data-signals="on"] .trow.k-unsure .trow-preview-text { color: var(--sig-mid); }
+:root[data-signals="on"] .kglyph.k-work { color: var(--sig-room); }
+:root[data-signals="on"] .term[data-state="running"] .term-head { box-shadow: inset 2px 0 0 var(--sig-room); }
+.theme-card[data-theme-value="black2"] .theme-swatch i:nth-child(1) { background: #000000; }
+.theme-card[data-theme-value="black2"] .theme-swatch i:nth-child(2) { background: linear-gradient(90deg, #4c9dff 33%, #f5c542 33% 66%, #ff5a5f 66%); }
+.theme-card[data-theme-value="black2"] .theme-swatch i:nth-child(3) { background: #8b7cf0; }
