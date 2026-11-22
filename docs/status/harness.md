@@ -139,3 +139,9 @@ Built and tested in code (`tests/test_processes.py`, `tests/harness/test_cost_li
 - Everyday Chrome (`docs/designs/everyday-chrome.md`): CDP, then cuse's extension
   (`ExtensionPage`), then a refusal naming app_*/screen_*. Live: the fall-through with Chrome
   closed. Untested live: the CDP and extension rungs in the owner's Chrome (he must tick the box).
+- Live goal by the driver (22 Nov, `--mode goal`): "click the box that says Bravo, then the green
+  triangle" in the sight fixture: 2 screen_clicks, both hit, 168 s, $0.04. Two faults found on the
+  way and fixed: the repo's cuse.toml listed toolsets from before `screen` existed, so the driver
+  had no screen tools and guessed app_click_at coordinates (9 misses in one run); and provenance
+  crashed the run on a file read on another drive (commonpath ValueError, now "private").
+  In `ask` mode with nobody at the prompt, screen_click is asked (by_sight) and refused: correct.

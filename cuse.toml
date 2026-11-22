@@ -2,7 +2,7 @@
 
 mode = "ask"            # ask | goal (the goal's own words are the yes) | plan (read-only)
 memory = true           # read memory/MEMORY.md into the first message (--no-memory, the bench: off)
-toolsets = ["core", "browser", "app", "shell", "files", "web", "system", "agents", "memory", "mcp"]
+toolsets = ["core", "browser", "app", "shell", "files", "web", "system", "agents", "memory", "mcp", "screen"]
 
 # Each role is a chain, tried in order: "provider:model".
 [models.driver]
