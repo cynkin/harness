@@ -1875,6 +1875,19 @@ ul.md-list ul.md-list { list-style-type: circle; }
 .det-summary { display: flex; flex-direction: column; padding: 4px 2px; }
 .det-group { margin-bottom: var(--head-gap, 20px); }
 .det-h { font-size: 12px; font-weight: 600; letter-spacing: .02em; color: var(--text-2); margin-bottom: 8px; }
+/* Panes open and close with a short slide and fade; none under reduced motion. */
+@keyframes pn-in-r { from { opacity: 0; transform: translateX(16px); } to { opacity: 1; transform: none; } }
+@keyframes pn-in-b { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: none; } }
+@keyframes pn-out-r { to { opacity: 0; transform: translateX(16px); } }
+@keyframes pn-out-b { to { opacity: 0; transform: translateY(16px); } }
+@keyframes pn-fade { from { opacity: 0; } to { opacity: 1; } }
+.pn-dock.pn-right.pn-enter { animation: pn-in-r var(--m) var(--ease-out) both; }
+.pn-dock.pn-bottom.pn-enter { animation: pn-in-b var(--m) var(--ease-out) both; }
+.pn-dock.pn-right.pn-leave, .pn-group[data-side="right"].pn-leave { animation: pn-out-r var(--m-fast) ease-in both; }
+.pn-dock.pn-bottom.pn-leave, .pn-group[data-side="bottom"].pn-leave { animation: pn-out-b var(--m-fast) ease-in both; }
+.pn-body.pn-fade { animation: pn-fade var(--m) var(--ease-out) both; }
+@media (prefers-reduced-motion: reduce) { .pn-enter, .pn-leave, .pn-fade { animation: none !important; } }
+html.reduce-motion .pn-enter, html.reduce-motion .pn-leave, html.reduce-motion .pn-fade { animation: none !important; }
 /* Settings as a centred overlay (not a side pane), opened from the sidebar's footer. */
 .set-shade { inset: 0; justify-content: center; align-items: center; padding: 32px; }
 .set-shade .settings { width: min(980px, 100%); height: min(760px, 100%); border: 1px solid var(--line-strong); border-radius: 14px; overflow: hidden; animation: m-dialog var(--m) var(--ease-out) both; }

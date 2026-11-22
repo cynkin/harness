@@ -60,12 +60,24 @@ export function createPanes({ main, panes, render, defaults, storeKey = 'cuse.pa
 
   // --- building ---
 
+  // Open and close animate (a dock slides in or out, a new group or tab fades in); none when
+  // the person asked for less motion (the CSS drops the animations then too).
+  const calm = () => document.documentElement.classList.contains('reduce-motion') || matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let before = { right: layout.right.groups.length, bottom: layout.bottom.groups.length, shown: new Set() };
   function build() {
     const focusId = document.activeElement?.closest?.('.pn-tab')?.dataset.id;
     clear(mainWrap, mainSlot);
-    if (layout.bottom.groups.length) mainWrap.append(splitter('bottom'), dock('bottom'));
+    const b = layout.bottom.groups.length ? dock('bottom') : null;
+    if (b) mainWrap.append(splitter('bottom'), b);
     clear(root, mainWrap);
-    if (layout.right.groups.length) root.append(splitter('right'), dock('right'));
+    const r = layout.right.groups.length ? dock('right') : null;
+    if (r) root.append(splitter('right'), r);
+    if (!calm()) {
+      if (r && !before.right) r.classList.add('pn-enter');
+      if (b && !before.bottom) b.classList.add('pn-enter');
+      for (const id of shownIds()) if (!before.shown.has(id) && (r?.contains(bodyOf(id)) || b?.contains(bodyOf(id)))) bodyOf(id).closest('.pn-body')?.classList.add('pn-fade');
+    }
+    before = { right: layout.right.groups.length, bottom: layout.bottom.groups.length, shown: new Set(shownIds()) };
     root.style.setProperty('--pn-right', `${layout.right.size}px`);
     root.style.setProperty('--pn-bottom', `${layout.bottom.size}px`);
     for (const id of shownIds()) render(id, bodyOf(id));
@@ -135,7 +147,18 @@ export function createPanes({ main, panes, render, defaults, storeKey = 'cuse.pa
     if (!w.g.tabs.length) layout[w.side].groups.splice(w.gi, 1);
     else if (w.g.active === id) w.g.active = w.g.tabs[0];
   }
-  function close(id) { take(id); keep(); build(); }
+  function close(id) {
+    const w = where(id);
+    const last = w && w.g.tabs.length === 1;
+    const node = last ? (layout[w.side].groups.length === 1 ? root.querySelector(`.pn-dock.pn-${w.side}`) : root.querySelector(`.pn-group[data-side="${w.side}"][data-gi="${w.gi}"]`)) : null;
+    const done = () => { take(id); keep(); build(); };
+    if (!node || calm()) return done();
+    node.classList.add('pn-leave');
+    let ended = false;
+    const end = () => { if (!ended) { ended = true; done(); } };
+    node.addEventListener('animationend', end, { once: true });
+    setTimeout(end, 260);           // in case the animation never runs
+  }
   function openIn(id, side, gi, index = null) {
     take(id);
     const groups = layout[side].groups;
