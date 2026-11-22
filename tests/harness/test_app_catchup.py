@@ -63,12 +63,12 @@ def test_settings_save_the_edits_mode(tmp_path):
 
 def test_the_ui_names_the_modes_from_one_list():
     js = (UI / "store.js").read_text(encoding="utf-8")
-    for key, label in [("plan", "Plan only"), ("ask", "Ask before risky actions"),
-                       ("edits", "Edit files freely, ask for the rest"), ("goal", "Follow the goal")]:
+    for key, label in [("plan", "Read only"), ("ask", "Ask before changes"),
+                       ("edits", "Edit freely"), ("goal", "Full auto")]:
         assert f"['{key}', '{label}'" in js
     for name in ("technical.js", "run.js", "task.js", "home.js", "sheets.js", "settings.js"):
         text = (UI / "views" / name).read_text(encoding="utf-8")
-        assert "'Ask before risky actions'" not in text, name
+        assert "'Ask before changes'" not in text, name
 
 
 # ---- 2. the project file -----------------------------------------------------------------------
