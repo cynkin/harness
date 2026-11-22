@@ -8,6 +8,7 @@ import { state, set, on, base } from '../store.js';
 import { openNewTask, openSettings, openHarness, refreshSessions, togglePinnedSession, togglePanel, openTask, openTasks, closeSettings, goHistory, canGo, needsYou, nextNeedsYou } from '../app.js';
 import { skeleton, errorBox, previewOf, armedButton, removeRun, kindOf, kindGlyph } from './run.js';
 import { openPalette } from './palette.js';
+import { get } from '../api.js';
 import { openHelp } from '../ui/shortcuts.js';
 
 let el = {};
@@ -32,12 +33,18 @@ export function mountNav(places, end, column) {
 
   el.list = h('nav', { class: 'tlist', 'aria-label': 'Tasks' });
   el.list.addEventListener('keydown', listKeys);
+  // Workspaces: the list groups by them; the box filters which show.
+  el.wsFilter = h('input', { class: 'ws-filter', type: 'search', placeholder: 'Filter workspaces', 'aria-label': 'Filter workspaces', spellcheck: 'false' });
+  el.wsFilter.addEventListener('input', schedule);
+  loadWorkspaces();
   // The top of the task list: start one, or find one.
   clear(column,
     h('div', { class: 'tcol-top' },
       h('button', { class: 'tcol-new', type: 'button', onclick: () => openNewTask(), 'aria-keyshortcuts': 'Control+N', title: 'New task (Ctrl+N)' }, icon('plus'), h('span', null, 'New task')),
       h('button', { class: 'tcol-find', type: 'button', onclick: () => openPalette(), 'aria-keyshortcuts': 'Control+K', title: 'Search tasks and commands (Ctrl+K)' }, icon('search'), h('span', null, 'Search'), h('kbd', null, 'Ctrl K'))),
+    h('div', { class: 'ws-filter-row' }, icon('folder'), el.wsFilter),
     el.list);
+  on(['workspaces'], schedule);
   on(['sessions', 'sessionsStatus', 'current', 'view', 'pinnedSessions', 'pending', 'events', 'runstatus'], schedule);
   on(['view', 'current', 'panels', 'history', 'sessions', 'runstatus'], renderBar);
   renderBar();
@@ -73,16 +80,32 @@ function render() {
   const live = sessions.filter((s) => s.status === 'running' || s.status === 'paused');
   const pins = sessions.filter((s) => pinned.has(s.id) && !isLive(s.status));
   const rest = sessions.filter((s) => !isLive(s.status) && !pinned.has(s.id));
-  const days = new Map();
-  for (const s of rest) { const g = dayGroup(s.started); if (!days.has(g)) days.set(g, []); days.get(g).push(s); }
-  const group = (name, rows, cls = '') => rows.length ? h('section', { class: `tgroup ${cls}`, 'aria-label': name },
-    h('h3', { class: 'tgroup-head' }, h('span', null, name), cls ? h('span', { class: 'tgroup-n' }, String(rows.length)) : null), rows.map(row)) : null;
+  // The rest by workspace (its folder), newest first inside; tasks from no kept workspace
+  // go under their folder's own name. The filter box narrows which workspaces show.
+  const spaces = new Map((state.workspaces || []).map((w) => [wsKey(w.folder), { name: w.name, folder: w.folder, rows: [] }]));
+  for (const s of rest) {
+    const k = wsKey(s.workdir || '');
+    if (!spaces.has(k)) spaces.set(k, { name: s.workdir ? s.workdir.split(/[\\/]/).filter(Boolean).pop() : 'No workspace', folder: s.workdir || '', rows: [] });
+    spaces.get(k).rows.push(s);
+  }
+  const q = (el.wsFilter?.value || '').trim().toLowerCase();
+  const shown = [...spaces.values()].filter((w) => w.rows.length && (!q || w.name.toLowerCase().includes(q) || w.folder.toLowerCase().includes(q)));
+  const group = (name, rows, cls = '', title = null) => rows.length ? h('section', { class: `tgroup ${cls}`, 'aria-label': name },
+    h('h3', { class: 'tgroup-head', title }, h('span', null, name), cls ? h('span', { class: 'tgroup-n' }, String(rows.length)) : null), rows.map(row)) : null;
   clear(el.list,
     group('Needs you', need, 'need'),
     group('Running', live, 'live'),
     group('Pinned', pins),
-    [...days].map(([name, rows]) => group(name, rows)));
+    shown.map((w) => group(w.name, w.rows, 'ws', w.folder)),
+    q && !shown.length ? h('p', { class: 'empty small' }, 'No workspace matches.') : null);
   if (focusedId) el.list.querySelector(`.trow[data-id="${CSS.escape(focusedId)}"] .trow-main`)?.focus();
+}
+
+/** A folder as one comparable text: slashes one way, no trailing one, case folded (Windows). */
+export const wsKey = (f) => String(f || '').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+
+export async function loadWorkspaces() {
+  try { set({ workspaces: await get('/api/workspaces') }); } catch { /* the list still shows by folder */ }
 }
 
 function row(s) {

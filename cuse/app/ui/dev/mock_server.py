@@ -39,6 +39,8 @@ MOCK_TASKS = [
      "claims": [], "result": "Rates from the bank's page, 20 Nov.", "steps": 3, "session": "child-3"},
 ]
 HANDOVER = {"paused": False}
+WORKSPACES = [{"name": "Work", "folder": "C:\\Users\\you\\AppData\\Roaming\\cuse\\work"},
+              {"name": "Website", "folder": "C:\\Users\\you\\Projects\\site"}]
 LOCK = threading.RLock()
 CLIENTS = []                # one queue per open event stream
 REQ_IDS = itertools.count(1)
@@ -629,6 +631,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, MOCK_TASKS)
             if method == "POST" and len(p) == 5:
                 return self._send(200, {"ok": True})
+        if p[0] == "workspaces":         # named working folders; an existing folder is selected
+            if method == "GET":
+                return self._send(200, WORKSPACES)
+            if p == ["workspaces"] and method == "POST":
+                folder = str(body.get("folder") or "").strip().rstrip("\\/")
+                if not folder:
+                    return self._err(400, "A workspace needs a folder.")
+                for w in WORKSPACES:
+                    if w["folder"].lower() == folder.lower():
+                        return self._send(200, {**w, "new": False})
+                w = {"name": str(body.get("name") or "").strip() or folder.split("\\")[-1], "folder": folder}
+                WORKSPACES.append(w)
+                return self._send(200, {**w, "new": True})
         if p == ["commands"] and method == "GET":
             return self._send(200, [
                 {"name": "review", "description": "Review the changes in a folder", "hint": "/review <folder>", "level": "home"},

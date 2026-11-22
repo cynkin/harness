@@ -1875,6 +1875,13 @@ ul.md-list ul.md-list { list-style-type: circle; }
 .det-summary { display: flex; flex-direction: column; padding: 4px 2px; }
 .det-group { margin-bottom: var(--head-gap, 20px); }
 .det-h { font-size: 12px; font-weight: 600; letter-spacing: .02em; color: var(--text-2); margin-bottom: 8px; }
+/* Workspaces: the list's filter box, the new-task picker and its add form */
+.ws-filter-row { display: flex; align-items: center; gap: 6px; margin: 4px 10px 6px; padding: 0 8px; height: 28px; border: 1px solid var(--line); border-radius: 6px; color: var(--text-3); }
+.ws-filter-row:focus-within { border-color: var(--accent); }
+.ws-filter { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--text); font-size: 12.5px; outline: none; }
+.ws-new { display: grid; grid-template-columns: minmax(140px, 1fr) minmax(220px, 2fr) auto; gap: 8px; align-items: center; margin: 8px 0 4px; }
+.ws-new .nt-hint { grid-column: 1 / -1; margin: 0; }
+@media (max-width: 760px) { .ws-new { grid-template-columns: 1fr; } }
 /* Compact ask cards (approval and questions): one type scale, sits in the run's flow. The amber
    frame stays and the four answers stay the same size: compact, never quieter. */
 .card.ask.compact, .card.ask.question { padding: 14px 16px 12px 18px; border-left-width: 4px; border-radius: 12px; }

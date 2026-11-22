@@ -9,6 +9,7 @@ export const state = {
   query: '',
   sessionFilter: 'all',       // the palette's task filter: all | live | needs_attention | finished
   pinnedSessions: load('cuse.pinned-sessions', []),
+  workspaces: [],                 // [{name, folder}] from GET /api/workspaces
   current: null,            // the session shown
   view: 'run',              // run | settings | harness. Settings is an overlay: `under` is the place beneath it
   under: 'run',

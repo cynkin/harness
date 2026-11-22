@@ -912,6 +912,35 @@ def plugins_list(app, **_):
     return [{k: v for k, v in r.items() if k != "values"} for r in plugins.installed(Path(app.config().root))]
 
 
+@route("GET", "/api/workspaces")
+def workspaces_list(app, **_):
+    """The named working folders tasks start in; the default folder is listed when none is kept."""
+    from . import workspaces
+    cfg = app.config()
+    items = workspaces.listing(cfg.root)
+    if not items:
+        d = app.runs.workdir(cfg)
+        items = [{"name": Path(d).name or "Work", "folder": str(d)}]
+    return items
+
+
+@route("POST", "/api/workspaces")
+def workspaces_add(app, body, **_):
+    """{name, folder, create?}: a new workspace, or the existing one for that folder."""
+    from . import workspaces
+    try:
+        w, new = workspaces.add(app.config().root, body.get("name", ""), body.get("folder", ""), bool(body.get("create")))
+    except ValueError as e:
+        raise ApiError(400, str(e)) from None
+    return {**w, "new": new}
+
+
+@route("POST", "/api/workspaces/remove")
+def workspaces_remove(app, body, **_):
+    from . import workspaces
+    return {"removed": workspaces.remove(app.config().root, str(body.get("folder") or ""))}
+
+
 @route("GET", "/api/profiles")
 def profiles_list(app, **_):
     """The profiles a new task may start with (W18): name, level and description."""

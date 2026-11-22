@@ -3,12 +3,15 @@
 // under that task (views/task.js), never here.
 import { BROWSERS } from './settings.js';
 import { h, clear, button } from '../dom.js';
-import { get } from '../api.js';
+import { get, post } from '../api.js';
 import { slashMenu, attachments } from '../ui/compose.js';
 import { icon } from '../icons.js';
 import { state, MODES } from '../store.js';
-import { startTask } from '../app.js';
+import { startTask, toast } from '../app.js';
 import { select, pickFolder } from './sheets.js';
+import { loadWorkspaces } from './nav.js';
+
+const select_ = (...a) => select(...a);
 
 const TOOLSETS = { core: 'Core', browser: 'Browser', app: 'Apps', shell: 'Shell', files: 'Files', web: 'Web', system: 'System', agents: 'Sub-agents', memory: 'Memory' };
 const IDEAS = [
@@ -73,15 +76,55 @@ export function renderHome(root, goal = null) {
   // "/" lists the custom commands (the server expands "/name args"); files and images attach
   // with the paperclip, by dropping on the card or by pasting, into the chosen working folder.
   const menu = slashMenu(goalEl);
-  const att = attachments({ workdir: () => folder.value.trim(), onError: (t) => { err.textContent = t; err.hidden = false; } });
+  // The workspace (a named folder) every task starts in: pick one, or add one. Adding a folder
+  // that is already a workspace selects that one. The last one used is remembered here.
+  const NEW = '__new__';
+  let wsPick = { value: '' };
+  const wsSlot = h('span', { class: 'ws-slot' });
+  const wsName = h('input', { class: 'input', type: 'text', placeholder: 'Workspace name', 'aria-label': 'Workspace name', spellcheck: 'false' });
+  const wsNote = h('p', { class: 'nt-hint', hidden: true });
+  const wsForm = h('div', { class: 'ws-new', hidden: true },
+    wsName,
+    h('span', { class: 'field-inline' }, folder, button('Browse', (ev) => pickFolder(folder, ev.currentTarget), { kind: 'quiet small', icon: 'folder' })),
+    button('Add workspace', () => addWorkspace(), { kind: 'quiet small', icon: 'plus' }), wsNote);
+  folder.value = '';
+  folder.placeholder = 'Folder, for example C:\\Users\\you\\Projects\\site';
+  const lastWs = () => { try { return localStorage.getItem('cuse.workspace') || ''; } catch { return ''; } };
+  function drawWorkspaces(select = lastWs()) {
+    const list = state.workspaces || [];
+    const options = [...list.map((w) => [w.folder, w.name, w.folder]), [NEW, 'New workspace…', 'A name and a folder']];
+    const pick = list.some((w) => w.folder === select) ? select : (list[0]?.folder || NEW);
+    wsPick = select_('Workspace', options, pick);
+    wsPick.addEventListener('change', () => { wsForm.hidden = wsPick.value !== NEW; if (wsPick.value === NEW) wsName.focus(); });
+    wsForm.hidden = wsPick.value !== NEW;
+    clear(wsSlot, wsPick);
+  }
+  async function addWorkspace() {
+    wsNote.hidden = true;
+    try {
+      const w = await post('/api/workspaces', { name: wsName.value.trim(), folder: folder.value.trim() });
+      await loadWorkspaces();
+      drawWorkspaces(w.folder);
+      wsNote.textContent = w.new ? '' : `That folder is already the workspace “${w.name}”: selected it.`;
+      wsNote.hidden = w.new;
+      if (!w.new) toast(wsNote.textContent);
+      wsName.value = ''; folder.value = '';
+    } catch (e) { wsNote.textContent = e.message; wsNote.hidden = false; }
+  }
+  const chosenFolder = () => (wsPick.value && wsPick.value !== NEW ? wsPick.value : '');
+  drawWorkspaces();
+  loadWorkspaces().then(() => drawWorkspaces(wsPick.value && wsPick.value !== NEW ? wsPick.value : lastWs()));
+  const att = attachments({ workdir: () => chosenFolder(), onError: (t) => { err.textContent = t; err.hidden = false; } });
   const go = async () => {
     const text = goalEl.value.trim();
     if (!text) { err.textContent = 'Write what the PC should do first.'; err.hidden = false; goalEl.focus(); return; }
     if (att.busy()) { err.textContent = 'Wait a moment: an attachment is still being saved.'; err.hidden = false; return; }
+    if (!chosenFolder()) { err.textContent = 'Pick a workspace, or add one with a name and a folder.'; err.hidden = false; return; }
     start.disabled = true; err.hidden = true;
+    try { localStorage.setItem('cuse.workspace', chosenFolder()); } catch { /* remembered only when it can be */ }
     try {
       await startTask({
-        goal: text + att.suffix(), mode: mode.value, workdir: folder.value.trim() || undefined, driver: model.value || undefined,
+        goal: text + att.suffix(), mode: mode.value, workdir: chosenFolder(), driver: model.value || undefined,
         effort: effort.value || undefined,
         browser: browser.value, sign_ins: signIns.checked && !signIns.disabled ? true : undefined,
         admin: admin.checked && !admin.disabled ? true : undefined, profile: profile.value || undefined, toolsets: [...chips.querySelectorAll('input:checked')].map((x) => x.value),
@@ -112,8 +155,8 @@ export function renderHome(root, goal = null) {
       h('div', { class: 'nt-attach' }, att.button, att.input, att.chips),
       h('div', { class: 'nt-settings', role: 'group', 'aria-label': 'Settings for this task' },
         setting('Mode', mode), setting('Effort', effort),
-        h('div', { class: 'nt-setting nt-folder' }, h('span', { class: 'nt-label' }, 'Working folder'),
-          h('span', { class: 'field-inline' }, folder, button('Browse', (ev) => pickFolder(folder, ev.currentTarget), { kind: 'quiet small', icon: 'folder' })))),
+        h('div', { class: 'nt-setting nt-folder' }, h('span', { class: 'nt-label' }, 'Workspace'), wsSlot)),
+      wsForm,
       h('div', { class: 'nt-modeline' }, icon('shield'), modeHint),
       more,
       err,

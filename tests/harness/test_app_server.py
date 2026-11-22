@@ -518,3 +518,16 @@ def test_profiles_are_listed_for_the_new_task_form(make):
     status, body, _ = c.call("GET", "/api/profiles")
     assert status == 200 and isinstance(body, list)
     assert all(set(p) == {"name", "level", "description"} for p in body)
+
+
+def test_workspaces_add_and_an_existing_folder_is_selected(make, tmp_path):
+    c = make()
+    site = tmp_path / "site"
+    site.mkdir()
+    status, w, _ = c.call("POST", "/api/workspaces", {"name": "Website", "folder": str(site)})
+    assert status == 200 and w["new"] is True and w["name"] == "Website"
+    status, again, _ = c.call("POST", "/api/workspaces", {"name": "Other", "folder": str(site) + "\\"})
+    assert status == 200 and again["new"] is False and again["name"] == "Website"
+    assert [x["name"] for x in c.call("GET", "/api/workspaces")[1]] == ["Website"]
+    assert c.call("POST", "/api/workspaces", {"name": "x", "folder": str(tmp_path / "missing")})[0] == 400
+    assert c.call("POST", "/api/workspaces/remove", {"folder": str(site)})[1] == {"removed": True}
