@@ -55,7 +55,7 @@ STATE = {
         "mode": "ask",
         "toolsets": ["core", "browser", "app", "shell", "files", "web", "system", "agents", "memory"],
         "limits": {"steps": 60, "seconds": 900, "tokens": 2000000, "result_chars": 6000,
-                   "context_tokens": 60000, "approval_seconds": 300},
+                   "context_tokens": 60000, "approval_seconds": 300, "cost": 0.5, "limit_by": "cost"},
         "browser": {"visible": False},
         "memory": True,
         "models": {"driver": ["deepseek:deepseek-flash"], "strong": ["deepseek:deepseek-v4-pro"],

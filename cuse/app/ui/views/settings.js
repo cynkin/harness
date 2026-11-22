@@ -1,5 +1,6 @@
 // Settings: a page with sections. Models and keys, Permissions, Limits, Memory, Skills, About.
 import { createSelect } from '../ui/select.js';
+import { segmented } from '../ui/segmented.js';
 import { h, clear, button, iconButton } from '../dom.js';
 import { icon } from '../icons.js';
 import { state, set, on, MODES } from '../store.js';
@@ -244,12 +245,32 @@ const LIMITS = [
 function limits() {
   const lim = state.info?.config?.limits || {};
   const inputs = {};
-  el.page.append(section('', h('div', { class: 'limits' }, LIMITS.map(([k, t, d, scale]) => {
+  // A run's spend is limited by Cost ($) or by Tokens ([limits] limit_by); only the chosen one
+  // shows. The choice needs a server that knows [limits] cost and limit_by.
+  const knows = 'limit_by' in lim || 'cost' in lim;
+  let by = knows && lim.limit_by === 'cost' ? 'cost' : 'tokens';
+  const cost = h('input', { class: 'input num', type: 'number', min: '0.01', step: '0.01', value: lim.cost != null ? String(lim.cost) : '', 'aria-label': 'Cost per run in dollars' });
+  const costRow = h('div', { class: 'limit-row' }, h('div', null, h('div', null, 'Cost per run ($)'), h('div', { class: 'small muted' }, 'A run stops when its model calls have cost this much.')), cost);
+  const rows = LIMITS.map(([k, t, d, scale]) => {
     inputs[k] = h('input', { class: 'input num', type: 'number', min: '1', value: lim[k] != null ? String(Math.round(lim[k] / scale)) : '', 'aria-label': t });
-    return h('div', { class: 'limit-row' }, h('div', null, h('div', null, t), h('div', { class: 'small muted' }, d)), inputs[k]);
-  })), h('div', { class: 'row' }, button('Save limits', () => {
-    const out = { ...lim };
+    return h('div', { class: 'limit-row', dataset: { k } }, h('div', null, h('div', null, t), h('div', { class: 'small muted' }, d)), inputs[k]);
+  });
+  const tokRow = rows[LIMITS.findIndex(([k]) => k === 'tokens')];
+  const sync = () => { costRow.hidden = by !== 'cost'; tokRow.hidden = by !== 'tokens'; };
+  const toggle = segmented('Limit spend by', [['cost', 'Cost ($)'], ['tokens', 'Tokens']], by, (v) => { by = v; sync(); });
+  if (!knows) { toggle.inert = true; toggle.setAttribute('aria-disabled', 'true'); toggle.classList.add('locked'); }
+  rows.splice(rows.indexOf(tokRow), 0, costRow);
+  sync();
+  el.page.append(section('', h('div', { class: 'limit-by' }, h('span', null, 'Limit spend by'), toggle,
+    knows ? null : h('span', { class: 'small muted' }, 'A cost limit needs a newer cuse server.')),
+  h('div', { class: 'limits' }, rows), h('div', { class: 'row' }, button('Save limits', () => {
+    const out = {};
     for (const [k, , , scale] of LIMITS) { const v = parseInt(inputs[k].value, 10); if (v > 0) out[k] = v * scale; }
+    if (knows) {
+      out.limit_by = by;
+      const c = parseFloat(cost.value);
+      if (by === 'cost' && c > 0) out.cost = c;
+    }
     saveSettings({ limits: out }, 'Limits');
   }, { kind: 'primary' }))));
 }
