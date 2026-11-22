@@ -1,0 +1,326 @@
+{
+ "summary": {
+  "desktop": "own",
+  "clicks": 30,
+  "ok": 29,
+  "rate": 0.967,
+  "by_route": {
+   "text": [
+    20,
+    20
+   ],
+   "marks": [
+    9,
+    9
+   ],
+   "refused": [
+    0,
+    1
+   ]
+  },
+  "shapes_ok": "9/10",
+  "median_seconds": 0.66
+ },
+ "rows": [
+  {
+   "seed": 1,
+   "ask": "the Bravo box",
+   "want": "Bravo",
+   "got": "Bravo",
+   "ok": true,
+   "route": "text, posted",
+   "seconds": 0.65,
+   "said": "Clicked \"Bravo\" in \"cuse sight bench\" (powershell, process 14048) (text, posted). Nothing visibly changed. It is not clicked again blind: the next screen_click of the same words tries another place, o"
+  },
+  {
+   "seed": 1,
+   "ask": "\"Archive\"",
+   "want": "Archive",
+   "got": "Archive",
+   "ok": true,
+   "route": "text, posted",
+   "seconds": 0.66,
+   "said": "Clicked \"Archive\" in \"cuse sight bench\" (powershell, process 14048) (text, posted). The window changed there. Changed area: 231,177 to 1123,799. Text: \"Alpha\" is gone; \"Print\" is gone; \"Archive\" is go"
+  },
+  {
+   "seed": 1,
+   "ask": "\"Alpha\"",
+   "want": "Alpha",
+   "got": "Alpha",
+   "ok": true,
+   "route": "text, posted",
+   "seconds": 0.66,
+   "said": "Clicked \"Alpha\" in \"cuse sight bench\" (powershell, process 14048) (text, posted). The window changed there. Changed area: 231,177 to 1123,615. Text: \"Alpha\" is gone; \"Print\" is gone. Marks from before"
+  },
+  {
+   "seed": 1,
+   "ask": "the Print box",
+   "want": "Print",
+   "got": "Print",
+   "ok": true,
+   "route": "text, posted",
+   "seconds": 0.64,
+   "said": "Clicked \"Print\" in \"cuse sight bench\" (powershell, process 14048) (text, posted). Nothing visibly changed. It is not clicked again blind: the next screen_click of the same words tries another place, o"
+  },
+  {
+   "seed": 1,
+   "ask": "the red circle",
+   "want": "Red circle",
+   "got": "Red circle",
+   "ok": true,
+   "route": "marks, posted",
+   "seconds": 1.61,
+   "said": "Clicked the shape next to \"Print\" at 928,352 in \"cuse sight bench\" (powershell, process 14048) (marks, posted). The window changed there. Changed area: 231,177 to 1291,839. Text: \"Alpha\" is gone; \"Pri"
+  },
+  {
+   "seed": 1,
+   "ask": "the green triangle",
+   "want": "Green triangle",
+   "got": "Green triangle",
+   "ok": true,
+   "route": "marks, posted",
+   "seconds": 1.57,
+   "said": "Clicked the shape next to \"Bravo\" at 224,408 in \"cuse sight bench\" (powershell, process 14048) (marks, posted). The window changed there. Changed area: 231,355 to 1047,575. Text: \"Print\" is gone. Mark"
+  },
+  {
+   "seed": 2,
+   "ask": "the Alpha box",
+   "want": "Alpha",
+   "got": "Alpha",
+   "ok": true,
+   "route": "text, posted",
+   "seconds": 0.64,
+   "said": "Clicked \"Alpha\" in \"cuse sight bench\" (powershell, process 17384) (text, posted). Nothing visibly changed. It is not clicked again blind: the next screen_click of the same words tries another place, o"
+  },
+  {
+   "seed": 2,
+   "ask": "the Print box",
+   "want": "Print",
+   "got": "Print",
+   "ok": true,
+   "route": "text, posted",
+   "seconds": 0.68,
+   "said": "Clicked \"Print\" in \"cuse sight bench\" (powershell, process 17384) (text, posted). The window changed elsewhere. Changed area: 78,119 to 1207,825. Text: \"cuse sight bench\" moved from 148,35 to 132,54; "
+  },
+  {
+   "seed": 2,
+   "ask": "the Archive box",
+   "want": "Archive",
+   "got": "Archive",
+   "ok": true,
+   "route": "text, posted",
+   "seconds": 0.63,
+   "said": "Clicked \"Archive\" in \"cuse sight bench\" (powershell, process 17384) (text, posted). Nothing visibly changed. It is not clicked again blind: the next screen_click of the same words tries another place,"
+  },
+  {
+   "seed": 2,
+   "ask": "\"Bravo\"",
+   "want": "Bravo",
+   "got": "Bravo",
+   "ok": true,
+   "route": "text, posted",
+   "seconds": 0.63,
+   "said": "Clicked \"Bravo\" in \"cuse sight bench\" (powershell, process 17384) (text, posted). Nothing visibly changed. It is not clicked again blind: the next screen_click of the same words tries another place, o"
+  },
+  {
+   "seed": 2,
+   "ask": "the green triangle",
+   "want": "Green triangle",
+   "got": "Green triangle",
+   "ok": true,
+   "route": "marks, posted",
+   "seconds": 1.52,
+   "said": "Clicked the shape next to \"Print\" at 568,120 in \"cuse sight bench\" (powershell, process 17384) (marks, posted). The window changed there. Changed area: 78,119 to 1207,893. Text: \"Print\" is gone; \"Arch"
+  },
+  {
+   "seed": 2,
+   "ask": "the orange square",
+   "want": "Orange square",
+   "got": "Orange square",
+   "ok": true,
+   "route": "marks, posted",
+   "seconds": 1.7,
+   "said": "Clicked the shape next to \"Archive\" at 72,448 in \"cuse sight bench\" (powershell, process 17384) (marks, posted). Nothing visibly changed. It is not clicked again blind: the next screen_click of the sa"
+  },
+  {
+   "seed": 3,
+   "ask": "the Bravo box",
+   "want": "Bravo",
+   "got": "Bravo",
+   "ok": true,
+   "route": "text, posted",
+   "seconds": 0.65,
+   "said": "Clicked \"Bravo\" in \"cuse sight bench\" (powershell, process 3340) (text, posted). Nothing visibly changed. It is not clicked again blind: the next screen_click of the same words tries another place, or"
+  },
+  {
+   "seed": 3,
+   "ask": "\"Archive\"",
+   "want": "Archive",
+   "got": "Archive",
+   "ok": true,
+   "route": "text, posted",
+   "seconds": 0.64,
+   "said": "Clicked \"Archive\" in \"cuse sight bench\" (powershell, process 3340) (text, posted). Nothing visibly changed. It is not clicked again blind: the next screen_click of the same words tries another place, "
+  },
+  {
+   "seed": 3,
+   "ask": "\"Print\"",
+   "want": "Print",
+   "got": "Print",
+   "ok": true,
+   "route": "text, posted",
+   "seconds": 0.67,
+   "said": "Clicked \"Print\" in \"cuse sight bench\" (powershell, process 3340) (text, posted). The window changed there. Changed area: 51,245 to 1453,989. Text: \"Print\" is gone; \"Send later\" is gone; \"Archive\" is g"
+  },
+  {
+   "seed": 3,
+   "ask": "\"Send later\"",
+   "want": "Send later",
+   "got": "Send later",
+   "ok": true,
+   "route": "text, posted",
+   "seconds": 0.64,
+   "said": "Clicked \"Send later\" in \"cuse sight bench\" (powershell, process 3340) (text, posted). Nothing visibly changed. It is not clicked again blind: the next screen_click of the same words tries another plac"
+  },
+  {
+   "seed": 3,
+   "ask": "the blue square",
+   "want": "Blue square",
+   "got": "Blue square",
+   "ok": true,
+   "route": "marks, posted",
+   "seconds": 1.49,
+   "said": "Clicked the shape next to \"Archive\" at 48,760 in \"cuse sight bench\" (powershell, process 3340) (marks, posted). Nothing visibly changed. It is not clicked again blind: the next screen_click of the sam"
+  },
+  {
+   "seed": 3,
+   "ask": "the red circle",
+   "want": "Red circle",
+   "got": "Red circle",
+   "ok": true,
+   "route": "marks, posted",
+   "seconds": 1.77,
+   "said": "Clicked the shape next to \"cuse sight bench\" at 152,240 in \"cuse sight bench\" (powershell, process 3340) (marks, posted). Nothing visibly changed. It is not clicked again blind: the next screen_click "
+  },
+  {
+   "seed": 4,
+   "ask": "\"Bravo\"",
+   "want": "Bravo",
+   "got": "Bravo",
+   "ok": true,
+   "route": "text, posted",
+   "seconds": 0.66,
+   "said": "Clicked \"Bravo\" in \"cuse sight bench\" (powershell, process 26592) (text, posted). Nothing visibly changed. It is not clicked again blind: the next screen_click of the same words tries another place, o"
+  },
+  {
+   "seed": 4,
+   "ask": "\"Save draft\"",
+   "want": "Save draft",
+   "got": "Save draft",
+   "ok": true,
+   "route": "text, posted",
+   "seconds": 0.65,
+   "said": "Clicked \"Save draft\" in \"cuse sight bench\" (powershell, process 26592) (text, posted). Nothing visibly changed. It is not clicked again blind: the next screen_click of the same words tries another pla"
+  },
+  {
+   "seed": 4,
+   "ask": "the Alpha box",
+   "want": "Alpha",
+   "got": "Alpha",
+   "ok": true,
+   "route": "text, posted",
+   "seconds": 0.67,
+   "said": "Clicked \"Alpha\" in \"cuse sight bench\" (powershell, process 26592) (text, posted). Nothing visibly changed. It is not clicked again blind: the next screen_click of the same words tries another place, o"
+  },
+  {
+   "seed": 4,
+   "ask": "the Archive box",
+   "want": "Archive",
+   "got": "Archive",
+   "ok": true,
+   "route": "text, posted",
+   "seconds": 0.65,
+   "said": "Clicked \"Archive\" in \"cuse sight bench\" (powershell, process 26592) (text, posted). Nothing visibly changed. It is not clicked again blind: the next screen_click of the same words tries another place,"
+  },
+  {
+   "seed": 4,
+   "ask": "the green triangle",
+   "want": "Green triangle",
+   "got": "Green triangle",
+   "ok": true,
+   "route": "marks, posted",
+   "seconds": 1.82,
+   "said": "Clicked the shape next to \"Alpha\" at 368,928 in \"cuse sight bench\" (powershell, process 26592) (marks, posted). Nothing visibly changed. It is not clicked again blind: the next screen_click of the sam"
+  },
+  {
+   "seed": 4,
+   "ask": "the blue square",
+   "want": "Blue square",
+   "got": "Blue square",
+   "ok": true,
+   "route": "marks, posted",
+   "seconds": 2.04,
+   "said": "Clicked the region at 1328,904 in \"cuse sight bench\" (powershell, process 26592) (marks, posted). Nothing visibly changed. It is not clicked again blind: the next screen_click of the same words tries "
+  },
+  {
+   "seed": 5,
+   "ask": "the Archive box",
+   "want": "Archive",
+   "got": "Archive",
+   "ok": true,
+   "route": "text, posted",
+   "seconds": 0.68,
+   "said": "Clicked \"Archive\" in \"cuse sight bench\" (powershell, process 22440) (text, posted). Nothing visibly changed. It is not clicked again blind: the next screen_click of the same words tries another place,"
+  },
+  {
+   "seed": 5,
+   "ask": "\"Save draft\"",
+   "want": "Save draft",
+   "got": "Save draft",
+   "ok": true,
+   "route": "text, posted",
+   "seconds": 0.66,
+   "said": "Clicked \"Save draft\" in \"cuse sight bench\" (powershell, process 22440) (text, posted). Nothing visibly changed. It is not clicked again blind: the next screen_click of the same words tries another pla"
+  },
+  {
+   "seed": 5,
+   "ask": "\"Print\"",
+   "want": "Print",
+   "got": "Print",
+   "ok": true,
+   "route": "text, posted",
+   "seconds": 0.64,
+   "said": "Clicked \"Print\" in \"cuse sight bench\" (powershell, process 22440) (text, posted). Nothing visibly changed. It is not clicked again blind: the next screen_click of the same words tries another place, o"
+  },
+  {
+   "seed": 5,
+   "ask": "the Send later box",
+   "want": "Send later",
+   "got": "Send later",
+   "ok": true,
+   "route": "text, posted",
+   "seconds": 0.63,
+   "said": "Clicked \"Send later\" in \"cuse sight bench\" (powershell, process 22440) (text, posted). Nothing visibly changed. It is not clicked again blind: the next screen_click of the same words tries another pla"
+  },
+  {
+   "seed": 5,
+   "ask": "the blue square",
+   "want": "Blue square",
+   "got": "",
+   "ok": false,
+   "route": "refused",
+   "seconds": 1.0,
+   "said": "2 places match 'the blue square': pick one by its mark number.\n8. (no text) at 176,224\n10. (no text) at 816,240"
+  },
+  {
+   "seed": 5,
+   "ask": "the red circle",
+   "want": "Red circle",
+   "got": "Red circle",
+   "ok": true,
+   "route": "marks, posted",
+   "seconds": 1.7,
+   "said": "Clicked the shape next to \"Print\" at 168,256 in \"cuse sight bench\" (powershell, process 22440) (marks, posted). Nothing visibly changed. It is not clicked again blind: the next screen_click of the sam"
+  }
+ ]
+}
