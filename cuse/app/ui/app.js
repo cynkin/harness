@@ -319,7 +319,7 @@ function applyTheme() {
   else delete document.documentElement.dataset.theme;
   document.documentElement.classList.toggle('reduce-motion', !!state.reduceMotion);
 }
-export const THEMES = ['light', 'dark', 'rose-light', 'rose-dark', 'pink-dark', 'green-dark', 'green-light', 'violet-dark', 'amber-dark', 'ocean-light', 'ledger-light', 'ledger-dark'];
+export const THEMES = ['light', 'dark', 'black', 'rose-light', 'rose-dark', 'pink-dark', 'green-dark', 'green-light', 'violet-dark', 'amber-dark', 'ocean-light', 'ledger-light', 'ledger-dark'];
 
 // The window's own title bar (docs/designs/app-v3.md, "Arrangement and polish").
 // Desktop chrome is on when the shell can act on the window: pywebview's js_api (minimize,

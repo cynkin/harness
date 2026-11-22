@@ -7,7 +7,7 @@ import { icon } from '../icons.js';
 import { state, set, on, base } from '../store.js';
 import { openNewTask, openSettings, openHarness, refreshSessions, togglePinnedSession, togglePanel, openTask, openTasks, closeSettings, goHistory, canGo, needsYou, nextNeedsYou } from '../app.js';
 import { skeleton, errorBox, previewOf, armedButton, removeRun, kindOf, kindGlyph } from './run.js';
-import { openPalette } from './palette.js';
+import { openNewWorkspace } from './home.js';
 import { get } from '../api.js';
 import { openHelp } from '../ui/shortcuts.js';
 
@@ -33,16 +33,17 @@ export function mountNav(places, end, column) {
 
   el.list = h('nav', { class: 'tlist', 'aria-label': 'Tasks' });
   el.list.addEventListener('keydown', listKeys);
-  // Workspaces: the list groups by them; the box filters which show.
-  el.wsFilter = h('input', { class: 'ws-filter', type: 'search', placeholder: 'Filter workspaces', 'aria-label': 'Filter workspaces', spellcheck: 'false' });
+  // Search: chats and workspaces, results grouped by workspace. Ctrl+K still opens the palette.
+  el.wsFilter = h('input', { class: 'ws-filter', type: 'search', placeholder: 'Search', 'aria-label': 'Search chats and workspaces', spellcheck: 'false' });
   el.wsFilter.addEventListener('input', schedule);
+  el.wsFilter.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && el.wsFilter.value) { ev.stopPropagation(); el.wsFilter.value = ''; schedule(); } });
   loadWorkspaces();
-  // The top of the task list: start one, or find one.
+  // The top of the task list: New workspace (top left), New task, then Search.
   clear(column,
     h('div', { class: 'tcol-top' },
-      h('button', { class: 'tcol-new', type: 'button', onclick: () => openNewTask(), 'aria-keyshortcuts': 'Control+N', title: 'New task (Ctrl+N)' }, icon('plus'), h('span', null, 'New task')),
-      h('button', { class: 'tcol-find', type: 'button', onclick: () => openPalette(), 'aria-keyshortcuts': 'Control+K', title: 'Search tasks and commands (Ctrl+K)' }, icon('search'), h('span', null, 'Search'), h('kbd', null, 'Ctrl K'))),
-    h('div', { class: 'ws-filter-row' }, icon('folder'), el.wsFilter),
+      h('button', { class: 'tcol-ws', type: 'button', onclick: () => openNewWorkspace(), title: 'New workspace: a name and a folder' }, icon('folder'), h('span', null, 'New workspace')),
+      h('button', { class: 'tcol-new', type: 'button', onclick: () => openNewTask(), 'aria-keyshortcuts': 'Control+N', title: 'New task (Ctrl+N)' }, icon('plus'), h('span', null, 'New task'))),
+    h('label', { class: 'ws-filter-row' }, icon('search'), el.wsFilter),
     el.list,
     // Bottom left: who is using cuse on this PC, and Settings (an overlay).
     el.foot = h('div', { class: 'tcol-foot' },
@@ -101,15 +102,29 @@ function render() {
     spaces.get(k).rows.push(s);
   }
   const q = (el.wsFilter?.value || '').trim().toLowerCase();
-  const shown = [...spaces.values()].filter((w) => w.rows.length && (!q || w.name.toLowerCase().includes(q) || w.folder.toLowerCase().includes(q)));
+  const shown = [...spaces.values()].filter((w) => w.rows.length);
   const group = (name, rows, cls = '', title = null) => rows.length ? h('section', { class: `tgroup ${cls}`, 'aria-label': name },
     h('h3', { class: 'tgroup-head', title }, h('span', null, name), cls ? h('span', { class: 'tgroup-n' }, String(rows.length)) : null), rows.map(row)) : null;
+  if (q) {
+    // Searching: every chat (live ones too) whose goal or workspace matches, by workspace.
+    const hits = new Map();
+    for (const s of sessions) {
+      const k = wsKey(s.workdir || '');
+      const w = spaces.get(k) || { name: s.workdir ? s.workdir.split(/[\\/]/).filter(Boolean).pop() : 'No workspace', folder: s.workdir || '' };
+      if (!(String(s.goal || '').toLowerCase().includes(q) || w.name.toLowerCase().includes(q) || w.folder.toLowerCase().includes(q))) continue;
+      if (!hits.has(k)) hits.set(k, { ...w, rows: [] });
+      hits.get(k).rows.push(s);
+    }
+    clear(el.list, [...hits.values()].map((w) => group(w.name, w.rows, 'ws', w.folder)),
+      hits.size ? null : h('p', { class: 'empty small' }, 'No chat or workspace matches.'));
+    return;
+  }
   clear(el.list,
     group('Needs you', need, 'need'),
     group('Running', live, 'live'),
     group('Pinned', pins),
     shown.map((w) => group(w.name, w.rows, 'ws', w.folder)),
-    q && !shown.length ? h('p', { class: 'empty small' }, 'No workspace matches.') : null);
+    null);
   if (focusedId) el.list.querySelector(`.trow[data-id="${CSS.escape(focusedId)}"] .trow-main`)?.focus();
 }
 

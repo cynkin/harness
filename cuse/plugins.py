@@ -377,10 +377,24 @@ def create(root: Path, name: str, description: str = "") -> dict:
     return {**entry, "source": str(src)}
 
 
-def install_defaults(root: Path) -> list[str]:
-    """Install each plugin shipped in the repo's plugins/defaults that is not installed yet."""
+def shipped(root: Path) -> list[dict]:
+    """The plugins in the repo's plugins/defaults: name, version, description, installed."""
+    lock, out = read_lock(root), []
+    for folder in sorted(DEFAULTS.iterdir()) if DEFAULTS.is_dir() else ():
+        if (folder / "plugin.toml").is_file():
+            m = manifest(folder)
+            out.append({"name": m["name"], "version": m.get("version", ""),
+                        "description": m.get("description", ""), "installed": m["name"] in lock})
+    return out
+
+
+def install_defaults(root: Path, names=None) -> list[str]:
+    """Install each plugin shipped in the repo's plugins/defaults that is not installed yet;
+    with names, only those."""
     done, lock = [], read_lock(root)
     for folder in sorted(DEFAULTS.iterdir()) if DEFAULTS.is_dir() else ():
-        if (folder / "plugin.toml").is_file() and manifest(folder)["name"] not in lock:
-            done.append(add(root, folder)["name"])
+        if (folder / "plugin.toml").is_file():
+            name = manifest(folder)["name"]
+            if name not in lock and (names is None or name in names):
+                done.append(add(root, folder)["name"])
     return done

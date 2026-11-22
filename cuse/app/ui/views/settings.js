@@ -245,31 +245,23 @@ const LIMITS = [
 function limits() {
   const lim = state.info?.config?.limits || {};
   const inputs = {};
-  // A run's spend is limited by Cost ($) or by Tokens ([limits] limit_by); only the chosen one
-  // shows. The choice needs a server that knows [limits] cost and limit_by.
+  // Tokens and Cost ($) show together: a run stops at whichever it reaches first
+  // ([limits] limit_by = "both"). An empty cost means tokens only.
   const knows = 'limit_by' in lim || 'cost' in lim;
-  let by = knows && lim.limit_by === 'cost' ? 'cost' : 'tokens';
-  const cost = h('input', { class: 'input num', type: 'number', min: '0.01', step: '0.01', value: lim.cost != null ? String(lim.cost) : '', 'aria-label': 'Cost per run in dollars' });
-  const costRow = h('div', { class: 'limit-row' }, h('div', null, h('div', null, 'Cost per run ($)'), h('div', { class: 'small muted' }, 'A run stops when its model calls have cost this much.')), cost);
+  const cost = h('input', { class: 'input num', type: 'number', min: '0.01', step: '0.01', placeholder: 'No limit', value: lim.cost > 0 && lim.limit_by !== 'tokens' ? String(lim.cost) : '', 'aria-label': 'Cost per run in dollars', disabled: !knows });
+  const costRow = h('div', { class: 'limit-row' }, h('div', null, h('div', null, 'Cost per run ($)'),
+    h('div', { class: 'small muted' }, knows ? 'Stops at this spend or at the token limit, whichever comes first.' : 'A cost limit needs a newer cuse server.')), cost);
   const rows = LIMITS.map(([k, t, d, scale]) => {
     inputs[k] = h('input', { class: 'input num', type: 'number', min: '1', value: lim[k] != null ? String(Math.round(lim[k] / scale)) : '', 'aria-label': t });
     return h('div', { class: 'limit-row', dataset: { k } }, h('div', null, h('div', null, t), h('div', { class: 'small muted' }, d)), inputs[k]);
   });
-  const tokRow = rows[LIMITS.findIndex(([k]) => k === 'tokens')];
-  const sync = () => { costRow.hidden = by !== 'cost'; tokRow.hidden = by !== 'tokens'; };
-  const toggle = segmented('Limit spend by', [['cost', 'Cost ($)'], ['tokens', 'Tokens']], by, (v) => { by = v; sync(); });
-  if (!knows) { toggle.inert = true; toggle.setAttribute('aria-disabled', 'true'); toggle.classList.add('locked'); }
-  rows.splice(rows.indexOf(tokRow), 0, costRow);
-  sync();
-  el.page.append(section('', h('div', { class: 'limit-by' }, h('span', null, 'Limit spend by'), toggle,
-    knows ? null : h('span', { class: 'small muted' }, 'A cost limit needs a newer cuse server.')),
-  h('div', { class: 'limits' }, rows), h('div', { class: 'row' }, button('Save limits', () => {
+  rows.splice(LIMITS.findIndex(([k]) => k === 'tokens') + 1, 0, costRow);
+  el.page.append(section('', h('div', { class: 'limits' }, rows), h('div', { class: 'row' }, button('Save limits', () => {
     const out = {};
     for (const [k, , , scale] of LIMITS) { const v = parseInt(inputs[k].value, 10); if (v > 0) out[k] = v * scale; }
     if (knows) {
-      out.limit_by = by;
       const c = parseFloat(cost.value);
-      if (by === 'cost' && c > 0) out.cost = c;
+      if (c > 0) { out.limit_by = 'both'; out.cost = c; } else out.limit_by = 'tokens';
     }
     saveSettings({ limits: out }, 'Limits');
   }, { kind: 'primary' }))));
@@ -317,11 +309,12 @@ function workspace() {
 
 function appearance() {
   const choices = [
-    ['system', 'Use system setting', 'Follow Windows'],
-    ['ledger-light', 'Ledger light', 'Made for this layout: paper, graphite, an ink-teal accent'],
-    ['ledger-dark', 'Ledger dark', 'The same, in graphite: even surface steps, a calm accent'],
-    ['light', 'Light', 'Neutral light surfaces with an ink-blue accent'],
-    ['dark', 'Dark', 'Neutral dark surfaces with an ink-blue accent'],
+    ['system', 'Use system setting', 'Light or dark, following Windows'],
+    ['light', 'Light', 'Soft white surfaces, the purple accent'],
+    ['dark', 'Dark', 'Graphite surfaces, the purple accent'],
+    ['black', 'Black (OLED)', 'Pure black surfaces, the purple accent'],
+    ['ledger-light', 'Ledger light', 'Paper and graphite with an ink-teal accent'],
+    ['ledger-dark', 'Ledger dark', 'The same, in graphite'],
     ['rose-light', 'Rose light', 'Warm white surfaces with a rose accent'],
     ['rose-dark', 'Rose dark', 'Near-black surfaces with a rose accent'],
     ['pink-dark', 'Pink dark', 'Deep plum surfaces with muted pink controls'],
@@ -532,8 +525,24 @@ async function signins() {
 async function plugins() {
   el.page.append(h('p', { class: 'small muted' }, 'Each plugin’s hooks, MCP servers and tools stay off until you enable them in a terminal with ',
     h('code', null, 'cuse plugin enable <name> <capability>'), ', which shows exactly what will run first. A changed file turns it off again.'));
+  const shippedSlot = h('div');
   const slot = h('div', null, skeleton(2));
-  el.page.append(slot);
+  el.page.append(section('Plugins that come with cuse', shippedSlot), section('Installed', slot));
+  // Shipped plugins as a tick list: ticking one and pressing Add installs it (prompt-only parts).
+  get('/api/plugins/defaults').then((rows) => {
+    if (!rows.length) { clear(shippedSlot, h('p', { class: 'empty' }, 'None shipped with this version.')); return; }
+    const boxes = rows.map((r) => ({ r, box: h('input', { type: 'checkbox', checked: r.installed, disabled: r.installed }) }));
+    const add = button('Add ticked plugins', async () => {
+      const names = boxes.filter((b) => b.box.checked && !b.r.installed).map((b) => b.r.name);
+      if (!names.length) { toast('Tick a plugin first.'); return; }
+      try { const { installed } = await post('/api/plugins', { defaults: names }); toast(`Added ${installed.join(', ') || 'nothing new'}.`); render(); }
+      catch (e) { toast(e.message, 'error'); }
+    }, { kind: 'primary' });
+    clear(shippedSlot, h('div', { class: 'tick-list' }, boxes.map(({ r, box }) => h('label', { class: 'check tick-row' }, box,
+      h('span', null, h('strong', null, r.name), r.installed ? h('span', { class: 'small muted' }, ' · installed') : null,
+        r.description ? h('span', { class: 'small muted block' }, r.description) : null)))),
+    h('div', { class: 'row' }, add));
+  }).catch(() => clear(shippedSlot, h('p', { class: 'small muted' }, 'The shipped plugins need a newer cuse server.')));
   let list;
   try { list = await get('/api/plugins'); } catch (e) { clear(slot, errorBox(e)); return; }
   if (!list.length) { clear(slot, h('p', { class: 'empty' }, 'No plugins. Add one with cuse plugin add <folder>.')); return; }

@@ -7,7 +7,7 @@ import { get, post } from '../api.js';
 import { slashMenu, attachments } from '../ui/compose.js';
 import { icon } from '../icons.js';
 import { state, MODES } from '../store.js';
-import { startTask, toast } from '../app.js';
+import { startTask, toast, openNewTask } from '../app.js';
 import { select, pickFolder } from './sheets.js';
 import { loadWorkspaces } from './nav.js';
 
@@ -96,7 +96,7 @@ export function renderHome(root, goal = null) {
   function drawWorkspaces(select = lastWs()) {
     const list = state.workspaces || [];
     const options = [...list.map((w) => [w.folder, w.name, w.folder]), [NEW, 'New workspace…', 'A name and a folder']];
-    const pick = list.some((w) => w.folder === select) ? select : (list[0]?.folder || NEW);
+    const pick = select === NEW || list.some((w) => w.folder === select) ? select : (list[0]?.folder || NEW);
     wsPick = select_('Workspace', options, pick);
     wsPick.addEventListener('change', () => { wsForm.hidden = wsPick.value !== NEW; if (wsPick.value === NEW) wsName.focus(); });
     wsForm.hidden = wsPick.value !== NEW;
@@ -115,8 +115,9 @@ export function renderHome(root, goal = null) {
     } catch (e) { wsNote.textContent = e.message; wsNote.hidden = false; }
   }
   const chosenFolder = () => (wsPick.value && wsPick.value !== NEW ? wsPick.value : '');
-  drawWorkspaces();
-  loadWorkspaces().then(() => drawWorkspaces(wsPick.value && wsPick.value !== NEW ? wsPick.value : lastWs()));
+  const fresh = wantNewWs; wantNewWs = false;
+  drawWorkspaces(fresh ? NEW : lastWs());
+  loadWorkspaces().then(() => { drawWorkspaces(fresh || wsPick.value === NEW ? NEW : (wsPick.value || lastWs())); if (fresh) wsName.focus(); });
   const att = attachments({ workdir: () => chosenFolder(), onError: (t) => { err.textContent = t; err.hidden = false; } });
   const go = async () => {
     const text = goalEl.value.trim();
@@ -174,4 +175,7 @@ export function renderHome(root, goal = null) {
   requestAnimationFrame(() => { if (!document.querySelector('.scrim')) goalEl.focus(); });
 }
 
+// The sidebar's New workspace: the New task screen with the add form open.
+let wantNewWs = false;
+export function openNewWorkspace() { wantNewWs = true; openNewTask(); }
 export const focusNewTask = () => el?.goal?.focus();

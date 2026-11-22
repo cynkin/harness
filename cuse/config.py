@@ -35,7 +35,7 @@ DEFAULT_LIMITS = {
     "result_chars": 6000, "context_tokens": 60_000, "approval_seconds": 300,
     "step_tokens": 4000, "tasks": 20,
 }
-LIMIT_BY = ("tokens", "cost")                   # [limits] limit_by: what caps a run's spend
+LIMIT_BY = ("tokens", "cost", "both")           # [limits] limit_by: what caps a run's spend; both = first hit
 DEFAULT_TOOLSETS = ["core", "browser", "app", "shell", "files", "web", "system", "agents", "memory", "mcp",
                     "screen"]
 # The permission modes, strictest first: a project file may only move a run to the left.
@@ -86,9 +86,10 @@ class Config:
         return int(self.limits.get(name, DEFAULT_LIMITS[name]))
 
     def limit_by(self) -> str:
-        """[limits] limit_by: "tokens" (default) or "cost"; "cost" needs [limits] cost (USD) above 0."""
+        """[limits] limit_by: "tokens" (default), "cost" or "both" (whichever is hit first);
+        "cost" and "both" need [limits] cost (USD) above 0, else tokens."""
         by = str(self.limits.get("limit_by", "tokens")).lower()
-        return "cost" if by == "cost" and self.cost_cap() > 0 else "tokens"
+        return by if by in ("cost", "both") and self.cost_cap() > 0 else "tokens"
 
     def cost_cap(self) -> float:
         """[limits] cost: the most a run may spend, in USD; 0 when unset."""

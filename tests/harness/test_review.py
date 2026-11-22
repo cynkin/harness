@@ -216,11 +216,14 @@ def test_the_reviewers_tool_list(tmp_path, work):
     config = Config(root=tmp_path)
     ctx = Context(goal="g", session=Session.new("g", root=tmp_path / "s", workdir=work), workdir=work, config=config)
     tools = review.tools_for(ctx)
-    assert "run_check" not in tools                      # the sandbox is off: no command at all
+    off = tools["run_check"].run({"command": "dir"}, ctx)
+    assert not off.ok and "not available" in off.text    # the sandbox is off: no command at all
     assert {"read_file", "list_dir", "find_files", "search_text"} <= set(tools)
     assert all(t.effect == "read" for t in tools.values())
     config.sandbox = {"shell": "on"}
-    assert "run_check" in review.tools_for(ctx)
+    on = review.tools_for(ctx)
+    assert "not available" not in on["run_check"].description
+    assert list(on) == list(tools)                       # same names, same order: the cache prefix holds
 
 
 def test_a_missing_verdict_line_is_cannot_tell():

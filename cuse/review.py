@@ -77,7 +77,8 @@ Files the run wrote or changed:
 {files}
 
 The agent's answer:
-{answer}"""
+{answer}
+{contents}"""
 
 LAST_STEP = ("[harness] This is your last reply: call verdict now, one entry per line, with what "
              "you have seen. A line you could not check is cannot_tell.")
@@ -234,7 +235,33 @@ def first_message(request: str, lines: list[str], files: list[str], answer: str,
         background=(f"\nAn earlier request of the same conversation, already handled (background only):\n"
                     f"{background.strip()}\n" if background else ""),
         workdir=workdir, lines="\n".join(f"{i}. {line}" for i, line in enumerate(lines, 1)),
-        files=_listing(files), answer=answer.strip() or "(empty)")
+        files=_listing(files), answer=answer.strip() or "(empty)", contents=_contents(files))
+
+
+INLINE_FILES = 4                        # small written files shown in the briefing itself, so most
+INLINE_CHARS = 3000                     # reviews end in one reply instead of a read per file
+
+
+def _contents(files: list[str]) -> str:
+    """The text of the first few small written files: what the reviewer would read first anyway.
+    A file not shown here can still be read with read_file."""
+    parts = []
+    for s in files:
+        if len(parts) >= INLINE_FILES:
+            break
+        p = Path(s)
+        try:
+            if not p.is_file() or p.stat().st_size > INLINE_CHARS * 4:
+                continue
+            text = p.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if "\x00" in text[:2000]:
+            continue
+        cut = text[:INLINE_CHARS] + (f"\n...({len(text) - INLINE_CHARS} more characters; read_file for the rest)"
+                                     if len(text) > INLINE_CHARS else "")
+        parts.append(f"--- {p} ---\n{cut}")
+    return ("\nThe text of small written files, as they are now:\n" + "\n".join(parts)) if parts else ""
 
 
 # ---- its tools ----------------------------------------------------------------------------------
@@ -255,8 +282,16 @@ VERDICT_TOOL = Tool(
     run=lambda a, c: ToolResult("ok"), toolset="review", effect="read")
 
 
+def _absent(name: str, why: str) -> Tool:
+    return Tool(name=name, description=f"{name}: not available in this run ({why}).",
+                parameters=params({}), run=lambda a, c: ToolResult(f"{name} is not available in this run.", ok=False),
+                toolset="review", effect="read")
+
+
 def tools_for(ctx: Context, parent_tools: dict[str, Tool] | None = None) -> dict[str, Tool]:
-    """The reviewer's tools: an explicit list, every one of them reading only."""
+    """The reviewer's tools: an explicit list, every one of them reading only. The list is the same
+    names in the same order every time (a tool this run cannot have answers "not available"), so
+    the system prompt and the tool schemas form one prefix the provider's cache keeps hitting."""
     pool = dict(registry._tools) if getattr(registry, "_loaded", False) else {}
     if not pool:
         try:
@@ -264,25 +299,30 @@ def tools_for(ctx: Context, parent_tools: dict[str, Tool] | None = None) -> dict
         except Exception:
             pool = {}
     pool.update(parent_tools or {})
-    tools = {n: pool[n] for n in READ_TOOLS if n in pool and pool[n].effect == "read"}
-    if (parent_tools is not None and any(n.startswith("web_") for n in tools)
-            and not any(t.toolset == "web" for t in parent_tools.values())):
-        tools = {n: t for n, t in tools.items() if not n.startswith("web_")}   # never more than the run had
+    no_web = (parent_tools is not None
+              and not any(t.toolset == "web" for t in parent_tools.values()))   # never more than the run had
+    tools = {}
+    for n in READ_TOOLS:
+        if n in pool and pool[n].effect == "read" and not (no_web and n.startswith("web_")):
+            tools[n] = pool[n]
+        else:
+            tools[n] = _absent(n, "the run had no such tool")
     if callable(ctx.state.get("surface_read")):
         read = ctx.state["surface_read"]
         tools["read_surface"] = Tool(
             name="read_surface", description="Read the page or window the run last worked in, as it is now.",
             parameters=params({}), run=lambda a, c: ToolResult(str(read() or "(empty)")),
             toolset="review", effect="read")
+    else:
+        tools["read_surface"] = _absent("read_surface", "the run used no page or window")
     if _sandbox_on(ctx.config):
         tools["run_check"] = Tool(
             name="run_check", description=RUN_CHECK_NOTE,
             parameters=params({"command": {"type": "string", "description": "One PowerShell command."}}),
             run=run_check, toolset="review", effect="read")
+    else:
+        tools["run_check"] = _absent("run_check", "no sandbox")
     return tools
-
-
-_grant_lock = threading.Lock()
 
 
 def run_check(args: dict, ctx: Context) -> ToolResult:
@@ -449,13 +489,13 @@ def review(request: str, lines: list[str], files: list[str], answer: str, *, rev
                    | {"parent_sandbox": ctx.state.get("sandbox") or {}})
     tools = tools_for(rctx, parent_tools)
     schemas = registry.schemas([*tools.values(), VERDICT_TOOL])
-    verdict_only = registry.schemas([VERDICT_TOOL])
     messages = [{"role": "system", "content": SYSTEM.format(steps=STEPS)},
                 {"role": "user", "content": first_message(request, lines, files, answer,
                                                           workdir=ctx.workdir, background=background)}]
     if log is not None:
-        log.append("review_start", first=messages[1]["content"], tools=sorted(tools))
-    out = Verdict(shell="run_check" in tools)
+        log.append("review_start", first=messages[1]["content"],
+                   tools=sorted(n for n, t in tools.items() if "not available" not in t.description))
+    out = Verdict(shell=_sandbox_on(ctx.config))
     for step in range(STEPS):
         if ctx.cancel.is_set():
             break
@@ -463,7 +503,7 @@ def review(request: str, lines: list[str], files: list[str], answer: str, *, rev
         if last:
             messages.append({"role": "user", "content": LAST_STEP})
         try:
-            reply = reviewer.chat(messages, verdict_only if last else schemas)
+            reply = reviewer.chat(messages, schemas)     # same tools on the last step: the cache holds
         except ProviderError as e:
             out.ran, out.error = False, str(e)[:300]     # the old check decides instead
             break

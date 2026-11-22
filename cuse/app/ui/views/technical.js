@@ -265,9 +265,9 @@ function contextView(id, body) {
   const go = button('Compact now', (ev) => act(ev.currentTarget, 'compact', { keep: keep.value.trim() }, (res) => {
     if (res.queued) return 'Queued: the run compacts at its next step.';
     return res.stage ? `Compacted: ${count(res.before)} to ${count(res.after)} tokens.` : `Nothing to compact (${count(res.before)} tokens).`;
-  }), { kind: 'primary small' });
+  }), { kind: 'primary' });
   clear(body, h('div', { class: 'tech-grid' },
-    h('section', { class: 'tech-sec' }, h('h3', { class: 'tech-h' }, 'Context'),
+    h('section', { class: 'tech-sec' },
       h('p', { class: 'tech-big num' }, `${count(used)}`, h('span', { class: 'muted' }, ` of ${count(c.limit)} tokens`), c.running ? h('span', { class: 'small muted' }, ' (the run is going)') : null),
       bar, legend),
     h('section', { class: 'tech-sec' }, h('h3', { class: 'tech-h' }, 'Cache'),

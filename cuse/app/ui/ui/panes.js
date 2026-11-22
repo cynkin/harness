@@ -66,10 +66,13 @@ export function createPanes({ main, panes, render, defaults, storeKey = 'cuse.pa
   let before = { right: layout.right.groups.length, bottom: layout.bottom.groups.length, shown: new Set() };
   function build() {
     const focusId = document.activeElement?.closest?.('.pn-tab')?.dataset.id;
-    clear(mainWrap, mainSlot);
+    // The main pane is never taken out of the page: detaching it would reset the chat's scroll.
+    if (mainSlot.parentNode !== mainWrap) mainWrap.prepend(mainSlot);
+    for (const n of [...mainWrap.children]) if (n !== mainSlot) n.remove();
     const b = layout.bottom.groups.length ? dock('bottom') : null;
     if (b) mainWrap.append(splitter('bottom'), b);
-    clear(root, mainWrap);
+    if (mainWrap.parentNode !== root) root.prepend(mainWrap);
+    for (const n of [...root.children]) if (n !== mainWrap) n.remove();
     const r = layout.right.groups.length ? dock('right') : null;
     if (r) root.append(splitter('right'), r);
     if (!calm()) {
@@ -105,10 +108,12 @@ export function createPanes({ main, panes, render, defaults, storeKey = 'cuse.pa
         class: 'pn-tab-btn', type: 'button', role: 'tab', 'aria-selected': String(on), 'aria-controls': `pn-${id}`, tabindex: on ? '0' : '-1',
         title: p.key ? `${p.title} (${p.key})` : p.title,
       }, p.icon ? icon(p.icon) : null, h('span', { class: 'pn-tab-name' }, p.short || p.title), p.badge?.() ? h('span', { class: 'pn-badge num' }, p.badge()) : null);
-      btn.addEventListener('pointerdown', (ev) => pressTab(ev, id));
       btn.addEventListener('click', () => { if (!drag?.moved) activate(id); });
       btn.addEventListener('keydown', (ev) => tabKeys(ev, side, gi, id));
-      bar.append(h('div', { class: `pn-tab${on ? ' on' : ''}`, dataset: { id } }, btn,
+      // Only the grip drags: a press on the name is a plain click.
+      const grip = h('span', { class: 'pn-grip', 'aria-hidden': 'true', title: `Drag ${p.title} to the right, down or left to dock it there` }, '⋮⋮');
+      grip.addEventListener('pointerdown', (ev) => pressTab(ev, id));
+      bar.append(h('div', { class: `pn-tab${on ? ' on' : ''}`, dataset: { id } }, grip, btn,
         h('button', { class: 'pn-x', type: 'button', 'aria-label': `Close ${p.title}`, title: `Close ${p.title}`, onclick: () => close(id) }, icon('x'))));
     }
     bar.append(h('span', { class: 'pn-bar-fill' }), addMenu(side, gi, g));
@@ -170,9 +175,13 @@ export function createPanes({ main, panes, render, defaults, storeKey = 'cuse.pa
   }
   function moveTo(id, side, gi) { openIn(id, side, gi < 0 ? 0 : gi); }
   function split(id, side, at) {
-    take(id);
+    // Insert before the group now at `at`, found again after the tab leaves (its own group may go).
     const groups = layout[side].groups;
-    groups.splice(Math.min(Math.max(0, at), groups.length), 0, { tabs: [id], active: id, grow: 1 });
+    const ref = groups[at];
+    take(id);
+    let i = ref ? groups.indexOf(ref) : groups.length;
+    if (i < 0) i = Math.min(Math.max(0, at), groups.length);
+    groups.splice(i, 0, { tabs: [id], active: id, grow: 1 });
     keep(); build();
   }
   function reset() { layout = clone(defaults); keep(); build(); }
@@ -207,7 +216,8 @@ export function createPanes({ main, panes, render, defaults, storeKey = 'cuse.pa
   function pressTab(ev, id) {
     if (ev.button !== 0) return;
     const x0 = ev.clientX, y0 = ev.clientY;
-    drag = { id, moved: false, ghost: null, hint: null, target: null };
+    ev.preventDefault();
+    drag = { id, moved: false, ghost: null, hint: null, target: null, x0, y0 };
     const move = (m) => {
       if (!drag.moved && Math.hypot(m.clientX - x0, m.clientY - y0) < DRAG_START) return;
       if (!drag.moved) begin();
@@ -244,25 +254,27 @@ export function createPanes({ main, panes, render, defaults, storeKey = 'cuse.pa
       const lx = tabs[index] ? ref.left : ref.right;
       t = { kind: 'into', side, gi, index };
       rect = { left: lx - 2, top: ref.top + 4, width: 3, height: ref.height - 8 };
-    } else if (grp) {
-      const side = grp.dataset.side, gi = +grp.dataset.gi;
-      const r = grp.getBoundingClientRect();
-      const fx = (x - r.left) / r.width, fy = (y - r.top) / r.height;
-      // Four zones over the group, shown while dragging: left or right puts the tab beside this group
-      // (side by side, like editor groups), bottom stacks it under, the centre joins the group.
-      const zone = fy > 0.7 && fy - 0.7 >= Math.max(0.3 - fx, fx - 0.7) ? 'bottom' : fx < 0.3 ? 'left' : fx > 0.7 ? 'right' : 'centre';
-      if (zone === 'right') { t = { kind: 'split', side, at: gi + 1, dir: 'row' }; rect = { left: r.left + r.width / 2, top: r.top, width: r.width / 2, height: r.height }; }
-      else if (zone === 'left') { t = { kind: 'split', side, at: gi, dir: 'row' }; rect = { left: r.left, top: r.top, width: r.width / 2, height: r.height }; }
-      else if (zone === 'bottom') { t = { kind: 'split', side, at: gi + 1, dir: 'col' }; rect = { left: r.left, top: r.top + r.height / 2, width: r.width, height: r.height / 2 }; }
-      else { t = { kind: 'into', side, gi, index: null }; rect = r; }
-      showZones(r, zone);
-    } else if (mainEl) {
-      const r = mainEl.getBoundingClientRect();
-      const fx = (x - r.left) / r.width, fy = (y - r.top) / r.height;
-      if (fx > 0.6 && fx - 0.6 >= (fy - 0.6)) { t = { kind: 'split', side: 'right', at: layout.right.groups.length }; rect = { left: r.left + r.width * 0.6, top: r.top, width: r.width * 0.4, height: r.height }; }
-      else if (fy > 0.6) { t = { kind: 'split', side: 'bottom', at: layout.bottom.groups.length }; rect = { left: r.left, top: r.top + r.height * 0.6, width: r.width, height: r.height * 0.4 }; }
+    } else {
+      // Purely directional: the way the tab was dragged says where it docks. Over a group it
+      // goes beside it (left, right) or above or below it; over the task it goes to the right
+      // dock, below the task, or to the left end of the right dock.
+      const dx = x - drag.x0, dy = y - drag.y0;
+      const dir = Math.abs(dx) >= Math.abs(dy) ? (dx >= 0 ? 'right' : 'left') : (dy >= 0 ? 'down' : 'up');
+      const half = (r) => ({ right: { left: r.left + r.width / 2, top: r.top, width: r.width / 2, height: r.height },
+        left: { left: r.left, top: r.top, width: r.width / 2, height: r.height },
+        down: { left: r.left, top: r.top + r.height / 2, width: r.width, height: r.height / 2 },
+        up: { left: r.left, top: r.top, width: r.width, height: r.height / 2 } }[dir]);
+      if (grp) {
+        const side = grp.dataset.side, gi = +grp.dataset.gi;
+        t = { kind: 'split', side, at: dir === 'right' || dir === 'down' ? gi + 1 : gi, dir: dir === 'left' || dir === 'right' ? 'row' : 'col' };
+        rect = half(grp.getBoundingClientRect());
+      } else if (mainEl || at?.closest?.('.pn-root')) {
+        const r = mainWrap.getBoundingClientRect();
+        if (dir === 'down') { t = { kind: 'split', side: 'bottom', at: layout.bottom.groups.length }; rect = { left: r.left, top: r.top + r.height * 0.6, width: r.width, height: r.height * 0.4 }; }
+        else if (dir === 'left') { t = { kind: 'split', side: 'right', at: 0, dir: layout.right.groups.length ? 'row' : undefined }; rect = { left: r.left, top: r.top, width: r.width * 0.4, height: r.height }; }
+        else { t = { kind: 'split', side: 'right', at: layout.right.groups.length }; rect = { left: r.left + r.width * 0.6, top: r.top, width: r.width * 0.4, height: r.height }; }
+      }
     }
-    if (!(grp && !bar)) showZones(null);
     drag.target = t;
     drag.hint.hidden = !rect;
     const z = zoomOf();
@@ -270,7 +282,7 @@ export function createPanes({ main, panes, render, defaults, storeKey = 'cuse.pa
   }
   function finish() {
     const t = drag.target, id = drag.id;
-    drag.ghost?.remove(); drag.hint?.remove(); showZones(null);
+    drag.ghost?.remove(); drag.hint?.remove();
     document.documentElement.classList.remove('pn-dragging');
     if (!t) return;
     if (t.kind === 'split') {
@@ -289,20 +301,6 @@ export function createPanes({ main, panes, render, defaults, storeKey = 'cuse.pa
     const gi = layout[t.side].groups.indexOf(targetRef);
     if (gi < 0) { split(id, t.side, t.gi); return; }
     openIn(id, t.side, gi, index);
-  }
-
-  // The zone guide over a group while a tab is dragged: Left, Right, Below, Join.
-  let zones = null;
-  function showZones(r, active) {
-    if (!r) { zones?.remove(); zones = null; return; }
-    if (!zones) {
-      zones = h('div', { class: 'pn-zones', 'aria-hidden': 'true' },
-        ['left', 'right', 'bottom', 'centre'].map((z) => h('span', { class: `pn-zone z-${z}`, dataset: { z } }, { left: 'Left', right: 'Right', bottom: 'Below', centre: 'Join' }[z])));
-      document.body.append(zones);
-    }
-    const z = zoomOf();
-    Object.assign(zones.style, { left: `${r.left / z}px`, top: `${r.top / z}px`, width: `${r.width / z}px`, height: `${r.height / z}px` });
-    zones.querySelectorAll('.pn-zone').forEach((e) => e.classList.toggle('on', e.dataset.z === active));
   }
 
   // --- splitters ---

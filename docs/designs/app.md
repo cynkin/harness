@@ -190,3 +190,27 @@ Nothing about what an approval says, shows or defaults to was changed.
 
 Done when: at 375 px the approval card shows all four answers and the exact-action toggle with
 no sideways scroll; a held "3" answers nothing; a double click on "Allow once" sends one answer.
+
+## UI round, 22 Nov (second)
+
+- **Sidebar.** Top row: New workspace (top left; opens New task with the add-workspace form) and
+  New task. Below them one Search box: it matches a chat's goal or its workspace's name or folder,
+  and shows the matches grouped by workspace (live ones too). Esc clears it; Ctrl+K still opens
+  the palette.
+- **Pane tabs.** A tab shows its icon; only the open tab also shows its name. A small grip (⋮⋮)
+  on the tab drags it; a press on the name is a click. Dropping is purely directional, from where
+  the drag started: right docks it to the right, down below, left to the left, up above. Over a
+  group it goes beside or under that group; over the task it goes to the right dock (left end
+  when dragged left) or below the task. On a tab bar it joins that group. No overlay buttons.
+  A pane does not repeat its tab's name as a first heading. Switching tabs never takes the
+  chat out of the page, so its scroll stays.
+- **Look.** One identity colour, purple, across System, Light and Dark; a Black (OLED) theme with
+  true black surfaces. Segoe UI Variable, body 13.5 px, headings 600, one spacing scale
+  (4/8/12/16/24); icon buttons 26 px with less padding.
+- **Plugins.** Settings › Plugins lists the plugins shipped with cuse (`GET /api/plugins/defaults`)
+  with ticks; Add ticked plugins sends `POST /api/plugins {defaults: [names]}`.
+- **Limits.** Tokens and Cost ($) show together; with a cost the run stops at whichever comes first
+  (`[limits] limit_by = "both"`), without one tokens only.
+- **Compact card.** The field and Compact now are one height (32 px), aligned, 8 px apart.
+
+Done when: each of the above works on the mock and in the real window, and the tests pass.

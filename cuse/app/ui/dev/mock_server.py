@@ -43,6 +43,8 @@ PROCS = [
     {"pid": 18244, "command": "python -m http.server 8000", "kind": "shell", "started": time.time() - 300, "state": "running", "session": "20261114-172000-aa00"},
     {"pid": 20112, "command": "npm run dev", "kind": "shell", "started": time.time() - 90, "state": "running", "session": "20261114-172000-aa00"},
     {"pid": 9020, "command": "notepad.exe report.txt", "kind": "app", "started": time.time() - 3600, "state": "ended", "session": "20261114-172000-aa00"}]
+SHIPPED = [{"name": "page-tools", "version": "0.1.0", "description": "Turn a page into markdown; list its links.", "installed": False},
+           {"name": "form-helpers", "version": "0.1.0", "description": "Find a form's fields and fill them.", "installed": False}]
 WORKSPACES = [{"name": "Work", "folder": "C:\\Users\\you\\AppData\\Roaming\\cuse\\work"},
               {"name": "Website", "folder": "C:\\Users\\you\\Projects\\site"}]
 LOCK = threading.RLock()
@@ -644,6 +646,13 @@ class Handler(BaseHTTPRequestHandler):
                         e["state"] = "stopped"
                         return self._send(200, {"stopped": True, "message": f"Stopped pid {p[1]}."})
                 return self._err(404, "not started by cuse")
+        if p == ["plugins", "defaults"] and method == "GET":
+            return self._send(200, SHIPPED)
+        if p == ["plugins"] and method == "POST" and isinstance(body.get("defaults"), list):
+            got = [s["name"] for s in SHIPPED if s["name"] in body["defaults"] and not s["installed"]]
+            for s in SHIPPED:
+                s["installed"] = s["installed"] or s["name"] in got
+            return self._send(200, {"installed": got})
         if p[0] == "workspaces":         # named working folders; an existing folder is selected
             if method == "GET":
                 return self._send(200, WORKSPACES)

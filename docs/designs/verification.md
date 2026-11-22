@@ -106,3 +106,18 @@ make the result checkable; two rounds in all, as the design's "Done when" reads.
 cannot be reached falls back to the cheap check (the run is not held hostage by an outage, as
 verify.py already does). The helper's acceptance call is not added to the outcome's token tally
 (it is in the cost, which is the process-wide report).
+
+## The reviewer and the cache (22 Nov)
+
+The reviewer stays independent (it sees only the request, the list, the files and the answer), but
+its prompt is now built for the provider's cache:
+- Its tool list is always the same names in the same order (`READ_TOOLS`, `read_surface`,
+  `run_check`); a tool the run cannot have answers "not available in this run". The system prompt
+  plus the schemas are then one prefix that hits across every review of every run.
+- The last step keeps the same tools (it used to swap to `verdict` alone, a full miss on the
+  longest prompt); the LAST_STEP message asks for the verdict instead.
+- The first message carries the text of up to 4 small written files (3,000 characters each), so
+  most reviews end in one reply instead of one read per file.
+- `quick_pass` (Jev on the files) still ends most reviews before the reviewer starts.
+
+Done when: a bench run logs the reviewer's own hit rate above 85% and fewer reviewer steps per run.

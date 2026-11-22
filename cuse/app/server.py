@@ -940,6 +940,13 @@ def plugins_list(app, **_):
     return [{k: v for k, v in r.items() if k != "values"} for r in plugins.installed(Path(app.config().root))]
 
 
+@route("GET", "/api/plugins/defaults")
+def plugins_defaults(app, **_):
+    """The plugins shipped with cuse, each with whether it is installed."""
+    from .. import plugins
+    return plugins.shipped(Path(app.config().root))
+
+
 @route("GET", "/api/workspaces")
 def workspaces_list(app, **_):
     """The named working folders tasks start in; the default folder is listed when none is kept."""
@@ -977,7 +984,10 @@ def plugins_create(app, body, **_):
     root = Path(app.config().root)
     body = body or {}
     try:
-        if body.get("defaults"):
+        d = body.get("defaults")
+        if isinstance(d, list):         # {"defaults": [names]}: only the ticked shipped plugins
+            return {"installed": plugins.install_defaults(root, {str(n) for n in d})}
+        if d:
             return {"installed": plugins.install_defaults(root)}
         e = plugins.create(root, str(body.get("name") or ""), str(body.get("description") or ""))
     except plugins.PluginError as e:

@@ -114,7 +114,7 @@ def _set(cfg: Config, data: dict, path: Path) -> None:
             raise ProfileError(f"{path}: models.{role} must be a list of \"provider:model\"")
         cfg.models[role] = list(chain)
     for k, n in (data.get("limits") or {}).items():
-        if k == "limit_by" and n in ("tokens", "cost"):
+        if k == "limit_by" and n in ("tokens", "cost", "both"):
             cfg.limits[k] = n
             continue
         if k == "cost" and not isinstance(n, bool) and isinstance(n, (int, float)) and n > 0:

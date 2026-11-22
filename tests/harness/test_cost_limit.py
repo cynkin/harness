@@ -42,3 +42,12 @@ def test_settings_write_and_read_cost(tmp_path):
     store.save_settings({"limits": {"limit_by": "cost", "cost": 2.5}}, config_module.load(path), path)
     got = store.settings(config_module.load(path))["limits"]
     assert got["limit_by"] == "cost" and got["cost"] == 2.5
+
+
+def test_both_stops_at_whichever_comes_first():
+    cfg = Config()
+    cfg.limits.update(limit_by="both", cost=0.5, tokens=1000)
+    assert cfg.limit_by() == "both"
+    assert loop.Run.budget(_run(cfg, cost=0.1, tokens=10)) == ""
+    assert loop.Run.budget(_run(cfg, cost=0.1, tokens=5000)) == "tokens"
+    assert loop.Run.budget(_run(cfg, cost=0.9, tokens=10)) == "cost"
