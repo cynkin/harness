@@ -9,6 +9,8 @@ import { openNewTask, openSettings, openHarness, refreshSessions, togglePinnedSe
 import { skeleton, errorBox, previewOf, armedButton, removeRun, kindOf, kindGlyph } from './run.js';
 import { openNewWorkspace } from './home.js';
 import { openPalette } from './palette.js';
+import { sheet } from './sheets.js';
+import { zoomOf } from '../ui/pop.js';
 import { get } from '../api.js';
 import { openHelp } from '../ui/shortcuts.js';
 
@@ -39,28 +41,41 @@ export function mountNav(places, end, column) {
   el.wsFilter.addEventListener('input', schedule);
   el.wsFilter.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && el.wsFilter.value) { ev.stopPropagation(); el.wsFilter.value = ''; schedule(); } });
   loadWorkspaces();
-  // The top of the task list, minimal: New task; a few places; then Workspaces with its search
-  // and New workspace icons, the search box shown when asked for.
-  const link = (ic, label, fn, title) => h('button', { class: 'tcol-link', type: 'button', onclick: fn, title: title || label }, icon(ic), h('span', null, label));
-  const searchRow = h('label', { class: 'ws-filter-row', hidden: true }, icon('search'), el.wsFilter);
-  const toggleSearch = () => { searchRow.hidden = !searchRow.hidden; if (!searchRow.hidden) el.wsFilter.focus(); else { el.wsFilter.value = ''; schedule(); } };
-  el.wsFilter.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && !el.wsFilter.value) { searchRow.hidden = true; } });
+  // The top of the task list: <icon> <name> rows, each leading somewhere no other button on the
+  // page does: New (task), Search (tasks, workspaces, commands), Plugins, Scheduled. Harness is
+  // only in the title bar.
+  const link = (ic, label, fn, title, extra = {}) => h('button', { class: 'tcol-link', type: 'button', onclick: fn, title: title || label, ...extra }, icon(ic), h('span', null, label));
   clear(column,
-    h('div', { class: 'tcol-top' },
-      h('button', { class: 'tcol-new', type: 'button', onclick: () => openNewTask(), 'aria-keyshortcuts': 'Control+N', title: 'New task (Ctrl+N)' }, icon('plus'), h('span', null, 'New task'))),
     h('nav', { class: 'tcol-links', 'aria-label': 'Places' },
+      link('plus', 'New', () => openNewTask(), 'New task (Ctrl+N)', { 'aria-keyshortcuts': 'Control+N' }),
+      link('search', 'Search', () => openPalette(), 'Search tasks, workspaces and commands (Ctrl+K)', { 'aria-keyshortcuts': 'Control+K' }),
       link('puzzle', 'Plugins', () => openSettings('plugins')),
-      link('gauge', 'Harness', () => openHarness(), 'Harness: runs, bench results and traces'),
-      link('list', 'Commands', () => openPalette(), 'Search tasks and commands (Ctrl+K)')),
+      link('clock', 'Scheduled', () => openScheduled(), 'Tasks that run on a schedule')),
     h('div', { class: 'tcol-ws-head' }, h('span', null, 'Workspaces'),
-      h('button', { class: 'tb-btn', type: 'button', title: 'Search chats and workspaces', 'aria-label': 'Search chats and workspaces', onclick: toggleSearch }, icon('search')),
-      h('button', { class: 'tb-btn', type: 'button', title: 'New workspace: a name and a folder', 'aria-label': 'New workspace', onclick: () => openNewWorkspace() }, icon('folderPlus'))),
-    searchRow,
+      h('button', { class: 'tb-btn', type: 'button', title: 'New workspace: pick a folder', 'aria-label': 'New workspace', onclick: () => openNewWorkspace() }, icon('folderPlus'))),
     el.list,
     // Bottom left: who is using cuse on this PC, and Settings (an overlay).
     el.foot = h('div', { class: 'tcol-foot' },
       el.me = h('button', { class: 'tcol-me', type: 'button', title: 'Your profile and this PC (Settings › About)', onclick: () => openSettings('about') }),
       el.settings));
+  // The task list resizes from its right edge; the width is kept on this device.
+  const saved = (() => { try { return parseInt(localStorage.getItem('cuse.leftW'), 10); } catch { return 0; } })();
+  if (saved >= 200 && saved <= 520) document.documentElement.style.setProperty('--left-w', `${saved}px`);
+  const grip = h('div', { class: 'tcol-resize', role: 'separator', 'aria-orientation': 'vertical', 'aria-label': 'Resize the task list', tabindex: '0', title: 'Drag to resize; double-click to reset' });
+  const setW = (w) => { w = Math.round(Math.min(520, Math.max(200, w))); document.documentElement.style.setProperty('--left-w', `${w}px`); try { localStorage.setItem('cuse.leftW', String(w)); } catch { /* kept for this session only */ } };
+  grip.addEventListener('pointerdown', (ev) => {
+    if (ev.button !== 0) return;
+    ev.preventDefault(); grip.setPointerCapture(ev.pointerId);
+    const x0 = ev.clientX, w0 = column.getBoundingClientRect().width;
+    document.documentElement.classList.add('pn-resizing');
+    const mv = (m) => setW(w0 + (m.clientX - x0) / zoomOf());
+    const up = () => { grip.removeEventListener('pointermove', mv); document.documentElement.classList.remove('pn-resizing'); };
+    grip.addEventListener('pointermove', mv);
+    grip.addEventListener('pointerup', up, { once: true }); grip.addEventListener('pointercancel', up, { once: true });
+  });
+  grip.addEventListener('dblclick', () => { document.documentElement.style.removeProperty('--left-w'); try { localStorage.removeItem('cuse.leftW'); } catch { /* nothing kept */ } });
+  grip.addEventListener('keydown', (ev) => { const d = { ArrowLeft: -16, ArrowRight: 16 }[ev.key]; if (d) { ev.preventDefault(); setW(column.getBoundingClientRect().width + d); } });
+  column.append(grip);
   const drawMe = () => {
     const name = state.info?.user || 'You';
     const initials = name.split(/[\s._-]+/).filter(Boolean).slice(0, 2).map((x) => x[0].toUpperCase()).join('') || 'Y';
@@ -140,6 +155,20 @@ function render() {
   if (focusedId) el.list.querySelector(`.trow[data-id="${CSS.escape(focusedId)}"] .trow-main`)?.focus();
 }
 
+/** Scheduled: the schedules in <home>/schedules.toml, read-only; made with `cuse schedule add`. */
+export async function openScheduled() {
+  const body = h('div', { class: 'sched-list' }, skeleton(3));
+  sheet({ label: 'Scheduled', cls: 'sched-sheet', body: h('div', null, h('h2', { class: 'sheet-title' }, 'Scheduled'), body) });
+  let rows;
+  try { rows = await get('/api/schedules'); } catch (e) { clear(body, errorBox(`Schedules could not be loaded. ${e.message}`)); return; }
+  if (!rows.length) { clear(body, h('p', { class: 'empty' }, 'Nothing is scheduled. Add one in a terminal: ', h('code', null, 'cuse schedule add'), '.')); return; }
+  clear(body, rows.map((s) => h('div', { class: 'sched-row' },
+    h('span', { class: 'sched-icon', 'aria-hidden': 'true' }, icon('clock')),
+    h('div', { class: 'sched-main' }, h('div', { class: 'sched-goal' }, s.goal || s.id),
+      h('div', { class: 'small muted' }, [`every ${s.every || 'day'}`, s.at ? `at ${s.at}` : '', s.workdir ? `in ${String(s.workdir).split(/[\\/]/).filter(Boolean).pop()}` : '', s.mode || ''].filter(Boolean).join(' · '))),
+    h('span', { class: `chip-state ${s.installed ? 'st-on' : 'st-off'}` }, s.installed ? 'On' : 'Not installed'))));
+}
+
 /** A folder as one comparable text: slashes one way, no trailing one, case folded (Windows). */
 export const wsKey = (f) => String(f || '').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
 
@@ -164,7 +193,7 @@ function row(s) {
     h('span', { class: 'trow-mark', 'aria-hidden': 'true' }),
     h('span', { class: 'trow-goal' }, s.goal),
     h('span', { class: 'trow-time' }, shortDate(s.started)),
-    h('span', { class: 'trow-preview' }, kindGlyph(kind), s.scheduled ? h('span', { class: 'sched', title: 'Scheduled run' }, icon('clock')) : null, h('span', { class: 'trow-preview-text' }, preview)),
+    h('span', { class: 'trow-preview' }, kind === 'stop' ? h('span', { class: 'trow-fail' }, icon('alert'), STATUS[s.status] || 'Failed') : kindGlyph(kind), s.scheduled ? h('span', { class: 'sched', title: 'Scheduled run' }, icon('clock')) : null, h('span', { class: 'trow-preview-text' }, preview)),
     h('span', { class: 'sr-only' }, `, ${STATUS[s.status] || s.status}`)),
     actions);
 }

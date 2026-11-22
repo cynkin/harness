@@ -121,3 +121,28 @@ its prompt is now built for the provider's cache:
 - `quick_pass` (Jev on the files) still ends most reviews before the reviewer starts.
 
 Done when: a bench run logs the reviewer's own hit rate above 85% and fewer reviewer steps per run.
+
+### Where the misses are (23 Nov, measured)
+
+`scripts/bench_h2h.py` now records the reviewer's prompt and cached tokens per call
+(`reviewer_per_call`). Over 7 h2h tasks (24 reviewer calls, 73.6k prompt tokens, 81% hit):
+- every review's first call hit exactly the system prompt plus schemas (1,408 tokens), on every
+  task: the stable prefix already hits across runs;
+- of the 13.7k missed tokens, 26% are the per-review briefing (request, list, files, answer) and
+  74% are the new tool results and the reviewer's own previous reply;
+- 0 tokens were a re-miss of something already sent. Nothing moves in the prefix.
+
+So reordering the prompt cannot reach 85%: the misses are text the provider has never seen. Fix
+made: a tool the run cannot have keeps the real tool's description and parameters (only its call
+answers "not available"), so runs with and without the web, a window or the sandbox send the same
+schema bytes. The bench runs did not show that churn, but app sessions with other toolsets would.
+
+Not done, for the lead to decide:
+- Running the review inside the driver's cached conversation would give over 95% hits, but the
+  reviewer would read the transcript, which is what section 3 forbids (the driver's misreading
+  becomes the reviewer's). A prompt cannot undo having read it.
+- A longer shared warm prefix (say the driver's system prompt) raises the ratio but adds cached
+  tokens to every call, so the review costs more. The ratio is a proxy; cost per review is the
+  number to watch.
+- Fewer new tokens per step (smaller RESULT_CHARS, more files inline) raises the ratio and lowers
+  cost, at the risk of the reviewer seeing less evidence.

@@ -155,3 +155,13 @@ def test_the_driver_providers_result_cap(tmp_path):
     s = Session.load(out.session_id, root=tmp_path / "runs" / "sessions")
     [dump] = [e for e in s.events() if e["type"] == "tool" and e["name"] == "dump"]
     assert dump["saved"] and len(dump["content"]) < 600
+
+
+def test_a_plan_step_marked_done_closes_its_milestone_without_crashing(tmp_path):
+    """22 Nov: sync_milestones used `milestones` without importing it; every plan update that
+    marked a step done ended the run with a NameError."""
+    with_check = ("update_plan", {"steps": [{"text": "look", "status": "done", "done_when": "notes.txt exists"},
+                                            {"text": "answer", "status": "in_progress"}]})
+    out, _, s = go(tmp_path, reply(with_check), reply(("echo", {"text": "x"})), reply(done()))
+    assert out.status == "done"
+    assert not [e for e in s.events() if e["type"] == "end" and e.get("status") == "error"]

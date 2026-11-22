@@ -224,6 +224,11 @@ def test_the_reviewers_tool_list(tmp_path, work):
     on = review.tools_for(ctx)
     assert "not available" not in on["run_check"].description
     assert list(on) == list(tools)                       # same names, same order: the cache prefix holds
+    from cuse.tools import registry
+    schema = lambda ts: json.dumps(registry.schemas(list(ts.values())), sort_keys=True)
+    assert schema(on) == schema(tools)                   # and the same bytes: only a call says "not available"
+    ctx.state["surface_read"] = lambda: "page"
+    assert schema(review.tools_for(ctx)) == schema(tools)
 
 
 def test_a_missing_verdict_line_is_cannot_tell():

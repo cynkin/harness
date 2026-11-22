@@ -1,47 +1,55 @@
-// Panes (docs/designs/app-v3.md, "Panes, Markdown and quieter states"): a main pane that is
-// always shown, and docks to its right and below it holding groups of tabbed panes. Tabs drag to
-// reorder, to another group, or to an edge to make a split; splitters drag; tabs close and come
-// back from the group's "+" menu; the layout is remembered and can be reset.
+// Panes (docs/designs/app.md, "Panes"): a main pane that is always shown, and two docks (right of
+// it, below it). A dock is a row of columns; a column is a stack of groups; a group holds tabs.
+// The tab strip shows icons only; the open tab's name heads its pane (like Claude Code). A tab
+// drags by its grip: on a tab strip it joins that group; anywhere else the drag's direction
+// decides: right or left makes a new column beside the group (or the task), down or up stacks
+// it under or over the group. Splitters resize; the layout is remembered and can be reset.
 //
-// layout = { right: { size, groups: [{ tabs: [id…], active, grow }] }, bottom: { … } }
+// layout = { right: { size, cols: [{ grow, groups: [{ tabs: [id…], active, grow }] }] }, bottom: {…} }
 import { h, clear } from '../dom.js';
 import { icon } from '../icons.js';
 import { load, save } from '../store.js';
 import { createMenu } from './menu.js';
 import { zoomOf } from './pop.js';
 
-const DRAG_START = 5;            // pixels before a press on a tab becomes a drag
+const DRAG_START = 5;            // pixels before a press on a grip becomes a drag
 const MIN_MAIN = 360, MIN_DOCK = 220, MIN_GROUP = 120;
 
-/**
- * panes: [{ id, title, key? }] in their default order. render(id, body) fills a pane's body when
- * it is shown or refreshed. main: the element of the main pane. defaults: a layout.
- */
 export function createPanes({ main, panes, render, defaults, storeKey = 'cuse.panes', onLayout }) {
   const known = new Map(panes.map((p) => [p.id, p]));
-  const bodies = new Map();                 // id -> its body element, moved between groups as needed
-  let layout = clean(load(storeKey, null)) || clone(defaults);
+  const bodies = new Map();
+  const SIDES = ['right', 'bottom'];
+  const DEF_SIZE = { right: 400, bottom: 260 };
+  let layout = clean(load(storeKey, null)) || clean(clone(defaults));
   const root = h('div', { class: 'pn-root' });
   const mainWrap = h('div', { class: 'pn-mainwrap' });
   const mainSlot = h('div', { class: 'pn-main' }, main);
   let drag = null;
 
   function clone(x) { return JSON.parse(JSON.stringify(x)); }
+  /** A layout from storage or the defaults, in the columns form; older forms are converted. */
   function clean(l) {
     if (!l || typeof l !== 'object') return null;
     const seen = new Set();
-    for (const side of ['right', 'bottom']) {
-      const d = l[side] = l[side] && typeof l[side] === 'object' ? l[side] : { size: side === 'right' ? 420 : 260, groups: [] };
-      d.size = +d.size || (side === 'right' ? 420 : 260);
-      // How the dock lays out its groups: 'col' stacks them, 'row' puts them side by side.
-      d.dir = d.dir === 'row' || d.dir === 'col' ? d.dir : (side === 'right' ? 'col' : 'row');
-      d.groups = (Array.isArray(d.groups) ? d.groups : []).map((g) => ({
-        tabs: (g.tabs || []).filter((t) => known.has(t) && !seen.has(t) && seen.add(t)),
-        active: g.active, grow: +g.grow || 1,
-      })).filter((g) => g.tabs.length);
-      for (const g of d.groups) if (!g.tabs.includes(g.active)) g.active = g.tabs[0];
+    const group = (g) => ({ tabs: (g?.tabs || []).filter((t) => known.has(t) && !seen.has(t) && seen.add(t)), active: g?.active, grow: +g?.grow || 1 });
+    const out = {};
+    for (const side of SIDES) {
+      const d = l[side] && typeof l[side] === 'object' ? l[side] : {};
+      let cols;
+      if (Array.isArray(d.cols)) cols = d.cols.map((c) => ({ grow: +c?.grow || 1, groups: (c?.groups || []).map(group) }));
+      else {
+        // The older form: groups and one direction for the whole dock.
+        const gs = (Array.isArray(d.groups) ? d.groups : []).map(group);
+        const row = d.dir ? d.dir === 'row' : side === 'bottom';
+        cols = row ? gs.map((g) => ({ grow: g.grow, groups: [{ ...g, grow: 1 }] })) : [{ grow: 1, groups: gs }];
+      }
+      for (const c of cols) {
+        c.groups = c.groups.filter((g) => g.tabs.length);
+        for (const g of c.groups) if (!g.tabs.includes(g.active)) g.active = g.tabs[0];
+      }
+      out[side] = { size: +d.size || DEF_SIZE[side], cols: cols.filter((c) => c.groups.length) };
     }
-    return l;
+    return out;
   }
   function keep() { save(storeKey, layout); onLayout?.(); }
   function bodyOf(id) {
@@ -49,38 +57,41 @@ export function createPanes({ main, panes, render, defaults, storeKey = 'cuse.pa
     return bodies.get(id);
   }
   function where(id) {
-    for (const side of ['right', 'bottom']) {
-      const gi = layout[side].groups.findIndex((g) => g.tabs.includes(id));
-      if (gi >= 0) return { side, gi, g: layout[side].groups[gi] };
+    for (const side of SIDES) {
+      const cols = layout[side].cols;
+      for (let ci = 0; ci < cols.length; ci++) {
+        const gi = cols[ci].groups.findIndex((g) => g.tabs.includes(id));
+        if (gi >= 0) return { side, ci, gi, c: cols[ci], g: cols[ci].groups[gi] };
+      }
     }
     return null;
   }
+  const allGroups = (side) => layout[side].cols.flatMap((c) => c.groups);
   const isOpen = (id) => !!where(id);
-  const shownIds = () => ['right', 'bottom'].flatMap((s) => layout[s].groups.map((g) => g.active));
+  const shownIds = () => SIDES.flatMap((s) => allGroups(s).map((g) => g.active));
+  const hasDock = (side) => layout[side].cols.length > 0;
 
   // --- building ---
 
-  // Open and close animate (a dock slides in or out, a new group or tab fades in); none when
-  // the person asked for less motion (the CSS drops the animations then too).
   const calm = () => document.documentElement.classList.contains('reduce-motion') || matchMedia('(prefers-reduced-motion: reduce)').matches;
-  let before = { right: layout.right.groups.length, bottom: layout.bottom.groups.length, shown: new Set() };
+  let before = { right: hasDock('right'), bottom: hasDock('bottom'), shown: new Set() };
   function build() {
     const focusId = document.activeElement?.closest?.('.pn-tab')?.dataset.id;
-    // The main pane is never taken out of the page: detaching it would reset the chat's scroll.
+    // The main pane is never taken out of the page: that would reset the chat's scroll.
     if (mainSlot.parentNode !== mainWrap) mainWrap.prepend(mainSlot);
     for (const n of [...mainWrap.children]) if (n !== mainSlot) n.remove();
-    const b = layout.bottom.groups.length ? dock('bottom') : null;
+    const b = hasDock('bottom') ? dock('bottom') : null;
     if (b) mainWrap.append(splitter('bottom'), b);
     if (mainWrap.parentNode !== root) root.prepend(mainWrap);
     for (const n of [...root.children]) if (n !== mainWrap) n.remove();
-    const r = layout.right.groups.length ? dock('right') : null;
+    const r = hasDock('right') ? dock('right') : null;
     if (r) root.append(splitter('right'), r);
     if (!calm()) {
       if (r && !before.right) r.classList.add('pn-enter');
       if (b && !before.bottom) b.classList.add('pn-enter');
-      for (const id of shownIds()) if (!before.shown.has(id) && (r?.contains(bodyOf(id)) || b?.contains(bodyOf(id)))) bodyOf(id).closest('.pn-body')?.classList.add('pn-fade');
+      for (const id of shownIds()) if (!before.shown.has(id)) bodyOf(id).closest('.pn-body')?.classList.add('pn-fade');
     }
-    before = { right: layout.right.groups.length, bottom: layout.bottom.groups.length, shown: new Set(shownIds()) };
+    before = { right: !!r, bottom: !!b, shown: new Set(shownIds()) };
     root.style.setProperty('--pn-right', `${layout.right.size}px`);
     root.style.setProperty('--pn-bottom', `${layout.bottom.size}px`);
     for (const id of shownIds()) render(id, bodyOf(id));
@@ -89,55 +100,60 @@ export function createPanes({ main, panes, render, defaults, storeKey = 'cuse.pa
 
   function dock(side) {
     const d = layout[side];
-    // Several groups stacked on the right: each takes the height of its content and the column
-    // scrolls once, with no scrollbar inside a pane.
-    const stacked = d.dir === 'col' && d.groups.length > 1;
-    const el = h('div', { class: `pn-dock pn-${side} pn-${d.dir}${stacked ? ' pn-stacked' : ''}` });
-    d.groups.forEach((g, gi) => {
-      if (gi && !stacked) el.append(groupSplitter(side, gi));
-      el.append(group(side, gi, g));
+    const el = h('div', { class: `pn-dock pn-${side}${d.cols.length > 1 ? ' pn-row' : ''}` });
+    d.cols.forEach((c, ci) => {
+      if (ci) el.append(lineSplitter(side, 'col', ci));
+      const col = h('div', { class: 'pn-col', style: `flex-grow:${c.grow}` });
+      c.groups.forEach((g, gi) => {
+        if (gi) col.append(lineSplitter(side, 'group', ci, gi));
+        col.append(group(side, ci, gi, g));
+      });
+      el.append(col);
     });
     return el;
   }
 
-  function group(side, gi, g) {
+  function group(side, ci, gi, g) {
     const bar = h('div', { class: 'pn-bar', role: 'tablist', 'aria-label': side === 'right' ? 'Panes on the right' : 'Panes below' });
     for (const id of g.tabs) {
       const p = known.get(id), on = id === g.active;
+      const badge = p.badge?.();
       const btn = h('button', {
         class: 'pn-tab-btn', type: 'button', role: 'tab', 'aria-selected': String(on), 'aria-controls': `pn-${id}`, tabindex: on ? '0' : '-1',
-        title: p.key ? `${p.title} (${p.key})` : p.title,
-      }, p.icon ? icon(p.icon) : null, h('span', { class: 'pn-tab-name' }, p.short || p.title), p.badge?.() ? h('span', { class: 'pn-badge num' }, p.badge()) : null);
+        'aria-label': p.title, title: p.key ? `${p.title} (${p.key})` : p.title,
+      }, p.icon ? icon(p.icon) : h('span', null, p.short || p.title), badge ? h('span', { class: 'pn-badge num' }, badge) : null);
       btn.addEventListener('click', () => { if (!drag?.moved) activate(id); });
-      btn.addEventListener('keydown', (ev) => tabKeys(ev, side, gi, id));
-      // Only the grip drags: a press on the name is a plain click.
-      const grip = h('span', { class: 'pn-grip', 'aria-hidden': 'true', title: `Drag ${p.title} to the right, down or left to dock it there` }, '⋮⋮');
-      grip.addEventListener('pointerdown', (ev) => pressTab(ev, id));
-      bar.append(h('div', { class: `pn-tab${on ? ' on' : ''}`, dataset: { id } }, grip, btn,
-        h('button', { class: 'pn-x', type: 'button', 'aria-label': `Close ${p.title}`, title: `Close ${p.title}`, onclick: () => close(id) }, icon('x'))));
+      // The icon itself drags too: a press that moves 5 px is a drag, one that does not is a click.
+      btn.addEventListener('pointerdown', (ev) => pressTab(ev, id, btn, false));
+      btn.addEventListener('keydown', (ev) => tabKeys(ev, id));
+      const grip = h('span', { class: 'pn-grip', 'aria-hidden': 'true', title: `Drag ${p.title}: onto a tab strip to join it, or right, left, up or down to dock it there` }, '⋮');
+      grip.addEventListener('pointerdown', (ev) => pressTab(ev, id, grip));
+      bar.append(h('div', { class: `pn-tab${on ? ' on' : ''}`, dataset: { id } }, grip, btn));
     }
-    bar.append(h('span', { class: 'pn-bar-fill' }), addMenu(side, gi, g));
+    bar.append(h('span', { class: 'pn-bar-fill' }), addMenu(side, ci, gi, g));
+    const p = known.get(g.active);
+    const head = h('div', { class: 'pn-head' }, h('span', { class: 'pn-head-name' }, p.title),
+      h('button', { class: 'pn-x', type: 'button', 'aria-label': `Close ${p.title}`, title: `Close ${p.title}`, onclick: () => close(g.active) }, icon('x')));
     const body = h('div', { class: 'pn-body' }, bodyOf(g.active));
-    return h('section', { class: 'pn-group', dataset: { side, gi: String(gi) }, style: `flex-grow:${g.grow}` }, bar, body);
+    return h('section', { class: 'pn-group', dataset: { side, ci: String(ci), gi: String(gi) }, style: `flex-grow:${g.grow}` }, bar, head, body);
   }
 
-  function addMenu(side, gi, g) {
+  function addMenu(side, ci, gi, g) {
     const closed = panes.filter((p) => !isOpen(p.id));
+    const a = known.get(g.active).title;
     const items = [
-      ...closed.map((p) => [`Show ${p.title}`, () => openIn(p.id, side, gi), '', p.key ? { kbd: p.key } : {}]),
+      ...closed.map((p) => [`Show ${p.title}`, () => openIn(p.id, side, ci, gi), '', p.key ? { kbd: p.key } : {}]),
       closed.length ? '-' : null,
-      side === 'bottom' ? [`Move ${known.get(g.active).title} to the right`, () => moveTo(g.active, 'right', layout.right.groups.length - 1)] : null,
-      side === 'right' ? [`Move ${known.get(g.active).title} below the task`, () => moveTo(g.active, 'bottom', layout.bottom.groups.length - 1)] : null,
-      g.tabs.length > 1 ? [`Put ${known.get(g.active).title} beside this group`, () => { layout[side].dir = 'row'; split(g.active, side, gi + 1); }] : null,
-      g.tabs.length > 1 ? [`Put ${known.get(g.active).title} under this group`, () => { layout[side].dir = 'col'; split(g.active, side, gi + 1); }] : null,
-      layout[side].groups.length > 1 ? [layout[side].dir === 'row' ? 'Stack these groups' : 'Put these groups side by side', () => { layout[side].dir = layout[side].dir === 'row' ? 'col' : 'row'; keep(); build(); }] : null,
+      side === 'bottom' ? [`Move ${a} to the right`, () => moveSide(g.active, 'right')] : [`Move ${a} below the task`, () => moveSide(g.active, 'bottom')],
+      g.tabs.length > 1 ? [`Put ${a} beside this group`, () => splitAt(g.active, side, ci, gi, 'right')] : null,
+      g.tabs.length > 1 ? [`Put ${a} under this group`, () => splitAt(g.active, side, ci, gi, 'down')] : null,
       '-',
       ['Reset layout', () => reset()],
     ];
     return createMenu('Add or arrange panes', items, { iconOnly: true, icon: 'plus', title: 'Show a pane, move it, or reset the layout', align: 'end' });
   }
 
-  // --- changes ---
+  // --- changes (each finds its target again after the tab leaves, so indexes never go stale) ---
 
   function activate(id, focus = false) {
     const w = where(id);
@@ -149,76 +165,114 @@ export function createPanes({ main, panes, render, defaults, storeKey = 'cuse.pa
     const w = where(id);
     if (!w) return;
     w.g.tabs.splice(w.g.tabs.indexOf(id), 1);
-    if (!w.g.tabs.length) layout[w.side].groups.splice(w.gi, 1);
-    else if (w.g.active === id) w.g.active = w.g.tabs[0];
+    if (w.g.active === id) w.g.active = w.g.tabs[Math.max(0, Math.min(w.g.tabs.length - 1, 0))];
+    if (!w.g.tabs.length) w.c.groups.splice(w.gi, 1);
+    if (!w.c.groups.length) layout[w.side].cols.splice(w.ci, 1);
+  }
+  const ref = (side, ci, gi) => { const c = layout[side].cols[ci]; return { c, g: c?.groups[gi] }; };
+  function openIn(id, side, ci, gi, index = null) {
+    const t = ref(side, ci, gi);
+    take(id);
+    const cols = layout[side].cols;
+    let g = t.g && cols.includes(t.c) && t.c.groups.includes(t.g) ? t.g : null;
+    if (!g) {
+      if (!cols.length) cols.push({ grow: 1, groups: [] });
+      const c = cols[0];
+      if (!c.groups.length) c.groups.push({ tabs: [], active: id, grow: 1 });
+      g = c.groups[0];
+    }
+    g.tabs.splice(index == null ? g.tabs.length : Math.min(Math.max(0, index), g.tabs.length), 0, id);
+    g.active = id;
+    keep(); build();
+  }
+  /** A new group for the tab beside (right, left) or over/under (up, down) group ci/gi of side. */
+  function splitAt(id, side, ci, gi, dir) {
+    const t = ref(side, ci, gi);
+    const w = where(id);
+    // Dropping a lone tab next to its own group would change nothing.
+    if (w && w.g === t.g && w.g.tabs.length === 1) return;
+    take(id);
+    const cols = layout[side].cols;
+    const fresh = { tabs: [id], active: id, grow: 1 };
+    let c = cols.indexOf(t.c);
+    if (dir === 'left' || dir === 'right') {
+      if (c < 0) c = dir === 'left' ? 0 : cols.length;
+      else if (dir === 'right') c += 1;
+      cols.splice(c, 0, { grow: 1, groups: [fresh] });
+      if (side === 'right' && cols.length > 1) layout.right.size = Math.max(layout.right.size, 280 * cols.length);
+    } else {
+      if (c < 0) { cols.push({ grow: 1, groups: [fresh] }); }
+      else {
+        let g = t.c.groups.indexOf(t.g);
+        if (g < 0) g = dir === 'up' ? 0 : t.c.groups.length;
+        else if (dir === 'down') g += 1;
+        t.c.groups.splice(g, 0, fresh);
+      }
+    }
+    keep(); build();
+  }
+  /** A new column at the start or end of a dock (from a drop over the task). */
+  function newCol(id, side, atStart) {
+    take(id);
+    const cols = layout[side].cols;
+    cols.splice(atStart ? 0 : cols.length, 0, { grow: 1, groups: [{ tabs: [id], active: id, grow: 1 }] });
+    if (side === 'right' && cols.length > 1) layout.right.size = Math.max(layout.right.size, 280 * cols.length);
+    keep(); build();
+  }
+  function moveSide(id, side) {
+    if (hasDock(side)) { const c = layout[side].cols.length - 1; openIn(id, side, c, layout[side].cols[c].groups.length - 1); }
+    else newCol(id, side, false);
   }
   function close(id) {
     const w = where(id);
-    const last = w && w.g.tabs.length === 1;
-    const node = last ? (layout[w.side].groups.length === 1 ? root.querySelector(`.pn-dock.pn-${w.side}`) : root.querySelector(`.pn-group[data-side="${w.side}"][data-gi="${w.gi}"]`)) : null;
+    if (!w) return;
+    const last = w.g.tabs.length === 1;
+    const node = last ? root.querySelector(`.pn-group[data-side="${w.side}"][data-ci="${w.ci}"][data-gi="${w.gi}"]`) : null;
     const done = () => { take(id); keep(); build(); };
     if (!node || calm()) return done();
     node.classList.add('pn-leave');
     let ended = false;
     const end = () => { if (!ended) { ended = true; done(); } };
     node.addEventListener('animationend', end, { once: true });
-    setTimeout(end, 260);           // in case the animation never runs
+    setTimeout(end, 260);
   }
-  function openIn(id, side, gi, index = null) {
-    take(id);
-    const groups = layout[side].groups;
-    if (!groups.length) groups.push({ tabs: [], active: id, grow: 1 });
-    const g = groups[Math.min(Math.max(0, gi), groups.length - 1)];
-    g.tabs.splice(index == null ? g.tabs.length : Math.min(index, g.tabs.length), 0, id);
-    g.active = id;
-    keep(); build();
-  }
-  function moveTo(id, side, gi) { openIn(id, side, gi < 0 ? 0 : gi); }
-  function split(id, side, at) {
-    // Insert before the group now at `at`, found again after the tab leaves (its own group may go).
-    const groups = layout[side].groups;
-    const ref = groups[at];
-    take(id);
-    let i = ref ? groups.indexOf(ref) : groups.length;
-    if (i < 0) i = Math.min(Math.max(0, at), groups.length);
-    groups.splice(i, 0, { tabs: [id], active: id, grow: 1 });
-    keep(); build();
-  }
-  function reset() { layout = clone(defaults); keep(); build(); }
+  function reset() { layout = clean(clone(defaults)); keep(); build(); }
 
-  /** Show a pane (open it where it was or in the first group on the right) and optionally focus it. */
   function reveal(id, { focus = true } = {}) {
     if (!isOpen(id)) {
-      const side = layout.right.groups.length || !layout.bottom.groups.length ? 'right' : 'bottom';
-      openIn(id, side, 0);
+      const side = hasDock('right') || !hasDock('bottom') ? 'right' : 'bottom';
+      openIn(id, side, 0, 0);
     } else activate(id);
     if (focus) requestAnimationFrame(() => bodyOf(id).focus({ preventScroll: true }));
   }
 
-  // --- tab keys: arrows move, Home/End jump, Delete closes ---
-
-  function tabKeys(ev, side, gi, id) {
-    const g = layout[side].groups[gi];
-    const i = g.tabs.indexOf(id);
+  function tabKeys(ev, id) {
+    const w = where(id);
+    if (!w) return;
+    const tabs = w.g.tabs, i = tabs.indexOf(id);
     let to = null;
-    if (ev.key === 'ArrowRight') to = g.tabs[(i + 1) % g.tabs.length];
-    else if (ev.key === 'ArrowLeft') to = g.tabs[(i - 1 + g.tabs.length) % g.tabs.length];
-    else if (ev.key === 'Home') to = g.tabs[0];
-    else if (ev.key === 'End') to = g.tabs[g.tabs.length - 1];
+    if (ev.key === 'ArrowRight') to = tabs[(i + 1) % tabs.length];
+    else if (ev.key === 'ArrowLeft') to = tabs[(i - 1 + tabs.length) % tabs.length];
+    else if (ev.key === 'Home') to = tabs[0];
+    else if (ev.key === 'End') to = tabs[tabs.length - 1];
     else if (ev.key === 'Delete') { ev.preventDefault(); close(id); return; }
     if (!to) return;
     ev.preventDefault();
     activate(to, true);
   }
 
-  // --- dragging a tab ---
+  // --- dragging a tab by its grip ---
 
-  function pressTab(ev, id) {
+  function pressTab(ev, id, grip, capture = true) {
     if (ev.button !== 0) return;
+    if (capture) {
+      ev.preventDefault();
+      try { grip.setPointerCapture(ev.pointerId); } catch { /* synthetic events have no capture */ }
+    }
     const x0 = ev.clientX, y0 = ev.clientY;
-    ev.preventDefault();
     drag = { id, moved: false, ghost: null, hint: null, target: null, x0, y0 };
     const move = (m) => {
+      if (!drag) return;
       if (!drag.moved && Math.hypot(m.clientX - x0, m.clientY - y0) < DRAG_START) return;
       if (!drag.moved) begin();
       const z = zoomOf();
@@ -226,15 +280,18 @@ export function createPanes({ main, panes, render, defaults, storeKey = 'cuse.pa
       aim(m.clientX, m.clientY);
     };
     const up = () => {
-      removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('keydown', esc, true);
-      if (drag.moved) { finish(); setTimeout(() => { drag = null; }, 0); } else drag = null;
+      removeEventListener('pointermove', move, true); removeEventListener('pointerup', up, true); removeEventListener('pointercancel', cancel, true); removeEventListener('keydown', esc, true);
+      if (drag?.moved) { finish(); setTimeout(() => { drag = null; }, 0); } else drag = null;
     };
-    const esc = (k) => { if (k.key === 'Escape') { k.preventDefault(); k.stopPropagation(); drag.target = null; up(); } };
-    addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('keydown', esc, true);
+    const cancel = () => { if (drag) drag.target = null; up(); };
+    const esc = (k) => { if (k.key === 'Escape') { k.preventDefault(); k.stopPropagation(); cancel(); } };
+    addEventListener('pointermove', move, true); addEventListener('pointerup', up, true); addEventListener('pointercancel', cancel, true); addEventListener('keydown', esc, true);
   }
   function begin() {
     drag.moved = true;
-    drag.ghost = h('div', { class: 'pn-ghost', 'aria-hidden': 'true' }, known.get(drag.id).title);
+    getSelection()?.removeAllRanges();
+    const p = known.get(drag.id);
+    drag.ghost = h('div', { class: 'pn-ghost', 'aria-hidden': 'true' }, p.icon ? icon(p.icon) : null, h('span', null, p.title));
     drag.hint = h('div', { class: 'pn-hint', 'aria-hidden': 'true', hidden: true });
     document.body.append(drag.ghost, drag.hint);
     document.documentElement.classList.add('pn-dragging');
@@ -244,35 +301,38 @@ export function createPanes({ main, panes, render, defaults, storeKey = 'cuse.pa
     let t = null, rect = null;
     const bar = at?.closest?.('.pn-bar');
     const grp = at?.closest?.('.pn-group');
-    const mainEl = at?.closest?.('.pn-main');
     if (bar && grp) {
-      const side = grp.dataset.side, gi = +grp.dataset.gi;
+      // On a tab strip: join that group, at the gap nearest the pointer.
+      const side = grp.dataset.side, ci = +grp.dataset.ci, gi = +grp.dataset.gi;
       const tabs = [...bar.querySelectorAll('.pn-tab')];
       let index = tabs.length;
       for (let i = 0; i < tabs.length; i++) { const r = tabs[i].getBoundingClientRect(); if (x < r.left + r.width / 2) { index = i; break; } }
-      const ref = tabs[index]?.getBoundingClientRect() || tabs[tabs.length - 1]?.getBoundingClientRect() || bar.getBoundingClientRect();
-      const lx = tabs[index] ? ref.left : ref.right;
-      t = { kind: 'into', side, gi, index };
-      rect = { left: lx - 2, top: ref.top + 4, width: 3, height: ref.height - 8 };
+      const r0 = (tabs[index] || tabs[tabs.length - 1] || bar).getBoundingClientRect();
+      const lx = tabs[index] ? r0.left : r0.right;
+      t = { kind: 'into', side, ci, gi, index };
+      rect = { left: lx - 1, top: r0.top + 4, width: 3, height: r0.height - 8 };
     } else {
-      // Purely directional: the way the tab was dragged says where it docks. Over a group it
-      // goes beside it (left, right) or above or below it; over the task it goes to the right
-      // dock, below the task, or to the left end of the right dock.
-      const dx = x - drag.x0, dy = y - drag.y0;
-      const dir = Math.abs(dx) >= Math.abs(dy) ? (dx >= 0 ? 'right' : 'left') : (dy >= 0 ? 'down' : 'up');
-      const half = (r) => ({ right: { left: r.left + r.width / 2, top: r.top, width: r.width / 2, height: r.height },
+      // The edge of what is under the pointer that the pointer is nearest decides: near the right
+      // edge docks right, near the bottom docks below, and so on.
+      const edge = (r, edges) => {
+        const d = { left: (x - r.left) / r.width, right: (r.right - x) / r.width, up: (y - r.top) / r.height, down: (r.bottom - y) / r.height };
+        return edges.reduce((a, b) => (d[b] < d[a] ? b : a));
+      };
+      const half = (r, dir) => ({ right: { left: r.left + r.width / 2, top: r.top, width: r.width / 2, height: r.height },
         left: { left: r.left, top: r.top, width: r.width / 2, height: r.height },
         down: { left: r.left, top: r.top + r.height / 2, width: r.width, height: r.height / 2 },
         up: { left: r.left, top: r.top, width: r.width, height: r.height / 2 } }[dir]);
       if (grp) {
-        const side = grp.dataset.side, gi = +grp.dataset.gi;
-        t = { kind: 'split', side, at: dir === 'right' || dir === 'down' ? gi + 1 : gi, dir: dir === 'left' || dir === 'right' ? 'row' : 'col' };
-        rect = half(grp.getBoundingClientRect());
-      } else if (mainEl || at?.closest?.('.pn-root')) {
-        const r = mainWrap.getBoundingClientRect();
-        if (dir === 'down') { t = { kind: 'split', side: 'bottom', at: layout.bottom.groups.length }; rect = { left: r.left, top: r.top + r.height * 0.6, width: r.width, height: r.height * 0.4 }; }
-        else if (dir === 'left') { t = { kind: 'split', side: 'right', at: 0, dir: layout.right.groups.length ? 'row' : undefined }; rect = { left: r.left, top: r.top, width: r.width * 0.4, height: r.height }; }
-        else { t = { kind: 'split', side: 'right', at: layout.right.groups.length }; rect = { left: r.left + r.width * 0.6, top: r.top, width: r.width * 0.4, height: r.height }; }
+        const r = grp.getBoundingClientRect();
+        const dir = edge(r, ['left', 'right', 'up', 'down']);
+        t = { kind: 'split', side: grp.dataset.side, ci: +grp.dataset.ci, gi: +grp.dataset.gi, dir };
+        rect = half(r, dir);
+      } else if (at?.closest?.('.pn-mainwrap') || at?.closest?.('.pn-root')) {
+        const r = mainSlot.getBoundingClientRect();
+        const dir = edge(r, ['left', 'right', 'down']);
+        if (dir === 'down') { t = { kind: 'col', side: 'bottom', atStart: false }; rect = { left: r.left, top: r.top + r.height * 0.6, width: r.width, height: r.height * 0.4 }; }
+        else if (dir === 'left') { t = { kind: 'col', side: 'right', atStart: true }; rect = { left: r.left, top: r.top, width: r.width * 0.4, height: r.height }; }
+        else { t = { kind: 'col', side: 'right', atStart: false }; rect = { left: r.left + r.width * 0.6, top: r.top, width: r.width * 0.4, height: r.height }; }
       }
     }
     drag.target = t;
@@ -285,22 +345,14 @@ export function createPanes({ main, panes, render, defaults, storeKey = 'cuse.pa
     drag.ghost?.remove(); drag.hint?.remove();
     document.documentElement.classList.remove('pn-dragging');
     if (!t) return;
-    if (t.kind === 'split') {
-      if (t.dir) layout[t.side].dir = t.dir;
-      // Side by side on the right needs room for two: widen the dock if it was narrow.
-      if (t.side === 'right' && t.dir === 'row') layout.right.size = Math.max(layout.right.size, 560);
-      return split(id, t.side, t.at);
-    }
-    // Moving within the same group: the index counts the tab itself, so step past it.
+    if (t.kind === 'col') return newCol(id, t.side, t.atStart);
+    if (t.kind === 'split') return splitAt(id, t.side, t.ci, t.gi, t.dir);
+    // Into a group: within the same group the index counts the tab itself, so step past it.
     const w = where(id);
+    const tg = ref(t.side, t.ci, t.gi).g;
     let index = t.index;
-    const target = layout[t.side].groups[t.gi];
-    if (w && target === w.g && index != null && w.g.tabs.indexOf(id) < index) index--;
-    const targetRef = target;
-    take(id);
-    const gi = layout[t.side].groups.indexOf(targetRef);
-    if (gi < 0) { split(id, t.side, t.gi); return; }
-    openIn(id, t.side, gi, index);
+    if (w && w.g === tg && w.g.tabs.indexOf(id) < index) index--;
+    openIn(id, t.side, t.ci, t.gi, index);
   }
 
   // --- splitters ---
@@ -325,7 +377,7 @@ export function createPanes({ main, panes, render, defaults, storeKey = 'cuse.pa
       s.addEventListener('pointermove', mv);
       s.addEventListener('pointerup', up, { once: true }); s.addEventListener('pointercancel', up, { once: true });
     });
-    s.addEventListener('dblclick', () => { apply(defaults[side].size); keep(); });
+    s.addEventListener('dblclick', () => { apply(DEF_SIZE[side]); keep(); });
     s.addEventListener('keydown', (ev) => {
       const step = ev.shiftKey ? 64 : 16;
       const grow = side === 'right' ? { ArrowLeft: step, ArrowRight: -step } : { ArrowUp: step, ArrowDown: -step };
@@ -335,16 +387,19 @@ export function createPanes({ main, panes, render, defaults, storeKey = 'cuse.pa
     return s;
   }
 
-  function groupSplitter(side, gi) {
-    const row = layout[side].dir === 'row';
-    const s = h('div', { class: `pn-gsplit pn-gsplit-${row ? 'row' : 'col'}`, role: 'separator', tabindex: '0', 'aria-orientation': row ? 'vertical' : 'horizontal', 'aria-label': 'Resize these two groups' });
+  /** Between two columns (kind 'col') or two groups in a column (kind 'group'). */
+  function lineSplitter(side, kind, ci, gi = 0) {
+    const across = kind === 'col';               // columns sit side by side: a vertical line
+    const s = h('div', { class: `pn-gsplit pn-gsplit-${across ? 'row' : 'col'}`, role: 'separator', tabindex: '0', 'aria-orientation': across ? 'vertical' : 'horizontal', 'aria-label': 'Resize these two' });
+    const pair = () => (across ? [layout[side].cols[ci - 1], layout[side].cols[ci]] : [layout[side].cols[ci].groups[gi - 1], layout[side].cols[ci].groups[gi]]);
     s.addEventListener('pointerdown', (ev) => {
       if (ev.button !== 0) return;
       ev.preventDefault(); s.setPointerCapture(ev.pointerId);
       const a = s.previousElementSibling, b = s.nextElementSibling;
       const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
-      const along = row ? 'width' : 'height', pos = row ? 'clientX' : 'clientY';
-      const total = ra[along] + rb[along], start = ev[pos], ga = layout[side].groups[gi - 1], gb = layout[side].groups[gi], sum = ga.grow + gb.grow;
+      const along = across ? 'width' : 'height', pos = across ? 'clientX' : 'clientY';
+      const total = ra[along] + rb[along], start = ev[pos];
+      const [ga, gb] = pair(), sum = ga.grow + gb.grow;
       const mv = (m) => {
         const pa = Math.min(Math.max(MIN_GROUP, ra[along] + m[pos] - start), total - MIN_GROUP);
         ga.grow = sum * pa / total; gb.grow = sum - ga.grow;
@@ -358,7 +413,7 @@ export function createPanes({ main, panes, render, defaults, storeKey = 'cuse.pa
       const dir = { ArrowUp: -1, ArrowLeft: -1, ArrowDown: 1, ArrowRight: 1 }[ev.key];
       if (!dir) return;
       ev.preventDefault();
-      const ga = layout[side].groups[gi - 1], gb = layout[side].groups[gi], d = 0.1 * dir * (ga.grow + gb.grow);
+      const [ga, gb] = pair(), d = 0.1 * dir * (ga.grow + gb.grow);
       if (ga.grow + d < 0.2 || gb.grow - d < 0.2) return;
       ga.grow += d; gb.grow -= d; keep(); build();
     });
@@ -369,9 +424,10 @@ export function createPanes({ main, panes, render, defaults, storeKey = 'cuse.pa
   return {
     root, reveal, isOpen, reset, close,
     shown: shownIds,
-    /** Draw the shown panes again (all, or the one id). */
     refresh(id) { for (const x of shownIds()) if (!id || x === id) render(x, bodyOf(x)); },
     rebuild: build,
     body: bodyOf,
+    /** The layout, for tests. */
+    layout: () => clone(layout),
   };
 }

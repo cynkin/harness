@@ -228,3 +228,29 @@ Done when: each of the above works on the mock and in the real window, and the t
 - **Remembered window:** the server listens on the port it used last time when it is free
   (`<home>/app-port`, checked with an exclusive bind), so the window's address, and with it the
   saved pane layout and theme, stay the same across restarts. `--port` still wins.
+
+## 23 Nov round
+
+- **Panes, rebuilt.** A dock is a row of columns; a column is a stack of groups; a group holds
+  tabs (`layout.side.cols[].groups[]`; the older one-direction form is converted on load). The
+  tab strip shows icons only; the open tab's name heads its pane with its close button. A tab
+  drags by its icon (5 px of movement; less is a click) or by its grip. Dropped on a tab strip it
+  joins that group at the nearest gap. Dropped elsewhere, the nearest edge of what is under the
+  pointer decides: near a group's left or right edge it becomes a new column beside it; near its
+  top or bottom edge it stacks above or below it; over the task, near the right edge it opens a
+  column at the end of the right dock, near the left edge one at its start, near the bottom a
+  column in the dock below. Esc cancels. A lone tab dropped beside its own group does nothing.
+  Each new column on the right widens the dock by 280 px, leaving the chat at least 360 px.
+- **Sidebar.** `<icon> <name>` rows: New, Search (tasks, workspaces and commands), Plugins,
+  Scheduled (`GET /api/schedules`, read-only). Harness is only in the title bar: one button per
+  destination. Workspaces has one icon, New workspace. The sidebar resizes from its right edge
+  (200 to 520 px, kept on the device; double-click resets).
+- **Workspaces.** Add workspace opens Windows' folder picker; the folder's name is the name.
+- **Failed tasks.** A red "Failed" (or Stopped, Gave up, Out of budget) pill and the reason.
+- **New task.** "+" attaches; pictures show as 56 px tiles, documents as a type badge and name.
+  Model and effort read as words (no chevrons). The send button has one hover state. Model,
+  browser and tools is a card: labelled selects, switches, tool sets as toggle pills.
+- **Commands in the chat.** A running command's output streams in a scrolling box that follows
+  the end; a finished command's output sits in its disclosure the same way.
+- **OLED2.** Black with signal colours (`data-signals="on"`): blue when the context has room,
+  yellow for doubts and the middle range, red when nearly full or failed.

@@ -313,6 +313,7 @@ function appearance() {
     ['light', 'Light', 'Soft white surfaces, the purple accent'],
     ['dark', 'Dark', 'Graphite surfaces, the purple accent'],
     ['black', 'Black (OLED)', 'Pure black surfaces, the purple accent'],
+    ['black2', 'Black (OLED) 2', 'Black with signal colours: blue when there is room, yellow for doubts, red when nearly full'],
     ['ledger-light', 'Ledger light', 'Paper and graphite with an ink-teal accent'],
     ['ledger-dark', 'Ledger dark', 'The same, in graphite'],
     ['rose-light', 'Rose light', 'Warm white surfaces with a rose accent'],

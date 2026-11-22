@@ -1024,6 +1024,7 @@ class Run:
     def sync_milestones(self) -> None:
         """The plan's steps are the milestones. A step the plan marks done closes its milestone
         (the review at the finish is the real check; a check per step would cost a model call)."""
+        from . import milestones
         plan = self.ctx.state.get("plan") or []
         texts = [m.text for m in self.progress.items]
         if [s.get("text") for s in plan] != texts:

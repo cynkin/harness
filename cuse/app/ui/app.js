@@ -315,11 +315,14 @@ function renderConnection() {
 
 function applyTheme() {
   const t = state.theme;
-  if (THEMES.includes(t)) document.documentElement.dataset.theme = t;
-  else delete document.documentElement.dataset.theme;
+  // OLED2 is Black with signal colours: the same palette, plus data-signals.
+  const d = document.documentElement.dataset;
+  if (THEMES.includes(t)) d.theme = t === 'black2' ? 'black' : t;
+  else delete d.theme;
+  if (t === 'black2') d.signals = 'on'; else delete d.signals;
   document.documentElement.classList.toggle('reduce-motion', !!state.reduceMotion);
 }
-export const THEMES = ['light', 'dark', 'black', 'rose-light', 'rose-dark', 'pink-dark', 'green-dark', 'green-light', 'violet-dark', 'amber-dark', 'ocean-light', 'ledger-light', 'ledger-dark'];
+export const THEMES = ['light', 'dark', 'black', 'black2', 'rose-light', 'rose-dark', 'pink-dark', 'green-dark', 'green-light', 'violet-dark', 'amber-dark', 'ocean-light', 'ledger-light', 'ledger-dark'];
 
 // The window's own title bar (docs/designs/app-v3.md, "Arrangement and polish").
 // Desktop chrome is on when the shell can act on the window: pywebview's js_api (minimize,

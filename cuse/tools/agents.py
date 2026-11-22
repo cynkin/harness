@@ -36,13 +36,17 @@ def _slots(ctx: Context) -> threading.Semaphore:
         return ctx.state.setdefault("delegate_slots", threading.Semaphore(MAX_AT_ONCE))
 
 
-def _next_dir(ctx: Context):
-    """<parent session>/sub/<n>/, n counting from 1 within the run."""
+def _child_session(ctx: Context, task: str, kind: str, agent: str):
+    """The child's own session, next to its parent's (docs/designs/child-sessions.md): the app
+    lists it under the same workspace. n counts children from 1 within the run. The parent's log
+    names the child at once, so its view can link to it before the child ends."""
+    from ..session import Session
     with _lock:
         n = ctx.state["delegate_count"] = ctx.state.get("delegate_count", 0) + 1
-    path = ctx.session.dir / "sub" / str(n)
-    path.mkdir(parents=True, exist_ok=False)
-    return n, path
+    session = Session.new(task, root=ctx.session.dir.parent, workdir=ctx.workdir, parent=ctx.session.id,
+                          parent_n=n, kind=kind, agent=agent)
+    ctx.session.append("child", session=session.id, n=n, goal=task[:200], kind=kind)
+    return n, session
 
 
 def _provider(ctx: Context, role: str):
@@ -54,7 +58,7 @@ def _provider(ctx: Context, role: str):
     return llm.provider(role, ctx.config)
 
 
-def worktree(workdir, path, n: int) -> tuple[str, str]:
+def worktree(workdir, path, n: int, parent: str = "") -> tuple[str, str]:
     """A git worktree of `workdir` at <child session>/worktree on a new branch cuse/sub-<session>-<n>.
     Returns (folder, branch), or ("", why not). The branch stays after the child ends: the
     person (or the parent) merges it or deletes it."""
@@ -68,7 +72,7 @@ def worktree(workdir, path, n: int) -> tuple[str, str]:
     try:
         if git("rev-parse", "--is-inside-work-tree").stdout.strip() != "true":
             return "", "the working folder is not a git repository"
-        branch = f"cuse/sub-{Path(path).parent.parent.name}-{n}"
+        branch = f"cuse/sub-{parent or Path(path).parent.parent.name}-{n}"
         folder = Path(path) / "worktree"
         done = git("worktree", "add", "-b", branch, str(folder), "HEAD")
     except (OSError, subprocess.SubprocessError) as e:
@@ -78,7 +82,7 @@ def worktree(workdir, path, n: int) -> tuple[str, str]:
     return str(folder), branch
 
 
-def prepare(args: dict, ctx: Context, limits: dict | None = None):
+def prepare(args: dict, ctx: Context, limits: dict | None = None, kind: str = "delegate"):
     """Check a request for a child and build what loop.run needs. Returns a ToolResult (the
     refusal) or a dict: n, path, agent, role, sets, kwargs (for loop.run, without cancel/state
     extras the caller adds). `limits`: a budget the caller gives the child (tasks), lowered
@@ -112,10 +116,8 @@ def prepare(args: dict, ctx: Context, limits: dict | None = None):
         # A child never gets more than its parent: a run without the browser has no child with one.
         return ToolResult(f"This run has only these toolsets to give: "
                           f"{', '.join(s for s in TOOLSETS if s in mine) or 'none'}.", ok=False)
-    from ..session import Session
-    n, path = _next_dir(ctx)
-    session = Session(f"{ctx.session.id}/sub/{n}", path)
-    session.append("start", goal=task)
+    n, session = _child_session(ctx, task, kind, agent.name if agent is not None else "")
+    path = session.dir
     config = dataclasses.replace(ctx.config, limits=dict(ctx.config.limits), effort=dict(ctx.config.effort),
                                  models=dict(ctx.config.models))
     config.limits["steps"] = min(CHILD_STEPS, config.limit("steps"))
@@ -153,7 +155,7 @@ def prepare(args: dict, ctx: Context, limits: dict | None = None):
         session.append("agent", name=agent.name, level=agent.level, path=agent.path)
     workdir, branch = ctx.workdir, ""
     if args.get("isolate") or (agent is not None and agent.isolate):
-        folder, branch = worktree(ctx.workdir, path, n)
+        folder, branch = worktree(ctx.workdir, path, n, parent=ctx.session.id)
         if not folder:
             return ToolResult(f"Could not give the sub-agent its own worktree: {branch}.", ok=False)
         from pathlib import Path
@@ -167,7 +169,7 @@ def prepare(args: dict, ctx: Context, limits: dict | None = None):
                   helper=family.get("helper"), workdir=workdir,
                   extra=extra, depth=1, state=seed,
                   **({"memory": memory_on} if memory_on is not None else {}))
-    return {"n": n, "path": path, "agent": agent, "role": role, "sets": sets, "task": task, "kwargs": kwargs,
+    return {"n": n, "path": path, "session_id": session.id, "agent": agent, "role": role, "sets": sets, "task": task, "kwargs": kwargs,
             "branch": branch}
 
 
@@ -214,6 +216,7 @@ def delegate(args: dict, ctx: Context) -> ToolResult:
             + f"Answer:\n{answer}")
     return ToolResult(text, ok=out.status in ("done", "gave_up", "out_of_budget"),
                       data={"status": out.status, "steps": out.steps, "session": str(path),
+                            "session_id": child["session_id"],
                             "usage": out.usage, "verified": out.verified})
 
 

@@ -231,7 +231,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.app.ui not in target.parents or not target.is_file():
             return self._error(404, "Not found.")
         kind = TYPES.get(target.suffix.lower()) or mimetypes.guess_type(target.name)[0] or "application/octet-stream"
-        cache = "no-store" if self.app.dev else "max-age=300"
+        # no-cache: the window asks again each time (local, so cheap), so an updated UI shows on
+        # the next start instead of up to five minutes later.
+        cache = "no-store" if self.app.dev else "no-cache"
         self._send(200, target.read_bytes(), kind, {"Cache-Control": cache})
 
     # -- the event stream

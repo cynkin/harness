@@ -150,3 +150,11 @@ Built and tested in code (`tests/test_processes.py`, `tests/harness/test_cost_li
   by the driver: 4 of 5 runnable passed, 0 misses (`bench/sight/results-goals-person.txt`; 3 more ran
   on a locked PC), after app_read names drawn windows. The own desktop works while the PC is locked
   (12/12). Not yet: whole goals on the own desktop (the driver could not open the fixture there).
+
+## 23 Nov: delegated work is its own conversation
+
+`docs/designs/child-sessions.md`. `delegate` and `task_start` children are top-level sessions
+next to the parent (start event `parent`, `parent_n`, `kind`, `agent`; same workdir). The parent's
+log gets a `child` event. Session summaries carry `parent` and `children`. A child shows as running
+while its parent runs. Tests: `tests/test_child_sessions.py`. Live-run: two delegates showed as two
+linked sessions, and one was continued with `follow_up`. Not done: the UI links (UI session).

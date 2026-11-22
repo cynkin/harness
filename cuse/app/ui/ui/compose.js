@@ -82,15 +82,17 @@ export function attachments({ workdir = () => '', onError = () => {} } = {}) {
   const items = [];               // { name, path, url, pending }
   let busyCount = 0;
   const input = h('input', { type: 'file', multiple: true, hidden: true });
-  const button = h('button', { class: 'attach-btn', type: 'button', title: 'Attach files or images (25 MB each at most)', 'aria-label': 'Attach files', onclick: () => input.click() }, icon('paperclip'));
+  const button = h('button', { class: 'attach-btn', type: 'button', title: 'Attach files or images (25 MB each at most)', 'aria-label': 'Attach files', onclick: () => input.click() }, icon('plus'));
   const chips = h('div', { class: 'attach-chips', hidden: true });
   input.addEventListener('change', () => { add([...input.files]); input.value = ''; });
 
   function draw() {
     chips.hidden = !items.length;
-    clear(chips, items.map((it) => h('span', { class: `attach-chip${it.pending ? ' pending' : ''}`, title: it.path || it.name },
-      it.url ? h('img', { src: it.url, alt: '' }) : icon('file'),
-      h('span', { class: 'attach-name' }, it.name),
+    // Tiles: a picture shows itself; a document shows its type and name.
+    clear(chips, items.map((it) => h('span', { class: `attach-tile${it.url ? ' img' : ' doc'}${it.pending ? ' pending' : ''}`, title: it.path || it.name },
+      it.url ? h('img', { src: it.url, alt: it.name })
+        : h('span', { class: 'attach-doc' }, icon('file'), h('span', { class: 'attach-ext' }, (it.name.split('.').pop() || '').slice(0, 5).toUpperCase())),
+      it.url ? null : h('span', { class: 'attach-name' }, it.name),
       h('button', { type: 'button', class: 'attach-x', 'aria-label': `Remove ${it.name}`, onclick: () => remove(it) }, icon('x')))));
   }
   function remove(it) {

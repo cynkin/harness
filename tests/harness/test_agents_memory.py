@@ -78,7 +78,7 @@ def test_delegate_runs_a_child_and_returns_only_its_answer(tmp_path):
     text = results(s)[1]["content"]
     assert "Sub-agent 1: done, 3 steps" in text and "child found 7" in text
     assert "echo x" not in text                      # the child's reading stays in its own log
-    child = Session.load(f"{out.session_id}/sub/1", root=tmp_path / "runs" / "sessions")
+    child = Session.load(_child(s, 1), root=tmp_path / "runs" / "sessions")
     assert child.goal == "look it up"
     assert [e["status"] for e in child.events() if e["type"] == "end"] == ["done"]
     assert str(child.dir) in text
@@ -100,11 +100,16 @@ def test_the_child_lacks_the_parent_only_tools_and_is_told_what_it_is(tmp_path):
     assert "You are a sub-agent" in first[1]["content"] and "Goal: look it up" in first[1]["content"]
 
 
+def _child(s, n):
+    """The id of the parent's n-th child session (child-sessions.md)."""
+    return next(e["session"] for e in s.events() if e["type"] == "child" and e["n"] == n)
+
+
 def test_a_child_gets_no_toolset_its_parent_lacks(tmp_path):
     out, _, s = go(tmp_path, reply(PLAN), reply(delegate(toolsets=["browser"])), reply(done()),
                    children=lambda role: Driver(*child_script()))
     assert not results(s)[1]["ok"] and "only these toolsets" in results(s)[1]["content"]
-    assert not (s.dir / "sub").exists()
+    assert not [e for e in s.events() if e["type"] == "child"]
 
 
 def test_a_child_cannot_delegate(tmp_path):
@@ -133,7 +138,7 @@ def test_three_children_run_at_once_and_a_fourth_waits(tmp_path):
     four = reply(*(delegate(f"part {n}") for n in range(4)))
     out, _, s = go(tmp_path, reply(PLAN), four, reply(done()), children=children)
     assert out.status == "done" and peak[0] == 3
-    assert sorted(p.name for p in (s.dir / "sub").iterdir()) == ["1", "2", "3", "4"]
+    assert sorted(e["n"] for e in s.events() if e["type"] == "child") == [1, 2, 3, 4]
     assert all("done" in r["content"] for r in results(s)[1:5])
 
 
@@ -147,7 +152,7 @@ def test_a_stop_reaches_the_children(tmp_path):
     out, _, s = go(tmp_path, reply(PLAN), reply(delegate()), reply(done()),
                    children=lambda role: Driver(slow), cancel=cancel)
     assert out.status == "stopped"
-    child = Session.load(f"{out.session_id}/sub/1", root=tmp_path / "runs" / "sessions")
+    child = Session.load(_child(s, 1), root=tmp_path / "runs" / "sessions")
     assert [e["status"] for e in child.events() if e["type"] == "end"] == ["stopped"]
 
 
