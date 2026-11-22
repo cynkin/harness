@@ -12,8 +12,10 @@ from __future__ import annotations
 import argparse
 import ctypes
 import json
+import socket
 import sys
 import threading
+from pathlib import Path
 
 from . import store
 from .runs import Hub, Runs
@@ -38,6 +40,50 @@ def parent_gone(pid: int, gone: threading.Event, every: float = PARENT_POLL) -> 
         kernel32.CloseHandle(ctypes.c_void_p(handle))
 
 
+def _port_free(port: int) -> bool:
+    """True when nothing listens on 127.0.0.1:port. An exclusive bind: on Windows the HTTP
+    server's SO_REUSEADDR would otherwise share a port another program is listening on."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        s.bind(("127.0.0.1", port))
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+PORT_FILE = "app-port"         # <home>/app-port: the port the app last listened on
+
+
+def serve_sticky(app, port: int, home: Path):
+    """Listen on `port`, or when it is 0 on the port used last time if it is free, else a free
+    one; remember it. The window's saved layout and theme live in its browser storage, which is
+    kept per address, so the same port keeps them across restarts."""
+    if port:
+        return serve(app, port)
+    f = home / PORT_FILE
+    try:
+        last = int(f.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        last = 0
+    server = None
+    if 1024 < last < 65536 and _port_free(last):
+        try:
+            server = serve(app, last)
+        except OSError:
+            server = None
+    if server is None:
+        server = serve(app, 0)
+    try:
+        f.write_text(str(app.port), encoding="utf-8")
+    except OSError:
+        pass
+    return server
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="cuse.app", description="The cuse desktop app.")
     parser.add_argument("--port", type=int, default=0)
@@ -51,7 +97,7 @@ def main(argv=None) -> int:
     home = store.ensure_home()
     hub = Hub()
     app = App(Runs(hub), hub, dev=args.dev)
-    server = serve(app, args.port)
+    server = serve_sticky(app, args.port, Path(home))
     url = f"http://127.0.0.1:{app.port}/?token={app.token}"
     stop = threading.Event()
     if args.parent_pid:
