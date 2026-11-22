@@ -75,7 +75,7 @@ export function renderHome(root, goal = null) {
   const chips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Tool sets' }, Object.entries(TOOLSETS).map(([k, label]) =>
     h('label', { class: 'chip' }, h('input', { type: 'checkbox', checked: on.has(k), value: k, disabled: k === 'core' || denied.has(k) }), h('span', { title: denied.has(k) ? 'Set by your organization' : null }, label))));
   const err = h('p', { class: 'error-text', role: 'alert', hidden: true });
-  const start = button('Start task', () => go(), { kind: 'primary big', icon: 'play', 'aria-keyshortcuts': 'Control+Enter', title: 'Start task (Ctrl+Enter)' });
+  const start = h('button', { class: 'nt-send', type: 'button', onclick: () => go(), 'aria-label': 'Start task', 'aria-keyshortcuts': 'Control+Enter', title: 'Start task (Ctrl+Enter)' }, icon('arrowUp'));
   // "/" lists the custom commands (the server expands "/name args"); files and images attach
   // with the paperclip, by dropping on the card or by pasting, into the chosen working folder.
   const menu = slashMenu(goalEl);
@@ -145,28 +145,31 @@ export function renderHome(root, goal = null) {
   const more = h('details', { class: 'nt-more' },
     h('summary', null, icon('chevronRight'), h('span', null, 'Model, browser and tools')),
     h('div', { class: 'nt-more-body' },
-      h('div', { class: 'nt-row' }, setting('Model', model), setting('Browser', browser), setting('Profile', profileSlot)),
+      h('div', { class: 'nt-row' }, setting('Browser', browser), setting('Profile', profileSlot)),
       h('label', { class: 'check nt-signins' }, signIns, h('span', null, 'Handle sign-ins and codes in this task'), signInsWhy),
       h('label', { class: 'check nt-signins' }, admin, h('span', null, 'Allow administrator commands in this task'), adminWhy),
       browserUse === 'everyday' ? h('p', { class: 'nt-hint warn' }, icon('alert'), 'Your current browser is selected. It is experimental: use a separate browser for safer task isolation.') : null,
       h('div', { class: 'nt-setting' }, h('span', { class: 'nt-label' }, 'Tool sets'), chips)));
   el = { goal: goalEl };
-  clear(root, h('div', { class: 'nt' },
-    h('header', { class: 'nt-head' },
-      h('h1', { class: 'nt-title' }, 'New task')),
+  // The reference layout: a centred title; workspace and mode as pills above one box; inside the
+  // box attach and effort on the left, the model and a round send on the right.
+  clear(root, h('div', { class: 'nt nt-min' },
+    h('header', { class: 'nt-head' }, h('h1', { class: 'nt-title' }, 'New task')),
+    h('div', { class: 'nt-pills', role: 'group', 'aria-label': 'Workspace and mode' },
+      h('span', { class: 'nt-pill' }, icon('folder'), wsSlot), h('span', { class: 'nt-pill' }, icon('shield'), mode)),
     h('div', { class: 'nt-sheet' },
       h('div', { class: 'nt-goal-wrap' }, menu.root, goalEl),
-      h('div', { class: 'nt-attach' }, att.button, att.input, att.chips),
-      h('div', { class: 'nt-settings', role: 'group', 'aria-label': 'Settings for this task' },
-        setting('Mode', mode), setting('Effort', effort),
-        h('div', { class: 'nt-setting nt-folder' }, h('span', { class: 'nt-label' }, 'Workspace'), wsSlot)),
-      wsForm,
-      h('div', { class: 'nt-modeline' }, icon('shield'), modeHint),
-      more,
-      err,
-      h('div', { class: 'nt-go' }, start)),
+      h('div', { class: 'nt-bar' },
+        h('div', { class: 'nt-attach' }, att.button, att.input),
+        h('span', { class: 'nt-pill quiet' }, effort),
+        h('span', { class: 'nt-bar-fill' }),
+        h('span', { class: 'nt-pill quiet' }, model), start),
+      att.chips),
+    wsForm,
+    h('div', { class: 'nt-modeline' }, modeHint),
+    err,
+    more,
     h('section', { class: 'nt-ideas', 'aria-label': 'Ideas' },
-      h('h2', { class: 'nt-h2' }, 'Ideas to start from'),
       h('div', { class: 'nt-idea-row' }, IDEAS.map(([ic, title, text]) => h('button', { class: 'nt-idea', type: 'button', onclick: () => { goalEl.value = text; writeDraft(text); goalEl.focus(); goalEl.setSelectionRange(text.length, text.length); } },
         icon(ic), h('span', null, title))))),
   ));

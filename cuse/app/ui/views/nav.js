@@ -8,6 +8,7 @@ import { state, set, on, base } from '../store.js';
 import { openNewTask, openSettings, openHarness, refreshSessions, togglePinnedSession, togglePanel, openTask, openTasks, closeSettings, goHistory, canGo, needsYou, nextNeedsYou } from '../app.js';
 import { skeleton, errorBox, previewOf, armedButton, removeRun, kindOf, kindGlyph } from './run.js';
 import { openNewWorkspace } from './home.js';
+import { openPalette } from './palette.js';
 import { get } from '../api.js';
 import { openHelp } from '../ui/shortcuts.js';
 
@@ -38,12 +39,23 @@ export function mountNav(places, end, column) {
   el.wsFilter.addEventListener('input', schedule);
   el.wsFilter.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && el.wsFilter.value) { ev.stopPropagation(); el.wsFilter.value = ''; schedule(); } });
   loadWorkspaces();
-  // The top of the task list: New workspace (top left), New task, then Search.
+  // The top of the task list, minimal: New task; a few places; then Workspaces with its search
+  // and New workspace icons, the search box shown when asked for.
+  const link = (ic, label, fn, title) => h('button', { class: 'tcol-link', type: 'button', onclick: fn, title: title || label }, icon(ic), h('span', null, label));
+  const searchRow = h('label', { class: 'ws-filter-row', hidden: true }, icon('search'), el.wsFilter);
+  const toggleSearch = () => { searchRow.hidden = !searchRow.hidden; if (!searchRow.hidden) el.wsFilter.focus(); else { el.wsFilter.value = ''; schedule(); } };
+  el.wsFilter.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && !el.wsFilter.value) { searchRow.hidden = true; } });
   clear(column,
     h('div', { class: 'tcol-top' },
-      h('button', { class: 'tcol-ws', type: 'button', onclick: () => openNewWorkspace(), title: 'New workspace: a name and a folder' }, icon('folder'), h('span', null, 'New workspace')),
       h('button', { class: 'tcol-new', type: 'button', onclick: () => openNewTask(), 'aria-keyshortcuts': 'Control+N', title: 'New task (Ctrl+N)' }, icon('plus'), h('span', null, 'New task'))),
-    h('label', { class: 'ws-filter-row' }, icon('search'), el.wsFilter),
+    h('nav', { class: 'tcol-links', 'aria-label': 'Places' },
+      link('puzzle', 'Plugins', () => openSettings('plugins')),
+      link('gauge', 'Harness', () => openHarness(), 'Harness: runs, bench results and traces'),
+      link('list', 'Commands', () => openPalette(), 'Search tasks and commands (Ctrl+K)')),
+    h('div', { class: 'tcol-ws-head' }, h('span', null, 'Workspaces'),
+      h('button', { class: 'tb-btn', type: 'button', title: 'Search chats and workspaces', 'aria-label': 'Search chats and workspaces', onclick: toggleSearch }, icon('search')),
+      h('button', { class: 'tb-btn', type: 'button', title: 'New workspace: a name and a folder', 'aria-label': 'New workspace', onclick: () => openNewWorkspace() }, icon('folderPlus'))),
+    searchRow,
     el.list,
     // Bottom left: who is using cuse on this PC, and Settings (an overlay).
     el.foot = h('div', { class: 'tcol-foot' },
@@ -104,7 +116,7 @@ function render() {
   const q = (el.wsFilter?.value || '').trim().toLowerCase();
   const shown = [...spaces.values()].filter((w) => w.rows.length);
   const group = (name, rows, cls = '', title = null) => rows.length ? h('section', { class: `tgroup ${cls}`, 'aria-label': name },
-    h('h3', { class: 'tgroup-head', title }, h('span', null, name), cls ? h('span', { class: 'tgroup-n' }, String(rows.length)) : null), rows.map(row)) : null;
+    h('h3', { class: 'tgroup-head', title }, cls === 'ws' ? icon('folder') : null, h('span', null, name), cls ? h('span', { class: 'tgroup-n' }, String(rows.length)) : null), rows.map(row)) : null;
   if (q) {
     // Searching: every chat (live ones too) whose goal or workspace matches, by workspace.
     const hits = new Map();

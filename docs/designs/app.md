@@ -214,3 +214,17 @@ no sideways scroll; a held "3" answers nothing; a double click on "Allow once" s
 - **Compact card.** The field and Compact now are one height (32 px), aligned, 8 px apart.
 
 Done when: each of the above works on the mock and in the real window, and the tests pass.
+
+## Minimal look and a remembered window (22 Nov, third)
+
+- **The look the owner chose:** neutral greys (sidebar #1c1c1e, page #18181a, raised #2a2a2d),
+  few lines, a quiet purple (#8b7cf0) only on send, focus and selection; primary buttons are a
+  filled grey with a thin edge.
+- **Sidebar:** a full-width New task; Plugins, Harness and Commands as plain links; a "Workspaces"
+  header with search and New workspace icons (the search box opens on demand); each workspace a
+  folder row with its tasks nested under it. Needs you and Running stay on top when not empty.
+- **New task:** a centred title; workspace and mode as pills above one rounded box; attach and
+  effort on the left inside it, the model and a round send on the right; ideas as pills below.
+- **Remembered window:** the server listens on the port it used last time when it is free
+  (`<home>/app-port`, checked with an exclusive bind), so the window's address, and with it the
+  saved pane layout and theme, stay the same across restarts. `--port` still wins.
