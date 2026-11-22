@@ -403,6 +403,8 @@ def _start(command: str, shell: str, ctx: Context, outside: bool = False) -> Too
     else:
         job = Background(id, command, shell, str(ctx.workdir), **watch)
     shells[id] = job
+    from .. import processes
+    processes.register(ctx, job.proc.pid, command, "shell")
     if job.proc.poll() is None:
         _stoppable(ctx, job.stop_by_person)
     time.sleep(0.5)             # a command that fails at once says so now

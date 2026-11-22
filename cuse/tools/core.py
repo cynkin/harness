@@ -265,3 +265,38 @@ register(Tool(
                        "answer": {"type": "string"},
                        "evidence": {"type": "string"}}),
     run=finish, toolset="core"))
+
+
+# ------------------------------------------------------------------ held processes
+
+def process_list(args: dict, ctx: Context) -> ToolResult:
+    from .. import processes
+    rows = processes.listing(ctx)
+    if not rows:
+        return ToolResult("This run has started no processes.")
+    return ToolResult("\n".join(f"pid {e['pid']} [{e['state']}] {e['kind']}: {e['command'][:120]}" for e in rows),
+                      data={"processes": rows})
+
+
+def process_stop(args: dict, ctx: Context) -> ToolResult:
+    from .. import processes
+    try:
+        pid = int(args.get("pid"))
+    except (TypeError, ValueError):
+        return ToolResult("pid must be a number from process_list.", ok=False)
+    ok, text = processes.stop(ctx, pid)
+    return ToolResult(text, ok=ok, changed=ok)
+
+
+register(Tool(
+    name="process_list",
+    description="The processes this run started (background shell commands, apps it opened): pid, state, command.",
+    parameters=params({}),
+    run=process_list, toolset="core"))
+
+register(Tool(
+    name="process_stop",
+    description=("Stop a process this run started, by its pid from process_list (and what it started). "
+                 "Any other pid is refused."),
+    parameters=params({"pid": {"type": "integer"}}),
+    run=process_stop, toolset="core", effect="act"))

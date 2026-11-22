@@ -828,6 +828,7 @@ def app_open(args: dict, ctx: Context) -> ToolResult:
         return r
     before = set(DESKTOP.top_windows())
     front = DESKTOP.foreground()
+    launched = time.time()
     DESKTOP.launch(spec)
     start, found, others = time.monotonic(), 0, []
     while time.monotonic() - start < OPEN_WAIT:
@@ -849,6 +850,9 @@ def app_open(args: dict, ctx: Context) -> ToolResult:
                           f"{int(OPEN_WAIT)} seconds: it may have opened in a window that was already "
                           f"open (app_list), or failed to start.{seen}", ok=False, changed=bool(others))
     _claim(ctx, found)
+    with contextlib.suppress(Exception):     # held processes: only one this launch started
+        from .. import processes
+        processes.register(ctx, _st(ctx)["app_owner"][found], spec["name"], "app", not_before=launched)
     _touch(ctx, found)
     if (r := _guard(ctx, found)):
         return r

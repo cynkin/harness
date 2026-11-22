@@ -761,6 +761,25 @@ def answer(app, rid, body, **_):
     return {"ok": True}
 
 
+@route("GET", "/api/processes")
+def processes_list(app, **_):
+    """Processes the agent started, across sessions (held-processes.md): pid, command, state."""
+    from .. import processes
+    return processes.all_sessions(app.runs.root)
+
+
+@route("POST", "/api/processes/{pid}/stop")
+def processes_stop(app, pid, **_):
+    """Stop one registered process by pid; never anything by name, never a pid cuse did not start."""
+    from .. import processes
+    if not str(pid).isdigit():
+        raise ApiError(400, "pid is a number")
+    ok, text = processes.stop_in_sessions(app.runs.root, int(pid))
+    if not ok and "not started by cuse" in text:
+        raise ApiError(404, text)
+    return {"stopped": ok, "message": text}
+
+
 @route("GET", "/api/settings")
 def get_settings(app, **_):
     return store.settings(app.config())
