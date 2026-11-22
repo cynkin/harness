@@ -1887,6 +1887,16 @@ h1.md-h { font-size: 20px; } h2.md-h { font-size: 18px; }
 .sum-list { list-style: none; margin: 6px 0 0; padding: 0 0 0 18px; display: grid; gap: 3px; }
 .sum-list code { font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-2); }
 .sum-list li.bad code { color: var(--bad); }
+/* Processes the agent started */
+.procs { padding: 8px 4px; }
+.proc-list { list-style: none; margin: 0; padding: 0; display: grid; }
+.proc-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--line); }
+.proc-row:last-child { border-bottom: 0; }
+.proc-main { display: grid; min-width: 0; gap: 2px; }
+.proc-cmd { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.proc-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.proc-ended { margin-top: 10px; }
+.proc-ended > summary { cursor: pointer; }
 /* Limits: spend by Cost ($) or Tokens */
 .limit-by { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; font-size: 13px; }
 .segmented.locked { opacity: .55; }

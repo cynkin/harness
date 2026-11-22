@@ -39,6 +39,10 @@ MOCK_TASKS = [
      "claims": [], "result": "Rates from the bank's page, 20 Nov.", "steps": 3, "session": "child-3"},
 ]
 HANDOVER = {"paused": False}
+PROCS = [
+    {"pid": 18244, "command": "python -m http.server 8000", "kind": "shell", "started": time.time() - 300, "state": "running", "session": "20261114-172000-aa00"},
+    {"pid": 20112, "command": "npm run dev", "kind": "shell", "started": time.time() - 90, "state": "running", "session": "20261114-172000-aa00"},
+    {"pid": 9020, "command": "notepad.exe report.txt", "kind": "app", "started": time.time() - 3600, "state": "ended", "session": "20261114-172000-aa00"}]
 WORKSPACES = [{"name": "Work", "folder": "C:\\Users\\you\\AppData\\Roaming\\cuse\\work"},
               {"name": "Website", "folder": "C:\\Users\\you\\Projects\\site"}]
 LOCK = threading.RLock()
@@ -631,6 +635,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, MOCK_TASKS)
             if method == "POST" and len(p) == 5:
                 return self._send(200, {"ok": True})
+        if p[0] == "processes":          # processes the agent started (held-processes.md)
+            if method == "GET":
+                return self._send(200, PROCS)
+            if method == "POST" and len(p) == 3 and p[2] == "stop":
+                for e in PROCS:
+                    if str(e["pid"]) == p[1] and e["state"] == "running":
+                        e["state"] = "stopped"
+                        return self._send(200, {"stopped": True, "message": f"Stopped pid {p[1]}."})
+                return self._err(404, "not started by cuse")
         if p[0] == "workspaces":         # named working folders; an existing folder is selected
             if method == "GET":
                 return self._send(200, WORKSPACES)

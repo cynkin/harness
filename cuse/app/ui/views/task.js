@@ -32,9 +32,10 @@ const PANES = [
   { id: 'usage', title: 'Details', icon: 'gauge', key: 'Alt+5' },
   { id: 'context', title: 'Context', icon: 'layers', key: 'Alt+6' },
   { id: 'board', title: 'Board', icon: 'branch', key: 'Alt+7' },
+  { id: 'processes', title: 'Processes', icon: 'cpu', key: 'Alt+8' },
 ];
 // The steps live in the conversation now, so "activity" means the thread.
-export const TAB_PANE = { technical: 'technical', files: 'files', progress: 'progress', usage: 'usage', context: 'context', board: 'board', details: 'usage' };
+export const TAB_PANE = { technical: 'technical', files: 'files', progress: 'progress', usage: 'usage', context: 'context', board: 'board', processes: 'processes', details: 'usage' };
 const DEFAULT_LAYOUT = {
   right: { size: 360, groups: [{ tabs: ['progress', 'files', 'usage', 'context', 'technical'], active: 'progress', grow: 1 }] },
   bottom: { size: 260, groups: [] },
@@ -309,6 +310,39 @@ function handoverPill(status) {
       : h('button', { class: 'handover-btn', type: 'button', onclick: () => act('pause') }, 'Take over'));
 }
 
+// --- processes the agent started (GET /api/processes, held-processes.md) ---
+// Every task's, newest first: running ones with Stop (by pid, only ones cuse started); ended
+// ones folded below. The pane refreshes every 2 s while it shows.
+let procTimer = null;
+async function drawProcesses(body) {
+  let rows;
+  try { rows = await get('/api/processes'); }
+  catch (e) {
+    clear(body, h('p', { class: 'empty small muted' }, e.status === 404 ? 'The list of processes needs a newer cuse server.' : `The processes could not be loaded. ${e.message}`));
+    return;
+  }
+  const goalOf = (sid) => state.sessions.find((s) => s.id === sid)?.goal || sid;
+  const running = rows.filter((p) => p.state === 'running');
+  const ended = rows.filter((p) => p.state !== 'running').slice(0, 20);
+  const row = (p) => h('li', { class: `proc-row st-${p.state}` },
+    h('div', { class: 'proc-main' },
+      h('code', { class: 'mono proc-cmd', title: p.command }, p.command || `pid ${p.pid}`),
+      h('span', { class: 'small muted proc-sub' }, `pid ${p.pid} · ${p.started ? clockTime(p.started * 1000) : ''} · ${clip(goalOf(p.session), 60)}`)),
+    p.state === 'running'
+      ? button('Stop', async (ev) => {
+        ev.currentTarget.disabled = true;
+        try { const res = await post(`/api/processes/${enc(p.pid)}/stop`); toast(res.message || (res.stopped ? 'Stopped.' : 'Not stopped.'), res.stopped ? '' : 'error'); }
+        catch (e) { toast(e.message, 'error'); }
+        drawProcesses(body);
+      }, { kind: 'quiet small' })
+      : h('span', { class: 'small muted' }, p.state));
+  clear(body, h('div', { class: 'procs' },
+    running.length ? h('ul', { class: 'proc-list' }, running.map(row)) : h('p', { class: 'empty small muted' }, 'No process the agent started is running.'),
+    ended.length ? h('details', { class: 'proc-ended' }, h('summary', { class: 'small muted' }, `Ended (${ended.length})`), h('ul', { class: 'proc-list' }, ended.map(row))) : null));
+  clearTimeout(procTimer);
+  procTimer = setTimeout(() => { if (el.panes.shown().includes('processes') && body.isConnected) drawProcesses(body); }, 2000);
+}
+
 // --- background tasks (W21): the board and the strip's count ---
 
 const TASK_STATES = ['queued', 'running', 'waiting', 'blocked', 'done', 'failed', 'cancelled'];
@@ -379,6 +413,7 @@ function renderPane(id, body) {
   else if (id === 'usage') clear(body, detailsParts(shown).usage);
   else if (id === 'context') clear(body, contextPane());
   else if (id === 'board') clear(body, boardPane(shown));
+  else if (id === 'processes') drawProcesses(body);
   else if (id === 'files') drawFiles(shown, body);
   else if (id === 'technical') {
     if (!views.technical) views.technical = createTechnical(shown);
