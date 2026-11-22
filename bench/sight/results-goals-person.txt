@@ -1,0 +1,14 @@
+# 23 Nov, person's desktop, seeds 100-107, after the fixture showed clicks and app_read named drawn windows.
+# Goals 6-8 ran after the PC locked itself (black screen): not runs of sight.
+ok   238s misses=0 screen_click=2 want=['Red circle', 'Alpha'] got=['Red circle', 'Alpha'] | DONE (check: unverified)  40 steps, 237s, 899,188 tokens, 97% cached, $0.0590
+ok   122s misses=0 screen_click=2 want=['Red circle', 'Save draft'] got=['Red circle', 'Save draft'] | DONE (check: yes)  37 steps, 121s, 679,158 tokens, 98% cached, $0.0273
+ok   113s misses=0 screen_click=3 want=['Orange square', 'Save draft'] got=['Orange square', 'Save draft'] | DONE (check: yes)  30 steps, 112s, 560,256 tokens, 98% cached, $0.0241
+ok    45s misses=0 screen_click=3 want=['Bravo', 'Send later', 'Orange square'] got=['Bravo', 'Send later', 'Orange square'] | DONE (check: unverified)  11 steps, 44s, 142,182 tokens, 96% cached, $0.0102
+NO   358s misses=0 screen_click=3 want=['Bravo', 'Blue square'] got=['Bravo', 'Send later', 'Blue square'] | DONE (check: yes)  24 steps, 357s, 340,683 tokens, 98% cached, $0.0128
+NO    31s misses=0 screen_click=0 want=['Archive', 'Send later', 'Red circle'] got=[] | 
+NO    26s misses=0 screen_click=0 want=['Blue square', 'Alpha', 'Print'] got=[] | 
+NO    28s misses=0 screen_click=0 want=['Print', 'Green triangle'] got=[] | 
+{"goals": 8, "ok": 4, "rate": 0.5, "clicks_asked": 19, "misses": 0, "median_seconds": 113}
+
+[exited with code 0]
+# Before those two changes (same seeds): 3/8, 3 misses, repeat clicks in 4 goals.

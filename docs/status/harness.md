@@ -145,3 +145,8 @@ Built and tested in code (`tests/test_processes.py`, `tests/harness/test_cost_li
   had no screen tools and guessed app_click_at coordinates (9 misses in one run); and provenance
   crashed the run on a file read on another drive (commonpath ValueError, now "private").
   In `ask` mode with nobody at the prompt, screen_click is asked (by_sight) and refused: correct.
+- 23 Nov: everyday Chrome attached live over CDP to the owner's running Chrome (goal done in 18 s,
+  one tab, closed; BadPasswordAttempts 0/0) after a fix to the debugging-prompt watcher. Sight goals
+  by the driver: 4 of 5 runnable passed, 0 misses (`bench/sight/results-goals-person.txt`; 3 more ran
+  on a locked PC), after app_read names drawn windows. The own desktop works while the PC is locked
+  (12/12). Not yet: whole goals on the own desktop (the driver could not open the fixture there).

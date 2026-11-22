@@ -43,6 +43,24 @@ window itself recorded as hit, not what the tool said. Results in `bench/sight/r
   own desktop 29/30 (text 20/20, marks 9/9, one unsure pick held back as two choices, no wrong
   click), pointer never moved; person's desktop 30/30 (text 20/20, marks 10/10). Median 0.7 s.
 
+## Whole goals by the driver (23 Nov)
+
+`scripts/bench_sight_goals.py`: a new layout per goal, two or three clicks named in words ("the box
+that says Alpha, then the red circle"); a goal passes only when the window recorded exactly those
+targets in that order. Results in `bench/sight/results-goals-person.txt`.
+
+- First run, 3/8: no miss came from screen_click. The driver clicked again whenever the window
+  showed no change, and missed when it skipped the screen tools (app_click on the drawing pane,
+  app_click_at with guessed pixels).
+- Two changes: `app_read` of a large window that names no control besides its frame and panes says
+  it is drawn and marks it worked by sight (app_click_at is then refused for screen_click), by code,
+  never by app; the fixture now shows a click as an app would (a frame, the title).
+- Second run: 4 of the 5 goals that could run passed, 0 misses; the fifth clicked one extra box.
+  Goals 6-8 ran after the PC locked itself (black screen) and are not counted.
+- cuse's own desktop keeps working with the PC locked: the tool bench there, 12/12 (text 8/8, shapes 4/4).
+- Not yet: whole goals on the own desktop. The driver could not open the fixture there (app_open of
+  a .cmd did nothing), and the run timed out before cuse closed what it had started.
+
 ## Not yet
 
 - Route 4 (a grounded point) was not reached in the bench: the marks route found every shape.

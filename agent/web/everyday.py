@@ -115,15 +115,26 @@ def _watch_prompt(browser, seconds):
     done = threading.Event()
 
     def watch():
-        end = time.time() + seconds
+        end, alerted = time.time() + seconds, False
         while not done.is_set() and time.time() < end:
             if hwnd := prompt_open(browser):
+                # The window shows before its buttons can be found: one miss is not the
+                # answer, so Allow is tried again until the wait ends (a live run, 23 Nov, gave
+                # up at once and left the question on screen).
+                # Chrome shows one question at a time: one left by an earlier connection that
+                # gave up comes first, and cuse's own only after it (23 Nov: Allow went to the
+                # old one, the new one waited unanswered). So every question is answered until
+                # cuse's own connection is through (`done`), not just the first.
                 if config.ALLOW_DEBUGGING and allow(hwnd):
                     print(f"  .. answered {browser}'s 'Allow remote debugging?': Allow")
+                    done.wait(0.5)
+                    continue
+                if not alerted:
+                    notify.alert(f"cuse needs you in {browser.title()}",
+                                 "Answer 'Allow remote debugging?' there to let the run go on.")
+                    alerted = True
+                if not config.ALLOW_DEBUGGING:
                     return
-                notify.alert(f"cuse needs you in {browser.title()}",
-                             "Answer 'Allow remote debugging?' there to let the run go on.")
-                return
             done.wait(0.3)
     threading.Thread(target=watch, daemon=True).start()
     return done

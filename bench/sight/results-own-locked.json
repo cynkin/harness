@@ -1,0 +1,142 @@
+{
+ "summary": {
+  "desktop": "own",
+  "clicks": 12,
+  "ok": 12,
+  "rate": 1.0,
+  "by_route": {
+   "text": [
+    8,
+    8
+   ],
+   "marks": [
+    4,
+    4
+   ]
+  },
+  "shapes_ok": "4/4",
+  "median_seconds": 1.59
+ },
+ "rows": [
+  {
+   "seed": 40,
+   "ask": "the Send later box",
+   "want": "Send later",
+   "got": "Send later",
+   "ok": true,
+   "route": "text, posted",
+   "seconds": 0.88,
+   "said": "Clicked \"Send later\" in \"cuse sight bench\" (powershell, process 29132) (text, posted). The window changed there. Changed area: 79,22 to 1447,1073. Text: new \"cuse sight bench - clicked: Send later\" at"
+  },
+  {
+   "seed": 40,
+   "ask": "the Archive box",
+   "want": "Archive",
+   "got": "Archive",
+   "ok": true,
+   "route": "text, posted",
+   "seconds": 1.28,
+   "said": "Clicked \"Archive\" in \"cuse sight bench - clicked: Send later\" (powershell, process 29132) (text, posted). The window changed there. Changed area: 79,22 to 1447,1073. Text: new \"cuse sight bench - clic"
+  },
+  {
+   "seed": 40,
+   "ask": "the Alpha box",
+   "want": "Alpha",
+   "got": "Alpha",
+   "ok": true,
+   "route": "text, posted",
+   "seconds": 1.3,
+   "said": "Clicked \"Alpha\" in \"cuse sight bench - clicked: Archive\" (powershell, process 29132) (text, posted). The window changed there. Changed area: 79,22 to 1447,1073. Text: new \"cuse sight bench - clicked: "
+  },
+  {
+   "seed": 40,
+   "ask": "the Print box",
+   "want": "Print",
+   "got": "Print",
+   "ok": true,
+   "route": "text, posted",
+   "seconds": 1.57,
+   "said": "Clicked \"Print\" in \"cuse sight bench - clicked: Alpha\" (powershell, process 29132) (text, posted). The window changed there. Changed area: 67,22 to 901,1083. Text: new \"cuse sight bench - clicked: Pri"
+  },
+  {
+   "seed": 40,
+   "ask": "the blue square",
+   "want": "Blue square",
+   "got": "Blue square",
+   "ok": true,
+   "route": "marks, posted",
+   "seconds": 2.38,
+   "said": "Clicked the shape next to \"Minimize\" at 1328,280 in \"cuse sight bench - clicked: Print\" (powershell, process 29132) (marks, posted). The window changed there. Changed area: 67,22 to 1459,723. Text: ne"
+  },
+  {
+   "seed": 40,
+   "ask": "the red circle",
+   "want": "Red circle",
+   "got": "Red circle",
+   "ok": true,
+   "route": "marks, posted",
+   "seconds": 2.8,
+   "said": "Clicked the region at 1288,808 in \"cuse sight bench - clicked: Blue square\" (powershell, process 29132) (marks, posted). The window changed there. Changed area: 348,22 to 1459,931. Text: new \"cuse sig"
+  },
+  {
+   "seed": 41,
+   "ask": "the Send later box",
+   "want": "Send later",
+   "got": "Send later",
+   "ok": true,
+   "route": "text, posted",
+   "seconds": 1.29,
+   "said": "Clicked \"Send later\" in \"cuse sight bench\" (powershell, process 23200) (text, posted). The window changed there. Changed area: 57,22 to 1505,865. Text: new \"cuse sight bench - clicked: Send later\" at "
+  },
+  {
+   "seed": 41,
+   "ask": "the Save draft box",
+   "want": "Save draft",
+   "got": "Save draft",
+   "ok": true,
+   "route": "text, posted",
+   "seconds": 2.05,
+   "said": "Clicked \"Save draft\" in \"cuse sight bench - clicked: Send later\" (powershell, process 23200) (text, posted). The window changed there. Changed area: 358,22 to 1123,773. Text: new \"cuse sight bench - c"
+  },
+  {
+   "seed": 41,
+   "ask": "the Bravo box",
+   "want": "Bravo",
+   "got": "Bravo",
+   "ok": true,
+   "route": "text, posted",
+   "seconds": 1.59,
+   "said": "Clicked \"Bravo\" in \"cuse sight bench - clicked: Save draft\" (powershell, process 23200) (text, posted). The window changed there. Changed area: 57,22 to 1505,865. Text: new \"cuse sight bench - clicked"
+  },
+  {
+   "seed": 41,
+   "ask": "the Alpha box",
+   "want": "Alpha",
+   "got": "Alpha",
+   "ok": true,
+   "route": "text, posted",
+   "seconds": 1.29,
+   "said": "Clicked \"Alpha\" in \"cuse sight bench - clicked: Bravo\" (powershell, process 23200) (text, posted). The window changed there. Changed area: 57,22 to 1515,865. Text: new \"cuse sight bench - clicked: Alp"
+  },
+  {
+   "seed": 41,
+   "ask": "the blue square",
+   "want": "Blue square",
+   "got": "Blue square",
+   "ok": true,
+   "route": "marks, posted",
+   "seconds": 3.38,
+   "said": "Clicked the shape next to \"Save draft\" at 672,248 in \"cuse sight bench - clicked: Alpha\" (powershell, process 23200) (marks, posted). The window changed there. Changed area: 45,22 to 799,631. Text: ne"
+  },
+  {
+   "seed": 41,
+   "ask": "the green triangle",
+   "want": "Green triangle",
+   "got": "Green triangle",
+   "ok": true,
+   "route": "marks, posted",
+   "seconds": 2.59,
+   "said": "Clicked the shape next to \"Send later\" at 544,752 in \"cuse sight bench - clicked: Blue square\" (powershell, process 23200) (marks, posted). The window changed there. Changed area: 344,22 to 799,877. T"
+  }
+ ]
+}

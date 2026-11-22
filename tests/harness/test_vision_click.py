@@ -57,3 +57,20 @@ def test_everyday_order_cdp_then_extension_then_refusal(monkeypatch):
     monkeypatch.setattr(browser, "Page", lambda cdp, url, **k: ("page", cdp, k.get("shared")))
     assert browser._everyday_page(ctx, "http://x", True) == ("page", "cdp", True)
     assert ctx.state["browser_route"] == "cdp"
+
+
+def test_every_debugging_question_is_answered_while_cuse_waits(monkeypatch):
+    """Chrome shows one question at a time; a stale one comes before cuse's own (live, 23 Nov)."""
+    import time
+    from agent import config
+    from agent.web import everyday
+    shown, pressed = [11, 22], []
+    monkeypatch.setattr(config, "ALLOW_DEBUGGING", True)
+    monkeypatch.setattr(everyday, "prompt_open", lambda b: shown[0] if shown else None)
+    monkeypatch.setattr(everyday, "allow", lambda h: (pressed.append(h), shown.pop(0)) and True)
+    done = everyday._watch_prompt("chrome", 5)
+    end = time.time() + 4
+    while shown and time.time() < end:
+        time.sleep(0.05)
+    done.set()
+    assert pressed == [11, 22]

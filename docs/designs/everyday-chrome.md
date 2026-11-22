@@ -25,6 +25,11 @@ Only tabs the run opened are closed (as before, `shared=True`).
 - A test of the order with each rung missing: `tests/harness/test_vision_click.py`. Done.
 - Live, Chrome closed with a stale DevToolsActivePort: endpoint None, no extension, refusal in
   1.5 s, route "uia". Done 22 Nov; BadPasswordAttempts 0 before and after.
-- Live with the owner's Chrome open and the box ticked: `python -m cuse --browser everyday "open
-  example.com and read its heading"` reads it over CDP; with the box unticked and the extension
-  loaded, the same goal over the extension. **Waiting for the owner** (only he may tick the box).
+- Live with the owner's Chrome open and the box ticked (23 Nov): attached over CDP to the running
+  Chrome (port 9222, no Chrome started), `--browser everyday "Open example.com in my browser and
+  tell me its main heading"`: done in 18 s, $0.003, one new tab, closed at the end. Failed sign-ins:
+  0 before and after. Fault found and fixed: Chrome shows one "Allow remote debugging?" at a time, and
+  a question left by an earlier connection came first; the watcher answered that one and stopped, so
+  cuse's own connection timed out. It now answers each question until its own connection is through
+  (test in `test_vision_click.py`). Two connections in a row then attached.
+- Not yet live: the extension rung (the extension is not loaded in that Chrome).

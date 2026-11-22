@@ -882,7 +882,34 @@ def app_read(args: dict, ctx: Context) -> ToolResult:
     win = _surface(ctx, hwnd)
     state = _observe(ctx, hwnd, win)
     _touch(ctx, hwnd)
-    return ToolResult(_full(ctx, hwnd, state, mode), signature=state["fingerprint"], data={"hwnd": hwnd})
+    text = _full(ctx, hwnd, state, mode)
+    if _drawn(hwnd, state):
+        # Its controls say almost nothing (docs/designs/vision-click.md): what it shows is drawn.
+        # Worked by sight from here, so a bare app_click_at is refused for screen_click, which
+        # checks the point and looks again after (live, 23 Nov: guessed points missed).
+        (ctx.state.setdefault("screen", {}).setdefault("by_sight", {}))[hwnd] = True
+        text += ("\nThis window names almost no controls: what it shows is drawn. Work it by sight: "
+                 "screen_click(target=\"<the words or shape you want>\") finds and clicks it, and says "
+                 "what changed; do not guess pixel points.")
+    return ToolResult(text, signature=state["fingerprint"], data={"hwnd": hwnd})
+
+
+FRAME = {"system", "minimize", "maximize", "restore", "close"}
+
+
+def _drawn(hwnd: int, state: dict) -> bool:
+    """A large window whose only controls are its frame and panes (bridge.md 1: decided by code,
+    never by a list of apps)."""
+    try:
+        box = DESKTOP.rect(hwnd)
+        from agent import primitives
+        if not box or (box[2] - box[0]) * (box[3] - box[1]) < 0.25 * primitives.SCREEN_W * primitives.SCREEN_H:
+            return False
+    except Exception:
+        return False
+    real = [c for c in state.get("controls") or ()
+            if (c.get("label") or "").strip().lower() not in FRAME and c.get("role") not in ("pane", "region", "window")]
+    return len(real) == 0
 
 
 def app_click(args: dict, ctx: Context) -> ToolResult:
