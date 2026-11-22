@@ -39,7 +39,10 @@ export function renderHome(root, goal = null) {
   const syncMode = () => { modeHint.textContent = (MODES.find(([k]) => k === mode.value) || [])[2] || ''; };
   mode.addEventListener('change', syncMode); syncMode();
   const effort = select('Effort', [['', 'Default', 'What Settings says for this model'], ['off', 'Off', 'No extra thinking. Fastest and cheapest'], ['low', 'Low', 'A little thought before each step'], ['medium', 'Medium', 'Balanced. Slower, more reasoning tokens'], ['high', 'High', 'Thinks hardest. Slowest, costs the most']], '');
-  const model = select('Model', [['', `Default${cfg.models?.driver?.[0] ? ` (${cfg.models.driver[0]})` : ''}`], ...models.map((m) => [m, m])], '');
+  // Flash is the default; a Pro (or any stronger) model is chosen only on purpose here.
+  const driver0 = cfg.models?.driver?.[0] || '';
+  const flash = /flash/i.test(driver0) ? '' : (models.find((m) => /flash/i.test(m)) || '');
+  const model = select('Model', [['', `Default${driver0 ? ` (${driver0})` : ''}`], ...models.map((m) => [m, m, /pro\b|-pro|opus/i.test(m) ? 'Stronger and slower; costs more. Pick it on purpose.' : /flash/i.test(m) ? 'Fast and cheap: the default' : ''])], flash);
   const browserUse = cfg.browser?.use || 'own';
   const browser = select('Browser', BROWSERS, browserUse);
   // Tick A (docs/designs/bridge.md 4): this task only, off for every new task, never remembered.
