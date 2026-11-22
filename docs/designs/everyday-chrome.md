@@ -1,0 +1,30 @@
+# Everyday Chrome: the person's running browser, three ways (22 Nov)
+
+`[browser] use = "everyday"` works in the person's own, running Chrome, with their sign-ins.
+cuse never starts it and never makes a profile (so `agent.web.hidden.seed_profile` is not needed
+here; the sign-in counter is still checked around live runs).
+
+## The order (`cuse/tools/browser.py`, `_everyday_page`)
+
+1. **CDP**, when the person ticked "Allow remote debugging" at chrome://inspect/#remote-debugging
+   (their consent; lasts until Chrome restarts). `agent/web/everyday.py`: the port from
+   DevToolsActivePort, used only if Chrome itself listens on it (a stale file from a closed
+   Chrome is ignored); Chrome's "Allow remote debugging?" is answered as before.
+2. **cuse's extension** (`agent/web/bridge.py`, `tab.py`), when it is connected: a new tab opened
+   by the extension, wrapped as `ExtensionPage` so the browser tools work. What it cannot do is
+   said plainly: no JavaScript dialogs, no arbitrary script (`evaluate` gives None and the callers
+   fall back), fills one by one.
+3. **UI Automation and sight**: neither is there; `browser_open` refuses with what to tick or
+   load, and names `app_*` / `screen_*`, which work the Chrome window as any app.
+
+`ctx.state["browser_route"]` says which was used ("cdp", "extension", "uia").
+Only tabs the run opened are closed (as before, `shared=True`).
+
+## Done when
+
+- A test of the order with each rung missing: `tests/harness/test_vision_click.py`. Done.
+- Live, Chrome closed with a stale DevToolsActivePort: endpoint None, no extension, refusal in
+  1.5 s, route "uia". Done 22 Nov; BadPasswordAttempts 0 before and after.
+- Live with the owner's Chrome open and the box ticked: `python -m cuse --browser everyday "open
+  example.com and read its heading"` reads it over CDP; with the box unticked and the extension
+  loaded, the same goal over the extension. **Waiting for the owner** (only he may tick the box).

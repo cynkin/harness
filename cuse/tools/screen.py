@@ -128,8 +128,23 @@ def _pointer_hidden(ctx: Context, hwnd: int):
     return contextlib.nullcontext()
 
 
+def _own() -> bool:
+    from . import own_desktop
+    return own_desktop.active()
+
+
+def _on(fn, *args, **kw):
+    """On cuse's own desktop every look runs on its thread (docs/designs/vision-click.md)."""
+    from . import own_desktop
+    return own_desktop.on(fn, *args, **kw)
+
+
 def _capture(ctx: Context, hwnd: int):
     from agent.native import sight
+    if _own():
+        shot = _on(sight.capture, hwnd)
+        # The screen-crop fallback would show the person's desktop, not this one: no picture instead.
+        return None if shot is None or shot.covered else shot
     with _pointer_hidden(ctx, hwnd):
         return sight.capture(hwnd)
 
@@ -251,7 +266,7 @@ def _look(ctx: Context, hwnd: int) -> tuple[object, list, list, ToolResult | Non
     from agent.native import sight
     ocr = sight.ocr_regions(shot.image)
     try:
-        uia = sight.uia_regions(hwnd, shot.rect)
+        uia = _on(sight.uia_regions, hwnd, shot.rect)
     except Exception:
         uia = []
     return shot, ocr, uia, None
@@ -416,7 +431,7 @@ def _screen_point(ctx: Context, shot, region) -> tuple[tuple | None, ToolResult 
     caller (Moved is raised through)."""
     from agent.native import sight
     try:
-        return sight.to_screen(shot, region.centre), None
+        return _on(sight.to_screen, shot, region.centre), None
     except ValueError as e:
         return None, _refuse(str(e))
 
@@ -424,7 +439,7 @@ def _screen_point(ctx: Context, shot, region) -> tuple[tuple | None, ToolResult 
 def _covered(shot, point) -> ToolResult | None:
     """Nothing is sent when another window is at the point."""
     from agent.native import sight
-    other = sight.check_point(shot, *point)
+    other = _on(sight.check_point, shot, *point)
     if other is None:
         return None
     app = _app()
@@ -560,6 +575,10 @@ def _near(ocr, box, rows: float = 1.5) -> str:
     return " ".join(words[:NEAR_WORDS])
 
 
+OWN_REAL_INPUT = ("on cuse's own desktop only clicks by sight work (UI Automation or a posted click); keys, "
+                  "typing, drags and scrolls would reach the person's desktop. Use app_type / app_key there.")
+
+
 # ------------------------------------------------------------------ the tools
 
 def screen_find(args: dict, ctx: Context) -> ToolResult:
@@ -615,13 +634,20 @@ def _click_one(ctx: Context, target: str, button: str, count: int) -> ToolResult
             return r
         if (r := _covered(shot, point)):
             return r
-        if (r := _turn(ctx)):
-            return r
-        missed = primitives.reach(*point, window=shot.hwnd)
-        if missed:
-            return _refuse(f"nothing was sent: {missed.get('why')}"
-                           + (f" by {_app().quote(missed.get('by') or '', 60)}" if missed.get("by") else ""))
-        primitives.pyautogui.click(point[0], point[1], clicks=count, button=button)
+        if _own():                      # no real pointer there: UI Automation, else a posted click
+            from agent.native import posted
+            how = _on(posted.click, point[0], point[1], button, count)
+            if not how:
+                return _refuse("nothing was sent: no window takes input at that point on cuse's desktop.")
+            route = f"{route}, {how}"
+        else:
+            if (r := _turn(ctx)):
+                return r
+            missed = primitives.reach(*point, window=shot.hwnd)
+            if missed:
+                return _refuse(f"nothing was sent: {missed.get('why')}"
+                               + (f" by {_app().quote(missed.get('by') or '', 60)}" if missed.get("by") else ""))
+            primitives.pyautogui.click(point[0], point[1], clicks=count, button=button)
         after, there, whole = _after(ctx, shot, region.box)
         word = {1: "Clicked", 2: "Double-clicked"}.get(count, f"Clicked {count} times")
         word = word if button == "left" else f"{word} ({button})"
@@ -665,6 +691,8 @@ def _focused_secret() -> bool:
 
 
 def screen_type(args: dict, ctx: Context) -> ToolResult:
+    if _own():
+        return _refuse(OWN_REAL_INPUT)
     from agent import primitives
     text = str(args.get("text") or "")
     if not text:
@@ -685,6 +713,8 @@ def screen_type(args: dict, ctx: Context) -> ToolResult:
 
 
 def screen_key(args: dict, ctx: Context) -> ToolResult:
+    if _own():
+        return _refuse(OWN_REAL_INPUT)
     from agent import primitives
     app = _app()
     raw = str(args.get("keys") or "")
@@ -715,6 +745,8 @@ def screen_key(args: dict, ctx: Context) -> ToolResult:
 
 
 def screen_drag(args: dict, ctx: Context) -> ToolResult:
+    if _own():
+        return _refuse(OWN_REAL_INPUT)
     from agent import primitives
     start, end = str(args.get("from") or "").strip(), str(args.get("to") or "").strip()
     if not start or not end:
@@ -769,6 +801,8 @@ def screen_drag(args: dict, ctx: Context) -> ToolResult:
 
 
 def screen_scroll(args: dict, ctx: Context) -> ToolResult:
+    if _own():
+        return _refuse(OWN_REAL_INPUT)
     from agent import primitives
     target = str(args.get("target") or "").strip()
     way = str(args.get("direction") or "down").lower()

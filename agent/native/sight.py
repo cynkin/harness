@@ -139,9 +139,15 @@ def password_boxes(hwnd, wait: float = PASSWORD_WAIT) -> list[tuple] | None:
         return []
     import threading
     out: dict = {}
+    import ctypes
+    # The search runs on its own thread, on the caller's desktop (cuse's own desktop, C2: a
+    # thread not attached to it sees none of its windows, and the look would go unchecked).
+    desk = ctypes.windll.user32.GetThreadDesktop(ctypes.windll.kernel32.GetCurrentThreadId())
 
     def search():
         try:
+            if desk:
+                ctypes.windll.user32.SetThreadDesktop(desk)
             import uiautomation as auto
             from uiautomation import uiautomation as u
             with auto.UIAutomationInitializerInThread():

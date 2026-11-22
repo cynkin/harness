@@ -125,3 +125,17 @@ Built and tested in code (`tests/test_processes.py`, `tests/harness/test_cost_li
 - finish's answer is asked for as clean markdown: result line, bullets of what changed, files and
   commands. Not yet seen on a live run.
 - UI for all of these: the UI session's.
+
+## 22 Nov (Opus, side session): vision clicking on both desktops; everyday Chrome chain
+
+- Screen tools on cuse's own desktop (`docs/designs/vision-click.md`): looks run on its thread,
+  clicks by UI Automation pattern or a posted click (`agent/native/posted.py`), one rung only;
+  keys/typing/drag/scroll by sight refused there. The password check's thread now attaches to its
+  caller's desktop (it left own-desktop looks unchecked, so no vision model was asked).
+- Sight bench `scripts/bench_sight.py` (self-drawn targets, hits recorded by the window):
+  own desktop 29/30 (text 20/20, marks 9/9, 1 unsure held back, 0 wrong clicks, pointer still);
+  person's desktop 30/30 (text 20/20, marks 10/10); median 0.7 s per click. Grounding route not
+  reached (marks found every shape).
+- Everyday Chrome (`docs/designs/everyday-chrome.md`): CDP, then cuse's extension
+  (`ExtensionPage`), then a refusal naming app_*/screen_*. Live: the fall-through with Chrome
+  closed. Untested live: the CDP and extension rungs in the owner's Chrome (he must tick the box).

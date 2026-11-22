@@ -136,11 +136,7 @@ def _open_link(ctx: Context, url: str) -> Page:
         page = Page(cdp, url, visible=False)
     elif use == "everyday":
         from agent.web import everyday
-        cdp = everyday.connect("chrome")
-        if cdp is None:
-            raise RuntimeError("your Chrome does not allow cuse in: tick 'Allow remote debugging' at "
-                               "chrome://inspect/#remote-debugging, or set [browser] use = \"own\"")
-        page = Page(cdp, url, visible=front, shared=True)     # the person's tabs are never ours to close
+        page = _everyday_page(ctx, url, front)
     else:
         from agent import browser as chrome
         from agent.web.cdp import CDP
@@ -155,6 +151,70 @@ def _open_link(ctx: Context, url: str) -> Page:
     ctx.state["browser"] = page
     ctx.state["browser_opened"] = getattr(page, "opened", [])   # the tab ids this run opened: all it closes
     return page
+
+
+EVERYDAY_NONE = ("your Chrome lets cuse in neither way: tick 'Allow remote debugging' at "
+                 "chrome://inspect/#remote-debugging (your consent, until Chrome restarts), or load cuse's "
+                 "extension. Until then work the Chrome window by app_* or screen_* (UI Automation and sight), "
+                 "or set [browser] use = \"own\".")
+
+
+class ExtensionPage:
+    """A tab of the person's Chrome through cuse's extension (agent/web/tab.py), with the few
+    Page calls the extension has no way to make answered plainly: no JavaScript dialogs (the
+    extension cannot see them), fills one by one, no CDP."""
+
+    cdp = None
+    pointer = None
+
+    def __init__(self, tab):
+        self._tab = tab
+        self.opened = list(getattr(tab, "opened", []))
+
+    def __getattr__(self, name):
+        return getattr(self._tab, name)
+
+    def dialog(self):
+        return None
+
+    def answer_dialog(self, control, text=None):
+        return False, "the extension cannot see a JavaScript dialog: answer it with screen_* or app_*"
+
+    def evaluate(self, expression, await_promise=False):
+        return None                 # an extension may not run arbitrary script (Manifest V3): the callers fall back
+
+    def fill_many(self, pairs):
+        return [self._tab.act(c, text) for c, text in pairs]
+
+    def point_step(self, words):
+        return None
+
+
+def _everyday_page(ctx: Context, url: str, front: bool):
+    """The person's running Chrome, in order (docs/designs/everyday-chrome.md): CDP after they
+    allowed it at chrome://inspect; else cuse's extension; else a refusal that names the UI
+    Automation and sight tools. Never a new Chrome, never a new profile."""
+    from agent.web import everyday
+    cdp = everyday.connect("chrome")
+    if cdp is not None:
+        ctx.state["browser_route"] = "cdp"
+        return Page(cdp, url, visible=front, shared=True)     # the person's tabs are never ours to close
+    link = _extension_link()
+    if link is not None:
+        from agent.web.tab import Tab
+        ctx.state["browser_route"] = "extension"
+        return ExtensionPage(Tab.open(link, url))
+    ctx.state["browser_route"] = "uia"
+    raise RuntimeError(EVERYDAY_NONE)
+
+
+def _extension_link():
+    from agent import config as aconfig
+    try:
+        from agent.web import bridge
+        return bridge.link("chrome", wait=getattr(aconfig, "BRIDGE_WAIT", 2.0))
+    except Exception:
+        return None
 
 
 def pointer_mode(ctx: Context) -> str | None:

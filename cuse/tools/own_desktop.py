@@ -223,3 +223,15 @@ def stop() -> None:
         worker.call(real.close)
     finally:
         worker.stop()
+
+
+def active() -> bool:
+    """Is a run working on cuse's own desktop now?"""
+    return _active is not None
+
+
+def on(fn, *args, **kw):
+    """`fn` run on the own desktop's thread when one is active, else here (the person's desktop)."""
+    if _active is None:
+        return fn(*args, **kw)
+    return _active[1].call(fn, *args, **kw)
