@@ -1,0 +1,6 @@
+name = "page-tools"
+version = "1.0.0"
+description = "Read web pages as clean markdown, and list a page's links."
+[contents]
+skills = ["skills/*"]
+commands = ["commands/*.md"]

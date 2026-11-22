@@ -338,3 +338,49 @@ def apply(cfg) -> list[str]:
             else:
                 cfg.mcp[f"{row['name']}-tools"] = dict(value)
     return notes
+
+
+# ------------------------------------------------------------------ making one (plugin_create)
+
+SOURCES = "plugin-sources"      # <home>/plugin-sources/<name>: where a new plugin is written and edited
+DEFAULTS = Path(__file__).resolve().parent.parent / "plugins" / "defaults"
+
+
+def create(root: Path, name: str, description: str = "") -> dict:
+    """Scaffold a plugin at <home>/plugin-sources/<name> (a skill and a command to fill in) and
+    install it, which writes its lock entry. After editing the source, raise its version and
+    `cuse plugin update <that folder>`: an installed plugin whose files change turns itself off."""
+    if not NAME.match(str(name or "")):
+        raise PluginError(f"{name!r} is not a plugin name (lower-case letters, digits, - and _)")
+    if name in read_lock(root):
+        raise PluginError(f"a plugin {name!r} is already installed")
+    src = Path(root) / SOURCES / name
+    if src.exists():
+        raise PluginError(f"{src} exists already")
+    desc = str(description or f"The {name} plugin.").replace('"', "'")[:300]
+    (src / "skills" / name).mkdir(parents=True)
+    (src / "commands").mkdir()
+    (src / "plugin.toml").write_text(
+        f'name = "{name}"\nversion = "0.1.0"\ndescription = "{desc}"\n[contents]\n'
+        'skills = ["skills/*"]\ncommands = ["commands/*.md"]\n', encoding="utf-8")
+    (src / "skills" / name / "SKILL.md").write_text(
+        f"---\nname: {name}\ndescription: {desc}\n---\n\n## When to use\n(the kind of goal this is for)\n\n"
+        "## Procedure\n1. (the steps)\n", encoding="utf-8")
+    (src / "commands" / f"{name}.md").write_text(
+        f"---\ndescription: {desc}\nargument-hint: <what>\n---\n(the request this command makes, with $ARGUMENTS)\n",
+        encoding="utf-8")
+    try:
+        entry = add(root, src)
+    except PluginError:
+        shutil.rmtree(src, ignore_errors=True)
+        raise
+    return {**entry, "source": str(src)}
+
+
+def install_defaults(root: Path) -> list[str]:
+    """Install each plugin shipped in the repo's plugins/defaults that is not installed yet."""
+    done, lock = [], read_lock(root)
+    for folder in sorted(DEFAULTS.iterdir()) if DEFAULTS.is_dir() else ():
+        if (folder / "plugin.toml").is_file() and manifest(folder)["name"] not in lock:
+            done.append(add(root, folder)["name"])
+    return done

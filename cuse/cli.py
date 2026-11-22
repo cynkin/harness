@@ -487,6 +487,15 @@ def plugin_command(rest: list[str]) -> int:
             print(f"Installed {e['name']} {e['version']}" + (f" (was {e['replaced']})" if e["replaced"] else "")
                   + ". Agents and profiles in it are on; hooks, servers and tools stay off until you enable each.")
             return 0
+        if act == "new" and len(args) >= 1:
+            e = plugins.create(root, args[0], " ".join(args[1:]))
+            print(f"Made {e['name']} {e['version']} in {e['source']} and installed it. Edit it there, raise "
+                  "its version, then: cuse plugin update " + e["source"])
+            return 0
+        if act == "defaults" and not args:
+            names = plugins.install_defaults(root)
+            print("Installed " + ", ".join(names) + "." if names else "The default plugins are installed already.")
+            return 0
         if act == "update" and len(args) == 1:
             import tempfile
             with tempfile.TemporaryDirectory() as tmp:
@@ -539,7 +548,7 @@ def plugin_command(rest: list[str]) -> int:
     except (plugins.PluginError, ValueError, OSError) as e:
         print(f"!! {e}")
         return 1
-    print("usage: cuse plugin add <folder|.zip|https git URL> | update <same> | list | enable <name> <hooks|mcp|tools> | disable <name> <cap> | remove <name>")
+    print("usage: cuse plugin new <name> [description] | defaults | add <folder|.zip|https git URL> | update <same> | list | enable <name> <hooks|mcp|tools> | disable <name> <cap> | remove <name>")
     return 2
 
 

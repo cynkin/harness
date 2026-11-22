@@ -29,3 +29,9 @@ mcp-pins.json
 # a signing key made by mistake inside the repo; never commit it
 desktop/%USERPROFILE%/
 *.key
+
+# installed plugins and plugin sources in a home that is the repo; the shipped ones stay
+/plugins/*
+!/plugins/defaults/
+/plugins.lock
+/plugin-sources/

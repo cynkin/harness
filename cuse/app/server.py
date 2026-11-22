@@ -969,6 +969,22 @@ def workspaces_remove(app, body, **_):
     return {"removed": workspaces.remove(app.config().root, str(body.get("folder") or ""))}
 
 
+@route("POST", "/api/plugins")
+def plugins_create(app, body, **_):
+    """Scaffold and install a new plugin (name, description), or {"defaults": true} to install the
+    shipped ones. Prompt-only parts; nothing in it runs."""
+    from .. import plugins
+    root = Path(app.config().root)
+    body = body or {}
+    try:
+        if body.get("defaults"):
+            return {"installed": plugins.install_defaults(root)}
+        e = plugins.create(root, str(body.get("name") or ""), str(body.get("description") or ""))
+    except plugins.PluginError as e:
+        raise ApiError(400, str(e)) from None
+    return {k: v for k, v in e.items() if k != "files"}
+
+
 @route("GET", "/api/profiles")
 def profiles_list(app, **_):
     """The profiles a new task may start with (W18): name, level and description."""

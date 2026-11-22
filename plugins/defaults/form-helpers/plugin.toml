@@ -1,0 +1,6 @@
+name = "form-helpers"
+version = "1.0.0"
+description = "Fill web forms from given details, and describe a form before filling it."
+[contents]
+skills = ["skills/*"]
+commands = ["commands/*.md"]
