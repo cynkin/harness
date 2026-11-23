@@ -1160,6 +1160,9 @@ def reveal(app, body, **_):
 
 # ---------------------------------------------------------------- the provider test
 
+TEST_MODELS = {"jev": {"*": "{name}:jev-latest"}, "openai": {"deepseek": "deepseek:deepseek-flash"}}
+
+
 def provider_test(cfg, name: str) -> dict:
     """One tiny call to the provider's first configured model: {ok, detail, seconds}. The
     detail is safe to show: the provider's stored or environment key is cut out of it."""
@@ -1167,6 +1170,9 @@ def provider_test(cfg, name: str) -> dict:
     if name not in cfg.providers:
         raise ApiError(404, f"No provider {name!r} in the settings.")
     spec = next((s for chain in cfg.models.values() for s in chain if s.partition(":")[0] == name), None)
+    if spec is None:                    # a provider no role uses yet is tested on its usual model
+        usual = TEST_MODELS.get(str(cfg.providers[name].get("kind") or ""), {})
+        spec = usual.get(name) or (usual.get("*") or "").format(name=name) or None
     if spec is None:
         return {"ok": False, "detail": f"No role uses a model of {name}; pick one in Models.", "seconds": 0.0}
     started = time.perf_counter()
