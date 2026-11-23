@@ -38,7 +38,7 @@ BUILTIN_PROVIDERS = {
 
 DEFAULT_LIMITS = {
     "steps": 60, "seconds": 900, "tokens": 2_000_000,
-    "result_chars": 6000, "context_tokens": 60_000, "approval_seconds": 300,
+    "result_chars": 6000, "context_tokens": 128_000, "approval_seconds": 300,
     "step_tokens": 4000, "tasks": 20,
 }
 LIMIT_BY = ("tokens", "cost", "both")           # [limits] limit_by: what caps a run's spend; both = first hit
@@ -231,6 +231,8 @@ def _load_home(path: Path | None = None) -> Config:
     for name, spec in BUILTIN_PROVIDERS.items():      # a cuse.toml written before a provider existed
         cfg.providers.setdefault(name, dict(spec))   # still offers it; the file's own entry wins
     cfg.limits.update(data.get("limits") or {})
+    if cfg.limits.get("context_tokens") == 60_000:    # the old default every app wrote (23 Nov): a
+        cfg.limits["context_tokens"] = 128_000        # 1M-window driver compacted far too early
     cfg.toolsets = list(data.get("toolsets", DEFAULT_TOOLSETS))
     cfg.mode = data.get("mode", "ask")
     cfg.memory = bool(data.get("memory", True))

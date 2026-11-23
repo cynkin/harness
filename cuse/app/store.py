@@ -71,7 +71,7 @@ steps = 60
 seconds = 900
 tokens = 2000000
 result_chars = 6000
-context_tokens = 60000
+context_tokens = 128000
 approval_seconds = 300
 
 [browser]

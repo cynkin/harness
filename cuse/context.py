@@ -116,10 +116,13 @@ def _transcript(messages: list[dict]) -> str:
 
 
 def compact(session: Session, *, limit: int, helper=None, tokens_now: int | None = None,
-            count: Callable[[Usage], None] | None = None, keep: str = "") -> dict | None:
+            count: Callable[[Usage], None] | None = None, keep: str = "",
+            driver=None, schemas: list[dict] | None = None) -> dict | None:
     """Bring the history under `limit` tokens if it is over. Returns the last compaction
     event written, or None when nothing was needed or possible. `keep`, the person's words
-    from /compact, is added to the summarising instruction."""
+    from /compact, is added to the summarising instruction. With `driver` (and its `schemas`),
+    the summary is asked on the driver's own conversation with the instruction last, so the
+    whole history is a cache hit (DSH's way, docs/compare-dsh.md); the helper is the fallback."""
     if (tokens_now if tokens_now is not None else estimate(session.messages())) <= limit:
         return None
     event = None
@@ -128,7 +131,7 @@ def compact(session: Session, *, limit: int, helper=None, tokens_now: int | None
         event = session.append("compaction", stage=1, stubs={str(k): v for k, v in found.items()})
         if estimate(session.messages()) <= limit:
             return event
-    if helper is None:
+    if helper is None and driver is None:
         return event
 
     # Stage 2: summarise everything between the goal message and the newest KEEP messages.
@@ -140,13 +143,28 @@ def compact(session: Session, *, limit: int, helper=None, tokens_now: int | None
     covered = entries[first:cut]
     if not covered:
         return event
-    try:
-        instruction = prompts.SUMMARY + (prompts.SUMMARY_KEEP.format(keep=keep.strip()) if keep.strip() else "")
-        reply = helper.chat([{"role": "system", "content": instruction},
-                             {"role": "user", "content": _transcript([m for _, m in covered])}],
-                            None, max_tokens=1500)
-    except ProviderError:               # no helper reachable: stage 1 is all there is this time
-        return event
+    instruction = prompts.SUMMARY + (prompts.SUMMARY_KEEP.format(keep=keep.strip()) if keep.strip() else "")
+    reply = None
+    if driver is not None:
+        try:
+            ask = (f"[harness] {instruction}\n\nSummarise only the part of this conversation from after the "
+                   f"goal up to the {len(covered)} messages before the newest {len(entries) - cut}. "
+                   "Reply with the summary text only; call no tool.")
+            reply = driver.chat([m for _, m in entries] + [{"role": "user", "content": ask}], schemas,
+                                max_tokens=1500)
+            if reply.tool_calls or not (reply.content or "").strip():
+                reply = None            # it tried to act instead: the helper summarises
+        except ProviderError:
+            reply = None
+    if reply is None:
+        if helper is None:
+            return event
+        try:
+            reply = helper.chat([{"role": "system", "content": instruction},
+                                 {"role": "user", "content": _transcript([m for _, m in covered])}],
+                                None, max_tokens=1500)
+        except ProviderError:           # no helper reachable: stage 1 is all there is this time
+            return event
     if count:
         count(reply.usage)
     lo, hi = covered[0][0], covered[-1][0]

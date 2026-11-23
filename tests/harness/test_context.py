@@ -103,3 +103,31 @@ def test_without_a_helper_only_stage_one_runs(tmp_path):
     assert event["stage"] == 1
     assert context.compact(s, limit=200, helper=None) is None     # nothing more it can do
     assert all(e.get("stage") != 2 for e in s.events() if e["type"] == "compaction")
+
+
+def test_the_summary_is_asked_on_the_drivers_own_conversation(tmp_path):
+    """23 Nov (docs/compare-dsh.md): the whole history is resent unchanged with the instruction
+    last, so it is a cache hit; the helper is not asked."""
+    s = long_run(tmp_path, steps=40)
+    driver, helper = Helper("Goal: g\nDone: read pages"), Helper()
+    before = s.messages()
+    event = context.compact(s, limit=2000, helper=helper, driver=driver, schemas=[{"t": 1}])
+    assert event["stage"] == 2 and not helper.asked and len(driver.asked) == 1
+    sent = driver.asked[0]
+    assert sent[-1]["role"] == "user" and "Summarise" in sent[-1]["content"]
+    assert sent[0] == before[0] and len(sent) >= 2
+
+
+def test_a_driver_that_fails_falls_back_to_the_helper(tmp_path):
+    s = long_run(tmp_path, steps=40)
+    helper = Helper()
+    event = context.compact(s, limit=2000, helper=helper, driver=Helper(error=ProviderError("down")))
+    assert event["stage"] == 2 and len(helper.asked) == 1
+
+
+def test_retry_after_is_honoured_and_backoff_is_jittered():
+    from types import SimpleNamespace as NS
+    from cuse import llm
+    assert llm._wait_for(NS(headers={"Retry-After": "3"}), 0.5) == 3.0
+    w = llm._wait_for(NS(headers={}), 2.0)
+    assert 2.0 <= w <= 2.5

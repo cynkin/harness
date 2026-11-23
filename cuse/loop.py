@@ -624,7 +624,10 @@ class Run:
         fixed = max(0, size - context.estimate(messages))     # what compaction cannot touch
         helper = self.helper or _from_llm("provider", "helper", self.ctx.config)
         said = self.hook("before_compact", tokens=size)
+        from . import llm
+        own = isinstance(self.driver, (llm.Chain, llm.Model))   # our providers cache the shared prefix
         if context.compact(self.session, limit=limit, helper=helper, tokens_now=size, count=self.count,
+                           **({"driver": self.driver, "schemas": self.schemas} if own else {}),
                            **({"keep": said.keep} if said.keep else {})):
             self.last_prompt = None     # the real count is stale now
             self.hook("after_compact", tokens=context.estimate(self.session.messages()) + fixed)

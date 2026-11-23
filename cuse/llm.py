@@ -31,13 +31,31 @@ import requests
 from .config import Config
 from .types import Reply, ToolCall, Usage
 
-BACKOFF = (0.5, 1.5)            # waits before the two retries on the same model
+BACKOFF = (0.5, 1.5, 4.0)       # waits before the three retries on the same model (jittered)
 # A dropped network (a failed DNS lookup, no route) is usually back within a minute; ending a
 # run over it wastes everything done so far. The chain tries again for this long in all.
 NETWORK_WAIT = 60.0
 NETWORK_BACKOFF = (2, 4, 8, 15)  # waits between rounds of the chain; the last repeats
 _HTTP = requests.Session()
 _sleep = time.sleep             # tests replace it
+
+
+def _jitter(base: float) -> float:
+    """The wait with up to a quarter more at random, so parallel callers do not retry together."""
+    import random
+    return base * (1 + 0.25 * random.random())
+
+
+def _wait_for(r, base: float) -> float:
+    """A 429/5xx's Retry-After when it is a short number of seconds, else the jittered backoff.
+    Waiting here keeps the cached prefix; falling through to the next model loses it."""
+    try:
+        after = float(r.headers.get("Retry-After") or "")
+        if 0 < after <= 30:
+            return after
+    except (TypeError, ValueError, AttributeError):
+        pass
+    return _jitter(base)
 OLLAMA_TEMPERATURE = 0.2        # sent to Ollama unless the provider sets `temperature`
 
 
@@ -309,13 +327,13 @@ class Model(Provider):
                 if "{host}" in self.url:
                     _host["at"] = -1e9          # read the hosts again next time
                 if attempt < len(BACKOFF):
-                    _sleep(BACKOFF[attempt])
+                    _sleep(_jitter(BACKOFF[attempt]))
                     continue
                 raise _Failed(f"{self.spec}: could not connect ({str(e)[:120]})",
                               network=isinstance(e, requests.ConnectionError)) from None
             if r.status_code == 429 or r.status_code >= 500:
                 if attempt < len(BACKOFF):
-                    _sleep(BACKOFF[attempt])
+                    _sleep(_wait_for(r, BACKOFF[attempt]))     # retrying here keeps the cache;
                     continue
                 raise _Failed(f"{self.spec}: HTTP {r.status_code} {r.text[:200]}")
             if r.status_code in (400, 422):
