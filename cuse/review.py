@@ -590,9 +590,11 @@ redo it from the source.
 
 {first}
 
-When you have checked every line, reply with ONLY a JSON object and no tool call:
+Read several things in one reply (you have at most 3 replies). When you have checked every line, reply with ONLY a JSON object and no tool call:
 {{"lines": [{{"n": 1, "verdict": "met|not_met|cannot_tell", "evidence": "what you read just now"}}]}}"""
 
+FORK_STEPS = 3                          # each forked reply re-sends the whole run (cached, but counted):
+                                        # 23 Nov, a DSH run spent ~0.4M tokens on 9 review replies
 FORK_LAST = ("[harness] Last reply of the review: give the JSON verdict now, one entry per line. A line "
              "you could not check is cannot_tell.")
 
@@ -651,10 +653,10 @@ def review_forked(request: str, lines: list[str], files: list[str], answer: str,
     if log is not None:
         log.append("review_start", first=first, tools=sorted(tools), forked=True)
     out = Verdict(shell="run_check" in tools)
-    for step in range(STEPS):
+    for step in range(FORK_STEPS):
         if ctx.cancel.is_set():
             break
-        if step == STEPS - 1:
+        if step == FORK_STEPS - 1:
             messages.append({"role": "user", "content": FORK_LAST})
         try:
             reply = driver.chat(messages, schemas)     # the driver's own tools: the cache holds
