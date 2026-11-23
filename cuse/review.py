@@ -571,3 +571,135 @@ def plain(failing: list[dict]) -> str:
     words = {"not_met": "not met", "cannot_tell": "could not be confirmed"}
     return "\n".join(f"- {v['line']}: {words.get(v['verdict'], v['verdict'])}"
                      + (f" ({v['evidence']})" if v.get("evidence") else "") for v in failing)
+
+
+# ---- the forked review: on the driver's own cached conversation (23 Nov) ------------------------
+# A fresh reviewer paid full price for its briefing and every file it read: about 80% cache at
+# best. Forked, the review is the finish call's own result in the driver's conversation, so the
+# whole run so far is a cache hit (2% of the price) and only the brief and the new reads are paid.
+# The cost: the reviewer has seen the work. The brief says the transcript proves nothing and every
+# line must be judged from what it reads now; the tools it may run are the read-only ones only.
+
+FORK_BRIEF = """\
+[harness] Your finish is not accepted yet. You are now the REVIEWER of the work above, not its \
+author. Assume it may be wrong. Nothing said or shown earlier in this conversation counts as \
+evidence: neither your answer, nor your notes, nor earlier tool results. Check each line of the \
+acceptance list again now, by reading the files and sources yourself with read-only tools \
+({tools}); any other tool is refused. Where a line implies a computation from source data, \
+redo it from the source.
+
+{first}
+
+When you have checked every line, reply with ONLY a JSON object and no tool call:
+{{"lines": [{{"n": 1, "verdict": "met|not_met|cannot_tell", "evidence": "what you read just now"}}]}}"""
+
+FORK_LAST = ("[harness] Last reply of the review: give the JSON verdict now, one entry per line. A line "
+             "you could not check is cannot_tell.")
+
+
+def _json_verdict(text: str) -> dict | None:
+    import json
+    text = str(text or "")
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        got = json.loads(text[start:end + 1])
+    except ValueError:
+        return None
+    return got if isinstance(got, dict) and isinstance(got.get("lines"), list) else None
+
+
+def forked_messages(history: list[dict], finish_id: str, brief: str) -> list[dict] | None:
+    """The driver's history with the finish call's result replaced by the review brief; every
+    byte before it is unchanged, so the provider's cache covers the whole run. None when the
+    history does not end in that finish call."""
+    out = [dict(m) for m in history]
+    for i in range(len(out) - 1, -1, -1):
+        m = out[i]
+        if m.get("role") == "tool" and m.get("tool_call_id") == finish_id:
+            m["content"] = brief
+            return out
+        if m.get("role") == "assistant":
+            break
+    calls = [c for c in (out[-1].get("tool_calls") or [])] if out and out[-1].get("role") == "assistant" else []
+    if not any(c.get("id") == finish_id for c in calls):
+        return None
+    for c in calls:                                     # every call of that reply needs a result
+        out.append({"role": "tool", "tool_call_id": c.get("id"),
+                    "content": brief if c.get("id") == finish_id else "(not run)"})
+    return out
+
+
+def review_forked(request: str, lines: list[str], files: list[str], answer: str, *, driver,
+                  history: list[dict], schemas: list[dict], finish_id: str, ctx: Context,
+                  parent_tools: dict[str, Tool] | None = None, background: str = "", count=None,
+                  log=None) -> Verdict | None:
+    """The review on the driver's own conversation. None when it cannot be forked (the caller
+    then runs the fresh reviewer); a Verdict with ran=False when the model could not be reached."""
+    from .llm import ProviderError
+    started = time.monotonic()
+    rctx = replace(ctx, goal=request, session=log or ctx.session,
+                   state={k: ctx.state[k] for k in ("surface_read",) if k in ctx.state}
+                   | {"parent_sandbox": ctx.state.get("sandbox") or {}})
+    tools = {n: t for n, t in tools_for(rctx, parent_tools).items() if "not available" not in t.description}
+    first = first_message(request, lines, files, answer, workdir=ctx.workdir, background=background)
+    brief = FORK_BRIEF.format(tools=", ".join(sorted(tools)) or "none", first=first)
+    messages = forked_messages(history, finish_id, brief)
+    if messages is None:
+        return None
+    if log is not None:
+        log.append("review_start", first=first, tools=sorted(tools), forked=True)
+    out = Verdict(shell="run_check" in tools)
+    for step in range(STEPS):
+        if ctx.cancel.is_set():
+            break
+        if step == STEPS - 1:
+            messages.append({"role": "user", "content": FORK_LAST})
+        try:
+            reply = driver.chat(messages, schemas)     # the driver's own tools: the cache holds
+        except ProviderError as e:
+            out.ran, out.error = False, str(e)[:300]
+            break
+        out.steps += 1
+        if count is not None:
+            count(reply.usage, reply.model)
+        messages.append(reply.message)
+        if not reply.tool_calls:
+            got = _json_verdict(getattr(reply, "text", None) or reply.message.get("content"))
+            if got is not None:
+                out.lines = _parse(got, lines)
+                out.seconds = round(time.monotonic() - started, 1)
+                if log is not None:
+                    log.append("review_verdict", lines=out.lines, steps=out.steps, seconds=out.seconds, forked=True)
+                return out
+            messages.append({"role": "user", "content": "[harness] Reply with the JSON verdict only, or read more first."})
+            continue
+        for call in reply.tool_calls:
+            tool = tools.get(call.name)
+            if call.error:
+                result = ToolResult(f"The arguments could not be read: {call.error}", ok=False)
+            elif tool is None:
+                result = ToolResult(f"Refused during the review: only {', '.join(sorted(tools))} may run. "
+                                    "Then give the JSON verdict.", ok=False)
+            elif why := _gate_ok(tool, call.args, rctx):
+                result = ToolResult(f"Not run: {why}.", ok=False)
+            else:
+                try:
+                    result = tool.run(call.args, rctx)
+                except Exception as e:
+                    result = ToolResult(f"{call.name} failed: {type(e).__name__}: {e}", ok=False)
+            text = str(result.text or "")
+            if len(text) > RESULT_CHARS:
+                text = text[:RESULT_CHARS] + f"\n... ({len(text) - RESULT_CHARS} more characters; read a narrower part)"
+            if log is not None:
+                log.append("review_tool", name=call.name, args=call.args, ok=result.ok, content=text[:2000])
+            messages.append({"role": "tool", "tool_call_id": call.id, "content": text})
+    if out.ran:
+        out.lines = [{"n": i, "line": line, "verdict": "cannot_tell", "evidence": NO_VERDICT}
+                     for i, line in enumerate(lines, 1)]
+    out.seconds = round(time.monotonic() - started, 1)
+    if log is not None:
+        log.append("review_verdict", lines=out.lines, steps=out.steps, seconds=out.seconds,
+                   ran=out.ran, error=out.error, forked=True)
+    return out

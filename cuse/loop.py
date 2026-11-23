@@ -1088,7 +1088,8 @@ class Run:
                 self.verified_hook(*self._last_verify())
                 return self.not_met(call, answer, "\n".join(f"- {p}" for p in problems))
             if review.needed(self.session.events(), answer):
-                v = self.review_finish(turn, answer, background=self.ctx.goal if request else "")
+                v = self.review_finish(turn, answer, background=self.ctx.goal if request else "",
+                                       finish_id=call.id)
                 if v.ran:
                     failing = v.failing()
                     self.session.append("verify", ok=not failing, reviewer=True, lines=v.lines,
@@ -1160,7 +1161,8 @@ class Run:
             return None
         return turn
 
-    def review_finish(self, turn: dict, answer: str, background: str = "") -> "review.Verdict":
+    def review_finish(self, turn: dict, answer: str, background: str = "",
+                      finish_id: str = "") -> "review.Verdict":
         """The reviewer, with its own log in <session>/review/<n>/."""
         folder = self.session.dir / "review"
         n = 1 + (sum(1 for d in folder.iterdir() if d.name.isdigit()) if folder.is_dir() else 0)
@@ -1175,9 +1177,29 @@ class Run:
         if quick is not None:
             log.append("review_verdict", lines=quick.lines, steps=0, seconds=quick.seconds, quick=True)
             return quick
+        if finish_id and self.fork_review():
+            # verification.md, 23 Nov: the review as the finish call's result in the driver's own
+            # conversation, so the run so far is a cache hit; the fresh reviewer when it cannot fork.
+            try:
+                forked = review.review_forked(
+                    turn["request"], lines, files, answer, driver=self.driver,
+                    history=self.session.messages(), schemas=self.schemas, finish_id=finish_id,
+                    ctx=self.ctx, parent_tools=self.tools, background=background, count=self.count, log=log)
+            except Exception as e:      # a fork that breaks falls back; it never ends the run
+                log.append("review_fork_failed", error=f"{type(e).__name__}: {e}"[:300])
+                forked = None
+            if forked is not None and forked.ran:
+                return forked
         return review.review(turn["request"], list(turn.get("lines") or []), files, answer,
                              reviewer=self.reviewer, ctx=self.ctx, parent_tools=self.tools,
                              background=background, count=self.count, log=log)
+
+    def fork_review(self) -> bool:
+        """`[review] fork = false` in cuse.toml keeps the fresh, independent reviewer. Only our own
+        providers fork: they cache the shared prefix."""
+        from . import llm
+        setting = (getattr(self.ctx.config, "review", None) or {}).get("fork", True)
+        return bool(setting) and isinstance(self.driver, (llm.Chain, llm.Model))
 
     # ---- after each reply: stalls and the plan ------------------------------------------------
 

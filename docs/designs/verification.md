@@ -146,3 +146,18 @@ Not done, for the lead to decide:
   number to watch.
 - Fewer new tokens per step (smaller RESULT_CHARS, more files inline) raises the ratio and lowers
   cost, at the risk of the reviewer seeing less evidence.
+
+## The forked review (23 Nov, the owner chose it)
+
+The fresh reviewer could not pass about 82% cache: its briefing and every file it read were new
+text. Now, when the driver is one of our own providers and `[review] fork` is not false, the review
+runs on the driver's own conversation: the finish call's result is the review brief
+(`review.FORK_BRIEF`), the driver's tools and schemas are unchanged, so everything before the brief
+is a cache hit. The model answers with a JSON verdict. Only read-only tools run during it (the same
+list as the fresh reviewer); any other call is refused. The trade: it has seen its own work, so the
+brief says nothing earlier counts as evidence and every line is re-read now. If the fork cannot be
+built, fails or the model is unreachable, the fresh reviewer runs as before. `quick_pass` still
+comes first.
+
+Measured 23 Nov, bench_h2h on Flash, 6 tasks: reviewer cache 95-96% (was 77-84%), 6/6 passed.
+`[review] fork = false` in cuse.toml restores the fully independent reviewer.

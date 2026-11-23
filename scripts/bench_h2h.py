@@ -73,7 +73,12 @@ class ReviewerTally:
 
     def install(self):
         from cuse import review
-        original = review.review
+        tally = self
+        for name in ("review", "review_forked"):         # the fresh reviewer and the forked one
+            tally._wrap(review, name)
+
+    def _wrap(self, review, name):
+        original = getattr(review, name)
         tally = self
 
         def wrapped(*a, count=None, **kw):
@@ -86,7 +91,7 @@ class ReviewerTally:
                 if count is not None:
                     count(usage, model)
             return original(*a, count=both, **kw)
-        review.review = wrapped
+        setattr(review, name, wrapped)
         from cuse import loop
         if getattr(loop, "review", None) is review:
             pass                         # loop calls review.review through the module: one patch is enough

@@ -62,6 +62,7 @@ class Config:
     mcp: dict[str, dict] = field(default_factory=dict)             # [mcp.<name>] as read; cuse.mcp checks them
     profiles: dict[str, dict] = field(default_factory=dict)        # [profiles."pattern"]: llm.profile reads them
     sandbox: dict = field(default_factory=lambda: {"shell": "off"})  # [sandbox]: shell = "on" | "off"
+    review: dict = field(default_factory=lambda: {"fork": True})   # [review]: fork = false keeps the fresh reviewer
     effort: dict[str, str] = field(default_factory=dict)          # role -> off|low|medium|high (conversation.md 3)
     # [screen] send = "window" | "never" (bridge.md 1): with "never" no screen image goes to a model
     screen: dict = field(default_factory=lambda: {"send": "window"})
@@ -236,6 +237,8 @@ def _load_home(path: Path | None = None) -> Config:
     cfg.profiles = {k: dict(v) for k, v in profiles.items() if isinstance(v, dict)} if isinstance(profiles, dict) else {}
     sandbox = data.get("sandbox") or {}
     cfg.sandbox = {"shell": "off", **(dict(sandbox) if isinstance(sandbox, dict) else {})}
+    rv = data.get("review") or {}
+    cfg.review = {"fork": True, **(dict(rv) if isinstance(rv, dict) else {})}
     screen = data.get("screen") or {}
     cfg.screen = {"send": "window", **(dict(screen) if isinstance(screen, dict) else {})}
     desktop = data.get("desktop") or {}
