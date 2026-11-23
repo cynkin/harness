@@ -176,9 +176,14 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while building the cuse shell");
 
-    app.run(|handle, event| {
-        if let RunEvent::Exit = event {
+    // The window's close (its own title bar's X, Alt+F4) quits cuse: there is no tray icon, so a
+    // hidden window would leave cuse.exe and its server running with no way to quit.
+    app.run(|handle, event| match event {
+        RunEvent::WindowEvent { event: tauri::WindowEvent::CloseRequested { .. }, .. } => {
             kill(&mut handle.state::<Server>().0.lock().unwrap());
+            handle.exit(0);
         }
+        RunEvent::Exit => kill(&mut handle.state::<Server>().0.lock().unwrap()),
+        _ => {}
     });
 }
