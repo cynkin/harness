@@ -16,11 +16,10 @@ def _run(config, cost=0.0, tokens=0):
     return run
 
 
-def test_tokens_is_the_default():
+def test_cost_is_the_default():          # looser-limits.md: one cost guard, $2 a run
     cfg = Config()
-    cfg.limits["cost"] = 0.01
-    assert cfg.limit_by() == "tokens"
-    assert loop.Run.budget(_run(cfg, cost=5.0)) == ""
+    assert cfg.limit_by() == "cost" and cfg.cost_cap() == 2.0
+    assert loop.Run.budget(_run(cfg, cost=5.0, tokens=10)) == "cost"
 
 
 def test_cost_caps_a_run_and_tokens_do_not():
@@ -32,7 +31,7 @@ def test_cost_caps_a_run_and_tokens_do_not():
 
 def test_cost_without_a_cap_falls_back_to_tokens():
     cfg = Config()
-    cfg.limits["limit_by"] = "cost"
+    cfg.limits.update(limit_by="cost", cost=0)
     assert cfg.limit_by() == "tokens"
 
 

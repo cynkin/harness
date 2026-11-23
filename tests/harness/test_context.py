@@ -52,23 +52,77 @@ def test_nothing_happens_under_the_limit(tmp_path):
     assert not [e for e in s.events() if e["type"] == "compaction"]
 
 
-def test_stage_one_stubs_old_observations_and_old_long_results(tmp_path):
+def test_stage_one_stubs_old_observations_and_leaves_short_results(tmp_path):
     s = long_run(tmp_path)
     helper = Helper()
-    event = context.compact(s, limit=3000, helper=helper)
+    event = context.compact(s, limit=4000, helper=helper)
     assert event["stage"] == 1 and not helper.asked
     tools = [m for m in s.messages() if m["role"] == "tool"]
     assert tools[-2]["content"].startswith("18:")       # the latest page read is kept
     assert tools[-1]["content"].startswith("19:")       # recent results are kept
-    assert "shortened to save room" in tools[0]["content"]
+    # an old shell result of 1000 characters is under TRIM_OVER: left alone
+    assert tools[1]["content"].startswith("1:") and "shortened" not in tools[1]["content"]
+    # an old observation (a page read that is not the latest) is one line
     stub = tools[0]["content"]
+    assert "shortened to save room" in stub
     path = stub.split("the full text is in ")[1].rstrip("]")
     assert open(path, encoding="utf-8").read().startswith("0:")
-    # the earlier read in the recent window is an old observation of the same surface
     reads = [e for e in s.events() if e["type"] == "tool" and e["name"] == "browser_read"]
     assert str(reads[-2]["seq"]) in event["stubs"]
-    # a second pass does not stub the stubs again
-    assert context.stubs(s) == {}
+    assert context.stubs(s) == {}                         # a second pass changes nothing
+
+
+def test_there_is_no_stage_zero():
+    assert not hasattr(context, "early")
+
+
+def test_a_long_old_result_is_trimmed_to_head_and_tail(tmp_path):
+    s = long_run(tmp_path, steps=20, size=10)
+    s.append("assistant", message=call(50, "shell_run"))
+    big = "H" * 4096 + "M" * 9000 + "T" * 1024
+    seq = s.append("tool", call_id="c50", name="shell_run", args={}, content=big, ok=True)["seq"]
+    for n in range(60, 70):
+        s.append("assistant", message=call(n, "shell_run"))
+        s.append("tool", call_id=f"c{n}", name="shell_run", args={}, content="ok", ok=True)
+    found = context.stubs(s)
+    text = found[seq]
+    assert text.startswith("H" * 4096) and text.endswith("T" * 1024)
+    assert "M" not in text and "9000 characters trimmed" in text
+    path = text.split("the full text is in ")[1].split(" ...]")[0]
+    assert open(path, encoding="utf-8").read() == big
+    assert len(text) < len(big)
+
+
+def test_a_result_of_5000_characters_outside_the_window_is_left_alone(tmp_path):
+    s = long_run(tmp_path, steps=20, size=5000)
+    shells = [e for e in s.events() if e["type"] == "tool" and e["name"] == "shell_run"]
+    assert not {e["seq"] for e in shells} & set(context.stubs(s))
+
+
+def test_a_result_cut_at_record_time_is_trimmed_to_the_same_file(tmp_path):
+    s = long_run(tmp_path, steps=20, size=10)
+    s.append("assistant", message=call(50, "shell_run"))
+    saved = s.save_output("full text")
+    cut = "A" * 9000 + " ... 1 characters left out ... " + "Z" * 500
+    seq = s.append("tool", call_id="c50", name="shell_run", args={}, content=cut, ok=True,
+                   saved=str(saved))["seq"]
+    for n in range(60, 70):
+        s.append("assistant", message=call(n, "shell_run"))
+        s.append("tool", call_id=f"c{n}", name="shell_run", args={}, content="ok", ok=True)
+    text = context.stubs(s)[seq]
+    assert str(saved) in text and text.startswith("A" * 4096)
+
+
+def test_recent_results_are_never_trimmed(tmp_path):
+    s = long_run(tmp_path, steps=2, size=20000)
+    assert not [q for q in context.stubs(s) if s.events()[q - 1]["name"] == "shell_run"]
+
+
+def test_drop_still_makes_a_one_line_stub(tmp_path):
+    s = long_run(tmp_path, steps=2, size=1000)
+    seq = [e for e in s.events() if e["type"] == "tool" and e["name"] == "shell_run"][0]["seq"]
+    event = context.drop(s, seq)
+    assert event["stage"] == "drop" and "shortened to save room" in event["stubs"][str(seq)]
 
 
 def test_stage_two_summarises_all_but_the_newest_messages(tmp_path):

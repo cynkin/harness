@@ -157,7 +157,7 @@ def _repair(text: str) -> str:
 HOSTED_DEFAULTS = {"tier": "large", "calls": "native"}
 OLLAMA_DEFAULTS = {"tier": "small", "calls": "native", "parallel_calls": False,
                    "temperature": OLLAMA_TEMPERATURE, "think": "plan", "result_chars": 2500}
-PROVIDER_KEYS = ("temperature", "think", "toolsets", "result_chars", "effort_style")
+PROVIDER_KEYS = ("temperature", "think", "toolsets", "result_chars", "effort_style", "window")
 # How a provider takes effort (docs/designs/conversation.md, section 3), when it does not say:
 # Ollama's `think`; Jev none; an OpenAI-compatible API "thinking", the switch this harness
 # always sent (so an older cuse.toml behaves as before); "reasoning_effort" is chosen in cuse.toml.
@@ -278,15 +278,15 @@ class Model(Provider):
         if self.kind == "openai" and ":11434" in url:
             self.kind = "ollama"            # Ollama's /v1 drops num_ctx: see the module docstring
         self.url = url
-        self.timeout = float(p.get("timeout", 120))
+        self.timeout = float(p.get("timeout", 300))
         self.profile = profile(spec, config)
         self.effort_style = effort_style({**self.settings, **{k: v for k, v in self.profile.items()
                                                                 if k == "effort_style"}})
 
     def context_limit(self) -> int | None:
-        """The context window this model is loaded with (`num_ctx` in cuse.toml), or None when
+        """The context window this model is loaded with (`num_ctx` in cuse.toml, else a `window` on the provider or its profile), or None when
         the provider sets none (a hosted model: its window is far larger than our limits)."""
-        n = self.settings.get("num_ctx")
+        n = self.settings.get("num_ctx") or self.settings.get("window") or self.profile.get("window")
         return int(n) if n else None
 
     def _key(self) -> str | None:

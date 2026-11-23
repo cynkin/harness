@@ -57,6 +57,7 @@ def test_a_follow_up_continues_the_same_session_with_its_whole_history(tmp_path)
 
 def test_a_follow_up_must_plan_again(tmp_path):
     config, out, _ = first_run(tmp_path)
+    config.limits["plan_first"] = 1                     # looser-limits.md: off by default
     nxt, d2, _, s = again(tmp_path, config, out, "and another",
                           reply(("echo", {"text": "straight in"})), reply(PLAN), reply(done()))
     assert nxt.status == "done"
@@ -141,7 +142,7 @@ def test_the_follow_up_message_asks_for_a_new_plan_and_shows_the_old_one_finishe
     config, out, _ = first_run(tmp_path, reply(PLAN), reply(("echo", {"text": "one"})), reply(done()))
     nxt, d2, _, _ = again(tmp_path, config, out, "next", reply(PLAN), reply(done()))
     text = d2.seen[0]["messages"][-1]["content"]
-    assert "new plan" in text and "exactly one step in_progress" in text and "update_plan first" in text
+    assert "new plan" in text and "exactly one step in_progress" in text and "update_plan" in text
     assert "previous plan is finished:\n" + DONE_PLAN in text and "[>]" not in text
     assert "previous plan" not in prompts.follow_up_message("x")
     assert "exactly one step in_progress" in prompts.follow_up_message("x")

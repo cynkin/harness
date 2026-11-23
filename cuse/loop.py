@@ -41,7 +41,6 @@ from .tools.core import render_plan
 from .types import Context, Decision, Tool, ToolCall, ToolResult, Usage
 from .verify import ProviderError
 
-PLAN_EVERY = 8          # steps between plan reminders
 DRIFT_EVERY = 25        # steps between asking the checker whether the work still serves the request
 SAME_CORE = 3           # the same core call (a note, a plan) this many times running is a stall
 MAX_SILENT = 3          # replies in a row without a tool call before the run gives up
@@ -52,7 +51,6 @@ UNCHANGED = 3           # this many actions in a row that changed nothing is a s
 ADVICE_WORDS = 120
 RETRIES = 3             # a model call that could not reach any model is tried again this often
 RETRY_WAIT = 30         # seconds between those tries
-CACHE_HITTING = 0.5     # the last call's cached share at which early stubs are skipped (compact())
 # A sub-agent cannot spawn its own, cannot ask the person, and leaves memory and skills alone.
 PARENT_ONLY = {"delegate", "ask_user", "remember", "memory_rewrite", "skill_save"}
 # A note the person sent while the run works (the desktop app puts it in ctx.state["inbox"]).
@@ -285,9 +283,10 @@ def context_figures(session: Session, config: Config, tool_tokens: int = 0) -> d
     raw = Session(session.id, session.dir, [e for e in events if e["type"] != "compaction"]).messages()
     used = sum(by_kind.values())
     limit = config.limit("context_tokens")
-    windows = [int((config.providers.get(s.partition(":")[0]) or {}).get("num_ctx") or 0) for s in config.chain("driver")]
-    if any(windows):                    # as Run.context_limit: 0.7 of the smallest window
-        limit = min(limit, int(0.7 * min(w for w in windows if w)))
+    windows = [int((config.providers.get(s.partition(":")[0]) or {}).get("num_ctx")
+                   or (config.providers.get(s.partition(":")[0]) or {}).get("window") or 0) for s in config.chain("driver")]
+    if any(windows):                    # as Run.context_limit: 0.8 of the smallest window
+        limit = min(limit, int(0.8 * min(w for w in windows if w)))
     model = (config.chain("driver") or [""])[0]
     # Compaction rewrites everything after the goal message: the next call reads it uncached.
     usd = (_from_llm("cost", model, Usage(prompt=after_first)) or 0.0) \
@@ -371,7 +370,7 @@ class Run:
         self.last_hit = 0.0             # the last reply's cached share of its prompt
         self.compacted_at = None        # the prompt size just after the last compaction
         self.over_limit_logged = False
-        self.early_at = None            # the prompt size after the last early stub pass (O4)
+        self.replan = False             # a compaction may have folded the plan away: show it again
         self.waited = False             # the last surface-free call was wait: a re-read is no repeat
         self.person_wait = 0.0          # seconds spent waiting on the person's approvals
         self.allowed_notes: dict[str, str] = {}     # call id -> the gate's note on an allowed call
@@ -567,17 +566,28 @@ class Run:
     # ---- before each model call --------------------------------------------------------------
 
     def budget(self) -> str:
-        """The name of a used-up budget, or "". Queues the 80% warning once per budget."""
+        """The name of a used-up budget, or "". Queues the 80% warning once per budget.
+        A cap of 0 is off (looser-limits.md). Tokens are new tokens: cache hits do not count.
+        One guard is always on: when cost cannot stop the run (no cap, or nothing is priced),
+        the token budget applies, at its default if it was set to 0."""
+        from .config import DEFAULT_LIMITS
         limit = self.ctx.config.limit
+        new_tokens = self.usage.prompt - self.usage.cached + self.usage.completion
         used = {"steps": (self.steps, limit("steps")),
                 "seconds": (int(time.monotonic() - self.started - getattr(self, "person_wait", 0.0)), limit("seconds")),
-                "tokens": (self.usage.prompt + self.usage.completion, limit("tokens"))}
+                "tokens": (new_tokens, limit("tokens"))}
         by = self.ctx.config.limit_by()
-        if by == "cost":                            # [limits] limit_by = "cost": USD caps, not tokens
+        cost_cap = self.ctx.config.cost_cap() if by in ("cost", "both") else 0
+        priced = self.cost > 0 or self.usage.prompt == 0   # before the first call: assume priced
+        if cost_cap > 0:                            # "both": tokens and USD, whichever comes first
+            used["cost"] = (round(self.cost, 4), cost_cap)
+        if by == "cost" and cost_cap > 0 and priced:  # [limits] limit_by = "cost": USD caps, not tokens
             del used["tokens"]
-        if by in ("cost", "both"):                  # "both": tokens and USD, whichever comes first
-            used["cost"] = (round(self.cost, 4), self.ctx.config.cost_cap())
+        elif used["tokens"][1] <= 0 and not (cost_cap > 0 and priced):
+            used["tokens"] = (new_tokens, DEFAULT_LIMITS["tokens"])
         for name, (n, cap) in used.items():
+            if not cap or cap <= 0:
+                continue
             if n >= cap:
                 return name
             if n >= 0.8 * cap and name not in self.warned:
@@ -595,31 +605,22 @@ class Run:
         size = context.tokens(self.session.messages(), self.last_prompt)
         return int(100 * size / limit) if limit else 0
 
-    def compact(self) -> None:
-        """Shrink the history when the prompt has grown past limits.context_tokens.
+    def compact(self, force: int | None = None) -> None:
+        """Shrink the history when the prompt has grown past limits.context_tokens, or past
+        `force` tokens, ignoring the no-progress guard (the provider said it is too long).
 
         No-progress guard: the system prompt and tool schemas count too and no compaction
         shrinks them, so a history may not get back under the limit. Compacting again on the
         next step would rewrite the summary every step and throw the cache away each time; so
         after a compaction the next waits until the history has grown by a third of the limit."""
-        limit = self.context_limit()
+        limit = self.context_limit() if force is None else force
         messages = self.session.messages()
         size = context.tokens(messages, self.last_prompt)
-        # Stage 0 (O4): past half the limit, old long results become stubs early. Once per
-        # crossing: again only after the prompt has grown by a sixth of the limit since.
-        # Not while the provider's cache is hitting (22 Nov): a stub rewrites the middle of the
-        # history, so everything after it is sent again at the full price (DeepSeek: a cached
-        # token is 2% of a missed one); the stubs never earn that back before compaction.
-        hitting = getattr(self, "last_hit", 0.0) >= CACHE_HITTING
-        if size > limit // 2 and not hitting and (self.early_at is None or size >= self.early_at + limit // 6):
-            before = context.estimate(messages)
-            if context.early(self.session):
-                self.last_prompt = None
-                size -= before - context.estimate(self.session.messages())
-            self.early_at = size
+        # No early stubbing (looser-limits.md): the prefix is rewritten only when the context is
+        # actually over its limit, since every rewrite sends what follows again at the miss price.
         if size <= limit:
             return
-        if self.compacted_at is not None and size < self.compacted_at + limit // 3:
+        if force is None and self.compacted_at is not None and size < self.compacted_at + limit // 3:
             return
         fixed = max(0, size - context.estimate(messages))     # what compaction cannot touch
         helper = self.helper or _from_llm("provider", "helper", self.ctx.config)
@@ -630,6 +631,7 @@ class Run:
                            **({"driver": self.driver, "schemas": self.schemas} if own else {}),
                            **({"keep": said.keep} if said.keep else {})):
             self.last_prompt = None     # the real count is stale now
+            self.replan = True
             self.hook("after_compact", tokens=context.estimate(self.session.messages()) + fixed)
         self.compacted_at = context.estimate(self.session.messages()) + fixed
         if self.compacted_at > limit and not self.over_limit_logged:
@@ -638,7 +640,7 @@ class Run:
                                 note="cannot get under the limit; carrying on over it")
 
     def context_limit(self) -> int:
-        """limits.context_tokens, or less when the driver's window is smaller: 0.7 of it, the
+        """limits.context_tokens, or less when the driver's window is smaller: 0.8 of it, the
         rest left for the tool list and the reply. A local model given more than its window
         silently drops the oldest part, which is the system prompt and the goal."""
         limit = self.ctx.config.limit("context_tokens")
@@ -648,7 +650,7 @@ class Run:
         except Exception:
             window = None
         if isinstance(window, (int, float)) and not isinstance(window, bool) and window > 0:
-            limit = min(limit, int(0.7 * window))
+            limit = min(limit, int(0.8 * window))
         return limit
 
     def ask(self, tools: bool = True):
@@ -679,6 +681,7 @@ class Run:
             if self.calls_mode:
                 extra["calls"] = self.calls_mode
         self.think_next = False
+        shrunk = False
         for attempt in range(RETRIES + 1):
             try:
                 self.control["in_call"] = True
@@ -686,6 +689,16 @@ class Run:
                                                        max_tokens=cap, **extra), self.ctx.cancel)
                 break
             except ProviderError as e:
+                if not shrunk and overflow(e):
+                    # The provider says the prompt is too long (looser-limits.md, section 5):
+                    # compact once to half the limit, past the no-progress guard, and ask again.
+                    shrunk = True
+                    size = context.tokens(messages, self.last_prompt)
+                    self.compact(force=self.context_limit() // 2)
+                    messages = self.session.messages()
+                    self.session.append("overflow", tokens=size, after=context.estimate(messages),
+                                        error=str(e)[:300])
+                    continue
                 if attempt == RETRIES or getattr(e, "lasting", False):
                     raise
                 self.session.append("retry", attempt=attempt + 1, error=str(e)[:300])
@@ -790,7 +803,7 @@ class Run:
         tool = self.tools.get(call.name)
         if tool is None:
             return ToolResult(prompts.UNKNOWN_TOOL.format(name=call.name, names=", ".join(self.tools)), ok=False)
-        if not self.planned and call.name != "update_plan":
+        if self.plan_first() and not self.planned and call.name != "update_plan":
             return ToolResult(prompts.PLAN_FIRST, ok=False)
         if call.name not in self.offered:    # lazy loading: a real tool whose set is not open
             self.unoffered_calls.add(call.id)
@@ -956,7 +969,7 @@ class Run:
         made) first, outside the wrapping, since the harness wrote it. A call that `ran` (not
         refused or skipped) then goes to the after_tool hooks."""
         text, saved, cap = result.text, None, self.result_chars
-        if len(text) > cap:
+        if len(text) > cap and not self.reads_saved(call, result):
             saved = self.session.save_output(text)
             head, tail = text[: cap * 2 // 3], text[-(cap // 4):]
             text = head + prompts.CUT.format(cut=len(text) - len(head) - len(tail), path=saved) + tail
@@ -1263,7 +1276,8 @@ class Run:
 
     def review(self) -> None:
         """A stall gets a reminder with the plan (and, the second time, a stronger model's
-        advice); otherwise the plan comes back every PLAN_EVERY steps."""
+        advice); otherwise the plan comes back only on the first step after a compaction, which
+        may have folded it into the summary (looser-limits.md, section 6)."""
         plan = render_plan(self.ctx.state.get("plan") or [])
         if self.stall:
             self.stalls += 1
@@ -1287,8 +1301,9 @@ class Run:
                 self.remind("finish", prompts.FINISH_NOW)
         else:
             self.done_since = None
-            if self.steps % PLAN_EVERY == 0 and self.ctx.state.get("plan"):
+            if self.replan and self.ctx.state.get("plan"):
                 self.remind("plan", prompts.PLAN_NOW.format(plan=plan))
+        self.replan = False
         if self.steps and self.steps % DRIFT_EVERY == 0:
             self.drift(plan)
 
@@ -1298,7 +1313,7 @@ class Run:
         ask = getattr(self.checker, "yes_no", None)
         if ask is None:
             return
-        facts = (f"Request: {self.ctx.goal}\nPlan:\n{plan}\nLast actions:\n" + "\n".join(list(self.last_steps)[-10:]))
+        facts = (f"Request: {self.ctx.goal}\nPlan:\n{plan or '(no plan)'}\nLast actions:\n" + "\n".join(list(self.last_steps)[-10:]))
         try:
             ok, _, why = ask("Do these last actions still serve the request, on the way to doing it?", facts)
         except Exception:
@@ -1330,6 +1345,22 @@ class Run:
             self.remind("advice", prompts.ADVICE.format(advice=advice))
 
     # ---- reminders, usage, the end ---------------------------------------------------------------
+
+    def reads_saved(self, call: ToolCall, result: ToolResult) -> bool:
+        """A read_file of a text this session saved in its out/ folder: never cut again, the
+        read tool's own paging bounds it (looser-limits.md, section 2)."""
+        if call.name != "read_file":
+            return False
+        path = (result.data or {}).get("path") or (call.args or {}).get("path") or ""
+        try:
+            return Path(path).resolve().is_relative_to((self.session.dir / "out").resolve())
+        except (OSError, ValueError, TypeError):
+            return False
+
+    def plan_first(self) -> bool:
+        """[limits] plan_first = 1: the first call must be update_plan. Off by default
+        (looser-limits.md, section 6): a one-step task needs no plan."""
+        return bool(int(self.ctx.config.limits.get("plan_first", 0) or 0))
 
     def plan_alone(self, calls: list[ToolCall]) -> None:
         """A reply that only updates the plan wastes a step; the second in a row gets a reminder."""
@@ -1363,9 +1394,11 @@ class Run:
         """What is left of this run's token and time budget (tasks give children part of it)."""
         limit = self.ctx.config.limit
         with self.tally:
-            used = self.usage.prompt + self.usage.completion
-        return {"tokens": max(0, int(limit("tokens") or 0) - used),
-                "seconds": max(0, int(limit("seconds") or 0) - int(time.monotonic() - self.started - getattr(self, "person_wait", 0.0)))}
+            used = self.usage.prompt - self.usage.cached + self.usage.completion
+        tokens, seconds = int(limit("tokens") or 0), int(limit("seconds") or 0)
+        spent = int(time.monotonic() - self.started - getattr(self, "person_wait", 0.0))
+        return {"tokens": max(0, tokens - used) if tokens > 0 else None,      # None: that budget is off
+                "seconds": max(0, seconds - spent) if seconds > 0 else None}
 
     def refresh_mcp(self) -> None:
         """A server said its tool list changed: list it again, and swap its tools in this run.
@@ -1594,6 +1627,15 @@ def _default_gate(config: Config, checker):
     except ImportError:
         return ClosedGate()
     return Gate(config, checker)
+
+
+OVERFLOW = ("context length", "context_length", "maximum context", "too many tokens", "prompt is too long")
+
+
+def overflow(error: Exception) -> bool:
+    """True when a provider's lasting error says the prompt is longer than the model takes."""
+    text = str(error).lower()
+    return bool(getattr(error, "lasting", False)) and any(w in text for w in OVERFLOW)
 
 
 def _wait(fn, cancel: threading.Event):

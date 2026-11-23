@@ -21,7 +21,7 @@ def test_context_report_counts_each_part(tmp_path):
     assert set(parts) == {"system prompt", "tool list", "goal and first message", "history", "tool results"}
     assert parts["system prompt"] == 0 or parts["system prompt"] >= 1     # "SYS" is under a token
     assert parts["tool list"] > 100 and parts["tool results"] > parts["history"] > 0
-    assert r["total"] == sum(parts.values()) and r["limit"] == 128_000
+    assert r["total"] == sum(parts.values()) and r["limit"] == 256_000
 
 
 def test_compact_now_shrinks_and_passes_what_to_keep(tmp_path):

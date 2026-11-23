@@ -164,7 +164,8 @@ def test_the_history_sent_is_the_log(tmp_path):
 def test_the_first_call_must_be_update_plan(tmp_path):
     ran = []
     add("act", run=lambda a, c: ran.append(a) or ToolResult("acted"))
-    out, _, s = go(tmp_path, reply(("act", {"text": "x"})), reply(PLAN, ("act", {"text": "y"})), reply(done()))
+    out, _, s = go(tmp_path, reply(("act", {"text": "x"})), reply(PLAN, ("act", {"text": "y"})), reply(done()),
+                   limits={"plan_first": 1})
     r = results(s)
     assert r[0]["content"] == prompts.PLAN_FIRST and not r[0]["ok"]
     assert ran == [{"text": "y"}]           # once planned, the same reply's next call runs
@@ -185,7 +186,7 @@ def test_arguments_that_do_not_match_the_schema_name_the_fault(tmp_path, args, f
 def test_nested_faults_and_bad_json_and_unknown_tools(tmp_path):
     bad_plan = ("update_plan", {"steps": [{"text": "a", "status": "doing"}]})
     _, _, s = go(tmp_path, reply(bad_plan), reply(("echo", {}, "Expecting value: line 1")),
-                 reply(PLAN), reply(("teleport", {})), reply(done()))
+                 reply(PLAN), reply(("teleport", {})), reply(done()), limits={"plan_first": 1})
     r = [e["content"] for e in results(s)]
     assert "steps[0].status must be one of pending, in_progress, done" in r[0]
     assert r[1] == prompts.PLAN_FIRST                     # not planned yet
@@ -304,7 +305,7 @@ def test_a_tool_that_raises_returns_a_failed_result(tmp_path):
 
 def test_long_results_are_saved_and_cut_to_head_and_tail(tmp_path):
     add("dump", run=lambda a, c: ToolResult("A" * 5000 + "B" * 5000))
-    _, _, s = go(tmp_path, reply(PLAN), reply(("dump", {"text": ""})), reply(done()))
+    _, _, s = go(tmp_path, reply(PLAN), reply(("dump", {"text": ""})), reply(done()), limits={"result_chars": 6000})
     r = results(s)[1]
     assert len(r["content"]) < 6000
     assert r["content"].startswith("<data>\nAAAA") and r["content"].endswith("BBBB\n</data>")
@@ -394,7 +395,7 @@ def test_out_of_steps_warns_at_80_percent_then_asks_for_a_summary_without_tools(
 
 def test_out_of_tokens(tmp_path):
     out, driver, _ = go(tmp_path, reply(PLAN), reply(("echo", {"text": "a"})), reply(content="summary"),
-                        limits={"tokens": 200})
+                        limits={"limit_by": "tokens", "tokens": 50})    # 30 new tokens a step
     assert out.status == "out_of_budget" and driver.seen[-1]["tools"] is None
 
 
@@ -432,11 +433,13 @@ def test_three_unchanged_actions_stall_and_the_second_stall_asks_the_strong_mode
     assert out.status == "done"                              # a stall never ends the run
 
 
-def test_the_plan_comes_back_every_eight_steps(tmp_path):
-    script = [reply(PLAN)] + [reply(("echo", {"text": str(n)})) for n in range(8)] + [reply(done())]
-    _, _, s = go(tmp_path, *script)
+def test_the_plan_comes_back_after_a_compaction(tmp_path):
+    add("dump", run=lambda a, c: ToolResult(a["text"] * 10000))
+    script = [reply(PLAN)] + [reply(("dump", {"text": c})) for c in "abcdefghijklmn"] + [reply(done())]
+    out, _, s = go(tmp_path, *script, limits={"context_tokens": 2000}, helper=Strong("SUMMARY"), real_counts=True)
     plan = [r for r in reminders(s) if r["kinds"] == ["plan"]]
-    assert len(plan) == 1 and "[>] look" in plan[0]["content"]
+    assert out.status == "done" and plan and "[>] look" in plan[0]["content"]
+    assert any(e["type"] == "compaction" for e in s.events())
 
 
 # ---- stopping, errors, resuming ----------------------------------------------------------------
@@ -494,7 +497,7 @@ def test_a_stopped_run_resumes_with_its_plan_and_notes(tmp_path):
 
 
 def test_compaction_runs_when_the_prompt_grows_too_big(tmp_path):
-    add("dump", run=lambda a, c: ToolResult(a["text"] * 1000))
+    add("dump", run=lambda a, c: ToolResult(a["text"] * 10000))     # over TRIM_OVER: stage 1 trims it
     script = [reply(PLAN)] + [reply(("dump", {"text": c})) for c in "abcdefghijklmn"] + [reply(done())]
     out, _, s = go(tmp_path, *script, limits={"context_tokens": 2000}, helper=Strong("SUMMARY"), real_counts=True)
     assert out.status == "done"
@@ -541,17 +544,17 @@ def test_an_unsure_jev_no_is_not_a_refusal(tmp_path):
 def test_a_finished_plan_gets_one_finish_reminder_and_no_plan_reminders(tmp_path):
     finished = ("update_plan", {"steps": [{"text": "look", "status": "done"}]})
     script = [reply(PLAN), reply(finished, ("echo", {"text": "x"}))]
-    script += [reply(("echo", {"text": str(n)})) for n in range(loop.PLAN_EVERY + 1)] + [reply(done())]
+    script += [reply(("echo", {"text": str(n)})) for n in range(9)] + [reply(done())]
     out, _, s = go(tmp_path, *script)
     assert out.status == "done"
     assert [r["kinds"] for r in reminders(s)] == [["finish"]]
     assert reminders(s)[0]["content"] == prompts.FINISH_NOW
 
 
-def test_an_unfinished_plan_still_comes_back(tmp_path):
-    script = [reply(PLAN)] + [reply(("echo", {"text": str(n)})) for n in range(loop.PLAN_EVERY)] + [reply(done())]
+def test_an_unfinished_plan_is_not_repeated_without_a_compaction(tmp_path):
+    script = [reply(PLAN)] + [reply(("echo", {"text": str(n)})) for n in range(8)] + [reply(done())]
     _, _, s = go(tmp_path, *script)
-    assert [r["kinds"] for r in reminders(s)] == [["plan"]]
+    assert [r["kinds"] for r in reminders(s)] == []
 
 
 def test_a_plan_update_never_skips_the_rest_of_its_reply(tmp_path):

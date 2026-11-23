@@ -40,8 +40,8 @@ def run(tmp_path, monkeypatch, *script, limits=None):
     return out, holder["driver"], s
 
 
-def test_the_default_cap_is_4000():
-    assert DEFAULT_LIMITS["step_tokens"] == 4000
+def test_the_default_cap_is_16000():       # looser-limits.md: room for thinking
+    assert DEFAULT_LIMITS["step_tokens"] == 16000
 
 
 def test_every_step_carries_the_cap(tmp_path, monkeypatch):

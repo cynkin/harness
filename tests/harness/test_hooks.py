@@ -258,7 +258,7 @@ def test_after_tool_notes_reach_the_model_as_hook_reminders(tmp_path, hook):
 
 def test_after_tool_is_not_asked_for_a_call_that_did_not_run(tmp_path, hook):
     out, _, s = run_with(tmp_path, [hook("after_tool", 0)],
-                         reply(("echo", {"text": "too soon"})), reply(PLAN), reply(done()))
+                         reply(("teleport", {"text": "no such tool"})), reply(PLAN), reply(done()))
     assert [p["tool"] for p in seen(tmp_path)] == ["update_plan"]      # not the refused echo, not finish
 
 

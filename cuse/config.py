@@ -37,10 +37,16 @@ BUILTIN_PROVIDERS = {
 }
 
 DEFAULT_LIMITS = {
-    "steps": 60, "seconds": 900, "tokens": 2_000_000,
-    "result_chars": 6000, "context_tokens": 128_000, "approval_seconds": 300,
-    "step_tokens": 4000, "tasks": 20,
+    "steps": 0, "seconds": 0, "tokens": 2_000_000,          # 0 = off (looser-limits.md)
+    "result_chars": 40_000, "context_tokens": 256_000, "approval_seconds": 300,
+    "step_tokens": 16_000, "tasks": 20,
 }
+DEFAULT_LIMIT_BY = "cost"
+DEFAULT_COST = 2.00                             # USD per run, when [limits] cost is not written
+# Values every older app wrote into cuse.toml as its defaults: load maps them to the new default
+# (a different number is the person's own choice and stays). Only the [limits] table, never profiles.
+OLD_LIMIT_DEFAULTS = {"steps": {60: 0}, "seconds": {900: 0}, "result_chars": {6000: 40_000},
+                      "step_tokens": {4000: 16_000}, "context_tokens": {60_000: 256_000, 128_000: 256_000}}
 LIMIT_BY = ("tokens", "cost", "both")           # [limits] limit_by: what caps a run's spend; both = first hit
 DEFAULT_TOOLSETS = ["core", "browser", "app", "shell", "files", "web", "system", "agents", "memory", "mcp",
                     "screen"]
@@ -93,15 +99,15 @@ class Config:
         return int(self.limits.get(name, DEFAULT_LIMITS[name]))
 
     def limit_by(self) -> str:
-        """[limits] limit_by: "tokens" (default), "cost" or "both" (whichever is hit first);
+        """[limits] limit_by: "cost" (default), "tokens" or "both" (whichever is hit first);
         "cost" and "both" need [limits] cost (USD) above 0, else tokens."""
-        by = str(self.limits.get("limit_by", "tokens")).lower()
+        by = str(self.limits.get("limit_by", DEFAULT_LIMIT_BY)).lower()
         return by if by in ("cost", "both") and self.cost_cap() > 0 else "tokens"
 
     def cost_cap(self) -> float:
-        """[limits] cost: the most a run may spend, in USD; 0 when unset."""
+        """[limits] cost: the most a run may spend, in USD; 2.00 when unset, 0 when written as 0."""
         try:
-            return max(0.0, float(self.limits.get("cost", 0) or 0))
+            return max(0.0, float(self.limits.get("cost", DEFAULT_COST)))
         except (TypeError, ValueError):
             return 0.0
 
@@ -190,7 +196,7 @@ def narrow(cfg: Config, data: dict) -> None:
             cfg.mode = value
         elif key == "limits" and isinstance(value, dict):
             for name, n in value.items():
-                if name in DEFAULT_LIMITS and isinstance(n, int) and not isinstance(n, bool) and 0 < n <= cfg.limit(name):
+                if name in DEFAULT_LIMITS and isinstance(n, int) and not isinstance(n, bool) and n > 0 and (cfg.limit(name) == 0 or n <= cfg.limit(name)):
                     cfg.limits[name] = n
                 else:
                     cfg.ignored.append(f"limits.{name} = {n!r}")
@@ -231,8 +237,10 @@ def _load_home(path: Path | None = None) -> Config:
     for name, spec in BUILTIN_PROVIDERS.items():      # a cuse.toml written before a provider existed
         cfg.providers.setdefault(name, dict(spec))   # still offers it; the file's own entry wins
     cfg.limits.update(data.get("limits") or {})
-    if cfg.limits.get("context_tokens") == 60_000:    # the old default every app wrote (23 Nov): a
-        cfg.limits["context_tokens"] = 128_000        # 1M-window driver compacted far too early
+    for name, table in OLD_LIMIT_DEFAULTS.items():    # old app-written defaults -> new defaults (24 Nov)
+        value = cfg.limits.get(name)
+        if isinstance(value, int) and not isinstance(value, bool) and value in table:
+            cfg.limits[name] = table[value]
     cfg.toolsets = list(data.get("toolsets", DEFAULT_TOOLSETS))
     cfg.mode = data.get("mode", "ask")
     cfg.memory = bool(data.get("memory", True))

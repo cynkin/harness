@@ -201,9 +201,10 @@ One step:
 4. Calls marked `parallel_safe` in one reply run together; the rest run in order. After a failed
    or unchanged action the remaining action calls of that reply are skipped and say so (the model
    planned them against a screen that is no longer there).
-5. A result longer than `limits.result_chars` (6,000) is saved to a file; the model gets the head,
+5. A result longer than `limits.result_chars` (40,000; reading a saved file back is not cut again) is saved to a file; the model gets the head,
    the tail and the path, and can page through it with `read_file`.
-6. Budgets: `limits.steps` (60), `limits.seconds` (900), `limits.tokens` (2,000,000). At 80% a
+6. Budgets (looser-limits.md): `limits.cost` ($2, the default guard), `limits.steps` and `limits.seconds`
+   (0 = off, the default), `limits.tokens` (2,000,000 new tokens, cache hits not counted). At 80% a
    reminder says so. Out of budget: one last call with no tools writes a summary of what was done
    and what was not; status `out_of_budget`.
 
@@ -236,9 +237,10 @@ dropped and nothing partial enters the log. Status `stopped`. `--resume <id>` co
   `usage.cached / usage.prompt` is reported per run; the target is above 80%.
 - **Observations are the bulk.** Action tools return a short report of what changed, not the whole
   page. A full read is a separate call (`browser_read`, `app_read`).
-- **Compaction** runs between steps when the prompt passes `limits.context_tokens` (60,000):
-  1. Without a model: every observation but the latest per surface, and every tool result over
-     400 characters outside the last 12 messages, becomes a one-line stub that names its file.
+- **Compaction** runs between steps when the prompt passes `limits.context_tokens` (256,000, or 0.8 of a model's stated window):
+  1. Without a model: every observation but the latest per surface becomes a one-line stub that
+     names its file; every tool result over 8,192 characters outside the last 12 messages keeps its
+     first 4,096 and last 1,024 characters around a notice naming its file.
   2. If still over: the `helper` writes a structured summary (Goal, Constraints, Done, In progress,
      Blocked, Decisions, Files and values, Next) of everything before the last 12 messages. A later
      compaction updates that summary instead of writing a new one.

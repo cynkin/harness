@@ -158,3 +158,52 @@ next to the parent (start event `parent`, `parent_n`, `kind`, `agent`; same work
 log gets a `child` event. Session summaries carry `parent` and `children`. A child shows as running
 while its parent runs. Tests: `tests/test_child_sessions.py`. Live-run: two delegates showed as two
 linked sessions, and one was continued with `follow_up`. Not done: the UI links (UI session).
+
+## 24 Nov: looser limits (DSH comparison, Phase A)
+
+`docs/designs/looser-limits.md`. Results over minimal tokens:
+- **Budgets**
+  - Steps and seconds are off by default (0 = off).
+  - A $2 cost cap per run is the default guard.
+  - The token budget counts new tokens only; cache hits are not counted.
+  - An unpriced run always keeps the token guard.
+- **Model replies**
+  - The reply cap is 16k.
+  - A reply waits 300 s of silence before giving up.
+- **Results**
+  - One result may be up to 40k characters.
+  - Reading back a file the session saved is never cut again.
+- **Compaction**
+  - There is no early stubbing (stage 0).
+  - Stage 1 trims old results over 8,192 characters to 4k head plus 1k tail; old screen and page views
+    still become one-line stubs.
+  - The trigger is 256k, or 0.8 of a model's `window`/`num_ctx`.
+  - "Context too long" compacts once and asks again.
+- **Old settings files:** values that equal the old app defaults are mapped to the new ones.
+- **Planning**
+  - Plan-first is off by default (`[limits] plan_first = 1` turns it on).
+  - The plan reminder comes back only after a compaction or a stall.
+- **Children:** a budget that is off is not shared out.
+- **Settings page:** an empty steps, minutes or tokens box means "No limit".
+
+Tests: 2093 passed. The one failure, `test_10a_clipboard`, is Windows refusing clipboard access at the
+time; the sandbox was not touched. New tests are in `tests/harness/test_looser_loop.py` and
+`test_looser_config.py`.
+
+Bench (Flash, 24 Nov): 29 of 30 passed.
+
+| Set | Passed | Cost compared with the last run |
+|---|---|---|
+| files | 8/8 | about 1.4x the 20 Nov run |
+| web | 8/9 | about 2.5x the 17 Nov run |
+| mixed | 8/8 | no earlier run here to compare |
+| hard-compaction | 1/1 | about the same |
+
+- Cache hit rate was 0.85 to 0.97 throughout. Pages and files now enter the context whole, which is
+  the trade the owner chose.
+- web-login failed because the gate's provenance rule refused to type a password read from the page
+  into a secret field. That rule is not part of Phase A. It needs a decision on how a bench login
+  task should supply its password; the approver must not be loosened.
+- hard-compaction ran the stage-2 summary on the driver's prefix 4 times at its 9k test limit, and
+  the codes survived.
+- Not yet: a long live run past 256k.

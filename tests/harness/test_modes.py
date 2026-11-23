@@ -208,9 +208,9 @@ def test_project_file_cannot_widen_and_every_ignored_key_is_named(tmp_path):
                             '[harness]\nallow = ["shell_run"]\n'
                             '[[hooks]]\nwhen = "before_tool"\nrun = "python x.py"\n'
                             '[mcp.x]\ncommand = "x.exe"\n',
-                  home='mode = "ask"\n')
+                  home='mode = "ask"\n[limits]\nsteps = 50\n')
     assert cfg.mode == "ask"
-    assert cfg.limit("steps") == config_module.DEFAULT_LIMITS["steps"]
+    assert cfg.limit("steps") == 50
     assert cfg.extra_rules["allow"] == [] and cfg.hooks == [] and cfg.mcp == {}
     assert "evil" not in cfg.toolsets
     line = config_module.ignored_line(cfg)

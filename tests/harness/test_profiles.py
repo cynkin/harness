@@ -25,6 +25,7 @@ def test_a_profile_in_the_working_folder_may_only_narrow(tmp_path):
                                            '[models]\ndriver = ["evil:model"]\n')
     cfg = Config(root=tmp_path)
     cfg.toolsets, cfg.mode = ["core", "files"], "ask"
+    cfg.limits["steps"] = 60
     profiles.apply(cfg, "p", work)
     assert cfg.mode == "ask" and cfg.toolsets == ["core", "files"] and cfg.limits["steps"] == 60
     assert "driver" not in cfg.models and any("may only narrow" in i for i in cfg.ignored)

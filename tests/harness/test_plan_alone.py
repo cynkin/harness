@@ -76,7 +76,7 @@ def limit_for(tmp_path, driver, context_tokens=60_000):
     return loop.Run(ctx, {}, driver=driver, checker=None, strong=None, helper=None).context_limit()
 
 
-@pytest.mark.parametrize("window, want", [(32768, 22937), (200_000, 60_000), (None, 60_000), (0, 60_000),
+@pytest.mark.parametrize("window, want", [(32768, 26214), (200_000, 60_000), (None, 60_000), (0, 60_000),
                                           ("big", 60_000), (True, 60_000), (RuntimeError("down"), 60_000)])
 def test_the_context_limit_is_the_smaller_of_the_setting_and_most_of_the_window(tmp_path, window, want):
     assert limit_for(tmp_path, Windowed(window=window)) == want

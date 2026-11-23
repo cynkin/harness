@@ -1,11 +1,12 @@
 """Keeping the history under the context limit: a token estimate and two-stage compaction.
 
 Compaction never rewrites the log. It appends a `compaction` event, and Session.messages()
-applies it. Stage 1 needs no model: old observations and old long results become one-line
-stubs that name the file holding the full text. Stage 2, only if that was not enough, has the
-helper model summarise everything before the last few messages. The cache is rebuilt once
-each time, which is why this runs only when the prompt is actually too big.
-See docs/designs/harness.md, "Context".
+applies it. Stage 1 needs no model: old observations become one-line stubs, and old long
+results are trimmed to a head and a tail, both naming the file holding the full text. Stage 2,
+only if that was not enough, has the helper model summarise everything before the last few
+messages. The cache is rebuilt once each time, which is why this runs only when the prompt is
+actually too big (there is no earlier pass). See docs/designs/harness.md, "Context" and
+docs/designs/looser-limits.md, section 2.
 """
 from __future__ import annotations
 
@@ -19,7 +20,9 @@ from .verify import ProviderError
 
 CHARS_PER_TOKEN = 3.5
 KEEP = 12               # the newest messages, never stubbed for length nor summarised
-LONG = 400              # a result longer than this, outside the newest messages, is stubbed
+TRIM_OVER = 8192        # a result longer than this, outside the newest messages, is trimmed
+TRIM_HEAD = 4096        # characters kept from the start of a trimmed result
+TRIM_TAIL = 1024        # ... and from its end
 SHORT_ENOUGH = 200      # an old observation shorter than this is left alone
 MESSAGE_CHARS = 2000    # how much of one message the summary helper reads
 
@@ -48,10 +51,9 @@ def _surface(event: dict) -> str:
     return str(data.get("surface") or event["name"].split("_")[0])
 
 
-def stubs(session: Session, old_only: bool = False) -> dict[int, str]:
-    """Stage 1: one-line stubs for every observation but the latest per surface, and for
-    every long result outside the newest messages. `old_only` leaves the newest KEEP messages
-    alone whatever they are (the early pass, which must not touch the recent part)."""
+def stubs(session: Session) -> dict[int, str]:
+    """Stage 1: a one-line stub for every observation but the latest per surface, and a
+    head-and-tail trim for every result over TRIM_OVER characters outside the newest messages."""
     entries = session.entries()
     events = {e["seq"]: e for e in session.events()}
     recent = {seq for seq, _ in entries[-KEEP:]}
@@ -64,25 +66,18 @@ def stubs(session: Session, old_only: bool = False) -> dict[int, str]:
             latest[_surface(events[seq])] = seq
     out = {}
     for seq, m in tools:
-        event, text = events[seq], m["content"]
-        if seq in done or (old_only and seq in recent):
+        event = events[seq]
+        text = event.get("content") or m["content"]     # the full original, not a cut version
+        if seq in done:
             continue
-        old_view = event.get("signature") and latest[_surface(event)] != seq and len(text) > SHORT_ENOUGH
-        long_old = len(text) > LONG and seq not in recent
-        if old_view or long_old:
+        if event.get("signature") and latest[_surface(event)] != seq and len(text) > SHORT_ENOUGH:
             path = event.get("saved") or session.save_output(text)
             out[seq] = prompts.STUB.format(name=event["name"], chars=len(text), path=path)
+        elif len(text) > TRIM_OVER and seq not in recent:
+            path = event.get("saved") or session.save_output(text)
+            head, tail = text[:TRIM_HEAD], text[-TRIM_TAIL:]
+            out[seq] = head + prompts.TRIMMED.format(cut=len(text) - len(head) - len(tail), path=path) + tail
     return out
-
-
-def early(session: Session) -> dict | None:
-    """Stage 0 (parity O4): stage 1's stubs for results older than the newest KEEP messages
-    only, run once the prompt passes half the limit, well before compaction is needed. Only
-    old messages change, so the cached prefix is disturbed once. The event, or None."""
-    found = stubs(session, old_only=True)
-    if not found:
-        return None
-    return session.append("compaction", stage=0, stubs={str(k): v for k, v in found.items()})
 
 
 def drop(session: Session, seq: int) -> dict:

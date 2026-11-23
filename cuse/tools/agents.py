@@ -120,16 +120,16 @@ def prepare(args: dict, ctx: Context, limits: dict | None = None, kind: str = "d
     path = session.dir
     config = dataclasses.replace(ctx.config, limits=dict(ctx.config.limits), effort=dict(ctx.config.effort),
                                  models=dict(ctx.config.models))
-    config.limits["steps"] = min(CHILD_STEPS, config.limit("steps"))
+    config.limits["steps"] = _narrow(CHILD_STEPS, config.limit("steps"))
     for k, v in (limits or {}).items():
-        config.limits[k] = min(v, config.limits.get(k, v))
+        config.limits[k] = _narrow(v, config.limits.get(k, v))
     prompt, memory_on, own_agent = "", None, ""
     if agent is not None:
         config.mode = sc["mode"]
         if sc.get("mcp") is not None:       # only servers both the parent and the agent have
             config.mcp = {k: v for k, v in (ctx.config.mcp or {}).items() if k in sc["mcp"]}
         for k, v in sc["limits"].items():
-            config.limits[k] = min(v, config.limits.get(k, v))
+            config.limits[k] = _narrow(v, config.limits.get(k, v))
         if agent.effort:
             config.effort["driver"] = agent.effort
         if ":" in agent.model and agent.level == "home":
@@ -173,6 +173,11 @@ def prepare(args: dict, ctx: Context, limits: dict | None = None, kind: str = "d
             "branch": branch}
 
 
+def _narrow(value, current) -> int:
+    """The tighter of two limits, where a limit of 0 (or less) is off: `value` when `current` is off."""
+    return value if not current or current <= 0 else min(value, current)
+
+
 def budget(ctx: Context, want: dict | None = None, held: dict | None = None):
     """What a child may spend: `want` or half of the starter's free tokens and seconds (left,
     less what running children `held`). A ToolResult refusal when nothing is free."""
@@ -180,11 +185,12 @@ def budget(ctx: Context, want: dict | None = None, held: dict | None = None):
     if not family.get("left"):
         return {}
     left, held, want = family["left"](), held or {}, want or {}
-    free = {k: left[k] - int(held.get(k, 0)) for k in ("tokens", "seconds")}
-    if min(free.values()) <= 0:
+    # A budget that is off (None, looser-limits.md) is not shared out: the child has none either.
+    free = {k: left[k] - int(held.get(k, 0)) for k in ("tokens", "seconds") if left.get(k) is not None}
+    if free and min(free.values()) <= 0:
         return ToolResult("Refused: no budget left to give a sub-agent (tokens or time). Finish with what you have.",
                           ok=False)
-    return {k: max(1, min(int(want.get(k) or free[k] // 2), free[k])) for k in ("tokens", "seconds")}
+    return {k: max(1, min(int(want.get(k) or free[k] // 2), free[k])) for k in free}
 
 
 def delegate(args: dict, ctx: Context) -> ToolResult:

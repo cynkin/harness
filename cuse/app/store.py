@@ -67,12 +67,15 @@ key_env = ""
 timeout = 300
 
 [limits]
-steps = 60
-seconds = 900
+steps = 0
+seconds = 0
 tokens = 2000000
-result_chars = 6000
-context_tokens = 128000
+result_chars = 40000
+context_tokens = 256000
+step_tokens = 16000
 approval_seconds = 300
+limit_by = "cost"
+cost = 2.0
 
 [browser]
 use = "own"             # own | everyday | headless
@@ -283,9 +286,11 @@ def _check_settings(body: dict, cfg) -> list[tuple[str, str, object]]:
                 raise ValueError("limits.cost: a number of US dollars above 0")
             edits.append(("limits", name, float(value)))
             continue
+        can_be_off = name in ("steps", "seconds", "tokens")        # 0 = no limit
         if name not in config_module.DEFAULT_LIMITS or not isinstance(value, int) or isinstance(value, bool) \
-                or value <= 0:
-            raise ValueError(f"limits.{name}: a known limit with a whole number above 0")
+                or value < 0 or (value == 0 and not can_be_off):
+            raise ValueError(f"limits.{name}: a known limit with a whole number above 0"
+                             + (" (0 = no limit)" if can_be_off else ""))
         edits.append(("limits", name, value))
     for name, value in (body.get("browser") or {}).items():
         if name == "use" and value not in BROWSER_USE:

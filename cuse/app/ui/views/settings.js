@@ -233,10 +233,12 @@ function ruleList(items, label) {
 
 // --- Limits ---
 
+// Steps, minutes and tokens may be left empty: no limit (saved as 0, looser-limits.md).
+const OPTIONAL = new Set(['steps', 'seconds', 'tokens']);
 const LIMITS = [
-  ['steps', 'Steps per run', 'The most model calls one run may make.', 1],
-  ['seconds', 'Minutes per run', 'A run stops after this long.', 60],
-  ['tokens', 'Tokens per run', 'Prompt and reply tokens together.', 1],
+  ['steps', 'Steps per run', 'The most model calls one run may make. Empty: no limit.', 1],
+  ['seconds', 'Minutes per run', 'A run stops after this long. Empty: no limit.', 60],
+  ['tokens', 'New tokens per run', 'Prompt and reply tokens; cache hits not counted. Empty: no limit.', 1],
   ['approval_seconds', 'Seconds to answer a request', 'An unanswered request counts as no.', 1],
   ['context_tokens', 'Context size', 'Older results are shortened above this.', 1],
   ['result_chars', 'Characters kept per result', 'Longer tool results are cut to this.', 1],
@@ -252,13 +254,17 @@ function limits() {
   const costRow = h('div', { class: 'limit-row' }, h('div', null, h('div', null, 'Cost per run ($)'),
     h('div', { class: 'small muted' }, knows ? 'Stops at this spend or at the token limit, whichever comes first.' : 'A cost limit needs a newer cuse server.')), cost);
   const rows = LIMITS.map(([k, t, d, scale]) => {
-    inputs[k] = h('input', { class: 'input num', type: 'number', min: '1', value: lim[k] != null ? String(Math.round(lim[k] / scale)) : '', 'aria-label': t });
+    const off = OPTIONAL.has(k);
+    inputs[k] = h('input', { class: 'input num', type: 'number', min: '1', value: lim[k] > 0 ? String(Math.round(lim[k] / scale)) : '', placeholder: off ? 'No limit' : '', 'aria-label': t });
     return h('div', { class: 'limit-row', dataset: { k } }, h('div', null, h('div', null, t), h('div', { class: 'small muted' }, d)), inputs[k]);
   });
   rows.splice(LIMITS.findIndex(([k]) => k === 'tokens') + 1, 0, costRow);
   el.page.append(section('', h('div', { class: 'limits' }, rows), h('div', { class: 'row' }, button('Save limits', () => {
     const out = {};
-    for (const [k, , , scale] of LIMITS) { const v = parseInt(inputs[k].value, 10); if (v > 0) out[k] = v * scale; }
+    for (const [k, , , scale] of LIMITS) {
+      const v = parseInt(inputs[k].value, 10);
+      if (v > 0) out[k] = v * scale; else if (OPTIONAL.has(k)) out[k] = 0;
+    }
     if (knows) {
       const c = parseFloat(cost.value);
       if (c > 0) { out.limit_by = 'both'; out.cost = c; } else out.limit_by = 'tokens';

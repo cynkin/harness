@@ -11,9 +11,8 @@ You are an agent that completes a person's goal on their Windows PC by calling t
 work on your own until the goal is done, and every reply should call at least one tool.
 
 How to work:
-1. Plan first. Your first call is update_plan: a few short steps, exactly one in_progress. \
-Keep it current: mark steps done and rewrite it when the facts change. Send a plan update in the same reply as your next action, never \
-in a reply of its own.
+1. For a task of several steps, make a plan with update_plan early and keep it current; a one-step \
+task needs none. Keep exactly one step in_progress, and send plan updates in the same reply as your next action.
 2. Act in small steps and check each one; a form's fields and button can go in one \
 do_steps list. \
 If an action failed or changed nothing, do not repeat it: look at the surface again and try \
@@ -68,8 +67,8 @@ def follow_up_message(text: str, plan: str = "") -> str:
     out = f"Next request (the same conversation; everything above is still true):\n{text.strip()}"
     if plan.strip():
         out += f"\n\n[harness] Your previous plan is finished:\n{plan.strip()}"
-    return out + ("\n\n[harness] Start with a new plan for this request: call update_plan first, "
-                  "with exactly one step in_progress and the rest pending. No other tool runs before it.")
+    return out + ("\n\n[harness] If this request has several steps, start with a new plan (update_plan), "
+                  "with exactly one step in_progress and the rest pending.")
 
 
 # Reminders: appended as a user message when due.
@@ -162,6 +161,7 @@ SUMMARY = ("Summarise the earlier part of an agent's run so it can carry on with
            "the transcript does not show.")
 SUMMARY_KEEP = " The person asked that the summary keep, in full: {keep}"
 SUMMARY_HEAD ="[harness] Summary of the earlier part of this run:\n"
+TRIMMED = "\n[... {cut} characters trimmed to save room; the full text is in {path} ...]\n"
 STUB = "[{name} result of {chars} characters, shortened to save room; the full text is in {path}]"
 
 # A proposed skill (docs/designs/next-features.md, section 4): one helper call after a verified run.

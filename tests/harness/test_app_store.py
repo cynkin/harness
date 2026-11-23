@@ -117,7 +117,7 @@ def test_settings_round_trip_and_keep_comments(tmp_path):
     new = config_module.load(path)
     assert store.settings(new) == {
         "mode": "goal", "toolsets": ["core", "files", "web"], "memory": False, "desktop": {"handover": "off", "handover_key": "alt+x"},
-        "limits": {**config_module.DEFAULT_LIMITS, "steps": 30, "seconds": 120, "limit_by": "tokens", "cost": 0.0},
+        "limits": {**config_module.DEFAULT_LIMITS, "steps": 30, "seconds": 120, "limit_by": "cost", "cost": 2.0},
         "browser": {"use": "headless"},
         "models": {"driver": ["deepseek:deepseek-v4-pro"], "checker": ["deepseek:deepseek-flash"]},
         "effort": {"driver": None, "strong": None, "checker": None, "helper": None}}
