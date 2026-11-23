@@ -876,7 +876,7 @@ function dock() {
 }
 
 // A solid return arrow: the key the person would press.
-const sendGlyph = () => icon('enter', 'send-glyph');
+const sendGlyph = () => icon('arrowUp', 'send-glyph');
 
 export const focusComposer = () => (state.current ? el.dock?.focus() : document.getElementById('composer')?.focus());
 export { stopCurrent };

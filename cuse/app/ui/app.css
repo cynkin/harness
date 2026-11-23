@@ -2433,3 +2433,32 @@ h1, h2, h3 { font-family: var(--display); letter-spacing: -.005em; }
 .theme-card[data-theme-value="black2"] .theme-swatch i:nth-child(1) { background: #000000; }
 .theme-card[data-theme-value="black2"] .theme-swatch i:nth-child(2) { background: linear-gradient(90deg, #4c9dff 33%, #f5c542 33% 66%, #ff5a5f 66%); }
 .theme-card[data-theme-value="black2"] .theme-swatch i:nth-child(3) { background: #8b7cf0; }
+
+/* --- 23 Nov, second round --- */
+/* Panes: no tab strip; the top bar opens them. Each pane is its name and its body; new ones go
+   under those open and the column scrolls when they do not fit. */
+.pn-bar { display: none; }
+.pn-col { overflow-y: auto; overflow-x: hidden; scrollbar-width: thin; }
+.pn-col > .pn-group { min-height: 220px; }
+.pn-col > .pn-group + .pn-group, .pn-col > .pn-gsplit + .pn-group { border-top: 1px solid var(--line); }
+.pn-head { cursor: grab; user-select: none; touch-action: none; }
+.pn-head-name { display: inline-flex; align-items: center; gap: 8px; }
+.pn-head-name .icon { width: 15px; height: 15px; color: var(--accent); flex: none; }
+.pn-head-name > span { overflow: hidden; text-overflow: ellipsis; }
+.pn-dragging .pn-head { cursor: grabbing; }
+/* Every overlay has the same surface as Settings. */
+.sheet, .sheet.palette, .sched-sheet { background: var(--bg); }
+/* The task's send button: round and steady, like New task's. */
+.dock-send, .dock-send:not(.primary) { width: 32px; height: 32px; border-radius: 50%; background: var(--bg-hover); color: var(--text-3); border: 0; box-shadow: none; transform: none; transition: background-color var(--m-fast, 150ms) ease; }
+.dock-send.live, .dock-send.live:hover, .dock-send.live:active { background: var(--accent); color: var(--accent-text); }
+.dock-send.live:hover { background: var(--accent-hover); }
+.dock-send .send-glyph { width: 17px; height: 17px; stroke-width: 2; pointer-events: none; }
+/* Attachments sit at the top of the box, about five lines tall. */
+.attach-chips { display: flex; flex-wrap: wrap; gap: 8px; padding: 2px 0 8px; }
+.attach-tile { height: 104px; border-radius: 12px; }
+.attach-tile.img { width: 104px; }
+.attach-tile.doc { width: 160px; max-width: 160px; flex-direction: column; align-items: flex-start; justify-content: flex-end; padding: 10px; gap: 6px; }
+.attach-tile.doc .attach-name { max-width: 100%; }
+.attach-tile .attach-x { top: 5px; right: 5px; width: 20px; height: 20px; }
+.attach-chips[hidden] { display: none; }
+.attach-chips { margin: 0; }

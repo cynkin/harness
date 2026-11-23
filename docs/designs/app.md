@@ -254,3 +254,16 @@ Done when: each of the above works on the mock and in the real window, and the t
   the end; a finished command's output sits in its disclosure the same way.
 - **OLED2.** Black with signal colours (`data-signals="on"`): blue when the context has room,
   yellow for doubts and the middle range, red when nearly full or failed.
+
+## 23 Nov, second round
+
+- Panes have no tab strip: the task's top bar opens and closes them. A new pane goes under those
+  already open; a column scrolls when its panes (220 px at least) do not fit. A pane drags by its
+  name to an edge of another pane or beside or under the task.
+- The sidebar's folder icon opens Windows' folder picker at once; the folder's name names the workspace.
+- Every overlay (Search, Scheduled, other sheets) has the Settings surface (`--bg`).
+- The task's send button is round and steady on hover, with the same arrow as New task.
+- Attachments sit at the top of the box as 104 px tiles.
+
+Done when: no `.pn-bar` is shown; opening a pane from the top bar adds it at the bottom and in
+view; the folder icon opens the picker without the New task screen; the tests pass.

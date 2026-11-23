@@ -111,9 +111,8 @@ export function renderHome(root, goal = null) {
       toast(w.new ? `Workspace “${w.name}” added.` : `That folder is already the workspace “${w.name}”: selected it.`);
     } catch (e) { toast(e.message, 'error'); drawWorkspaces(back); }
   }  const chosenFolder = () => (wsPick.value && wsPick.value !== NEW ? wsPick.value : '');
-  const fresh = wantNewWs; wantNewWs = false;
-  drawWorkspaces(fresh ? NEW : lastWs());
-  loadWorkspaces().then(() => { drawWorkspaces(fresh || wsPick.value === NEW ? NEW : (wsPick.value || lastWs())); if (fresh) wsName.focus(); });
+  drawWorkspaces(lastWs());
+  loadWorkspaces().then(() => drawWorkspaces(wsPick.value && wsPick.value !== NEW ? wsPick.value : lastWs()));
   const att = attachments({ workdir: () => chosenFolder(), onError: (t) => { err.textContent = t; err.hidden = false; } });
   const go = async () => {
     const text = goalEl.value.trim();
@@ -154,13 +153,13 @@ export function renderHome(root, goal = null) {
     h('div', { class: 'nt-pills', role: 'group', 'aria-label': 'Workspace and mode' },
       h('span', { class: 'nt-pill' }, icon('folder'), wsSlot), h('span', { class: 'nt-pill' }, icon('shield'), mode)),
     h('div', { class: 'nt-sheet' },
+      att.chips,
       h('div', { class: 'nt-goal-wrap' }, menu.root, goalEl),
       h('div', { class: 'nt-bar' },
         h('div', { class: 'nt-attach' }, att.button, att.input),
         h('span', { class: 'nt-pill quiet' }, effort),
         h('span', { class: 'nt-bar-fill' }),
-        h('span', { class: 'nt-pill quiet' }, model), start),
-      att.chips),
+        h('span', { class: 'nt-pill quiet' }, model), start)),
     wsForm,
     h('div', { class: 'nt-modeline' }, modeHint),
     err,
@@ -174,7 +173,19 @@ export function renderHome(root, goal = null) {
   requestAnimationFrame(() => { if (!document.querySelector('.scrim')) goalEl.focus(); });
 }
 
-// The sidebar's New workspace: the New task screen with the add form open.
-let wantNewWs = false;
-export function openNewWorkspace() { wantNewWs = true; openNewTask(); }   // opens the folder picker once the screen is drawn
+// The sidebar's New workspace: Windows' folder picker at once; the folder's name names the
+// workspace, which is then selected on the New task screen.
+export async function openNewWorkspace() {
+  let path = '';
+  try { ({ path } = await post('/api/pick-folder', { start: '' })); } catch (e) { toast(e.message, 'error'); return; }
+  if (!path) return;
+  const name = path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path;
+  try {
+    const w = await post('/api/workspaces', { name, folder: path });
+    await loadWorkspaces();
+    try { localStorage.setItem('cuse.workspace', w.folder); } catch { /* only for now */ }
+    toast(w.new ? `Workspace “${w.name}” added.` : `That folder is already the workspace “${w.name}”.`);
+    openNewTask();
+  } catch (e) { toast(e.message, 'error'); }
+}
 export const focusNewTask = () => el?.goal?.focus();

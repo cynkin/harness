@@ -1,15 +1,13 @@
 // Panes (docs/designs/app.md, "Panes"): a main pane that is always shown, and two docks (right of
 // it, below it). A dock is a row of columns; a column is a stack of groups; a group holds tabs.
-// The tab strip shows icons only; the open tab's name heads its pane (like Claude Code). A tab
-// drags by its grip: on a tab strip it joins that group; anywhere else the drag's direction
-// decides: right or left makes a new column beside the group (or the task), down or up stacks
-// it under or over the group. Splitters resize; the layout is remembered and can be reset.
+// Panes open and close from the task's top bar; a new one goes under those already open and the
+// column scrolls. A pane drags by its name: the nearest edge of the pane under the pointer decides
+// (beside it, over or under it), or beside or under the task. Splitters resize; the layout is kept.
 //
 // layout = { right: { size, cols: [{ grow, groups: [{ tabs: [id…], active, grow }] }] }, bottom: {…} }
 import { h, clear } from '../dom.js';
 import { icon } from '../icons.js';
 import { load, save } from '../store.js';
-import { createMenu } from './menu.js';
 import { zoomOf } from './pop.js';
 
 const DRAG_START = 5;            // pixels before a press on a grip becomes a drag
@@ -44,7 +42,7 @@ export function createPanes({ main, panes, render, defaults, storeKey = 'cuse.pa
         cols = row ? gs.map((g) => ({ grow: g.grow, groups: [{ ...g, grow: 1 }] })) : [{ grow: 1, groups: gs }];
       }
       for (const c of cols) {
-        c.groups = c.groups.filter((g) => g.tabs.length);
+        c.groups = c.groups.flatMap((g) => g.tabs.map((t) => ({ tabs: [t], active: t, grow: g.grow })));
         for (const g of c.groups) if (!g.tabs.includes(g.active)) g.active = g.tabs[0];
       }
       out[side] = { size: +d.size || DEF_SIZE[side], cols: cols.filter((c) => c.groups.length) };
@@ -76,7 +74,6 @@ export function createPanes({ main, panes, render, defaults, storeKey = 'cuse.pa
   const calm = () => document.documentElement.classList.contains('reduce-motion') || matchMedia('(prefers-reduced-motion: reduce)').matches;
   let before = { right: hasDock('right'), bottom: hasDock('bottom'), shown: new Set() };
   function build() {
-    const focusId = document.activeElement?.closest?.('.pn-tab')?.dataset.id;
     // The main pane is never taken out of the page: that would reset the chat's scroll.
     if (mainSlot.parentNode !== mainWrap) mainWrap.prepend(mainSlot);
     for (const n of [...mainWrap.children]) if (n !== mainSlot) n.remove();
@@ -95,7 +92,6 @@ export function createPanes({ main, panes, render, defaults, storeKey = 'cuse.pa
     root.style.setProperty('--pn-right', `${layout.right.size}px`);
     root.style.setProperty('--pn-bottom', `${layout.bottom.size}px`);
     for (const id of shownIds()) render(id, bodyOf(id));
-    if (focusId) root.querySelector(`.pn-tab[data-id="${CSS.escape(focusId)}"] .pn-tab-btn`)?.focus();
   }
 
   function dock(side) {
@@ -113,44 +109,17 @@ export function createPanes({ main, panes, render, defaults, storeKey = 'cuse.pa
     return el;
   }
 
+  // A group is one pane: its name heads it and drags it; the top bar of the task opens and
+  // closes panes, so there is no tab strip here.
   function group(side, ci, gi, g) {
-    const bar = h('div', { class: 'pn-bar', role: 'tablist', 'aria-label': side === 'right' ? 'Panes on the right' : 'Panes below' });
-    for (const id of g.tabs) {
-      const p = known.get(id), on = id === g.active;
-      const badge = p.badge?.();
-      const btn = h('button', {
-        class: 'pn-tab-btn', type: 'button', role: 'tab', 'aria-selected': String(on), 'aria-controls': `pn-${id}`, tabindex: on ? '0' : '-1',
-        'aria-label': p.title, title: p.key ? `${p.title} (${p.key})` : p.title,
-      }, p.icon ? icon(p.icon) : h('span', null, p.short || p.title), badge ? h('span', { class: 'pn-badge num' }, badge) : null);
-      btn.addEventListener('click', () => { if (!drag?.moved) activate(id); });
-      // The icon itself drags too: a press that moves 5 px is a drag, one that does not is a click.
-      btn.addEventListener('pointerdown', (ev) => pressTab(ev, id, btn, false));
-      btn.addEventListener('keydown', (ev) => tabKeys(ev, id));
-      const grip = h('span', { class: 'pn-grip', 'aria-hidden': 'true', title: `Drag ${p.title}: onto a tab strip to join it, or right, left, up or down to dock it there` }, '⋮');
-      grip.addEventListener('pointerdown', (ev) => pressTab(ev, id, grip));
-      bar.append(h('div', { class: `pn-tab${on ? ' on' : ''}`, dataset: { id } }, grip, btn));
-    }
-    bar.append(h('span', { class: 'pn-bar-fill' }), addMenu(side, ci, gi, g));
-    const p = known.get(g.active);
-    const head = h('div', { class: 'pn-head' }, h('span', { class: 'pn-head-name' }, p.title),
-      h('button', { class: 'pn-x', type: 'button', 'aria-label': `Close ${p.title}`, title: `Close ${p.title}`, onclick: () => close(g.active) }, icon('x')));
-    const body = h('div', { class: 'pn-body' }, bodyOf(g.active));
-    return h('section', { class: 'pn-group', dataset: { side, ci: String(ci), gi: String(gi) }, style: `flex-grow:${g.grow}` }, bar, head, body);
-  }
-
-  function addMenu(side, ci, gi, g) {
-    const closed = panes.filter((p) => !isOpen(p.id));
-    const a = known.get(g.active).title;
-    const items = [
-      ...closed.map((p) => [`Show ${p.title}`, () => openIn(p.id, side, ci, gi), '', p.key ? { kbd: p.key } : {}]),
-      closed.length ? '-' : null,
-      side === 'bottom' ? [`Move ${a} to the right`, () => moveSide(g.active, 'right')] : [`Move ${a} below the task`, () => moveSide(g.active, 'bottom')],
-      g.tabs.length > 1 ? [`Put ${a} beside this group`, () => splitAt(g.active, side, ci, gi, 'right')] : null,
-      g.tabs.length > 1 ? [`Put ${a} under this group`, () => splitAt(g.active, side, ci, gi, 'down')] : null,
-      '-',
-      ['Reset layout', () => reset()],
-    ];
-    return createMenu('Add or arrange panes', items, { iconOnly: true, icon: 'plus', title: 'Show a pane, move it, or reset the layout', align: 'end' });
+    const id = g.active, p = known.get(id);
+    const name = h('span', { class: 'pn-head-name', title: `Drag ${p.title}: to an edge of a pane, or beside or under the task` },
+      p.icon ? icon(p.icon) : null, h('span', null, p.title));
+    const head = h('div', { class: 'pn-head pn-tab', dataset: { id } }, name,
+      h('button', { class: 'pn-x', type: 'button', 'aria-label': `Close ${p.title}`, title: `Close ${p.title}`, onclick: () => close(id) }, icon('x')));
+    head.addEventListener('pointerdown', (ev) => { if (!ev.target.closest('.pn-x')) pressTab(ev, id, head); });
+    const body = h('div', { class: 'pn-body' }, bodyOf(id));
+    return h('section', { class: 'pn-group', dataset: { side, ci: String(ci), gi: String(gi) }, style: `flex-grow:${g.grow}` }, head, body);
   }
 
   // --- changes (each finds its target again after the tab leaves, so indexes never go stale) ---
@@ -159,7 +128,6 @@ export function createPanes({ main, panes, render, defaults, storeKey = 'cuse.pa
     const w = where(id);
     if (!w) return;
     if (w.g.active !== id) { w.g.active = id; keep(); build(); }
-    if (focus) requestAnimationFrame(() => root.querySelector(`.pn-tab[data-id="${CSS.escape(id)}"] .pn-tab-btn`)?.focus());
   }
   function take(id) {
     const w = where(id);
@@ -170,19 +138,20 @@ export function createPanes({ main, panes, render, defaults, storeKey = 'cuse.pa
     if (!w.c.groups.length) layout[w.side].cols.splice(w.ci, 1);
   }
   const ref = (side, ci, gi) => { const c = layout[side].cols[ci]; return { c, g: c?.groups[gi] }; };
-  function openIn(id, side, ci, gi, index = null) {
+  /** Opens id as a pane of its own under group ci/gi of side (at the end of the dock if gone). */
+  function openIn(id, side, ci, gi) {
     const t = ref(side, ci, gi);
+    if (t.g && t.g.tabs.includes(id)) return;
     take(id);
     const cols = layout[side].cols;
-    let g = t.g && cols.includes(t.c) && t.c.groups.includes(t.g) ? t.g : null;
-    if (!g) {
+    const fresh = { tabs: [id], active: id, grow: 1 };
+    if (t.c && cols.includes(t.c)) {
+      const at = t.c.groups.indexOf(t.g);
+      t.c.groups.splice(at < 0 ? t.c.groups.length : at + 1, 0, fresh);
+    } else {
       if (!cols.length) cols.push({ grow: 1, groups: [] });
-      const c = cols[0];
-      if (!c.groups.length) c.groups.push({ tabs: [], active: id, grow: 1 });
-      g = c.groups[0];
+      cols[cols.length - 1].groups.push(fresh);
     }
-    g.tabs.splice(index == null ? g.tabs.length : Math.min(Math.max(0, index), g.tabs.length), 0, id);
-    g.active = id;
     keep(); build();
   }
   /** A new group for the tab beside (right, left) or over/under (up, down) group ci/gi of side. */
@@ -190,7 +159,7 @@ export function createPanes({ main, panes, render, defaults, storeKey = 'cuse.pa
     const t = ref(side, ci, gi);
     const w = where(id);
     // Dropping a lone tab next to its own group would change nothing.
-    if (w && w.g === t.g && w.g.tabs.length === 1) return;
+    if (w && w.g === t.g) return;
     take(id);
     const cols = layout[side].cols;
     const fresh = { tabs: [id], active: id, grow: 1 };
@@ -240,25 +209,14 @@ export function createPanes({ main, panes, render, defaults, storeKey = 'cuse.pa
 
   function reveal(id, { focus = true } = {}) {
     if (!isOpen(id)) {
+      // A new pane goes under the ones already open; the column scrolls when they do not fit.
       const side = hasDock('right') || !hasDock('bottom') ? 'right' : 'bottom';
-      openIn(id, side, 0, 0);
+      const cols = layout[side].cols, c = cols.length - 1;
+      openIn(id, side, c, c < 0 ? 0 : cols[c].groups.length - 1);
     } else activate(id);
+    const g = bodyOf(id).closest('.pn-group'), col = g?.closest('.pn-col');
+    if (col) { const over = g.getBoundingClientRect().bottom - col.getBoundingClientRect().bottom; if (over > 0) col.scrollTop += over / zoomOf(); }
     if (focus) requestAnimationFrame(() => bodyOf(id).focus({ preventScroll: true }));
-  }
-
-  function tabKeys(ev, id) {
-    const w = where(id);
-    if (!w) return;
-    const tabs = w.g.tabs, i = tabs.indexOf(id);
-    let to = null;
-    if (ev.key === 'ArrowRight') to = tabs[(i + 1) % tabs.length];
-    else if (ev.key === 'ArrowLeft') to = tabs[(i - 1 + tabs.length) % tabs.length];
-    else if (ev.key === 'Home') to = tabs[0];
-    else if (ev.key === 'End') to = tabs[tabs.length - 1];
-    else if (ev.key === 'Delete') { ev.preventDefault(); close(id); return; }
-    if (!to) return;
-    ev.preventDefault();
-    activate(to, true);
   }
 
   // --- dragging a tab by its grip ---
@@ -299,19 +257,8 @@ export function createPanes({ main, panes, render, defaults, storeKey = 'cuse.pa
   function aim(x, y) {
     const at = document.elementFromPoint(x, y);
     let t = null, rect = null;
-    const bar = at?.closest?.('.pn-bar');
     const grp = at?.closest?.('.pn-group');
-    if (bar && grp) {
-      // On a tab strip: join that group, at the gap nearest the pointer.
-      const side = grp.dataset.side, ci = +grp.dataset.ci, gi = +grp.dataset.gi;
-      const tabs = [...bar.querySelectorAll('.pn-tab')];
-      let index = tabs.length;
-      for (let i = 0; i < tabs.length; i++) { const r = tabs[i].getBoundingClientRect(); if (x < r.left + r.width / 2) { index = i; break; } }
-      const r0 = (tabs[index] || tabs[tabs.length - 1] || bar).getBoundingClientRect();
-      const lx = tabs[index] ? r0.left : r0.right;
-      t = { kind: 'into', side, ci, gi, index };
-      rect = { left: lx - 1, top: r0.top + 4, width: 3, height: r0.height - 8 };
-    } else {
+    {
       // The edge of what is under the pointer that the pointer is nearest decides: near the right
       // edge docks right, near the bottom docks below, and so on.
       const edge = (r, edges) => {
@@ -347,12 +294,6 @@ export function createPanes({ main, panes, render, defaults, storeKey = 'cuse.pa
     if (!t) return;
     if (t.kind === 'col') return newCol(id, t.side, t.atStart);
     if (t.kind === 'split') return splitAt(id, t.side, t.ci, t.gi, t.dir);
-    // Into a group: within the same group the index counts the tab itself, so step past it.
-    const w = where(id);
-    const tg = ref(t.side, t.ci, t.gi).g;
-    let index = t.index;
-    if (w && w.g === tg && w.g.tabs.indexOf(id) < index) index--;
-    openIn(id, t.side, t.ci, t.gi, index);
   }
 
   // --- splitters ---
