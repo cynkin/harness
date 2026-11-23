@@ -2462,3 +2462,12 @@ h1, h2, h3 { font-family: var(--display); letter-spacing: -.005em; }
 .attach-tile .attach-x { top: 5px; right: 5px; width: 20px; height: 20px; }
 .attach-chips[hidden] { display: none; }
 .attach-chips { margin: 0; }
+/* Stacked panes take their full height; only the column scrolls (one scrollbar). */
+.pn-col:has(> .pn-group ~ .pn-group) > .pn-group { flex: none !important; height: auto; min-height: 0; }
+.pn-col:has(> .pn-group ~ .pn-group) > .pn-gsplit { display: none; }
+.pn-col:has(> .pn-group ~ .pn-group) .pn-body,
+.pn-col:has(> .pn-group ~ .pn-group) .pn-pane,
+.pn-col:has(> .pn-group ~ .pn-group) .pn-body { flex: none; }
+.pn-col:has(> .pn-group ~ .pn-group) .pn-pane, .pn-col:has(> .pn-group ~ .pn-group) .pn-pane * { max-height: none; overflow-y: visible; }
+.pn-col:has(> .pn-group ~ .pn-group) .pn-pane pre, .pn-col:has(> .pn-group ~ .pn-group) .pn-pane .term-out { overflow-x: auto; }
+.pn-col:has(> .pn-group ~ .pn-group) .pn-pane { position: static; inset: auto; height: auto; }
