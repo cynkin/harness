@@ -30,6 +30,12 @@ def home() -> Path:
 ROOT = home()                                   # every path below resolves from the home
 load_dotenv(ROOT / ".env")
 
+# Providers every install knows, even when its cuse.toml predates them (Settings then shows them
+# and takes their key). A [providers.<name>] in cuse.toml replaces the built-in one.
+BUILTIN_PROVIDERS = {
+    "jev": {"kind": "jev", "url": "https://api.typesafe.ai/v1/systemone", "key_env": "JEV_API_KEY", "timeout": 20},
+}
+
 DEFAULT_LIMITS = {
     "steps": 60, "seconds": 900, "tokens": 2_000_000,
     "result_chars": 6000, "context_tokens": 60_000, "approval_seconds": 300,
@@ -222,6 +228,8 @@ def _load_home(path: Path | None = None) -> Config:
     cfg.effort = {role: str(spec["effort"]).lower() for role, spec in (data.get("models") or {}).items()
                   if isinstance(spec, dict) and str(spec.get("effort") or "").lower() in EFFORTS}
     cfg.providers = dict(data.get("providers") or {})
+    for name, spec in BUILTIN_PROVIDERS.items():      # a cuse.toml written before a provider existed
+        cfg.providers.setdefault(name, dict(spec))   # still offers it; the file's own entry wins
     cfg.limits.update(data.get("limits") or {})
     cfg.toolsets = list(data.get("toolsets", DEFAULT_TOOLSETS))
     cfg.mode = data.get("mode", "ask")
