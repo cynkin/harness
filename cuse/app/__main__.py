@@ -113,7 +113,11 @@ def main(argv=None) -> int:
             while not stop.wait(0.5):
                 pass
         else:
-            from .window import open_window
+            try:
+                from .window import open_window
+            except ImportError:       # the frozen server has no window of its own: the desktop shell is the window
+                sys.stderr.write("This server has no window of its own; start cuse from its shortcut.\n")
+                return 1
             open_window(url, on_close=lambda: app.runs.stop_all(), storage=home / "runs" / "webview")
     except KeyboardInterrupt:
         pass

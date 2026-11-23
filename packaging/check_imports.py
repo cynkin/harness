@@ -75,7 +75,11 @@ def imports(path: Path) -> list[tuple[str, bool, int]]:
                 mod = ".".join(base + ([node.module] if node.module else []))
             else:
                 mod = node.module or ""
-            out.append((mod, optional(node, parents), node.lineno))
+            opt = optional(node, parents)
+            out.append((mod, opt, node.lineno))
+            # `from agent import panel` names a module too: check agent.panel as well.
+            if mod.split(".")[0] in PACKAGES:
+                out += [(f"{mod}.{a.name}", opt, node.lineno) for a in node.names if a.name != "*"]
     return out
 
 
@@ -89,9 +93,14 @@ def check_source() -> tuple[list[str], list[str]]:
             if excluded(mod, ex) or "__pycache__" in path.parts:
                 continue
             for name, opt, line in imports(path):
-                if not name or name.split(".")[0] in PACKAGES:
+                if not name:
                     continue
                 where = f"{path.relative_to(ROOT)}:{line}"
+                if name.split(".")[0] in PACKAGES:
+                    hit = excluded(name, ex)
+                    if hit and not opt:
+                        problems.append(f"{where} imports {name}, which the spec excludes ({hit!r})")
+                    continue
                 hit = excluded(name, ex)
                 if hit and not opt:
                     problems.append(f"{where} imports {name}, which the spec excludes ({hit!r})")

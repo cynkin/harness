@@ -22,11 +22,11 @@ datas += collect_data_files("winocr")
 hidden = (collect_submodules("cuse") + collect_submodules("agent")
           + collect_submodules("uiautomation") + collect_submodules("winocr")
           + collect_submodules("comtypes") + ["winrt"])
-hidden = [m for m in hidden if not m.startswith(("cuse.app.window", "agent.panel", "tests"))]
+hidden = [m for m in hidden if not m.startswith(("cuse.app.window", "agent.panel.window", "agent.panel.__main__", "tests"))]
 
 excludes = ["webview", "pywebview", "laya", "torch", "langgraph", "pytest", "_pytest",
             "tkinter", "matplotlib", "IPython", "jupyter", "notebook", "legacy", "tests",
-            "cuse.app.window", "agent.panel"]
+            "cuse.app.window", "agent.panel.window", "agent.panel.__main__"]
 
 a = Analysis(
     [str(ROOT / "packaging" / "server_entry.py")],
