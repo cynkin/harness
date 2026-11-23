@@ -13,6 +13,7 @@ from __future__ import annotations
 import hmac
 import json
 import mimetypes
+import os
 import re
 import secrets
 import subprocess
@@ -59,6 +60,8 @@ class App:
         self.launch = launch or subprocess.Popen    # starts the bench (tests hand in their own)
         self.bench = None                           # the suite run this server started, if any
         self.version = version or _version()
+        from .updates import Updates
+        self.updates = Updates(self.version)
         self.port = 0
         self.closing = threading.Event()
 
@@ -67,6 +70,9 @@ class App:
 
 
 def _version() -> str:
+    # The desktop shell passes its own version: a frozen server may carry no package metadata.
+    if os.getenv("CUSE_APP_VERSION"):
+        return os.environ["CUSE_APP_VERSION"]
     try:
         from importlib.metadata import version
         return version("cuse")
@@ -407,8 +413,21 @@ def schedules(app, **_):
     return [{**s, "installed": s["id"] in installed} for s in schedule.load(root)]
 
 
+def _not_blocked(app):
+    """An update that is required stops new work here too, so an old window cannot skip it."""
+    why = app.updates.blocked()
+    if why:
+        raise ApiError(426, f"{why} Update cuse to start tasks.")
+
+
+@route("GET", "/api/update")
+def update_status(app, query, **_):
+    return app.updates.status(refresh=(query.get("refresh") or [""])[0] == "1")
+
+
 @route("POST", "/api/sessions")
 def create(app, body, **_):
+    _not_blocked(app)
     options = {k: body.get(k) for k in ("mode", "driver", "workdir", "toolsets", "browser", "effort")}
     return 201, {"id": app.runs.start(body.get("goal", ""), options)}
 
@@ -444,12 +463,14 @@ def stop_call(app, sid, call, **_):
 
 @route("POST", "/api/sessions/{sid}/resume")
 def resume(app, sid, **_):
+    _not_blocked(app)
     app.runs.resume(sid)
     return {"ok": True}
 
 
 @route("POST", "/api/sessions/{sid}/message")
 def message(app, sid, body, **_):
+    _not_blocked(app)
     app.runs.dir(sid)
     app.runs.message(sid, body.get("text", ""))
     return {"ok": True}

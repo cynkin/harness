@@ -8,7 +8,7 @@
 # -Upload puts the installer and then latest.json into the R2 bucket `cuse` under cuse/ with
 # wrangler (it asks you to log in to Cloudflare the first time). Without -Upload the files wait
 # in dist\release\ for you to upload by hand, the installer first and latest.json last.
-param([string]$Notes = "", [switch]$Upload, [string]$Bucket = "cuse", [string]$Base = "https://updates.cynkin.in/cuse")
+param([string]$Notes = "", [switch]$Upload, [switch]$Critical, [string]$MinVersion = "", [string]$Bucket = "cuse", [string]$Base = "https://updates.cynkin.in/cuse")
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
 if (-not $env:TAURI_SIGNING_PRIVATE_KEY) { throw "Set TAURI_SIGNING_PRIVATE_KEY (and its password) first; see the top of this file." }
@@ -35,6 +35,8 @@ $latest = [ordered]@{
     version = $version
     notes = $Notes
     pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+    critical = [bool]$Critical
+    min_version = $MinVersion
     platforms = @{ "windows-x86_64" = @{ signature = (Get-Content $sig -Raw).Trim(); url = "$Base/$name" } }
 }
 $latest | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $out "latest.json") -Encoding utf8

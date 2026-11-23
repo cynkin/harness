@@ -80,3 +80,63 @@ or `agent/` ships. `-Variant all` (everything compiled, same trim) is kept: 188 
 - The built app passes the same checks as today: window opens, server starts, token is
   enforced, a real task runs, no process is left behind.
 - Size and start time are recorded beside the PyInstaller numbers.
+
+## Updates (23 Nov 2026)
+
+**Where things live.** The repository is private, so releases are published elsewhere: the
+public Cloudflare R2 bucket `cuse`, served at `https://updates.cynkin.in/cuse/`. Each release puts
+the NSIS installer there, then `latest.json` (the installer first, so the manifest never points at
+a missing file). The shell's Tauri updater and the server both read
+`https://updates.cynkin.in/cuse/latest.json`; neither needs any GitHub access.
+
+**The manifest** is Tauri's `latest.json` with two more fields:
+
+```json
+{ "version": "0.1.2", "notes": "What changed", "pub_date": "2026-11-23T12:00:00Z",
+  "critical": false, "min_version": "0.1.0",
+  "platforms": { "windows-x86_64": { "url": "https://updates.cynkin.in/cuse/cuse_0.1.2_x64-setup.exe",
+                                     "signature": "<contents of the .sig file>" } } }
+```
+
+**What the app does** (`cuse/app/updates.py`, `cuse/app/ui/ui/update.js`, the shell's
+`install_on_request`):
+- The server reads the manifest at start, when the window gets focus, and every three hours.
+  Only the installed app checks: the shell passes `CUSE_APP_VERSION`, and `CUSE_UPDATE_URL` points
+  at another manifest (a local file for checks). A checkout and the tests never reach the network.
+- A newer release: a banner with "Update now" that can be dismissed (once per version).
+- **Required** when the running version is below `min_version`, or the newer release is
+  `critical`: a screen covers the whole app with only "Update now". Nothing behind it can be reached.
+- The server enforces it as well: while an update is required, starting a run, resuming one and
+  sending a message answer 426 with the reason, so an old page cannot skip the screen.
+- "Update now" emits `cuse-update-now`; the shell checks, stops its server, downloads, verifies
+  the signature against the public key in `tauri.conf.json`, installs and restarts. A tampered
+  file is refused.
+- A failed read (offline, nothing published yet) keeps the last answer; an offline PC is never
+  locked out by a manifest it cannot read.
+
+**Releasing** (`scripts/release.ps1`): raise `version` in `pyproject.toml`, then
+`scripts\release.ps1 -Notes "..." [-Critical] [-MinVersion 0.1.2] -Upload`. It builds, signs,
+writes `latest.json` with `critical` and `min_version`, and uploads with wrangler.
+
+**Signing key (one time, by the owner).** The public key is already in `tauri.conf.json`, so a
+key pair was made before. Use its private half; make a new pair only if it is lost, and then put
+the new public key in `tauri.conf.json` (apps installed with the old key can no longer update
+themselves and need one manual reinstall).
+1. If there is no key: `npx tauri signer generate -w "$env:USERPROFILE\.tauri\cuse.key"` in
+   `desktop\`, and choose a password. Keep the file outside the repository and back it up.
+2. Before a build or release, in that terminal only:
+   `$env:TAURI_SIGNING_PRIVATE_KEY = Get-Content "$env:USERPROFILE\.tauri\cuse.key" -Raw` and
+   `$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = "<the password>"`. The build reads these two;
+   without them it stops at "signing the auto-update package" (the installers are still made).
+3. The first time with `-Upload`, wrangler asks to log in to Cloudflare.
+No session reads, prints, makes or commits this key.
+
+**Re-read on start and on focus.** At start and whenever the window gets focus back, the page
+reads `/api/state` (providers, keys saved, models, presets), the runs, the workspaces and the
+update status again. The server reads `cuse.toml` on every `config()` call (no cache), also in the
+frozen build.
+
+Done when: the update tests pass (`tests/harness/test_app_updates.py`); a local fake manifest
+with `critical: true` shows the blocking screen and the server answers 426 to a new run; a
+non-critical one shows the banner; the shell compiles with `install_on_request`; a release with
+the key set uploads a manifest the installed app reads.

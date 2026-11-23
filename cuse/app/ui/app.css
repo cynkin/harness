@@ -2471,3 +2471,16 @@ h1, h2, h3 { font-family: var(--display); letter-spacing: -.005em; }
 .pn-col:has(> .pn-group ~ .pn-group) .pn-pane, .pn-col:has(> .pn-group ~ .pn-group) .pn-pane * { max-height: none; overflow-y: visible; }
 .pn-col:has(> .pn-group ~ .pn-group) .pn-pane pre, .pn-col:has(> .pn-group ~ .pn-group) .pn-pane .term-out { overflow-x: auto; }
 .pn-col:has(> .pn-group ~ .pn-group) .pn-pane { position: static; inset: auto; height: auto; }
+
+/* Updates: a dismissable banner, or a screen over everything for a required update. */
+.upd-banner { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 60; display: flex; align-items: center; gap: 10px; max-width: min(720px, calc(100vw - 32px)); padding: 8px 8px 8px 14px; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--bg-raised); box-shadow: var(--shadow); font-size: 13px; }
+.upd-banner > .icon { width: 16px; height: 16px; color: var(--accent); flex: none; }
+.upd-banner > span:first-of-type { flex: 1; min-width: 0; }
+.upd-block { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 16px; background: var(--bg); }
+.upd-card { max-width: 440px; display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center; }
+.upd-card h2 { font: 600 20px/1.3 var(--display); margin: 0; }
+.upd-card p { margin: 0; color: var(--text-2); line-height: 1.5; }
+.upd-icon .icon { width: 28px; height: 28px; color: var(--sig-full, #ff5a5f); }
+.upd-notes { font-size: 13px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; text-align: left; white-space: pre-wrap; }
+.upd-go { justify-content: center; min-width: 160px; height: 38px; margin-top: 4px; }
+.upd-note:empty { display: none; }

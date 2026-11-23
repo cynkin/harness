@@ -6,7 +6,8 @@ import { get, post, enc, hasToken, openStream } from './api.js';
 import { applyChunk, stripUnsafe } from './term.js';
 import { mountTask, showHome, focusComposer } from './views/task.js';
 import { stopCurrent, errorBox } from './views/run.js';
-import { mountNav } from './views/nav.js';
+import { mountNav, loadWorkspaces } from './views/nav.js';
+import { watchUpdates, checkUpdate } from './ui/update.js';
 import { openPalette } from './views/palette.js';
 import { mountSettings } from './views/settings.js';
 import { mountHarness } from './views/harness.js';
@@ -521,6 +522,17 @@ async function boot() {
   else touch('current');
   requestAnimationFrame(() => requestAnimationFrame(ready));
   setInterval(() => { if (state.sessions.some((s) => isLive(s.status))) refreshSessions(); }, 15000);
+  watchUpdates();
+  // Back to the window: read everything again from the server (providers, keys, models,
+  // workspaces, runs, updates); nothing is trusted from what this page held before.
+  let lastRead = Date.now();
+  const reread = () => {
+    if (Date.now() - lastRead < 2000) return;
+    lastRead = Date.now();
+    refreshInfo().catch(() => {}); refreshSessions(); loadWorkspaces().catch(() => {}); checkUpdate(true);
+  };
+  addEventListener('focus', reread);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) reread(); });
 }
 
 function ready() { document.documentElement.classList.remove('booting'); }

@@ -30,42 +30,35 @@ fn error_box(text: &str) {
     unsafe { MessageBoxW(std::ptr::null_mut(), t.as_ptr(), c.as_ptr(), MB_OK | MB_ICONERROR) };
 }
 
-fn ask_box(text: &str) -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_ICONQUESTION, MB_YESNO};
-    let (t, c) = (wide(text), wide("cuse update"));
-    unsafe { MessageBoxW(std::ptr::null_mut(), t.as_ptr(), c.as_ptr(), MB_YESNO | MB_ICONQUESTION) == IDYES }
-}
-
-// Updates (docs/designs/next-features.md, 10): at start and once a day, read
-// https://updates.cynkin.in/cuse/latest.json. The update is verified against the public key in
-// tauri.conf.json (the private key stays with the owner); a tampered file is refused by the
-// plugin. The person is asked first; sessions and settings in %APPDATA%\cuse are untouched.
-fn watch_updates(handle: tauri::AppHandle) {
-    use tauri_plugin_updater::UpdaterExt;
-    tauri::async_runtime::spawn(async move {
-        loop {
-            if let Ok(updater) = handle.updater() {
-                if let Ok(Some(update)) = updater.check().await {
-                    let q = format!(
-                        "cuse {} is available (you have {}). Install it now? cuse restarts; your sessions and settings stay.",
-                        update.version, update.current_version
-                    );
-                    if ask_box(&q) {
-                        kill(&mut handle.state::<Server>().0.lock().unwrap());
-                        if update.download_and_install(|_, _| {}, || {}).await.is_ok() {
-                            handle.restart();
-                        }
-                        error_box("The update could not be installed. cuse will try again tomorrow.");
+// Updates (docs/designs/distribution.md, "Updates"): the server reads the manifest and the page
+// shows a banner, or a blocking screen for a required update. "Update now" in the page emits
+// cuse-update-now; this installs it. The download is verified against the public key in
+// tauri.conf.json (the private key stays with the owner); a tampered file is refused.
+fn install_on_request(handle: tauri::AppHandle) {
+    use tauri::Listener;
+    let h = handle.clone();
+    handle.listen("cuse-update-now", move |_| {
+        let handle = h.clone();
+        tauri::async_runtime::spawn(async move {
+            use tauri_plugin_updater::UpdaterExt;
+            let update = match handle.updater() {
+                Ok(u) => u.check().await,
+                Err(e) => Err(e),
+            };
+            match update {
+                Ok(Some(update)) => {
+                    kill(&mut handle.state::<Server>().0.lock().unwrap());
+                    if update.download_and_install(|_, _| {}, || {}).await.is_ok() {
+                        handle.restart();
                     }
+                    error_box("The update could not be installed. Start cuse again to retry.");
+                    handle.exit(1);
                 }
+                Ok(None) => error_box("No update was found to install. Try again later."),
+                Err(e) => error_box(&format!("The update could not be checked: {e}")),
             }
-            tokio_sleep(Duration::from_secs(24 * 3600)).await;
-        }
+        });
     });
-}
-
-async fn tokio_sleep(d: Duration) {
-    let _ = tauri::async_runtime::spawn_blocking(move || std::thread::sleep(d)).await;
 }
 
 fn open_in_browser(url: &Url) {
@@ -89,7 +82,7 @@ fn kill(child: &mut Option<Child>) {
 }
 
 /// Start the server, returning the child and its (port, token), or a message for the person.
-fn start_server(exe: PathBuf, log: PathBuf) -> Result<(Child, u16, String), String> {
+fn start_server(exe: PathBuf, log: PathBuf, version: &str) -> Result<(Child, u16, String), String> {
     if let Some(dir) = log.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -98,6 +91,7 @@ fn start_server(exe: PathBuf, log: PathBuf) -> Result<(Child, u16, String), Stri
         .unwrap_or_else(|_| Stdio::null());
     let mut child = Command::new(&exe)
         .args(["--no-window", "--parent-pid", &std::process::id().to_string()])
+        .env("CUSE_APP_VERSION", version)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(stderr)
@@ -141,7 +135,8 @@ fn main() {
         .setup(|app| {
             let exe = app.path().resource_dir()?.join("server").join("cuse-server.exe");
             let log = app.path().app_log_dir()?.join("server.log");
-            let (child, port, token) = match start_server(exe, log) {
+            let version = app.package_info().version.to_string();
+            let (child, port, token) = match start_server(exe, log, &version) {
                 Ok(v) => v,
                 Err(msg) => {
                     error_box(&msg);
@@ -169,7 +164,7 @@ fn main() {
                 .build()?;
             // Without a real public key yet the updater stays off; the app itself still starts.
             if app.handle().plugin(tauri_plugin_updater::Builder::new().build()).is_ok() {
-                watch_updates(app.handle().clone());
+                install_on_request(app.handle().clone());
             }
             Ok(())
         })
