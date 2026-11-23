@@ -574,6 +574,14 @@ def checkpoint(app, sid, body, **_):
     return app.runs.checkpoint(sid, str(body.get("label") or ""))
 
 
+@route("POST", "/api/sessions/{sid}/from-prompt")
+def from_prompt(app, sid, body, **_):
+    """Branch, Retry or Edit at one of the person's prompts: body {seq, action, text}."""
+    if body.get("action") != "branch":
+        _not_blocked(app)
+    return 201, app.runs.from_prompt(sid, _seq(body), str(body.get("action") or ""), body.get("text"))
+
+
 @route("POST", "/api/sessions/{sid}/rewind")
 def rewind(app, sid, body, **_):
     app.runs.dir(sid)

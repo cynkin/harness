@@ -325,6 +325,38 @@ class Runs:
         (fork.dir / "app.json").write_text(json.dumps(self._options(sid)), encoding="utf-8")
         return {"id": fork.id, "restored": restored}
 
+    def from_prompt(self, sid: str, seq: int, action: str, text: str | None = None) -> dict:
+        """Branch, Retry or Edit at one of the person's prompts (docs/designs/app.md, "Per-prompt
+        actions"). The run is forked to just before that prompt; the original is kept. branch
+        makes the fork and runs nothing (the page puts the prompt in its box); retry sends the same
+        prompt again; edit sends `text`. At the first prompt (the goal) there is nothing before it:
+        retry and edit start a new run with the same settings, branch returns no id. Files the run
+        changed are not put back (rewind to a checkpoint does that)."""
+        if action not in ("branch", "retry", "edit"):
+            raise Refused("Unknown action.", 400)
+        if sid in self.live:
+            raise Refused("Stop the run first.")
+        session = self._load(sid)
+        events = session.events()
+        at = next((e for e in events if e["seq"] == seq), None)
+        if at is None or not (at["type"] == "start" or (at["type"] == "user" and at.get("follow_up"))):
+            raise Refused("That is not one of your prompts.", 404)
+        original = at.get("goal") if at["type"] == "start" else (at.get("request") or at.get("content") or "")
+        prompt = str(text if action == "edit" else original or "").strip()
+        if action != "branch" and not prompt:
+            raise Refused("Write the prompt.", 400)
+        options = self._options(sid)
+        if at["type"] == "start":
+            if action == "branch":
+                return {"id": None, "text": prompt}
+            return {"id": self.start(prompt, options), "text": prompt}
+        before = max(e["seq"] for e in events if e["seq"] < seq)
+        fork = session.fork(before)
+        (fork.dir / "app.json").write_text(json.dumps(options), encoding="utf-8")
+        if action != "branch":
+            self.follow_up(fork.id, prompt)
+        return {"id": fork.id, "text": prompt}
+
     def _command(self, text: str, options: dict | None = None) -> str:
         """`/name args` typed in the composer: a custom command becomes the request (parity F2)."""
         if not text.startswith("/"):

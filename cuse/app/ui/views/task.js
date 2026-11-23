@@ -13,8 +13,8 @@ import { md } from '../ui/markdown.js';
 import { openShortcuts } from '../ui/shortcuts.js';
 import { get, post, enc } from '../api.js';
 import { summarize } from '../summary.js';
-import { toast, loadRun, refreshSessions, openSettings, togglePinnedSession } from '../app.js';
-import { confirmSheet, openPreview } from './sheets.js';
+import { toast, loadRun, refreshSessions, openSettings, togglePinnedSession, openTask, openNewTask } from '../app.js';
+import { confirmSheet, openPreview, sheet } from './sheets.js';
 import {
   verdictOf, planOf, lastEnd, totals, act, stopCurrent, addCheckpoint, removeRun, exportRun, menuButton,
   approvalCard, questionCard, termBlock, updateBlocks, tickBlocks, refreshContext, meterInfo, kTokens, skeleton, errorBox, fail, timeOf,
@@ -539,9 +539,59 @@ function stepsGroup(events, current) {
 }
 
 function you(text, kind, e) {
-  return h('article', { class: `msg you${kind ? ` ${kind}` : ''}` },
+  const box = h('article', { class: `msg you${kind ? ` ${kind}` : ''}` },
     h('div', { class: 'msg-who' }, kind === 'note' ? 'Your note' : 'You', h('span', { class: 'msg-time num' }, timeOf(e))),
     h('div', { class: 'msg-text md' }, md(text)));
+  box.append(promptActions(text, kind === 'note' ? null : e));
+  return box;
+}
+
+// Per-prompt actions (docs/designs/app.md, "Per-prompt actions"): under each of the person's
+// prompts, how long ago, then Branch, Retry, Edit and Copy, shown on hover. A note gets Copy only.
+function ago(t) {
+  const s = Math.max(0, (Date.now() - toMs(t)) / 1000);
+  const n = (v, w) => `${v} ${w}${v === 1 ? '' : 's'} ago`;
+  if (s < 45) return 'just now';
+  if (s < 3600) return n(Math.max(1, Math.round(s / 60)), 'minute');
+  if (s < 86400) return n(Math.round(s / 3600), 'hour');
+  return n(Math.round(s / 86400), 'day');
+}
+function promptActions(text, e) {
+  const sid = state.current;
+  const act = (ic, label, fn) => h('button', { class: 'pa-btn', type: 'button', 'aria-label': label, 'data-tip': label, title: label, onclick: fn }, icon(ic));
+  const go = async (action, newText) => {
+    try {
+      const out = await post(`/api/sessions/${enc(sid)}/from-prompt`, { seq: e.seq, action, text: newText });
+      await refreshSessions();
+      if (!out.id) { openNewTask(out.text); return; }
+      await loadRun(out.id).catch(() => {});
+      openTask(out.id);
+      if (action === 'branch') requestAnimationFrame(() => el.dock?.draft(out.text));
+    } catch (err) { toast(err.message, 'error'); }
+  };
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(text); toast('Prompt copied.'); } catch { toast('Copy did not work here.', 'error'); }
+  };
+  const t = e?.t;
+  return h('div', { class: 'prompt-actions' },
+    t ? h('span', { class: 'pa-time', title: timeOf(e) }, ago(t)) : null,
+    e ? act('branch', 'Branch: a new conversation from here', () => go('branch')) : null,
+    e ? act('retry', 'Retry: run this prompt again from here', () => go('retry')) : null,
+    e ? act('pencil', 'Edit: change the prompt and run it from here', () => editPrompt(text, (v) => go('edit', v))) : null,
+    act('copy', 'Copy the prompt', copy));
+}
+function editPrompt(text, done) {
+  const ta = h('textarea', { class: 'input', rows: '5', 'aria-label': 'The prompt' });
+  ta.value = text;
+  const run = button('Run', () => { const v = ta.value.trim(); if (!v) return ta.focus(); s.close(); done(v); }, { kind: 'primary' });
+  const s = sheet({
+    title: 'Edit and run from here',
+    body: h('div', { class: 'sheet-body' },
+      h('p', { class: 'muted small' }, 'A new branch is made from just before this prompt and runs the edited one. This conversation is kept; files it changed are not put back.'),
+      ta, h('div', { class: 'sheet-foot' }, h('span', { class: 'spacer' }), button('Cancel', () => s.close(), { kind: 'quiet' }), run)),
+  });
+  ta.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); run.click(); } });
+  setTimeout(() => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }, 50);
 }
 
 /** An earlier turn's answer. A doubted or unconfirmed one keeps its amber mark. */

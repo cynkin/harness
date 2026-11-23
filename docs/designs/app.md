@@ -267,3 +267,27 @@ Done when: each of the above works on the mock and in the real window, and the t
 
 Done when: no `.pn-bar` is shown; opening a pane from the top bar adds it at the bottom and in
 view; the folder icon opens the picker without the New task screen; the tests pass.
+
+## Per-prompt actions (23 Nov)
+
+Under each of the person's prompts (the goal and every follow-up), quiet until hovered (always shown
+on touch): how long ago ("4 minutes ago", the clock time as its tooltip), then four icon buttons.
+
+- **Branch** (branch icon): a new conversation from this point. The run is forked to just before
+  the prompt (`Session.fork`, as rewind does); nothing runs, and the prompt waits in the fork's box.
+- **Retry** (circular arrow): the same fork, and the same prompt sent again.
+- **Edit** (pencil): a sheet with the prompt; Run makes the fork and sends the edited text.
+- **Copy**: the prompt's text to the clipboard.
+
+At the goal there is nothing before it: Retry and Edit start a new run with the same settings, and
+Branch opens New task with the goal filled in. A note sent during a run gets Copy only. The original
+conversation is always kept; files a run changed are not put back (rewind to a checkpoint does that).
+A running task must be stopped first. Retry and Edit start work, so they are refused while an
+update is required.
+
+Server: `POST /api/sessions/{sid}/from-prompt` `{seq, action: branch|retry|edit, text}` returns
+`{id, text}` (`id` null for Branch at the goal). `Runs.from_prompt` does the work.
+
+Done when: the four buttons show under each prompt with their tooltips; Retry and Edit make a
+fork that runs the prompt (`test_branch_retry_and_edit_at_a_prompt`); Branch makes a fork that runs
+nothing; the original keeps all its turns.

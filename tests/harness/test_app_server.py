@@ -531,3 +531,42 @@ def test_workspaces_add_and_an_existing_folder_is_selected(make, tmp_path):
     assert [x["name"] for x in c.call("GET", "/api/workspaces")[1]] == ["Website"]
     assert c.call("POST", "/api/workspaces", {"name": "x", "folder": str(tmp_path / "missing")})[0] == 400
     assert c.call("POST", "/api/workspaces/remove", {"folder": str(site)})[1] == {"removed": True}
+
+
+def test_branch_retry_and_edit_at_a_prompt(make):
+    c = make([reply(PLAN), reply(done("1"))], [reply(PLAN), reply(done("2"))],
+             [reply(PLAN), reply(done("3"))], [reply(PLAN), reply(done("4"))], [reply(PLAN), reply(done("5"))])
+    status = lambda sid: c.call("GET", f"/api/sessions/{sid}/events")[1]["status"]  # noqa: E731
+    sid = c.call("POST", "/api/sessions", {"goal": "first thing"})[1]["id"]
+    wait_for(lambda: status(sid) == "done")
+    assert c.call("POST", f"/api/sessions/{sid}/follow_up", {"text": "second thing"})[0] == 200
+    wait_for(lambda: status(sid) == "done" and sum(e["type"] == "end" for e in c.call("GET", f"/api/sessions/{sid}/events")[1]["events"]) == 2)
+    events = c.call("GET", f"/api/sessions/{sid}/events")[1]["events"]
+    start = next(e["seq"] for e in events if e["type"] == "start")
+    second = next(e["seq"] for e in events if e["type"] == "user" and e.get("follow_up"))
+
+    # Retry: a fork up to before the prompt, the same prompt sent again; the original is kept.
+    st, body, _ = c.call("POST", f"/api/sessions/{sid}/from-prompt", {"seq": second, "action": "retry"})
+    assert st == 201 and body["id"] != sid and body["text"] == "second thing"
+    wait_for(lambda: status(body["id"]) == "done")
+    fork = c.call("GET", f"/api/sessions/{body['id']}/events")[1]["events"]
+    asks = [e["request"] for e in fork if e["type"] == "user" and e.get("follow_up")]
+    assert asks == ["second thing"] and sum(e["type"] == "end" for e in fork) == 2
+
+    # Edit: the new text instead.
+    st, body, _ = c.call("POST", f"/api/sessions/{sid}/from-prompt", {"seq": second, "action": "edit", "text": "other thing"})
+    wait_for(lambda: status(body["id"]) == "done")
+    fork = c.call("GET", f"/api/sessions/{body['id']}/events")[1]["events"]
+    assert [e["request"] for e in fork if e["type"] == "user" and e.get("follow_up")] == ["other thing"]
+
+    # Branch: the fork only; nothing runs.
+    st, body, _ = c.call("POST", f"/api/sessions/{sid}/from-prompt", {"seq": second, "action": "branch"})
+    fork = c.call("GET", f"/api/sessions/{body['id']}/events")[1]["events"]
+    assert st == 201 and sum(e["type"] == "end" for e in fork) == 1 and body["text"] == "second thing"
+
+    # At the goal: retry starts a new run; branch hands the text back.
+    st, body, _ = c.call("POST", f"/api/sessions/{sid}/from-prompt", {"seq": start, "action": "retry"})
+    wait_for(lambda: status(body["id"]) == "done")
+    assert c.call("POST", f"/api/sessions/{sid}/from-prompt", {"seq": start, "action": "branch"})[1] == {"id": None, "text": "first thing"}
+    assert c.call("POST", f"/api/sessions/{sid}/from-prompt", {"seq": start + 1, "action": "retry"})[0] == 404
+    assert c.call("POST", f"/api/sessions/{sid}/from-prompt", {"seq": start, "action": "nope"})[0] == 400
