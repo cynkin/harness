@@ -13,6 +13,7 @@ import argparse
 import ctypes
 import json
 import socket
+import os
 import sys
 import threading
 from pathlib import Path
@@ -92,7 +93,9 @@ def main(argv=None) -> int:
     parser.add_argument("--parent-pid", type=int, help="exit when this process is gone")
     args = parser.parse_args(argv)
 
-    out = sys.stdout
+    # Started by double-click, the windowed build has no stdout or stderr: write nowhere then.
+    if sys.stderr is None: sys.stderr = open(os.devnull, "w")
+    out = sys.stdout or open(os.devnull, "w")
     sys.stdout = sys.stderr                     # stdout carries only the ready line
     home = store.ensure_home()
     hub = Hub()
