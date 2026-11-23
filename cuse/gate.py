@@ -1744,13 +1744,15 @@ class Gate:
                                             f"{str(e)[:200]}), so it is not run"), None
         # Keep the log readable: an ask or a deny, and an allow that a rule or a remembered answer
         # made; a plain allow (nothing to ask) is not an approval event.
-        if decision.verdict != "allow":
+        failure = decision.reason if decision.kind == "error" else ""     # kept for the log (23 Nov:
+        if decision.verdict != "allow":                                    # 14 failures left no trace)
             decision = Decision(decision.verdict, decision.kind, plain(decision, call, self.config.mode),
                                 decision.source, decision.rule, decision.where)
         if self._loggable(decision, call, tool, ctx):
             came = {k: getattr(decision, k) for k in ("source", "rule", "where") if getattr(decision, k)}
             _log(ctx, "approval", tool=tool.name, kind=decision.kind, verdict=decision.verdict,
-                 reason=decision.reason, confidence=confidence, **came)
+                 reason=decision.reason, confidence=confidence, **came,
+                 **({"failure": failure} if failure else {}))
         return decision
 
     def _loggable(self, decision, call, tool, ctx) -> bool:

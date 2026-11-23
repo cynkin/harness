@@ -373,6 +373,7 @@ class Run:
         self.over_limit_logged = False
         self.early_at = None            # the prompt size after the last early stub pass (O4)
         self.waited = False             # the last surface-free call was wait: a re-read is no repeat
+        self.person_wait = 0.0          # seconds spent waiting on the person's approvals
         self.allowed_notes: dict[str, str] = {}     # call id -> the gate's note on an allowed call
         # Where a call's time went (bridge.md section 3): call id -> the gate's seconds, and the
         # tool's own split (waiting for the surface, building the observation).
@@ -569,7 +570,7 @@ class Run:
         """The name of a used-up budget, or "". Queues the 80% warning once per budget."""
         limit = self.ctx.config.limit
         used = {"steps": (self.steps, limit("steps")),
-                "seconds": (int(time.monotonic() - self.started), limit("seconds")),
+                "seconds": (int(time.monotonic() - self.started - getattr(self, "person_wait", 0.0)), limit("seconds")),
                 "tokens": (self.usage.prompt + self.usage.completion, limit("tokens"))}
         by = self.ctx.config.limit_by()
         if by == "cost":                            # [limits] limit_by = "cost": USD caps, not tokens
@@ -879,7 +880,9 @@ class Run:
                 answer = "no"           # nobody to ask: deny
             else:
                 try:
+                    asked_at = time.monotonic()
                     answer = self.ctx.approver.ask(tool, args, decision)
+                    self.person_wait += time.monotonic() - asked_at   # the person's time is not the run's
                 except Exception:
                     answer = "no"
             if answer in ("session", "always"):
@@ -1020,6 +1023,11 @@ class Run:
             store.saw(source, result.text, step=self.steps, where=where[:120])
         except Exception:
             pass                        # labelling never stops a run; the gate then sees less
+
+    def run_seconds(self) -> float:
+        """Seconds the run has worked: wall time less the time it waited for the person (23 Nov:
+        a run with 14 approvals ran out of its 900 s mostly while waiting on them)."""
+        return time.monotonic() - self.started - getattr(self, "person_wait", 0.0)
 
     def sync_milestones(self) -> None:
         """The plan's steps are the milestones. A step the plan marks done closes its milestone
@@ -1354,7 +1362,7 @@ class Run:
         with self.tally:
             used = self.usage.prompt + self.usage.completion
         return {"tokens": max(0, int(limit("tokens") or 0) - used),
-                "seconds": max(0, int(limit("seconds") or 0) - int(time.monotonic() - self.started))}
+                "seconds": max(0, int(limit("seconds") or 0) - int(time.monotonic() - self.started - getattr(self, "person_wait", 0.0)))}
 
     def refresh_mcp(self) -> None:
         """A server said its tool list changed: list it again, and swap its tools in this run.
