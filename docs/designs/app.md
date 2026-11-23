@@ -270,7 +270,7 @@ view; the folder icon opens the picker without the New task screen; the tests pa
 
 ## Per-prompt actions (23 Nov)
 
-Under each of the person's prompts (the goal and every follow-up), quiet until hovered (always shown
+Under each of the person's prompts (the goal and every follow-up), on their own line below the bubble and right-aligned, quiet until hovered (always shown
 on touch): how long ago ("4 minutes ago", the clock time as its tooltip), then four icon buttons.
 
 - **Branch** (branch icon): a new conversation from this point. The run is forked to just before

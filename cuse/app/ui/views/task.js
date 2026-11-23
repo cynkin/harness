@@ -542,8 +542,8 @@ function you(text, kind, e) {
   const box = h('article', { class: `msg you${kind ? ` ${kind}` : ''}` },
     h('div', { class: 'msg-who' }, kind === 'note' ? 'Your note' : 'You', h('span', { class: 'msg-time num' }, timeOf(e))),
     h('div', { class: 'msg-text md' }, md(text)));
-  box.append(promptActions(text, kind === 'note' ? null : e));
-  return box;
+  // The time and actions sit on their own line under the bubble, right-aligned.
+  return h('div', { class: 'you-wrap' }, box, promptActions(text, kind === 'note' ? null : e));
 }
 
 // Per-prompt actions (docs/designs/app.md, "Per-prompt actions"): under each of the person's

@@ -2495,3 +2495,7 @@ h1, h2, h3 { font-family: var(--display); letter-spacing: -.005em; }
 .pa-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .pa-btn .icon { width: 14px; height: 14px; }
 @media (hover: none) { .prompt-actions { opacity: 1; } }
+.you-wrap { display: flex; flex-direction: column; align-items: flex-end; }
+.you-wrap > .msg.you { align-self: auto; }
+.you-wrap > .prompt-actions { margin-top: 2px; }
+.you-wrap:hover .prompt-actions, .you-wrap:focus-within .prompt-actions { opacity: 1; }
