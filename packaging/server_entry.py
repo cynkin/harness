@@ -30,8 +30,9 @@ def seed_skills() -> None:
 
 
 # Libraries cuse/ and agent/ import inside functions: a trimmed build must still have them.
+# packaging/check_imports.py passes the full list, read from the source, in CUSE_SELFTEST_MODULES.
 LAZY = ("mcp", "prompt_toolkit", "psutil", "pypdf", "rich", "winocr", "winrt", "PIL.ImageGrab",
-        "tkinter.filedialog", "websockets", "requests", "uiautomation", "comtypes.client")
+        "websockets", "requests", "uiautomation", "comtypes.client")
 
 
 def selftest() -> int:
@@ -42,14 +43,17 @@ def selftest() -> int:
     from cuse.tools import registry
     registry.load()
     failed = dict(registry.failed)
-    for name in LAZY:
+    import os
+    extra = [n for n in os.getenv("CUSE_SELFTEST_MODULES", "").split(",") if n]
+    names = list(dict.fromkeys([*LAZY, *extra]))
+    for name in names:
         try:
             importlib.import_module(name)
         except Exception as e:  # noqa: BLE001 - report every kind of failure
             failed[name] = f"{type(e).__name__}: {e}"
     for name, why in failed.items():
         print(f"FAILED {name}: {why}")
-    print(f"selftest: {len(registry.MODULES)} tool modules, {len(LAZY)} libraries, {len(failed)} failed")
+    print(f"selftest: {len(registry.MODULES)} tool modules, {len(names)} libraries, {len(failed)} failed")
     return 1 if failed else 0
 
 

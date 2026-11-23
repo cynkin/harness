@@ -88,20 +88,21 @@ _picking = threading.Lock()
 
 
 def _pick_folder(start: str = "") -> str:
-    """The native folder dialog (tkinter), on top of other windows; "" when cancelled."""
+    """The Windows folder dialog, on top of other windows; "" when cancelled. It runs in a
+    PowerShell -STA child (pick_folder.ps1, IFileOpenDialog), so the frozen server needs no GUI
+    module of its own (tkinter is not bundled). The start folder goes in an environment variable,
+    never into the command line."""
     if not _picking.acquire(blocking=False):
         raise ApiError(409, "A folder dialog is already open.")
     try:
-        import tkinter
-        from tkinter import filedialog
-        root = tkinter.Tk()
-        root.withdraw()
-        root.attributes("-topmost", True)
-        try:
-            return filedialog.askdirectory(parent=root, initialdir=start or None, mustexist=True,
-                                           title="Choose the working folder") or ""
-        finally:
-            root.destroy()
+        script = Path(__file__).with_name("pick_folder.ps1")
+        env = {**os.environ, "CUSE_PICK_START": start or ""}
+        done = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+            capture_output=True, env=env, timeout=3600, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if done.returncode != 0:
+            raise ApiError(500, "The folder dialog could not open. " + done.stderr.decode("utf-8", "replace").strip()[:300])
+        return done.stdout.decode("utf-8", "replace").strip()
     finally:
         _picking.release()
 

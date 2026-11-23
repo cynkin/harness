@@ -9,6 +9,7 @@ ROOT = Path(SPECPATH).parent
 
 datas = [
     (str(ROOT / "cuse" / "app" / "ui"), "cuse/app/ui"),
+    (str(ROOT / "cuse" / "app" / "pick_folder.ps1"), "cuse/app"),   # the folder dialog (server._pick_folder)
     (str(ROOT / "cuse.toml"), "defaults"),
     (str(ROOT / "policy.toml"), "defaults"),
     (str(ROOT / "skills"), "defaults/skills"),
