@@ -761,6 +761,8 @@ def screen_key(args: dict, ctx: Context) -> ToolResult:
     shot = _st(ctx).get("shot")
     if shot is None:
         return _refuse("no window has been looked at: screen_find first.")
+    if args.get("scancode"):
+        return _scan_keys(ctx, shot, combos)
     gui = primitives.pyautogui
     for combo in combos:
         if not _front(shot.hwnd):
@@ -771,6 +773,196 @@ def screen_key(args: dict, ctx: Context) -> ToolResult:
     return ToolResult(f"Pressed {' '.join('+'.join(c) for c in combos)} in {_where(shot)}."
                       + (" The window changed." + _st(ctx).get("change", "") if whole else " Nothing visibly changed."),
                       changed=whole)
+
+
+def _real_input_turn(ctx: Context) -> ToolResult | None:
+    """Before game input (the person's real keyboard and mouse): the screen unlocked, the person's
+    turn respected and their own input paused (background-input.md: their pause wins)."""
+    from agent import primitives
+    if (r := _turn(ctx)):
+        return r
+    try:
+        primitives.check_unlocked()
+        primitives.check_turn()
+        primitives.wait_for_pause()
+        primitives.check_unlocked()
+    except Exception as e:
+        return _refuse(f"nothing was sent: {clean_text(str(e))[:160]}")
+    return None
+
+
+def clean_text(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _vks(combo: list[str]) -> list[int]:
+    """Virtual keys for a combo of app._keys names: modifiers, named keys, single characters."""
+    from agent import primitives
+    app = _app()
+    out = []
+    for k in combo:
+        if k in primitives.SCAN_MODIFIERS:
+            out.append(primitives.SCAN_MODIFIERS[k])
+        elif k in app.VK:
+            out.append(app.VK[k])
+        elif len(k) == 1:
+            code = ctypes_vk(k)
+            if code < 0:
+                raise ValueError(f"{k!r} has no key on this keyboard layout")
+            if code & 0x100:
+                out.append(0x10)            # shift for a capital or a symbol
+            out.append(code & 0xFF)
+        else:
+            raise ValueError(f"unknown key {k!r}")
+    return out
+
+
+def ctypes_vk(ch: str) -> int:
+    import ctypes
+    return ctypes.windll.user32.VkKeyScanW(ord(ch)) if ch else -1
+
+
+def _scan_keys(ctx: Context, shot, combos) -> ToolResult:
+    """screen_key(scancode=true): hardware scan codes, for games and windows that read raw input."""
+    if _own():
+        return _refuse(OWN_REAL_INPUT)
+    from agent import primitives
+    try:
+        chords = [_vks(c) for c in combos]
+    except ValueError as e:
+        return _refuse(f"{e}.")
+    if (r := _real_input_turn(ctx)):
+        return r
+    for chord in chords:
+        if not _front(shot.hwnd):
+            return _refuse(f"stopped: {_where(shot)} is no longer in front, so the keys left were not sent.")
+        primitives.send_scan_chord(chord)
+    after, _, whole = _after(ctx, shot)
+    return ToolResult(f"Pressed {' '.join('+'.join(c) for c in combos)} as scan codes in {_where(shot)}."
+                      + (" The window changed." + _st(ctx).get("change", "") if whole else " Nothing visibly changed."),
+                      changed=whole, data={"input": "scancode"})
+
+
+def screen_move(args: dict, ctx: Context) -> ToolResult:
+    """The pointer moved by an amount, as a mouse moves it (games that read raw input: look, aim)."""
+    if _own():
+        return _refuse(OWN_REAL_INPUT)
+    from agent import primitives
+    shot = _st(ctx).get("shot")
+    if shot is None:
+        return _refuse("no window has been looked at: screen_find first.")
+    try:
+        dx, dy = int(args.get("dx")), int(args.get("dy"))
+        steps = int(args.get("steps") or 1)
+    except (TypeError, ValueError):
+        return _refuse("dx, dy and steps must be whole numbers.")
+    if abs(dx) > 5000 or abs(dy) > 5000 or not 1 <= steps <= 100:
+        return _refuse("dx and dy are at most 5000, steps 1 to 100.")
+    if not _front(shot.hwnd):
+        return _refuse(f"{_where(shot)} is not in front: bring it forward with screen_click first.")
+    if (r := _real_input_turn(ctx)):
+        return r
+    primitives.move_relative(dx, dy, steps)
+    after, _, whole = _after(ctx, shot)
+    return ToolResult(f"Moved the pointer by ({dx}, {dy}) in {steps} step(s) in {_where(shot)}."
+                      + (" The window changed." + _st(ctx).get("change", "") if whole else " Nothing visibly changed."),
+                      changed=whole, data={"input": "relative"})
+
+
+WATCH_MAX = 120.0                   # seconds a watch may last
+WATCH_MIN_MS = 100
+
+
+def _watch_box(ctx: Context, shot, region: str):
+    """The window-relative box to watch: "" the whole window, a mark number, or "x,y,w,h"."""
+    region = (region or "").strip()
+    if not region:
+        return (0, 0, shot.image.width, shot.image.height)
+    if region.isdigit():
+        r = next((x for x in _st(ctx).get("regions") or () if x.n == int(region)), None)
+        if r is None:
+            raise ValueError(f"there is no mark {region}: screen_find lists the marks")
+        return tuple(r.box)
+    parts = [int(p) for p in region.replace(" ", "").split(",")]
+    if len(parts) != 4 or parts[2] <= 0 or parts[3] <= 0:
+        raise ValueError("region is empty, a mark number, or x,y,width,height in the window")
+    x, y, w, h = parts
+    return (max(0, x), max(0, y), min(shot.image.width, x + w), min(shot.image.height, y + h))
+
+
+def watch_done(until: str, prev, frame, still_for: float, text_now: str, ask=None) -> str:
+    """Why the watch ends with this frame, or "". `until`: "change", "still", "text:<words>", or a
+    description `ask(frame)` judges (only on a frame that changed)."""
+    from agent.native import sight
+    moved = prev is not None and sight.changed(prev, frame)
+    u = (until or "change").strip()
+    if u.lower() == "change":
+        return "it changed" if moved else ""
+    if u.lower() == "still":
+        return "it stopped changing" if still_for >= 1.0 else ""
+    if u.lower().startswith("text:"):
+        want = _norm(u[5:])
+        return f"{u[5:].strip()!r} shows" if want and want in _norm(text_now) else ""
+    if (moved or prev is None) and ask is not None:
+        return f"seen: {u}" if ask(frame) else ""
+    return ""
+
+
+def screen_watch(args: dict, ctx: Context) -> ToolResult:
+    """Watch a region of the window last looked at until something happens or time runs out,
+    with no reply from the model per frame. Real-time play (reactions under a second) is out of
+    reach of any model in the loop; turn-based games, editors and canvas apps are not."""
+    from agent.native import sight
+    shot = _st(ctx).get("shot")
+    if shot is None:
+        return _refuse("no window has been looked at: screen_find first.")
+    until = str(args.get("until") or "change").strip()
+    every = max(WATCH_MIN_MS, int(args.get("every_ms") or 500)) / 1000
+    limit = min(WATCH_MAX, max(0.5, float(args.get("max_seconds") or 10)))
+    try:
+        box = _watch_box(ctx, shot, str(args.get("region") or ""))
+    except ValueError as e:
+        return _refuse(f"{e}.")
+    words = until.lower() not in ("change", "still") and not until.lower().startswith("text:")
+    ask = None
+    if words and sending(ctx, shot):
+        def ask(frame):
+            small, _ = _small(frame)
+            raw = ask_vision(ctx, small, f"Has this happened in the picture: {until}? Answer only yes or no.")
+            return raw.strip().lower().startswith("yes")
+    elif words:
+        until = "text:" + until             # no model may see it: its words must show
+    start, prev, frames, still_since, why, text = time.monotonic(), None, 0, time.monotonic(), "", ""
+    while time.monotonic() - start < limit:
+        if ctx.cancel.is_set():
+            why = "the run was stopped"
+            break
+        now = _capture(ctx, shot.hwnd)
+        if now is None:
+            why = "the window is gone or cannot be seen"
+            break
+        frame = now.image.crop(box)
+        frames += 1
+        if prev is not None and sight.changed(prev, frame):
+            still_since = time.monotonic()
+        if until.lower().startswith("text:"):
+            try:
+                text = " ".join(t for t, _ in sight.ocr_regions(frame))
+            except Exception:
+                text = ""
+        why = watch_done(until, prev, frame, time.monotonic() - still_since, text, ask)
+        if why:
+            _st(ctx)["shot"] = now
+            break
+        prev = frame
+        time.sleep(every)
+    seconds = round(time.monotonic() - start, 1)
+    if not why:
+        return ToolResult(f"Watched {_where(shot)} for {seconds} s ({frames} frames): {until!r} did not happen.",
+                          ok=True, changed=False, data={"frames": frames, "seconds": seconds, "met": False})
+    return ToolResult(f"Watched {_where(shot)} for {seconds} s ({frames} frames): {why}."
+                      + (f" Text there now: {text[:300]}" if text else "") + " Look again (screen_find) before acting.",
+                      changed=True, data={"frames": frames, "seconds": seconds, "met": True})
 
 
 def screen_drag(args: dict, ctx: Context) -> ToolResult:
@@ -968,6 +1160,12 @@ def _base_facts(ctx: Context) -> dict:
             "by_sight": True, "role": "", "secret": False}
 
 
+def _plain_move_facts(args: dict, ctx: Context) -> dict:
+    facts = _base_facts(ctx)
+    facts["label"] = f"move the pointer by ({args.get('dx')}, {args.get('dy')})"
+    return facts
+
+
 def target_facts(args: dict, ctx: Context) -> dict:
     """screen_click and screen_scroll: the window's app and title, and the words inside and next
     to the target (OCR), since a click by sight has no role or label of its own."""
@@ -1037,8 +1235,21 @@ TOOLS = [
      screen_click, "act", target_facts),
     ("screen_type", "Type text where the keyboard focus is in the window last looked at (screen_click the field "
      "first).", {"text": {"type": "string"}}, screen_type, "act", type_facts),
-    ("screen_key", "Press keys in the window last looked at, e.g. 'Enter', 'ctrl+z', 'Down Down Enter'.",
-     {"keys": {"type": "string"}}, screen_key, "act", key_facts),
+    ("screen_key", "Press keys in the window last looked at, e.g. 'Enter', 'ctrl+z', 'Down Down Enter'. "
+     "scancode=true sends hardware scan codes, for games that ignore ordinary keys.",
+     {"keys": {"type": "string"}, "scancode": {"type": "boolean", "description": "send as scan codes (games)"}},
+     screen_key, "act", key_facts, ("scancode",)),
+    ("screen_move", "Move the pointer by an amount (dx, dy), as a mouse does, for games that read raw "
+     "mouse input (look, aim). The window last looked at must be in front.",
+     {"dx": {"type": "integer"}, "dy": {"type": "integer"},
+      "steps": {"type": "integer", "description": "split into this many moves, 1 to 100"}},
+     screen_move, "act", _plain_move_facts, ("steps",)),
+    ("screen_watch", "Watch the window last looked at (or a part of it) until something happens: "
+     "until='change', 'still', 'text:<words>', or a description a vision model checks; every_ms between "
+     "looks, max_seconds at most 120. No reply is spent per frame. Not for reactions under a second.",
+     {"region": {"type": "string", "description": "\"\" for the whole window, a mark number, or x,y,w,h"},
+      "until": {"type": "string"}, "every_ms": {"type": "integer"}, "max_seconds": {"type": "integer"}},
+     screen_watch, "read", None, ("region", "every_ms", "max_seconds")),
     ("screen_drag", "Drag from one target to another in the window last looked at (move a card, draw a line).",
      {"from": TARGET, "to": TARGET}, screen_drag, "act", drag_facts),
     ("screen_scroll", "Scroll the wheel over a target (empty: the middle of the window) of the window in use.",
@@ -1050,6 +1261,6 @@ TOOLS = [
      {"question": {"type": "string"}}, screen_read, "read", None),
 ]
 
-for _n, _d, _p, _run, _effect, _facts in TOOLS:
-    register(Tool(name=_n, description=_d, parameters=params(_p), run=_safe(_n, _run), toolset="screen",
+for _n, _d, _p, _run, _effect, _facts, *_opt in TOOLS:
+    register(Tool(name=_n, description=_d, parameters=params(_p, *_opt), run=_safe(_n, _run), toolset="screen",
                   effect=_effect, available=available, facts=_facts))

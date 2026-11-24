@@ -569,6 +569,77 @@ def type_text(text, interval=0.005):
             time.sleep(interval)
 
 
+# Game input (docs/designs/computer-use-next.md, section 5). Games read raw input and often
+# ignore virtual-key messages: keys go as hardware scan codes (KEYEVENTF_SCANCODE), and the
+# pointer moves by relative amounts (MOUSEEVENTF_MOVE with no absolute flag), which is what a
+# mouse sends. Both are the person's real input: callers wait for the person's pause first.
+KEYEVENTF_SCANCODE, KEYEVENTF_EXTENDEDKEY = 0x0008, 0x0001
+MOUSEEVENTF_MOVE = 0x0001
+# Keys whose scan code needs the E0 prefix: arrows, Insert/Delete, Home/End, PageUp/PageDown,
+# right ctrl/alt, the Windows keys, numpad divide, and the context-menu key.
+EXTENDED_VK = {0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E, 0x5B, 0x5C, 0x5D, 0x6F, 0xA3, 0xA5}
+SCAN_MODIFIERS = {"ctrl": 0x11, "alt": 0x12, "shift": 0x10}
+
+
+class _MouseInput(ctypes.Structure):
+    _fields_ = [("dx", ctypes.c_long), ("dy", ctypes.c_long), ("mouseData", ctypes.c_uint32),
+                ("dwFlags", ctypes.c_uint32), ("time", ctypes.c_uint32), ("dwExtraInfo", ctypes.c_size_t)]
+
+
+class _MouseEvent(ctypes.Structure):
+    _fields_ = [("type", ctypes.c_uint32), ("pad", ctypes.c_uint32), ("mi", _MouseInput)]
+
+
+def scan_events(vks, map_vk=None):
+    """(scan code, flags) for pressing `vks` in order and letting them go in reverse: the events
+    SendInput gets for one chord. `map_vk` stands in for MapVirtualKeyW in tests."""
+    map_vk = map_vk or (lambda vk: ctypes.windll.user32.MapVirtualKeyW(vk, 0))     # MAPVK_VK_TO_VSC
+    downs = []
+    for vk in vks:
+        scan = int(map_vk(vk)) & 0xFF
+        if not scan:
+            raise ValueError(f"virtual key 0x{vk:02X} has no scan code")
+        downs.append((scan, KEYEVENTF_SCANCODE | (KEYEVENTF_EXTENDEDKEY if vk in EXTENDED_VK else 0)))
+    ups = [(scan, flags | KEYEVENTF_KEYUP) for scan, flags in reversed(downs)]
+    return downs + ups
+
+
+def send_scan_chord(vks, hold=0.03):
+    """Press and release virtual keys `vks` (modifiers first) as hardware scan codes."""
+    check_unlocked()
+    events = scan_events(vks)
+    half = len(events) // 2
+    for n, (scan, flags) in enumerate(events):
+        event = _Input(type=1)
+        event.ki = _KeyInput(wVk=0, wScan=scan, dwFlags=flags)
+        ctypes.windll.user32.SendInput(1, ctypes.byref(event), ctypes.sizeof(_Input))
+        if n == half - 1 and hold:
+            time.sleep(hold)        # held a moment: a game polls its keys on its own frame
+
+
+def relative_steps(dx, dy, steps):
+    """`dx`, `dy` split into `steps` whole moves that add up exactly."""
+    steps = max(1, int(steps))
+    out, sx, sy = [], 0, 0
+    for n in range(1, steps + 1):
+        x, y = round(dx * n / steps), round(dy * n / steps)
+        out.append((x - sx, y - sy))
+        sx, sy = x, y
+    return out
+
+
+def move_relative(dx, dy, steps=1, pause=0.01):
+    """Move the pointer by (dx, dy) mickeys, as a mouse does: what a game that reads raw input
+    turns into a look or an aim. Windows' pointer speed applies to the on-screen pointer."""
+    check_unlocked()
+    for x, y in relative_steps(dx, dy, steps):
+        event = _MouseEvent(type=0)
+        event.mi = _MouseInput(dx=int(x), dy=int(y), mouseData=0, dwFlags=MOUSEEVENTF_MOVE)
+        ctypes.windll.user32.SendInput(1, ctypes.byref(event), ctypes.sizeof(_MouseEvent))
+        if pause:
+            time.sleep(pause)
+
+
 # The person's own clicks and keys, told apart from the agent's: Windows marks
 # input sent by a program (pyautogui's SendInput) as injected. A mouse that only
 # moves is not counted. idle_seconds counted it, and a nudged mouse handed a

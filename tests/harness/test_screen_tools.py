@@ -257,8 +257,8 @@ def test_every_action_tool_is_an_act():
     from cuse.tools import registry
     tools = {t.name: t for t in registry.tools_for(["screen"])}
     assert set(tools) == {"screen_find", "screen_click", "screen_type", "screen_key", "screen_drag",
-                          "screen_scroll", "screen_read"}
-    for name in ("screen_click", "screen_type", "screen_key", "screen_drag", "screen_scroll"):
+                          "screen_scroll", "screen_read", "screen_move", "screen_watch"}     # 24 Nov: games
+    for name in ("screen_click", "screen_type", "screen_key", "screen_drag", "screen_scroll", "screen_move"):
         assert tools[name].effect == "act" and tools[name].facts is not None
 
 
