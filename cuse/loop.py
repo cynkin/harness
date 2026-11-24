@@ -636,6 +636,7 @@ class Run:
                 self.session.append("bot_checks", on=True)
             self.session.append("user", content=prompts.goal_message(self.ctx.goal, extra, str(self.ctx.workdir)),
                                 turn=1, **({"effort": self.effort} if self.effort else {}))
+            self.session_hook("session_start", source="startup")
             self.hook("run_start")
             self.prompt_hook(self.ctx.goal)
             self.accept(self.ctx.goal, 1)
@@ -666,11 +667,13 @@ class Run:
                                 from_person=True, follow_up=True, turn=turn, request=self.follow_up.strip(),
                                 **({"effort": self.effort} if self.effort else {}))
             self.planned = False        # a new request gets its own plan
+            self.session_hook("session_start", source="follow_up")
             self.hook("run_start")
             self.prompt_hook(self.follow_up.strip())
             self.accept(self.follow_up.strip(), turn, background=self.ctx.goal)
             return
         self.remind("resumed", prompts.RESUMED)
+        self.session_hook("session_start", source="resume")
         point = self.progress.resume_point()
         if point["records"] or point["next"]:
             # Carry on from the last closed milestone (bridge.md 2, Resume), not from the top.
@@ -1589,6 +1592,12 @@ class Run:
         if said.blocked:
             self.prompt_blocked = said.reason
 
+    def session_hook(self, event: str, **payload) -> None:
+        """session_start and session_end: the main agent's only (Claude Code's SessionStart and
+        SessionEnd); a sub-agent's run is not a session."""
+        if not self.ctx.depth:
+            self.hook(event, **payload)
+
     def hook(self, event: str, **payload) -> hooks.HookResult:
         """The person's hooks of `event`; their notes become reminders. Never raises."""
         try:
@@ -1747,6 +1756,7 @@ class Run:
         slept = round(time.time() - getattr(self, "wall_started", time.time()) - seconds)
         self.close()
         self.hook("run_end", status=status, answer=answer)
+        self.session_hook("session_end", status=status, answer=answer)
         pause = self.ctx.state.get("pause")
         if pause is not None and pause.is_set():    # ended while paused: close the pause first
             pause.clear()

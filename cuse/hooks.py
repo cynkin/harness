@@ -16,8 +16,12 @@ import sys
 import time
 from dataclasses import dataclass, field
 
-EVENTS = ("run_start", "prompt", "before_tool", "approval", "after_tool", "verify", "finish",
-          "before_compact", "after_compact", "run_end")
+EVENTS = ("session_start", "run_start", "prompt", "before_tool", "approval", "after_tool", "verify", "finish",
+          "before_compact", "after_compact", "run_end", "session_end")
+# Claude Code's names for the same points (claude-code-adoption.md, 7): a hook written with one of
+# these is the event it names, with that event's behaviour. before_tool and after_tool are the same
+# words in both; session_start and session_end are events of their own.
+ALIASES = {"prompt_submit": "prompt", "stop": "finish", "pre_compact": "before_compact"}
 TOOL_EVENTS = ("before_tool", "after_tool")
 BLOCKING = ("before_tool", "finish", "prompt", "approval")    # where "no" is heard; elsewhere an error
 KINDS = ("command", "log", "tests", "facts")
@@ -82,8 +86,9 @@ def load(config) -> list[Hook]:
             on = on or "run_start"
         if kind == "log" and on is None:
             raise HookError(f"{where}: a log hook names its event with on = ...")
+        on = ALIASES.get(on, on) if isinstance(on, str) else on
         if on not in EVENTS:
-            raise HookError(f"{where}: on = {on!r}; it must be one of {', '.join(EVENTS)}")
+            raise HookError(f"{where}: on = {on!r}; it must be one of {', '.join(EVENTS + tuple(ALIASES))}")
         if kind in ("command", "tests") and (not isinstance(run, str) or not run.strip()):
             raise HookError(f"{where}: run, the command to run, is missing")
         if kind == "log" and not isinstance(entry.get("path"), str):
@@ -190,10 +195,12 @@ def _payload(event: str, ctx, payload: dict) -> dict:
         data.update(ok=payload.get("ok"), reason=str(payload.get("reason") or "")[:RESULT_CHARS])
     if event in ("before_compact", "after_compact"):
         data["tokens"] = int(payload.get("tokens") or 0)
-    if event in ("finish", "run_end"):
+    if event in ("finish", "run_end", "session_end"):
         data["answer"] = payload.get("answer", "")
-    if event == "run_end":
+    if event in ("run_end", "session_end"):
         data["status"] = payload.get("status", "")
+    if event == "session_start":
+        data["source"] = payload.get("source", "")     # startup | resume | follow_up
     return data
 
 

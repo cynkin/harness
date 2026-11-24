@@ -259,3 +259,64 @@ def code(secret: str, at: float | None = None, digits: int = 6, step: int = 30) 
     pos = mac[-1] & 0x0F
     number = struct.unpack(">I", mac[pos:pos + 4])[0] & 0x7FFFFFFF
     return str(number % 10 ** digits).zfill(digits)
+
+
+# ---------------------------------------------------------------- MCP sign-ins (OAuth tokens)
+#
+# The tokens an MCP server's OAuth sign-in gave (claude-code-adoption.md, 7). Kept apart from the
+# person's site sign-ins, encrypted the same way, under the server's name and the exact URL it
+# was signed in for: a token is never sent to another address, and a changed URL means signing
+# in again. Only `cuse mcp login` (the person's own command) writes a sign-in; a run reads one
+# and may write back a refreshed token. Nothing here returns a token to a model, a log or a tool.
+
+OAUTH_FILE = "mcp-oauth.dat"
+
+
+def _oauth_read(root) -> dict:
+    path = Path(root) / OAUTH_FILE
+    if os.name != "nt" or not path.is_file():
+        return {}
+    try:
+        data = json.loads(_crypt(path.read_bytes(), protect=False).decode("utf-8"))
+    except Exception:                               # another user's file, or damaged: none
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _oauth_write(root, data: dict) -> None:
+    if os.name != "nt":
+        raise OSError("MCP sign-ins are kept only on Windows (DPAPI).")
+    path = Path(root) / OAUTH_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_bytes(_crypt(json.dumps(data).encode("utf-8"), protect=True))
+    os.replace(tmp, path)
+
+
+def _oauth_key(server: str, url: str) -> str:
+    return f"{server}\n{str(url).strip()}"
+
+
+def oauth_tokens(root, server: str, url: str) -> dict | None:
+    """The sign-in of `server` at exactly `url`, or None. Holds the tokens: for cuse.mcp only."""
+    got = _oauth_read(root).get(_oauth_key(server, url))
+    return dict(got) if isinstance(got, dict) and got.get("access_token") else None
+
+
+def keep_oauth(root, server: str, url: str, tokens: dict) -> None:
+    with _lock:
+        data = _oauth_read(root)
+        data[_oauth_key(server, url)] = dict(tokens)
+        _oauth_write(root, data)
+
+
+def forget_oauth(root, server: str) -> int:
+    """Remove every sign-in of `server` (at any URL). How many went."""
+    with _lock:
+        data = _oauth_read(root)
+        gone = [k for k in data if k.split("\n", 1)[0] == server]
+        for k in gone:
+            data.pop(k)
+        if gone:
+            _oauth_write(root, data)
+    return len(gone)

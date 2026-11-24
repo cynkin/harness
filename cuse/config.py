@@ -78,6 +78,9 @@ class Config:
     browser: dict = field(default_factory=dict)                    # how the browser is reached
     hooks: list[dict] = field(default_factory=list)                # [[hooks]] as read; cuse.hooks checks them
     mcp: dict[str, dict] = field(default_factory=dict)             # [mcp.<name>] as read; cuse.mcp checks them
+    # Servers a trusted plugin brought in: {name: the entry's canonical text}. Set only by
+    # plugins.apply, never read from a file; a remote one of these needs no second yes (mcp.remote_state).
+    mcp_plugin: dict[str, str] = field(default_factory=dict)
     profiles: dict[str, dict] = field(default_factory=dict)        # [profiles."pattern"]: llm.profile reads them
     sandbox: dict = field(default_factory=lambda: {"shell": "off"})  # [sandbox]: shell = "on" | "off"
     review: dict = field(default_factory=lambda: {"fork": True})   # [review]: fork = false keeps the fresh reviewer

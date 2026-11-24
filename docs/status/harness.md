@@ -489,3 +489,14 @@ Its "As built" section lists the files.
   - `type="general"` is as before;
   - `background=true` returns a task id, and the parent's inbox is told when the child ends.
   - Tests: `test_subagent_types.py`, 7. The workflow runner is not built.
+- **MCP over HTTP and SSE with OAuth 2.1 and PKCE** (`cuse/mcp.py`).
+  - Every `url` entry stays off until it is trusted (`cuse mcp trust` or `login`, `trust.toml` kind
+    `mcp-remote:<name>`), or until it comes in a trusted plugin. This is stricter than before.
+  - Tokens are DPAPI-encrypted in `mcp-oauth.dat`, which the gate counts as a harness secret.
+    They are sent only to the server's own origin and scrubbed from results.
+  - **Folder plugins:** `<home>/plugins/<name>/plugin.toml` bundles MCP servers, skills and hooks.
+    It is trusted by the hash of every file and is off until then.
+  - **Hook events:** `session_start` and `session_end` are new. `prompt_submit`, `stop` and
+    `pre_compact` are aliases of the existing events.
+  - Tests: `test_mcp_http.py` 23, `test_plugins_trust.py` 12, `test_hook_events.py` 18.
+  - Untested live: a real OAuth server. The app's MCP page has no sign-in button; sign-in is CLI only.

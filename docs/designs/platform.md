@@ -250,6 +250,19 @@ Exists: `delegate` (blocking), background shells, `read_inbox`.
   come with the updater's signing work (W14); until then a hash can be pinned by hand.
 - No marketplace. A list of sources (git URLs with pinned hashes) is the later step.
 
+### Folder plugins (24 Nov 2026, claude-code-adoption.md 7)
+
+- A folder dropped into `<home>/plugins/<name>/` with `plugin.toml` right there (not installed by
+  `cuse plugin add`) is a folder plugin. `plugin.toml` may name its servers and hooks inline
+  (`[mcp.<server>]`, `[[hooks]]`) or by file in `[contents]`; skills are folders in `[contents]`.
+- It is off, every part of it (skills, agents, commands and profiles included), until the person
+  trusts the whole folder: trust kind `plugin:<name>@<version>:folder` over the SHA-256 of every
+  file (`cuse plugin trust <name>` shows the files, hook commands, servers and skills, and asks;
+  `cuse plugin untrust <name>`). One changed, added or removed file, or a new version, turns it off.
+- `plugins.installed` lists it (`loose: true`) with the reason it is off; `plugins.apply` notes
+  it at run start. A remote server it brings needs no second yes (`Config.mcp_plugin`).
+- Tests: `tests/harness/test_plugins_trust.py`.
+
 ## 7. Run profiles (P1)
 
 `[profiles."pattern"]` already means model profiles; these are **run profiles** and live in

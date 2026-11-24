@@ -103,3 +103,28 @@ Where the code differs from the text above:
 - A server whose entry changed is stopped and started again at the next run.
 - Server process ids are taken while spawns are serialised (the initialisations still run in
   parallel); `stop()` kills each and its children by id.
+
+## Remote servers, OAuth and trust (24 Nov 2026, claude-code-adoption.md 7)
+
+- `url` gives a remote server. `transport = "http"` (streamable HTTP) or `"sse"` (the older
+  transport); left out, HTTP first and SSE when HTTP fails for a reason other than the sign-in
+  (a 401 never falls back). Other keys: `auth = "oauth"`, `client_id`, `scope`. A token, a
+  refresh token or a client secret written in the entry is a bad entry.
+- Trust before any request: an entry with `url` is reached only when the person trusted it to
+  the character (`trust.toml`, kind `mcp-remote:<name>`, folder = the home folder), or when it
+  came in a plugin whose servers the person trusted (`Config.mcp_plugin`, set only by
+  `plugins.apply`). Otherwise `start()` makes no request and the status says
+  "off: ... `cuse mcp login <name>` shows it and asks". A changed entry is off again.
+- `cuse mcp trust <name>` shows the entry and asks; `cuse mcp login <name>` does the same when
+  needed, then OAuth 2.1: discovery (401 `resource_metadata`, RFC 9728, RFC 8414, fallbacks),
+  dynamic client registration unless `client_id` is set, PKCE S256, a state check, the browser
+  opened only by this command, the answer taken on 127.0.0.1. Endpoints must be https (or http on
+  this PC); redirects are not followed. `cuse mcp logout <name>` forgets the tokens.
+- Tokens: `vault.py` keeps them DPAPI-encrypted in `mcp-oauth.dat`, under the server's name and
+  its exact URL (never sent to another address; the signer adds them only to requests to the
+  server's own origin). Refreshed when expired and once after a 401. The gate lists
+  `mcp-oauth.dat` with the files no run may read, write or move.
+- Results of a remote server carry `data.url` and `data.remote`, so the loop files them as
+  outside text (wrapped `<data>`, provenance "outside" at that address); any echo of the token in
+  a result or an error is replaced by "[a sign-in token, removed]".
+- Tests: `tests/harness/test_mcp_http.py` (fake servers on 127.0.0.1 only).

@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import threading
 import time
 import tomllib
@@ -24,7 +25,9 @@ from pathlib import Path
 
 FILE = "trust.toml"
 KINDS = ("project-hooks", "project-mcp")            # and "plugin:<name>@<version>:<capability>"
-CAPABILITIES = ("hooks", "mcp", "tools")
+CAPABILITIES = ("hooks", "mcp", "tools", "folder")  # folder: a plugin dropped into <home>/plugins, whole
+REMOTE = "mcp-remote:"                              # "mcp-remote:<server>": an MCP server reached by URL
+_SERVER = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")
 TEXT_CHARS = 20000                                  # the content kept so a change can be shown
 _lock = threading.Lock()
 
@@ -32,6 +35,8 @@ _lock = threading.Lock()
 def valid_kind(kind: str) -> bool:
     if kind in KINDS:
         return True
+    if str(kind).startswith(REMOTE):
+        return bool(_SERVER.match(str(kind)[len(REMOTE):]))
     head, _, cap = str(kind).rpartition(":")
     return head.startswith("plugin:") and "@" in head and cap in CAPABILITIES
 
@@ -165,6 +170,12 @@ def revoke(root, folder, kind: str | None = None) -> int:
 def commands(kind: str, value) -> list[str]:
     """Every command line the content would run, in full, for the prompt the person reads."""
     out = []
+    if kind.startswith(REMOTE) and isinstance(value, dict):
+        how = value.get("transport") or "http, then sse"
+        return [f"{kind[len(REMOTE):]}: connects to {value.get('url', '?')} ({how})"
+                + (" and signs in with OAuth" if value.get("auth") == "oauth" else "")]
+    if kind.endswith(":folder") and isinstance(value, dict):
+        return [f"every file of the plugin, as it is now ({len(value.get('files') or {})} files)"]
     if kind.endswith("hooks") and isinstance(value, list):
         for h in value:
             if isinstance(h, dict) and h.get("run"):

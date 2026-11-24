@@ -22,6 +22,7 @@ import argparse
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 from . import config as config_module
@@ -548,10 +549,30 @@ def plugin_command(rest: list[str]) -> int:
         if act == "remove" and len(args) == 1:
             print("Removed." if plugins.remove(root, args[0]) else f"No plugin {args[0]!r}.")
             return 0
+        if act == "trust" and len(args) == 1:
+            # A folder dropped into <home>/plugins/<name>/: trusted whole, every file as it is now.
+            d = plugins.describe(root, args[0])
+            print(f"{d['name']} {d['version']} in {d['path']}: {len(d['files'])} files")
+            for f in d["files"][:200]:
+                print("  " + f)
+            for title, lines in (("hooks", d["hooks"]), ("servers", d["mcp"]), ("skills", d["skills"])):
+                if lines:
+                    print(f"{title}:\n" + "\n".join("  " + str(x) for x in lines))
+            if d["tools"]:
+                print("tools: a tool server of its own, run in the sandbox")
+            if input("Turn all of it on? [y/N] ").strip().lower() != "y":
+                print("Left off.")
+                return 0
+            plugins.trust_folder(root, args[0])
+            print("On. A change to any file of it turns it off again.")
+            return 0
+        if act == "untrust" and len(args) == 1:
+            print("Off." if plugins.untrust_folder(root, args[0]) else "It was not on.")
+            return 0
     except (plugins.PluginError, ValueError, OSError) as e:
         print(f"!! {e}")
         return 1
-    print("usage: cuse plugin new <name> [description] | defaults | add <folder|.zip|https git URL> | update <same> | list | enable <name> <hooks|mcp|tools> | disable <name> <cap> | remove <name>")
+    print("usage: cuse plugin new <name> [description] | defaults | add <folder|.zip|https git URL> | update <same> | list | enable <name> <hooks|mcp|tools> | disable <name> <cap> | remove <name> | trust <folder plugin> | untrust <folder plugin>")
     return 2
 
 
@@ -561,6 +582,8 @@ def mcp_command(rest: list[str]) -> int:
     them on the person's own yes, typed here. Never from a run, a hook or --yes."""
     from . import mcp
     cfg = config_module.load(workdir=Path.cwd())
+    if rest[:1] in (["login"], ["trust"], ["logout"]) and len(rest) == 2:
+        return mcp_login_command(cfg, rest[0], rest[1])
     if not cfg.mcp:
         print("No MCP servers in cuse.toml.")
         return 0
@@ -614,5 +637,49 @@ def mcp_command(rest: list[str]) -> int:
             return 1
         m.stop()
         return 0
-    print("usage: cuse mcp list | approve <server> | prompts <server> | prompt <server> <name> [key=value ...]")
+    print("usage: cuse mcp list | approve <server> | prompts <server> | prompt <server> <name> [key=value ...]"
+          " | trust <server> | login <server> | logout <server>")
     return 2
+
+
+def mcp_login_command(cfg, act: str, name: str) -> int:
+    """`cuse mcp trust <server>`: show a remote server's entry and, on the person's yes typed
+    here, trust it (nothing is sent to an address before). `cuse mcp login <server>`: the same
+    yes when needed, then the OAuth sign-in in the person's browser; the tokens go to the vault.
+    `cuse mcp logout <server>`: forget its tokens. Never from a run, a hook or --yes."""
+    from . import mcp
+    entry = mcp.entries_of(cfg).get(name)
+    if act == "logout":
+        n = mcp.logout(cfg.root, name)
+        print(f"Signed out of {name}." if n else f"{name} had no sign-in kept.")
+        return 0
+    if not isinstance(entry, dict) or "url" not in entry:
+        print(f"!! no MCP server {name!r} with a url in cuse.toml")
+        return 1
+    fault = mcp.check(name, entry)
+    if fault:
+        print(f"!! {name}: {fault}")
+        return 1
+    state = mcp.remote_state(cfg, name, entry)
+    if state != "trusted":
+        from . import trust
+        print(f"{name} ({'changed since you trusted it' if state == 'changed' else 'not trusted yet'}):")
+        for line in trust.commands(mcp.remote_kind(name), entry):
+            print("  " + line)
+        print(json.dumps(entry, indent=1, sort_keys=True)[:3000])
+        if input(f"Let cuse connect to {entry['url']}? [y/N] ").strip().lower() != "y":
+            print("Left off. Nothing was sent to it.")
+            return 0
+        mcp.trust_remote(cfg.root, name, entry)
+        print("Trusted. A change to this entry turns it off again.")
+    if act == "trust":
+        return 0
+    try:
+        print("Opening the sign-in in your browser; finish it there.")
+        got = mcp.login(cfg, name)
+    except (mcp.MCPAuthError, OSError, ValueError) as e:
+        print(f"!! {e}")
+        return 1
+    until = time.strftime("%Y-%m-%d %H:%M", time.localtime(got["expires_at"])) if got["expires_at"] else "no end given"
+    print(f"Signed in to {name} (until {until}; renewed by itself when it can)." + (f" Scope: {got['scope']}." if got["scope"] else ""))
+    return 0

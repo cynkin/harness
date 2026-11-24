@@ -11,6 +11,13 @@ ever imported into the harness process.
   entry `plugin:<name>@<version>:<capability>` over exactly the content shown.
 - At load the hashes are checked: a changed, missing or added file disables the plugin.
 - A plugin cannot ship policy, locks, allow rules or providers.
+
+A plugin may also be dropped straight into `<home>/plugins/<name>/` (plugin.toml right there, not
+installed by `add`; Claude Code's way). Such a folder is off, every part of it, skills included,
+until the person trusts the whole folder: a trust entry `plugin:<name>@<version>:folder` over the
+SHA-256 of every file in it. One changed, added or removed file turns it off again. Its
+`plugin.toml` may name its servers and hooks inline (`[mcp.<server>]`, `[[hooks]]`) or by file in
+`[contents]`. An untrusted one is listed with the reason (`installed`, `apply`).
 """
 from __future__ import annotations
 
@@ -25,7 +32,7 @@ from pathlib import Path
 
 NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,40}$")
 SEMVER = re.compile(r"^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$")
-KEYS = {"name", "version", "description", "cuse", "contents"}
+KEYS = {"name", "version", "description", "cuse", "contents", "mcp", "hooks"}   # mcp, hooks: inline
 CONTENTS = {"skills", "agents", "commands", "profiles", "hooks", "mcp", "tools"}
 FORBIDDEN = {"policy", "locks", "allow", "rules", "providers", "models"}
 CAPABILITIES = ("hooks", "mcp", "tools")
@@ -55,6 +62,10 @@ def manifest(folder: Path) -> dict:
         raise PluginError("plugin.toml: name is lower-case letters, digits, - and _")
     if not SEMVER.match(str(data.get("version") or "")):
         raise PluginError("plugin.toml: version is semver, like 1.2.0")
+    if "mcp" in data and not (isinstance(data["mcp"], dict) and all(isinstance(v, dict) for v in data["mcp"].values())):
+        raise PluginError("plugin.toml: [mcp.<server>] tables, one per server")
+    if "hooks" in data and not (isinstance(data["hooks"], list) and all(isinstance(h, dict) for h in data["hooks"])):
+        raise PluginError("plugin.toml: [[hooks]] entries")
     contents = data.get("contents") or {}
     if not isinstance(contents, dict) or set(contents) - CONTENTS:
         raise PluginError(f"plugin.toml: [contents] keys are {', '.join(sorted(CONTENTS))}")
@@ -233,8 +244,11 @@ def capability(entry: dict, cap: str):
     """The exact content enabling `cap` trusts: hooks and mcp as their parsed files, tools as
     the server's command line. None when the plugin has no such part."""
     folder = Path(entry["path"])
-    contents = manifest(folder).get("contents") or {}
+    data = manifest(folder)
+    contents = data.get("contents") or {}
     part = contents.get(cap)
+    if not part and cap in ("hooks", "mcp") and data.get(cap):
+        return [dict(h) for h in data["hooks"]] if cap == "hooks" else {k: dict(v) for k, v in data["mcp"].items()}
     if not part:
         return None
     if cap == "tools":
@@ -259,6 +273,8 @@ def enable(root: Path, name: str, cap: str) -> dict:
     """The person's own yes to one capability, as it is now. Call only from their prompt."""
     from . import trust
     entry = read_lock(root).get(name)
+    if entry is None and any(r["name"] == name for r in loose(root)):
+        raise PluginError(f"{name} is a folder plugin: it is trusted whole with `cuse plugin trust {name}`")
     if entry is None:
         raise PluginError(f"no plugin {name!r} installed")
     if cap not in CAPABILITIES:
@@ -300,7 +316,99 @@ def installed(root: Path) -> list[dict]:
                     row["caps"][cap] = trust.status(root, entry["path"], _kind(name, entry, cap), value, locks)
                     row.setdefault("values", {})[cap] = value
         out.append(row)
+    return out + loose(root, locks)
+
+
+# ------------------------------------------------------------------ folder plugins (trusted whole)
+
+SAID = {"new": "not trusted yet: `cuse plugin trust {name}` shows it and asks",
+        "changed": "changed since you trusted it: `cuse plugin trust {name}` shows it again",
+        "locked": "your organization does not allow it"}
+
+
+def folder_value(folder: Path) -> dict:
+    """What trusting a folder plugin covers: the SHA-256 of every file in it."""
+    return {"files": _files(Path(folder))}
+
+
+def _folder_kind(data: dict) -> str:
+    return f"plugin:{data['name']}@{data['version']}:folder"
+
+
+def loose(root: Path, locks: dict | None = None) -> list[dict]:
+    """Plugins dropped into <home>/plugins/<name>/ (plugin.toml right there). Each row is like
+    installed()'s, with loose = True; problem holds why it is off (not trusted yet, changed,
+    not allowed, unreadable). Only a trusted one has caps, all on."""
+    from . import trust
+    base = Path(root) / "plugins"
+    if not base.is_dir():
+        return []
+    locks = _locks() if locks is None else locks
+    lock = read_lock(root)
+    out = []
+    for folder in sorted(base.iterdir()):
+        if not folder.is_dir() or folder.is_symlink() or not (folder / "plugin.toml").is_file():
+            continue
+        row = {"name": folder.name, "version": "", "description": "", "path": str(folder),
+               "problem": "", "caps": {}, "loose": True}
+        try:
+            data = manifest(folder)
+            row.update(version=data["version"], description=str(data.get("description") or ""))
+            if data["name"] != folder.name:
+                row["problem"] = f"plugin.toml names it {data['name']!r}, but its folder is {folder.name!r}"
+            elif folder.name in lock:
+                row["problem"] = "a plugin of that name is installed with `cuse plugin add`"
+            else:
+                state = trust.status(root, folder, _folder_kind(data), folder_value(folder), locks)
+                row["trust"] = state
+                if state != "trusted":
+                    row["problem"] = SAID.get(state, state).format(name=folder.name)
+                else:
+                    for cap in CAPABILITIES:
+                        value = capability(row, cap)
+                        if value is not None:
+                            row["caps"][cap] = "trusted"
+                            row.setdefault("values", {})[cap] = value
+        except (OSError, ValueError, PluginError) as e:
+            row["problem"] = f"cannot be read: {e}"
+        out.append(row)
     return out
+
+
+def describe(root: Path, name: str) -> dict:
+    """What trusting the folder plugin `name` would turn on, for the person's prompt: its files,
+    the hook commands, the servers (command line or address) and the skill folders."""
+    from . import trust
+    folder = Path(root) / "plugins" / name
+    data = manifest(folder)
+    if data["name"] != name:
+        raise PluginError(f"plugin.toml names it {data['name']!r}, but its folder is {name!r}")
+    if name in read_lock(root):
+        raise PluginError("a plugin of that name is installed with `cuse plugin add`")
+    entry = {"path": str(folder)}
+    hooks, servers = capability(entry, "hooks"), capability(entry, "mcp")
+    return {"name": name, "version": data["version"], "path": str(folder),
+            "files": sorted(folder_value(folder)["files"]),
+            "hooks": trust.commands("plugin-hooks", hooks or []),
+            "mcp": trust.commands("plugin-mcp", servers or {}),
+            "tools": bool(capability(entry, "tools")),
+            "skills": list((data.get("contents") or {}).get("skills") or [])}
+
+
+def trust_folder(root: Path, name: str) -> dict:
+    """The person's yes to the folder plugin `name`, every file as it is now. Call only from
+    their own prompt (`cuse plugin trust`); never a run, a hook or --yes."""
+    from . import trust
+    folder = Path(root) / "plugins" / name
+    data = manifest(folder)
+    if data["name"] != name or name in read_lock(root):
+        raise PluginError(f"{name} is not a folder plugin that can be trusted")
+    return trust.grant(root, folder, _folder_kind(data), folder_value(folder), _locks())
+
+
+def untrust_folder(root: Path, name: str) -> int:
+    from . import trust
+    return trust.revoke(root, Path(root) / "plugins" / name)
 
 
 def folders(root: Path, part: str) -> list[Path]:
@@ -335,9 +443,20 @@ def apply(cfg) -> list[str]:
                 for server, spec in value.items():
                     if isinstance(spec, dict):
                         cfg.mcp[f"{row['name']}-{server}"] = dict(spec)
+                        _trusted_server(cfg, f"{row['name']}-{server}", spec)
             else:
                 cfg.mcp[f"{row['name']}-tools"] = dict(value)
+                _trusted_server(cfg, f"{row['name']}-tools", value)
     return notes
+
+
+def _trusted_server(cfg, name: str, spec: dict) -> None:
+    """Note that the person trusted this server as part of its plugin (mcp.remote_state)."""
+    from . import trust
+    try:
+        cfg.mcp_plugin = {**(getattr(cfg, "mcp_plugin", None) or {}), name: trust.canonical(dict(spec))}
+    except ValueError:
+        pass
 
 
 # ------------------------------------------------------------------ making one (plugin_create)

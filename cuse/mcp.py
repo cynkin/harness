@@ -1,4 +1,13 @@
-"""The MCP client: tools of local stdio MCP servers beside the harness's own. See docs/designs/mcp.md.
+"""The MCP client: tools of MCP servers beside the harness's own. See docs/designs/mcp.md.
+
+Servers are local (stdio, started by cuse) or remote (`url`: streamable HTTP, or the older SSE
+transport; by default HTTP first and SSE when the server does not speak it). A remote server is
+reached only when the person trusted its entry, to the character (trust.py, kind
+"mcp-remote:<name>", or the trusted plugin it came in): an untrusted entry makes no request at
+all. A server that wants OAuth 2.1 is signed in by the person's own `cuse mcp login <name>`
+(PKCE, in their browser); the tokens are kept in the vault (vault.py, mcp-oauth.dat), sent only
+to that server's own address, refreshed when they expire, and never written to cuse.toml, a log
+or a tool result.
 
 One Manager per process (manager()) runs an asyncio loop on a daemon thread. Each server lives in
 one task on that loop (the stdio client must be entered and left in the same task) until stop().
@@ -17,6 +26,7 @@ import sys
 import subprocess
 from pathlib import Path
 import threading
+import time
 
 from .types import Tool, ToolResult
 
@@ -28,6 +38,9 @@ CALL_SECONDS = 60
 DESCRIPTION_CHARS = 300
 SCHEMA_BYTES = 4096
 EFFECTS = ("read", "act", "write", "exec", "external")
+TRANSPORTS = ("http", "sse")            # `transport` of a remote server; left out: http, then sse
+LOGIN_SECONDS = 300                     # how long `cuse mcp login` waits for the browser's answer
+HTTP_SECONDS = 15                       # one request of the sign-in (discovery, register, token)
 BASE_ENV = ("PATH", "SYSTEMROOT", "TEMP", "TMP", "USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA",
             "PYTHONPATH")
 _CONTROL = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|[\x00-\x1f\x7f-\x9f]")
@@ -83,6 +96,44 @@ def entries_of(config) -> dict:
 
 class MCPConfigError(ValueError):
     """A [mcp.*] setting that cannot work (a bad entry or a name clash)."""
+
+
+class MCPAuthError(RuntimeError):
+    """The OAuth sign-in could not be done. The message never holds a token or a code."""
+
+
+# ------------------------------------------------------------------ trusting a remote server
+
+def remote_kind(name: str) -> str:
+    from . import trust
+    return trust.REMOTE + str(name)
+
+
+def remote_state(config, name: str, entry: dict) -> str:
+    """"trusted" | "new" | "changed" for a server reached by URL. Trusted when the person said
+    yes to exactly this entry (trust.toml, in the home folder), or when it came in a plugin
+    whose servers they trusted (plugins.apply records those). Anything else: not one request."""
+    from . import trust
+    try:
+        text = trust.canonical(entry)
+    except ValueError:
+        return "changed"
+    if (getattr(config, "mcp_plugin", None) or {}).get(name) == text:
+        return "trusted"
+    root = getattr(config, "root", None)
+    if root is None:
+        return "new"
+    try:
+        return trust.status(root, root, remote_kind(name), entry)
+    except ValueError:
+        return "changed"
+
+
+def trust_remote(root, name: str, entry: dict) -> dict:
+    """The person's yes to this entry as it is now. Only `cuse mcp login`/`trust` (their own
+    prompt) calls it; never a run, a hook or --yes."""
+    from . import trust
+    return trust.grant(root, root, remote_kind(name), entry)
 
 
 @contextlib.asynccontextmanager
@@ -165,6 +216,17 @@ def check(name: str, entry) -> str:
             return "key is the name of a key stored in the app's Keys page"
         if "token" in entry or any("token" in str(k).lower() for k in entry.get("headers") or {}):
             return "no token is written in cuse.toml: store it in the Keys page and name it with key"
+        if any(str(k).lower() in ("access_token", "refresh_token", "client_secret") for k in entry):
+            return "no token or client secret is written in cuse.toml: `cuse mcp login` keeps them in the vault"
+        if "transport" in entry and entry["transport"] not in TRANSPORTS:
+            return "transport is \"http\" or \"sse\" (left out: http, then sse)"
+        if "auth" in entry and entry["auth"] != "oauth":
+            return "auth is \"oauth\" (or left out)"
+        for k in ("client_id", "scope"):
+            if k in entry and not isinstance(entry[k], str):
+                return f"{k} must be text"
+        if "key" in entry and entry.get("auth") == "oauth":
+            return "a server signs in with a stored key or with OAuth, not both"
     elif not isinstance(entry.get("command"), str) or not entry["command"].strip():
         return "command must be a non-empty string (or url for an HTTP server)"
     for key, kind in (("args", list), ("tools", list), ("env", dict), ("effects", dict)):
@@ -200,6 +262,9 @@ class _Server:
         self.used = 0.0                 # time.monotonic() of the last call
         self.stale = False              # it said its tool list changed: listed again at the next step
         self.version = ""               # the server's own name and version, as it reports them
+        self.root = None                # the home folder (sign-ins of a remote server)
+        self.auth = None                # a remote server's request signer (holds what it sent)
+        self.transport = ""             # stdio | http | sse
 
 
 class Manager:
@@ -271,12 +336,24 @@ class Manager:
                     self.errors[name] = f"bad settings: {fault}"
                     continue
                 old = self.servers.get(name)
+                if "url" in entry:
+                    state = remote_state(config, name, entry)
+                    if state != "trusted":      # not one request to an address not trusted
+                        if old:
+                            self._stop_one(old)
+                            self.servers.pop(name, None)
+                        said = "changed since you trusted it" if state == "changed" else "not trusted yet"
+                        self.errors[name] = (f"off: its address is {said}; `cuse mcp login {name}` "
+                                             "shows it and asks")
+                        continue
                 if old and old.key == json.dumps(entry, sort_keys=True, default=str) and not old.dead:
                     continue
                 if old:
                     self._stop_one(old)
                     self.servers.pop(name, None)
-                todo.append(_Server(name, entry))
+                server = _Server(name, entry)
+                server.root = getattr(config, "root", None)
+                todo.append(server)
             if todo:
                 results = self._call(self._start_all(todo), START_SECONDS + 10)
                 for server, error in zip(todo, results):
@@ -404,45 +481,70 @@ class Manager:
                     pass
 
     async def _serve_http(self, server: _Server, ready: asyncio.Future) -> None:
-        """A streamable-HTTP server. Its key comes from the key store by name, never cuse.toml."""
-        from mcp import ClientSession
-        from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
+        """A remote server, already trusted (start() checked). Streamable HTTP, or SSE; with no
+        `transport`, HTTP first and SSE when that fails for a reason other than the sign-in (the
+        MCP spec's way to reach an older server). Its key comes from the key store by name, or
+        its OAuth tokens from the vault, never from cuse.toml."""
         entry = server.entry
-        headers = {}
+        key = ""
         if entry.get("key"):
             from .app import store
-            secret = store.get_key(str(entry["key"]))
-            if not secret:
+            key = store.get_key(str(entry["key"]), server.root) or ""
+            if not key:
                 err = RuntimeError(f'no key named "{entry["key"]}" is stored (the app\'s Keys page)')
                 server.dead = str(err)
                 if not ready.done():
                     ready.set_exception(err)
                 return
-            headers["Authorization"] = f"Bearer {secret}"
-        stack = contextlib.AsyncExitStack()
+        auth = server.auth = _auth_for(server.root, server.name, entry["url"], key)
+        kinds = [entry["transport"]] if entry.get("transport") else list(TRANSPORTS)
+        error: BaseException | None = None
         try:
-            async with stack:
-                client = await stack.enter_async_context(create_mcp_http_client(headers=headers))
-                streams = await stack.enter_async_context(streamable_http_client(entry["url"], http_client=client))
-                read, write = streams[0], streams[1]
+            for kind in kinds:
+                error = await self._open_remote(server, ready, kind, auth)
+                if error is None or ready.done() or auth.needed:
+                    break
+        finally:
+            server.session = None
+            if not ready.done():
+                why = _remote_why(server.name, auth, error)
+                server.dead = why
+                ready.set_exception(RuntimeError(why))
+            server.dead = server.dead or (_remote_why(server.name, auth, error) if error else "the server stopped")
+
+    async def _open_remote(self, server: _Server, ready: asyncio.Future, kind: str, auth):
+        """One try over one transport: None when the session ran and ended, else the error."""
+        from mcp import ClientSession
+        url = server.entry["url"]
+        try:
+            async with contextlib.AsyncExitStack() as stack:
+                if kind == "sse":
+                    from mcp.client.sse import sse_client
+                    read, write = await stack.enter_async_context(sse_client(url, auth=auth, timeout=START_SECONDS))
+                else:
+                    from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
+                    client = await stack.enter_async_context(create_mcp_http_client(auth=auth))
+                    streams = await stack.enter_async_context(streamable_http_client(url, http_client=client))
+                    read, write = streams[0], streams[1]
                 session = await stack.enter_async_context(ClientSession(read, write, message_handler=_on_message(server)))
                 init = await session.initialize()
                 info = getattr(init, "serverInfo", None)
                 server.version = f"{getattr(info, 'name', '')} {getattr(info, 'version', '')}".strip()
                 server.listed = list((await session.list_tools()).tools)
+                server.transport = kind
                 server.session = session
                 if not ready.done():
                     ready.set_result(True)
                 await server.done.wait()
-        except BaseException as e:  # noqa: BLE001
-            server.dead = server.dead or _plain(e)
-            if not ready.done():
-                ready.set_exception(e if isinstance(e, Exception) else RuntimeError(_plain(e)))
-            if isinstance(e, (KeyboardInterrupt, SystemExit)):
-                raise
+            return None
+        except (asyncio.CancelledError, KeyboardInterrupt, SystemExit):
+            raise
+        except BaseException as e:  # noqa: BLE001 - reported, with the next transport tried
+            if ready.done():
+                server.dead = server.dead or _remote_why(server.name, auth, e)
+            return e
         finally:
             server.session = None
-            server.dead = server.dead or "the server stopped"
 
     def _revive(self, name: str) -> str:
         """A server that died or was stopped for idling: start it again. Idle stops always
@@ -532,7 +634,7 @@ class Manager:
                 parts.append(c.text)
             else:
                 parts.append(f"({getattr(c, 'mimeType', 'binary')} content left out)")
-        return ToolResult("\n".join(parts) or "(empty)", data={"server": name, "uri": uri})
+        return _remote(server, ToolResult("\n".join(parts) or "(empty)", data={"server": name, "uri": uri}))
 
     # ------------------------------------------------------------------ tools
     def tools(self, config) -> list[Tool]:
@@ -644,12 +746,12 @@ class Manager:
             result = self._call(asyncio.wait_for(server.session.call_tool(tool, args or {}), timeout),
                                 timeout + 5)
         except (asyncio.TimeoutError, TimeoutError):
-            return ToolResult(f'{tool} on the MCP server "{name}" did not answer within {timeout:g} s.',
-                              ok=False, data={"server": name, "tool": tool})
+            return _remote(server, ToolResult(f'{tool} on the MCP server "{name}" did not answer within {timeout:g} s.',
+                                              ok=False, data={"server": name, "tool": tool}))
         except Exception as e:  # noqa: BLE001 - a dead server or a protocol error is a plain answer
-            return ToolResult(f'The MCP server "{name}" failed: {_plain(e)}.', ok=False,
-                              data={"server": name, "tool": tool})
-        return render(result, name, tool)
+            return _remote(server, ToolResult(f'The MCP server "{name}" failed: {_plain(e)}.', ok=False,
+                                              data={"server": name, "tool": tool}))
+        return _remote(server, render(result, name, tool))
 
     # ------------------------------------------------------------------ status and stop
     def status(self) -> dict:
@@ -660,6 +762,7 @@ class Manager:
                         "tools": list(self.exposed.get(n, [])), "skipped": list(self.skipped.get(n, [])),
                         "held": sorted((self.held.get(n) or {})), "version": getattr(self.servers.get(n), "version", ""),
                         "idle": n in self.idle_stopped, "failed": self.failed.get(n, ""),
+                        "transport": getattr(self.servers.get(n), "transport", "") or "",
                         "restarts": self.restarts.get(n, 0)}
                     for n in names}
 
@@ -729,6 +832,370 @@ def render(result, server: str, tool: str) -> ToolResult:
     text = "\n".join(texts + notes).strip() or "(the tool returned nothing)"
     ok = not (getattr(result, "is_error", None) or getattr(result, "isError", False))
     return ToolResult(text, ok=ok, data={"server": server, "tool": tool})
+
+
+# ------------------------------------------------------------------ remote servers: signing requests
+
+def _origin(url: str) -> tuple[str, str, int]:
+    from urllib.parse import urlsplit
+    p = urlsplit(str(url))
+    port = p.port or (443 if p.scheme == "https" else 80)
+    return p.scheme.lower(), (p.hostname or "").lower(), port
+
+
+def _auth_for(root, name: str, url: str, key: str = ""):
+    """An httpx Auth for one remote server: puts its key, or its OAuth access token, on requests
+    to the server's own address only; on a 401 it refreshes the token once and tries again, and
+    otherwise notes that the person must sign in. It remembers what it sent, so that text can be
+    taken out of anything the server says back."""
+    import anyio
+    import httpx2
+
+    home = _origin(url)
+
+    class Auth(httpx2.Auth):
+        def __init__(self):
+            self.needed = False             # the server said 401 with no usable sign-in
+            self.signed = False             # a token was there to send
+            self.seen: set[str] = set()
+
+        def _token(self, force: bool = False) -> str:
+            if key:
+                return key
+            return bearer(root, name, url, force=force) if root is not None else ""
+
+        def _sign(self, request, token: str) -> None:
+            if token and _origin(str(request.url)) == home:
+                self.seen.add(token)
+                self.signed = True
+                request.headers["Authorization"] = f"Bearer {token}"
+
+        def auth_flow(self, request):       # a synchronous client (not used by the MCP client)
+            self._sign(request, self._token())
+            response = yield request
+            if response.status_code == 401:
+                self.needed = True
+
+        async def async_auth_flow(self, request):
+            token = await anyio.to_thread.run_sync(self._token)
+            self._sign(request, token)
+            response = yield request
+            if response.status_code == 401 and token and not key:
+                fresh = await anyio.to_thread.run_sync(lambda: self._token(True))
+                if fresh and fresh != token:
+                    self._sign(request, fresh)
+                    response = yield request
+            if response.status_code == 401:
+                self.needed = True
+
+    return Auth()
+
+
+def _scrub(text: str, auth) -> str:
+    for secret in sorted(getattr(auth, "seen", None) or (), key=len, reverse=True):
+        if secret and len(secret) >= 6:
+            text = text.replace(secret, "[a sign-in token, removed]")
+    return text
+
+
+def _remote_why(name: str, auth, error) -> str:
+    if auth is not None and auth.needed:
+        if auth.signed:
+            return f"its sign-in was refused or has expired: run `cuse mcp login {name}` again"
+        return f"it needs a sign-in: run `cuse mcp login {name}`"
+    return _scrub(_plain(error), auth) if error is not None else "the server stopped"
+
+
+def _remote(server, result: ToolResult) -> ToolResult:
+    """A remote server's answer: anything it echoes of the token is taken out, and the result is
+    labelled with the server's address, so the loop files it as text from outside the PC."""
+    if server is None or "url" not in server.entry:
+        return result
+    result.text = _scrub(str(result.text), server.auth)
+    if isinstance(result.data, dict):
+        result.data.setdefault("url", server.entry["url"])
+        result.data["remote"] = True
+    return result
+
+
+# ------------------------------------------------------------------ OAuth 2.1 with PKCE
+
+def _check_url(url: str) -> str:
+    """https, or http on this PC only (vault.site's rule); no user:password in it."""
+    from urllib.parse import urlsplit
+    from . import vault
+    try:
+        vault.site(url)
+    except vault.Refused as e:
+        raise MCPAuthError(f"{url[:200]}: {e}") from None
+    if urlsplit(url).username or urlsplit(url).password:
+        raise MCPAuthError("an address with a user name or password in it is not used")
+    return url
+
+
+def _http(method: str, url: str, form: dict | None = None, body: dict | None = None,
+          headers: dict | None = None) -> tuple[int, dict, bytes]:
+    """One request of the sign-in. No redirects are followed (a moved endpoint is an error)."""
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+    _check_url(url)
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a, **k):
+            return None
+
+    data, head = None, {"Accept": "application/json", "User-Agent": "cuse-mcp"}
+    if form is not None:
+        data = urllib.parse.urlencode({k: v for k, v in form.items() if v}).encode("ascii")
+        head["Content-Type"] = "application/x-www-form-urlencoded"
+    elif body is not None:
+        data = json.dumps(body).encode("utf-8")
+        head["Content-Type"] = "application/json"
+    head.update(headers or {})
+    request = urllib.request.Request(url, data=data, headers=head, method=method)
+    opener = urllib.request.build_opener(NoRedirect, urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(request, timeout=HTTP_SECONDS) as r:
+            return r.status, {k.lower(): v for k, v in r.headers.items()}, r.read(1_000_000)
+    except urllib.error.HTTPError as e:
+        return e.code, {k.lower(): v for k, v in (e.headers or {}).items()}, e.read(100_000) if e.fp else b""
+    except (OSError, ValueError) as e:
+        raise MCPAuthError(f"{url[:200]} could not be reached: {type(e).__name__}") from None
+
+
+def _json(raw: bytes) -> dict:
+    try:
+        got = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def _said(raw: bytes) -> str:
+    """What an OAuth error answer says (its error and description only, short)."""
+    got = _json(raw)
+    text = " ".join(str(got.get(k) or "") for k in ("error", "error_description")).strip()
+    return " ".join(_CONTROL.sub(" ", text).split())[:200] or "no reason given"
+
+
+def discover(url: str) -> dict:
+    """Where to sign in for the MCP server at `url` (the MCP authorization spec): the server's
+    401 names its resource metadata (RFC 9728), which names the authorization server, whose
+    metadata (RFC 8414) names the endpoints. Each step falls back to the well-known places, and
+    last to /authorize, /token and /register at the authorization server."""
+    from urllib.parse import urljoin, urlsplit
+    _check_url(url)
+    parts = urlsplit(url)
+    origin, path = f"{parts.scheme}://{parts.netloc}", parts.path.rstrip("/")
+    places = []
+    status, head, _ = _http("POST", url, body={"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "cuse", "version": "1"}}},
+        headers={"Accept": "application/json, text/event-stream"})
+    m = re.search(r'resource_metadata="([^"]+)"', head.get("www-authenticate", ""))
+    if status == 401 and m:
+        places.append(urljoin(url, m.group(1)))
+    places += [f"{origin}/.well-known/oauth-protected-resource{path}", f"{origin}/.well-known/oauth-protected-resource"]
+    resource: dict = {}
+    for place in dict.fromkeys(places):
+        try:
+            status, _, raw = _http("GET", place)
+        except MCPAuthError:
+            continue
+        if status == 200 and _json(raw):
+            resource = _json(raw)
+            break
+    named = resource.get("resource")
+    if named and _origin(str(named)) != _origin(url):
+        raise MCPAuthError("the server's metadata names another site as the resource; not signed in")
+    issuer = str((resource.get("authorization_servers") or [origin])[0])
+    _check_url(issuer)
+    ip = urlsplit(issuer)
+    iorigin, ipath = f"{ip.scheme}://{ip.netloc}", ip.path.rstrip("/")
+    meta: dict = {}
+    for place in (f"{iorigin}/.well-known/oauth-authorization-server{ipath}",
+                  f"{iorigin}/.well-known/openid-configuration{ipath}", f"{issuer.rstrip('/')}/.well-known/openid-configuration"):
+        try:
+            status, _, raw = _http("GET", place)
+        except MCPAuthError:
+            continue
+        if status == 200 and _json(raw).get("token_endpoint"):
+            meta = _json(raw)
+            break
+    out = {"issuer": issuer,
+           "authorization_endpoint": str(meta.get("authorization_endpoint") or f"{iorigin}/authorize"),
+           "token_endpoint": str(meta.get("token_endpoint") or f"{iorigin}/token"),
+           "registration_endpoint": str(meta.get("registration_endpoint") or (f"{iorigin}/register" if not meta else "")),
+           "scopes": [str(s) for s in resource.get("scopes_supported") or [] if isinstance(s, str)]}
+    methods = meta.get("code_challenge_methods_supported")
+    if methods and "S256" not in methods:
+        raise MCPAuthError("the authorization server does not support PKCE with S256; not signed in")
+    for k in ("authorization_endpoint", "token_endpoint", "registration_endpoint"):
+        if out[k]:
+            _check_url(out[k])
+    return out
+
+
+def register(meta: dict, redirect: str) -> dict:
+    """Dynamic client registration (RFC 7591): a public client, PKCE, no secret wanted."""
+    if not meta.get("registration_endpoint"):
+        raise MCPAuthError("the server has no client registration; set client_id in its [mcp.<name>] entry")
+    status, _, raw = _http("POST", meta["registration_endpoint"], body={
+        "client_name": "cuse", "redirect_uris": [redirect], "grant_types": ["authorization_code", "refresh_token"],
+        "response_types": ["code"], "token_endpoint_auth_method": "none"})
+    got = _json(raw)
+    if status not in (200, 201) or not got.get("client_id"):
+        raise MCPAuthError(f"client registration failed ({status}): {_said(raw)}")
+    return {"client_id": str(got["client_id"]), "client_secret": str(got.get("client_secret") or "")}
+
+
+def _keep(root, name: str, url: str, got: dict, saved: dict) -> dict:
+    expires = got.get("expires_in")
+    tokens = {**saved, "access_token": str(got["access_token"]),
+              "refresh_token": str(got.get("refresh_token") or saved.get("refresh_token") or ""),
+              "expires_at": time.time() + float(expires) if isinstance(expires, (int, float)) and expires > 0 else 0,
+              "scope": str(got.get("scope") or saved.get("scope") or "")}
+    from . import vault
+    vault.keep_oauth(root, name, url, tokens)
+    return tokens
+
+
+def _callback_server():
+    """A one-shot listener on 127.0.0.1 for the browser's redirect: (server, got dict)."""
+    import http.server
+    from urllib.parse import parse_qs, urlsplit
+    got: dict = {}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            parts = urlsplit(self.path)
+            if parts.path != "/callback":
+                self.send_response(404)
+                self.end_headers()
+                return
+            got.update({k: v[0] for k, v in parse_qs(parts.query).items()})
+            body = b"<html><body><p>cuse: the sign-in is done. You can close this tab.</p></body></html>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):          # never print the code to a console or a log
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    server.timeout = 0.5
+    return server, got
+
+
+def login(config, name: str, open_url=None, wait: float = LOGIN_SECONDS) -> dict:
+    """The person's sign-in to a remote server (`cuse mcp login <name>`): OAuth 2.1 authorization
+    code with PKCE (S256) and a state check, the browser sent to the authorization server, the
+    answer taken on 127.0.0.1, the tokens kept in the vault. Only for an entry the person
+    trusted. Returns facts without the tokens: {server, expires_at, scope}."""
+    import base64
+    import hashlib
+    import secrets
+    from urllib.parse import urlencode
+    entry = entries_of(config).get(name)
+    if not isinstance(entry, dict) or "url" not in entry:
+        raise MCPAuthError(f"no MCP server {name!r} with a url in cuse.toml")
+    fault = check(name, entry)
+    if fault:
+        raise MCPAuthError(f"bad settings: {fault}")
+    if remote_state(config, name, entry) != "trusted":
+        raise MCPAuthError(f"{name} is not trusted; nothing was sent to it")
+    if entry.get("key"):
+        raise MCPAuthError(f"{name} signs in with the stored key {entry['key']!r}, not OAuth")
+    url, root = str(entry["url"]), config.root
+    meta = discover(url)
+    listener, got = _callback_server()
+    try:
+        redirect = f"http://127.0.0.1:{listener.server_address[1]}/callback"
+        client = ({"client_id": entry["client_id"], "client_secret": ""} if entry.get("client_id")
+                  else register(meta, redirect))
+        verifier = secrets.token_urlsafe(64)[:96]
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode()
+        state = secrets.token_urlsafe(24)
+        scope = str(entry.get("scope") or " ".join(meta["scopes"]))
+        query = {"response_type": "code", "client_id": client["client_id"], "redirect_uri": redirect,
+                 "code_challenge": challenge, "code_challenge_method": "S256", "state": state, "resource": url}
+        if scope:
+            query["scope"] = scope
+        sep = "&" if "?" in meta["authorization_endpoint"] else "?"
+        address = meta["authorization_endpoint"] + sep + urlencode(query)
+        if open_url is None:
+            import webbrowser
+            open_url = webbrowser.open
+        open_url(address)
+        deadline = time.monotonic() + wait
+        while not got and time.monotonic() < deadline:
+            listener.handle_request()
+    finally:
+        listener.server_close()
+    if not got:
+        raise MCPAuthError(f"no answer from the browser within {wait:g} s; not signed in")
+    if not secrets.compare_digest(str(got.get("state") or ""), state):
+        raise MCPAuthError("the answer's state did not match this sign-in; not signed in")
+    if got.get("error"):
+        text = " ".join(_CONTROL.sub(" ", f"{got['error']} {got.get('error_description') or ''}").split())[:200]
+        raise MCPAuthError(f"the sign-in was refused: {text}")
+    if not got.get("code"):
+        raise MCPAuthError("the answer held no code; not signed in")
+    status, _, raw = _http("POST", meta["token_endpoint"], form={
+        "grant_type": "authorization_code", "code": got["code"], "redirect_uri": redirect,
+        "client_id": client["client_id"], "client_secret": client["client_secret"],
+        "code_verifier": verifier, "resource": url})
+    answer = _json(raw)
+    if status != 200 or not answer.get("access_token"):
+        raise MCPAuthError(f"the token exchange failed ({status}): {_said(raw)}")
+    if str(answer.get("token_type") or "bearer").lower() != "bearer":
+        raise MCPAuthError("the server gave a token that is not a bearer token; not signed in")
+    tokens = _keep(root, name, url, answer, {"token_endpoint": meta["token_endpoint"], "issuer": meta["issuer"],
+                                             "client_id": client["client_id"],
+                                             "client_secret": client["client_secret"]})
+    return {"server": name, "expires_at": tokens["expires_at"], "scope": tokens["scope"]}
+
+
+_refreshing = threading.Lock()
+
+
+def bearer(root, name: str, url: str, force: bool = False) -> str:
+    """The access token of `name` at exactly `url`, refreshed first when it has expired (or when
+    `force`, after a 401). "" when there is no sign-in or it cannot be renewed."""
+    from . import vault
+    saved = vault.oauth_tokens(root, name, url)
+    if not saved:
+        return ""
+    expired = bool(saved.get("expires_at")) and float(saved["expires_at"]) - 60 < time.time()
+    if not (force or expired):
+        return str(saved["access_token"])
+    with _refreshing:
+        now = vault.oauth_tokens(root, name, url) or {}
+        if now.get("access_token") and now["access_token"] != saved["access_token"]:
+            return str(now["access_token"])             # another thread renewed it meanwhile
+        if not now.get("refresh_token") or not now.get("token_endpoint"):
+            return ""
+        try:
+            status, _, raw = _http("POST", str(now["token_endpoint"]), form={
+                "grant_type": "refresh_token", "refresh_token": now["refresh_token"],
+                "client_id": now.get("client_id", ""), "client_secret": now.get("client_secret", ""),
+                "resource": url})
+        except MCPAuthError:
+            return ""
+        got = _json(raw)
+        if status != 200 or not got.get("access_token"):
+            return ""
+        try:
+            return str(_keep(root, name, url, got, now)["access_token"])
+        except OSError:
+            return str(got["access_token"])
+
+
+def logout(root, name: str) -> int:
+    from . import vault
+    return vault.forget_oauth(root, name)
 
 
 _manager: Manager | None = None

@@ -101,3 +101,13 @@ A task sets its hooks in `[[task.hooks]]`, the same shape as `[[hooks]]`; the sc
   a task where a `finish` hook blocks once (a file is missing), the agent fixes it, and the
   second finish passes.
 - A hook that crashes does not change the outcome of an otherwise passing task.
+
+## Claude Code's event names (24 Nov 2026, claude-code-adoption.md 7)
+
+- `prompt_submit`, `stop` and `pre_compact` are read as `prompt`, `finish` and `before_compact`:
+  the same event, the same behaviour (a `stop` hook blocks a finish as a `finish` hook does).
+  `before_tool` and `after_tool` are the same words in both.
+- `session_start` (payload `source`: `startup`, `follow_up` or `resume`) comes before
+  `run_start` of a new run or a follow-up, and on a resume. `session_end` (payload `status`,
+  `answer`) comes after `run_end`. Both are the main agent's only (depth 0) and cannot block.
+  Existing events are unchanged. Tests: `tests/harness/test_hook_events.py`.
