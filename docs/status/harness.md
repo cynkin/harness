@@ -403,7 +403,21 @@ Its "As built" section lists the files.
     at the time (plain `Set-Clipboard` failed too): environmental, not these changes.
 
 **Untested / pending**
-- The elevated device worker live: it needs the owner's one click on Windows' prompt.
+- **The elevated device worker, live (24 Nov, 22:00):** checked with the owner's click on the
+  prompt. The first start found two bugs in the helper, which had never been run live before:
+  - an elevated process's default pipe refused the normal cuse process;
+  - a helper no parent reached waited forever.
+
+  Both are fixed: a user-SID DACL with a medium label on the pipe, and a 60 s end. Then, end to
+  end, with Character Map started elevated by the helper:
+  - the read went through the device worker;
+  - a fill took effect;
+  - "format c: /q" was refused;
+  - the window was ended by its pid;
+  - the chained log verifies (14 lines).
+
+  Two orphaned helper processes (20792 and 22836) from the first attempt are elevated and need the
+  owner to end them.
 - **Update, 24 Nov evening (PC unlocked):**
   - app bench 3/4 (the old editor-save fail); screen bench 5/5; sight bench on the person's
     desktop 30/30;
