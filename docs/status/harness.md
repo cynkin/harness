@@ -477,3 +477,15 @@ Its "As built" section lists the files.
   - Reads, files on different paths, web, download, delegate and task_start run together.
   - Browser, app, screen, clipboard, shell and core tools stay in order.
   - Tests: `test_parallel_calls.py`.
+- **Plan mode**, an option that is off by default.
+  - It is turned on by `plan` at the task's start, the new-task tick, or `--plan`.
+  - The run gets read tools, `update_plan`, `note`, `ask_user` and `finish(status="plan")`.
+  - Approve sends a follow-up that gets every tool.
+  - Tests: `test_plan_mode.py`, 7.
+  - Untested in the app: the Approve button and the tick. `run.js` shows a `plan` run as "stopped".
+- **Sub-agent types:**
+  - `delegate(type="explore")` gets read tools on the helper model;
+  - `type="plan"` gets read tools and returns a plan;
+  - `type="general"` is as before;
+  - `background=true` returns a task id, and the parent's inbox is told when the child ends.
+  - Tests: `test_subagent_types.py`, 7. The workflow runner is not built.

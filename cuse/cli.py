@@ -93,6 +93,8 @@ def main(argv=None) -> int:
     parser.add_argument("--fork", metavar="SESSION", help="continue a copy of this session")
     parser.add_argument("--mode", choices=config_module.MODES)
     parser.add_argument("--profile", metavar="NAME", help="a run profile from profiles/ (cuse profiles lists them)")
+    parser.add_argument("--plan", action="store_true",
+                        help="plan mode: only read tools until the plan is finished (status plan)")
     parser.add_argument("--yes", action="store_true", help="answer every approval with yes")
     parser.add_argument("--driver", metavar="PROVIDER:MODEL")
     parser.add_argument("--browser", choices=("own", "everyday", "headless"))
@@ -161,7 +163,8 @@ def main(argv=None) -> int:
     approver = AutoApprover("once") if args.yes else TerminalApprover(cfg)
     # loop.run puts memory (unless cfg.memory is off), then the skills index, in the first message.
     outcome = loop.run(goal, config=cfg, approver=approver, session=session,
-                       state={"ask_user": ask_user}, workdir=workdir, follow_up=follow_up)
+                       state={"ask_user": ask_user}, workdir=workdir, follow_up=follow_up,
+                       plan=True if args.plan and follow_up is None else None)
 
     if args.json:
         print(json.dumps(outcome.__dict__, ensure_ascii=False))
@@ -173,12 +176,12 @@ def main(argv=None) -> int:
                 f"{u.get('prompt', 0) + u.get('completion', 0):,} tokens, "
                 f"{u.get('cache_hit', 0):.0%} cached, ${u.get('cost', 0):.4f}")
         print(outcome.answer)
-    return 0 if outcome.status == "done" else 1
+    return 0 if outcome.status in ("done", "plan") else 1
 
 
 def drawn(args) -> bool:
     """The terminal interface, or the plain lines? Plain whenever a script may be reading."""
-    if args.plain or args.json or args.quiet or os.getenv("NO_COLOR"):
+    if args.plain or args.json or args.quiet or getattr(args, "plan", False) or os.getenv("NO_COLOR"):   # --plan: plain lines only
         return False
     try:
         if not (sys.stdin.isatty() and sys.stdout.isatty()):

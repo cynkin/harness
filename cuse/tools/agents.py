@@ -31,6 +31,24 @@ CHILD_NOTE = ("[harness] You are a sub-agent: another agent gave you this task a
               "what you found and what is missing.")
 
 
+TYPES = ("explore", "plan", "general")
+TYPE_NOTES = {
+    "explore": ("[harness] You are an explore sub-agent: you can only read (search, list, open, fetch), "
+                "never change anything. Finish with a short report: the paths you looked at and what you "
+                "found in each, the answer to the question first, no long quotes."),
+    "plan": ("[harness] You are a plan sub-agent: you can only read, never change anything. Read what "
+             "you need, then finish with a numbered step plan: each step names the file or place and the "
+             "change, in the order to do them, plus the risks. Do not carry the plan out."),
+}
+TYPE_SETS = ("files", "web")        # what an explore or plan child gets when the call names no toolsets
+
+
+def read_tool_names(sets) -> set[str]:
+    """The names of the tools in `sets` that only read (effect "read")."""
+    from . import registry
+    return {t.name for t in registry.tools_for(list(sets)) if t.effect == "read"}
+
+
 def _slots(ctx: Context) -> threading.Semaphore:
     with _lock:
         return ctx.state.setdefault("delegate_slots", threading.Semaphore(MAX_AT_ONCE))
@@ -91,7 +109,17 @@ def prepare(args: dict, ctx: Context, limits: dict | None = None, kind: str = "d
         return ToolResult("A sub-agent cannot delegate; do the task yourself.", ok=False)
     task = str(args.get("task", "")).strip()
     sets = [str(s) for s in args.get("toolsets") or []]
-    role = args.get("model") or "driver"
+    kind_of = str(args.get("type") or "").strip().lower()
+    if kind_of and kind_of not in TYPES:
+        return ToolResult(f"type must be one of: {', '.join(TYPES)}.", ok=False)
+    if kind_of and str(args.get("agent") or "").strip():
+        return ToolResult('Refused: give either "type" or "agent", not both (an agent has its own prompt '
+                          "and tools).", ok=False)
+    read_only = kind_of in ("explore", "plan")
+    role = args.get("model") or ("helper" if kind_of == "explore" else "driver")
+    if read_only and not sets:
+        have = (ctx.state.get("family") or {}).get("toolsets")
+        sets = [s for s in TYPE_SETS if have is None or s in have]
     agent, sc = None, None
     if str(args.get("agent") or "").strip():
         from .. import agentdefs
@@ -141,7 +169,7 @@ def prepare(args: dict, ctx: Context, limits: dict | None = None, kind: str = "d
             own_agent = agent.name
             if own.is_file():
                 prompt += "\n\nYour own notes from earlier runs:\n" + own.read_text(encoding="utf-8")[:4000]
-    extra = "\n\n".join(p for p in (family.get("extra", ""), prompt, CHILD_NOTE) if p)
+    extra = "\n\n".join(p for p in (family.get("extra", ""), prompt, CHILD_NOTE, TYPE_NOTES.get(kind_of, "")) if p)
     # A fresh state: nothing of the parent's browser link, plan or notes. Only a caller's own
     # model factory carries over, so a test's scripted child stays scripted.
     seed = {"provider_for": ctx.state["provider_for"]} if "provider_for" in ctx.state else {}
@@ -151,6 +179,8 @@ def prepare(args: dict, ctx: Context, limits: dict | None = None, kind: str = "d
         seed["bot_checks_auto"] = True
     if agent is not None and sc["tools"]:
         seed["only_tools"] = sc["tools"]
+    if read_only:                               # explore and plan: reads only (loop keeps the core tools)
+        seed["only_tools"] = read_tool_names([*sets, "memory"])
     if own_agent:
         seed["memory_agent"] = own_agent
     if agent is not None:
@@ -213,6 +243,8 @@ def prepare_fork(args: dict, ctx: Context, limits: dict | None = None):
     task = str(args.get("task", "")).strip()
     if not task:
         return ToolResult("Say what the sub-agent should do and what it should report back.", ok=False)
+    if str(args.get("type") or "").strip().lower() == "general" and str(args.get("agent") or "").strip():
+        return ToolResult('Refused: give either "type" or "agent", not both.', ok=False)
     if str(args.get("agent") or "").strip() or (args.get("model") or "driver") != "driver":
         return ToolResult('A fork uses your own model, prompt and tools: leave out "agent" and "model", or '
                           'use context "fresh" for an agent or the helper model.', ok=False)
@@ -260,7 +292,22 @@ def prepare_fork(args: dict, ctx: Context, limits: dict | None = None):
             "branch": branch}
 
 
+def _background(args: dict, ctx: Context) -> ToolResult:
+    """delegate(background=true): the child runs as a task (tasks.task_start). The call returns at
+    once with the task id; the child's end reaches the parent's inbox as a message ("task N ended
+    ... Read it with task_result(N)"), which loop.read_inbox shows before its next step."""
+    if str(args.get("context") or "fresh") == "fork":
+        return ToolResult('A background sub-agent starts fresh; use context "fresh", or wait for a fork.', ok=False)
+    from .tasks import task_start
+    got = task_start({k: v for k, v in args.items() if k not in ("background", "context")}, ctx)
+    if got.ok and isinstance(got.data, dict) and "id" in got.data:
+        got.text += f" Read the answer with task_result({got.data['id']}) once it has ended."
+    return got
+
+
 def delegate(args: dict, ctx: Context) -> ToolResult:
+    if args.get("background"):
+        return _background(args, ctx)
     slots = _slots(ctx)
     while not slots.acquire(timeout=0.2):           # a fourth waits; a stop ends the wait
         if ctx.cancel.is_set():
@@ -305,13 +352,18 @@ register(Tool(
                  "(each of its steps re-reads your context, so fresh is cheaper when the task stands "
                  "alone). toolsets (fresh): only ones you have yourself. model (fresh): helper (cheap) "
                  "or driver. agent (fresh): a name from the agents list in your first message to use "
-                 "its own prompt and narrower scope, or \"\"."),
+                 "its own prompt and narrower scope, or \"\". type (fresh, not with agent): \"explore\" "
+                 "(reads only, helper model, returns a short report with paths), \"plan\" (reads only, "
+                 "returns a step plan) or \"general\" (default). background=true: it runs as a task; "
+                 "this returns its task id at once, its end arrives as a message, then task_result(id)."),
     parameters=params({"task": {"type": "string",
                                 "description": "What to do and exactly what to report back."},
                        "toolsets": {"type": "array", "items": {"type": "string", "enum": list(TOOLSETS)}},
                        "model": {"type": "string", "enum": ["helper", "driver"]},
                        "agent": {"type": "string", "description": "a defined agent's name, or \"\""},
                        "isolate": {"type": "boolean", "description": "true: its own git worktree and branch"},
-                       "context": {"type": "string", "enum": ["fresh", "fork"]}},
-                      optional=("agent", "isolate", "context", "toolsets", "model")),
+                       "context": {"type": "string", "enum": ["fresh", "fork"]},
+                       "type": {"type": "string", "enum": list(TYPES)},
+                       "background": {"type": "boolean"}},
+                      optional=("agent", "isolate", "context", "toolsets", "model", "type", "background")),
     run=delegate, toolset="agents", parallel_safe=True))

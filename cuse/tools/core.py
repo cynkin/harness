@@ -107,7 +107,9 @@ def wait(args: dict, ctx: Context) -> ToolResult:
 
 def finish(args: dict, ctx: Context) -> ToolResult:
     status, answer, evidence = args.get("status"), str(args.get("answer", "")).strip(), str(args.get("evidence", "")).strip()
-    if status not in ("done", "cannot"):
+    if status == "plan" and not ctx.state.get("plan_mode"):
+        return ToolResult('status "plan" is only for a run in plan mode; use "done" or "cannot".', ok=False)
+    if status not in ("done", "cannot", "plan"):
         return ToolResult('status must be "done" or "cannot".', ok=False)
     if not answer:
         return ToolResult("Give the answer: what was done or found, or what blocked the goal.", ok=False)

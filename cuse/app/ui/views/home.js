@@ -67,6 +67,8 @@ export function renderHome(root, goal = null) {
   const botsWhy = h('span', { class: 'nt-hint' }, botsOrg ? 'Set by your organization: bot checks are not solved by the agent.'
     : botsAlways ? 'On for every task (Settings › Workspace › Bot checks).'
     : 'Sites use these to keep automation out: solving one may break their terms or get you blocked.');
+  // Plan mode (claude-code-adoption.md, 5): this task only; off for every new task.
+  const planFirst = h('input', { type: 'checkbox' });
   // Profile (W18): a named set of settings for this task; the choices below override it.
   let profile = { value: '' };
   const profileSlot = h('span', null, select('Profile', [['', 'None']], ''));
@@ -133,7 +135,7 @@ export function renderHome(root, goal = null) {
         effort: effort.value || undefined,
         browser: browser.value, sign_ins: signIns.checked && !signIns.disabled ? true : undefined,
         admin: admin.checked && !admin.disabled ? true : undefined,
-        bot_checks: bots.checked && !botsOrg ? true : undefined, profile: profile.value || undefined, toolsets: [...chips.querySelectorAll('input:checked')].map((x) => x.value),
+        bot_checks: bots.checked && !botsOrg ? true : undefined, plan: planFirst.checked ? true : undefined, profile: profile.value || undefined, toolsets: [...chips.querySelectorAll('input:checked')].map((x) => x.value),
       });
       writeDraft(null); att.clear();
     } catch (e) { err.textContent = e.message; err.hidden = false; start.disabled = false; }
@@ -151,6 +153,8 @@ export function renderHome(root, goal = null) {
       h('label', { class: 'check nt-signins' }, signIns, h('span', null, 'Handle sign-ins and codes in this task'), signInsWhy),
       h('label', { class: 'check nt-signins' }, admin, h('span', null, 'Allow administrator commands in this task'), adminWhy),
       h('label', { class: 'check nt-signins' }, bots, h('span', null, 'Solve CAPTCHAs and bot checks in this task'), botsWhy),
+      h('label', { class: 'check nt-signins' }, planFirst, h('span', null, 'Plan first, then wait for my approval'),
+        h('span', { class: 'nt-hint' }, 'The agent only reads and writes a plan; nothing is changed until you approve it.')),
       browserUse === 'everyday' ? h('p', { class: 'nt-hint warn' }, icon('alert'), 'Your current browser is selected. It is experimental: use a separate browser for safer task isolation.') : null,
       h('div', { class: 'nt-setting' }, h('span', { class: 'nt-label' }, 'Tool sets'), chips)));
   el = { goal: goalEl };

@@ -16,6 +16,8 @@ the end; a follow-up (run(..., follow_up=text)) carries a finished session on wi
 """
 from __future__ import annotations
 
+import copy
+import dataclasses
 import difflib
 import json
 import os
@@ -99,6 +101,10 @@ def _call_paths(tool: Tool, args: dict, ctx) -> set[str]:
     return out
 
 
+PLAN_TOOLS = {"update_plan", "note", "finish", "ask_user"}     # offered in plan mode besides the reading tools
+PLAN_LINE = ('[harness] This run is in plan mode: only tools that read are offered. Read, make a plan, '
+             'then finish with status "plan" and the plan as the answer; the person approves it before '
+             'anything is changed.')
 PARENT_ONLY = {"delegate", "ask_user", "remember", "memory_rewrite", "skill_save"}
 # A note the person sent while the run works (the desktop app puts it in ctx.state["inbox"]).
 PERSON_NOTE = "A note from the person, sent while you work (it may change or add to the task):\n{text}"
@@ -121,7 +127,7 @@ def run(goal: str, *, config: Config | None = None, approver=None, session: Sess
         state: dict | None = None, cancel: threading.Event | None = None,
         workdir: Path | None = None, extra: str | None = None, memory: bool | None = None,
         depth: int = 0, follow_up: str | None = None, effort: str | None = None,
-        reviewer=None, fork_of: "Run | None" = None) -> Outcome:
+        reviewer=None, fork_of: "Run | None" = None, plan: bool | None = None) -> Outcome:
     """Run `goal` to an Outcome. Pass `session` (from Session.load) to resume a stopped run.
 
     `follow_up`, with `session`: the person's next request in the same conversation. It is
@@ -239,8 +245,23 @@ def run(goal: str, *, config: Config | None = None, approver=None, session: Sess
         extra = "\n\n".join(p for p in (rules, brief, skills.extra(
             config.root, memory=config.memory if memory is None else memory,
             skills_index="skill_view" in tools), agents_line) if p)
+    state = dict(state or {})
+    if plan is not None:
+        state["plan_mode"] = bool(plan)
+    if state.get("plan_mode") and depth == 0 and fork_of is None:
+        # Plan mode (claude-code-adoption.md, 5): the model is offered only the tools that read,
+        # plus the plan, note, finish and ask_user. The tools themselves are not changed.
+        tools = {n: t for n, t in tools.items() if t.effect == "read" or n in PLAN_TOOLS}
+        if "finish" in tools:           # finish may say "plan" in this run only (a copy: the tool is shared)
+            fin = copy.deepcopy(tools["finish"].parameters)
+            fin["properties"]["status"]["enum"] = ["plan", "cannot"]
+            tools["finish"] = dataclasses.replace(tools["finish"], parameters=fin)
+        if follow_up is None and not any(e["type"] == "system" for e in session.events()):
+            extra = "\n\n".join(p for p in ((extra or "").strip(), PLAN_LINE) if p)
+    else:
+        state.pop("plan_mode", None)
     ctx = Context(goal=session.goal or goal, session=session, workdir=Path(workdir or Path.cwd()),
-                  config=config, cancel=cancel or threading.Event(), state=dict(state or {}),
+                  config=config, cancel=cancel or threading.Event(), state=state,
                   gate=gate, approver=approver, depth=depth)
     if follow_up is not None:
         ctx.state["request"] = follow_up.strip()
@@ -1288,6 +1309,9 @@ class Run:
         if status == "cannot":
             self.record(call, ToolResult(prompts.FINISH_ACCEPTED))
             return self.end("gave_up", answer)
+        if status == "plan":            # plan mode: the plan is the answer, for the person to approve
+            self.record(call, ToolResult(prompts.FINISH_ACCEPTED))
+            return self.end("plan", answer)
         request = self.ctx.state.get("request")     # a follow-up: judged on it, the goal as background
         turn = self.acceptance_turn(request or self.ctx.goal)
         if turn is not None:

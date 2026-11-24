@@ -598,7 +598,7 @@ function editPrompt(text, done) {
 /** An earlier turn's answer. A doubted or unconfirmed one keeps its amber mark. */
 function answerOf(e, onPath) {
   const unsure = e.status === 'doubted' || (e.status === 'done' && e.verified !== 'yes');
-  const bad = e.status !== 'done' && e.status !== 'doubted';
+  const bad = e.status !== 'done' && e.status !== 'doubted' && e.status !== 'plan';
   return h('article', { class: `msg agent${unsure ? ' unconfirmed' : ''}${bad ? ' bad' : ''}` },
     h('div', { class: 'msg-who' }, 'cuse', unsure ? h('span', { class: 'msg-flag' }, icon('alert'), 'May be wrong') : null, h('span', { class: 'msg-time num' }, timeOf(e))),
     e.answer ? h('div', { class: 'msg-text md' }, md(e.answer, { onPath })) : e.error ? h('p', { class: 'msg-text' }, clip(e.error.split('\n')[0], 300)) : h('p', { class: 'muted' }, 'No answer.'));
@@ -609,7 +609,13 @@ function outcome(r, s, v, end, onPath) {
   const status = r.status || s?.status;
   const reason = kind === 'doubt' ? v[2] : '';
   const next = [];
-  if (kind === 'unsure') next.push(button('Ask it to verify', () => el.dock.draft('Check your answer against the goal, step by step, and show the evidence for each part.'), { icon: 'check', kind: 'primary' }));
+  // Plan mode (claude-code-adoption.md, 5): the answer is the plan. Approve is a follow-up on the same
+  // session (every tool, plan mode off); Change is the box below.
+  const planned = status === 'plan' || end?.status === 'plan';
+  if (planned) next.push(button('Approve', async () => {
+    try { await post(`/api/sessions/${enc(state.current)}/follow_up`, { text: 'Approved: carry out the plan.' }); refreshSessions(); atBottom = true; } catch (e) { fail(e); }
+  }, { icon: 'check', kind: 'primary' }));
+  else if (kind === 'unsure') next.push(button('Ask it to verify', () => el.dock.draft('Check your answer against the goal, step by step, and show the evidence for each part.'), { icon: 'check', kind: 'primary' }));
   else if (kind === 'doubt') next.push(button('Ask it to fix this', () => el.dock.draft(`An independent check did not confirm the result:\n${reason}\nFix this, then verify the result again.`), { icon: 'send', kind: 'primary' }));
   else if (status === 'stopped') next.push(button('Resume', () => act(shown, 'resume'), { icon: 'play', kind: 'primary' }));
   else if (status === 'out_of_budget') next.push(button('Continue with more', () => el.dock.draft('Carry on from where you stopped and finish the goal.'), { icon: 'send', kind: 'primary' }),
@@ -623,7 +629,8 @@ function outcome(r, s, v, end, onPath) {
     unsure ? h('p', { class: 'verdict-why' }, kind === 'doubt' ? 'Not confirmed by the check:' : v[2]) : null,
     kind === 'doubt' ? h('ul', { class: 'verdict-reasons' }, reason.split('\n').map((x) => x.trim()).filter(Boolean).map((x) => h('li', null, x))) : null,
     // Ended badly: one line saying why, in red.
-    kind === 'stop' ? h('p', { class: 'ended-why' }, icon('x'), h('span', null, v[2] || v[1])) : null,
+    kind === 'stop' && !planned ? h('p', { class: 'ended-why' }, icon('x'), h('span', null, v[2] || v[1])) : null,
+    planned ? h('p', { class: 'muted' }, 'This is a plan. Nothing has been changed. Approve it, or write what to change below.') : null,
     end?.answer ? h('div', { class: 'msg-text md' }, md(end.answer, { onPath })) : null,
     end?.error && kind === 'stop' && end.error.trim().includes('\n') ? h('pre', { class: 'answer-error mono' }, end.error) : null,
     !end?.answer && !end?.error && kind !== 'stop' ? h('p', { class: 'muted' }, 'The run ended without an answer.') : null,

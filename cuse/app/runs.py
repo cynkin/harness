@@ -24,7 +24,7 @@ from .approver import AppApprover, Requests
 
 MAX_RUNNING = 3
 STOP_WAIT = 5.0             # seconds a stopping run gets to close its browsers and write its end
-FINAL = ("done", "doubted", "gave_up", "stopped", "error", "out_of_budget")
+FINAL = ("done", "doubted", "gave_up", "stopped", "error", "out_of_budget", "plan")
 
 def untrusted_for_prompt(cfg, workdir) -> list[dict]:
     """What the project file carries that is off (config.untrusted), as the trust prompt shows
@@ -43,7 +43,7 @@ def untrusted_for_prompt(cfg, workdir) -> list[dict]:
                     "folder": str(workdir)})
     return out
 
-OPTIONS = ("mode", "driver", "workdir", "toolsets", "browser", "effort", "sign_ins", "admin", "bot_checks", "profile")
+OPTIONS = ("mode", "driver", "workdir", "toolsets", "browser", "effort", "sign_ins", "admin", "bot_checks", "profile", "plan")
 
 
 class Deltas:
@@ -509,6 +509,7 @@ class Runs:
                  "sign_ins": options.get("sign_ins") is True,
                  "admin": options.get("admin") is True,
                  "bot_checks": options.get("bot_checks") is True,
+                 "plan": options.get("plan") is True,
                  "untrusted": untrusted_for_prompt(cfg, workdir),
                  "untrusted_line": config_mod.untrusted_line(cfg)}
         line = json.dumps(start, ensure_ascii=False, default=str)
@@ -542,7 +543,9 @@ class Runs:
                                 "scheduled": bool(options.get("scheduled")),
                                 "board_box": live.boards,
                                 "on_task": lambda row: self.hub.publish({"type": "task", "session": sid, "task": row})},
-                         cancel=live.cancel, workdir=workdir, follow_up=follow_up, **self.inject())
+                         cancel=live.cancel, workdir=workdir, follow_up=follow_up,
+                         # Plan mode is the first turn only; a follow-up (Approve, Change) has every tool.
+                         plan=(options.get("plan") is True and follow_up is None), **self.inject())
             except Exception as e:      # the loop's own errors end it; this is the unexpected rest
                 session.append("end", status="error", answer=f"The run failed: {type(e).__name__}: {str(e)[:300]}",
                                steps=0, seconds=0, usage={}, verified="")
