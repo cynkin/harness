@@ -467,3 +467,13 @@ Its "As built" section lists the files.
     skipped here.
   - Tests: `test_search_text_options.py`.
 - **Suite:** 2,285 pass. `test_bash_run.py` is a draft in progress.
+- **`bash_run`** (Git Bash) runs beside `shell_run` on a shared body (`shell.py` `_run`).
+  - The gate now also counts `git push`, `ssh`, `scp` and `sftp` as network commands.
+  - It reads `/c/...` paths as `C:\...`.
+  - The changes only add restrictions; the lead reviewed the diff.
+  - Bash in the sandbox is still refused, as before.
+  - Tests: `test_bash_run.py`, 23.
+- **Independent calls in one reply run together** (`loop.may_run_together`, `[limits] parallel`).
+  - Reads, files on different paths, web, download, delegate and task_start run together.
+  - Browser, app, screen, clipboard, shell and core tools stay in order.
+  - Tests: `test_parallel_calls.py`.

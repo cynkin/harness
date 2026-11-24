@@ -89,6 +89,8 @@ TABLE = {
     "download": ("download", lambda a, c: f"Downloaded {basename(a.get('path')) or host(a.get('url'))}", None),
     "shell_run": ("terminal", lambda a, c: "Ran a command",
                   lambda a: clip(str(a.get("command") or "").split("\n")[0], 120)),
+    "bash_run": ("terminal", lambda a, c: "Ran a bash command",
+                 lambda a: clip(str(a.get("command") or "").split("\n")[0], 120)),
     "shell_output": ("terminal", lambda a, c: "Read a command's output", None),
     "read_file": ("file", lambda a, c: f"Read {basename(a.get('path'))}", None),
     "write_file": ("fileEdit", lambda a, c: f"Wrote {basename(a.get('path'))}", None),
@@ -129,7 +131,7 @@ TABLE = {
 def sandbox_word(name: str | None, data) -> str:
     """" (sandboxed)" / " (ran outside the sandbox)" for a shell step whose result data says so;
     "" when the sandbox is off (no key) or for any other tool."""
-    if name != "shell_run" or not isinstance(data, dict) or not isinstance(data.get("sandboxed"), bool):
+    if name not in ("shell_run", "bash_run") or not isinstance(data, dict) or not isinstance(data.get("sandboxed"), bool):
         return ""
     return " (sandboxed)" if data["sandboxed"] else " (ran outside the sandbox)"
 

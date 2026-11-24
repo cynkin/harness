@@ -500,7 +500,9 @@ CHANGE_DIR = {"cd", "chdir", "set-location", "sl", "pushd", "push-location"}
 # `$x = curl ...`, `if (...) { iwr ... }`, and the .NET classes that do the same.
 FETCH_ANYWHERE = re.compile(
     r"(?<![\w-])(?:curl(?:\.exe)?|wget(?:\.exe)?|Invoke-WebRequest|iwr|Invoke-RestMethod|irm|Start-BitsTransfer)(?![\w-])"
-    r"|Net\.WebClient|Net\.Http\.HttpClient|HttpWebRequest|\.Upload(?:String|Values|Data|File)", re.I)
+    r"|Net\.WebClient|Net\.Http\.HttpClient|HttpWebRequest|\.Upload(?:String|Values|Data|File)"
+    # bash_run: git push, ssh, scp and sftp reach the network like a fetcher does (adds to the rule only)
+    r"|(?<![\w-])git\s+push(?![\w-])|(?<![\w-])(?:ssh|scp|sftp)(?:\.exe)?(?![\w-])", re.I)
 
 
 def _is_fetch(seg) -> bool:
@@ -943,6 +945,12 @@ def _expand(word: str, cwd: str) -> Path:
     word = re.sub(r"^(~|\$HOME|\$env:USERPROFILE|%USERPROFILE%)(?=[\\/]|$)", lambda _: str(HOME), word,
                   flags=re.I)
     word = re.sub(r"[\\/]\*(\.\*)?$|(?<=[\\/])\*$", "", word) or word
+    # Git Bash writes C:\Users\x as /c/Users/x: read it as the drive path, so the outside-path
+    # checks see the real place (bash_run). On Windows only; a path with no drive letter is unchanged.
+    if os.name == "nt":
+        word = re.sub(r"^/([a-zA-Z])(?=/|$)", lambda m: m.group(1).upper() + ":", word)
+        if re.fullmatch(r"[A-Z]:", word):
+            word += "\\"
     p = Path(word)
     if not p.is_absolute():
         p = Path(cwd) / p

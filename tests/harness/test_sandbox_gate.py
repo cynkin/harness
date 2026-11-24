@@ -150,7 +150,7 @@ def test_the_loop_hands_the_verdict_to_the_tool_and_clears_it(tmp_path, make):
     run.call_tool(tool, {"command": "ls"})
     assert seen["outside_sandbox"] is True and "outside_sandbox" in seen["kinds"]
     assert "gate_last" not in ctx.state
-    assert registry.get("shell_run").parallel_safe is False      # one slot is enough
+    assert not registry.get("shell_run").parallel_safe      # one slot is enough
 
 
 # ---------------------------------------------------------------- shell_run with gate_last

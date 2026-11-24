@@ -148,7 +148,7 @@ def needed(events: list[dict], answer: str) -> bool:
     for e in turn_events(events):
         if e.get("type") == "tool" and e.get("ok") and e.get("name") in WRITE_TOOLS:
             return True
-        if e.get("type") == "tool" and e.get("ok") and e.get("name") == "shell_run":
+        if e.get("type") == "tool" and e.get("ok") and e.get("name") in ("shell_run", "bash_run"):
             if not _reads_only(e.get("args")):
                 return True
             ran = True

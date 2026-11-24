@@ -52,6 +52,53 @@ ADVICE_WORDS = 120
 RETRIES = 3             # a model call that could not reach any model is tried again this often
 RETRY_WAIT = 30         # seconds between those tries
 # A sub-agent cannot spawn its own, cannot ask the person, and leaves memory and skills alone.
+NEVER_TOGETHER_SETS = {"core", "browser", "app", "screen", "shell"}
+NEVER_TOGETHER = {"look", "ask_user", "finish", "update_plan", "note"}
+NEVER_TOGETHER_PREFIX = ("browser_", "app_", "screen_", "clipboard_", "shell_", "bash_")
+ALWAYS_TOGETHER = {"delegate", "task_start", "download"}
+PATH_ARGS = ("path", "src", "dst", "source", "dest", "destination", "from", "to", "target")
+
+
+def may_run_together(tool: Tool, args: dict) -> bool:
+    """May this call run beside neighbouring calls of the same reply (claude-code-adoption.md 4)?
+    An explicit parallel_safe=False wins; browser, app, screen, clipboard and the core state tools
+    share one surface and stay in order. Shell calls are not grouped for now: the live view and
+    the gate's verdict reach a shell tool through one ctx.state slot (call_id, gate_last).
+    Calls on the same path are split by Loop.same_path, not here."""
+    if tool.parallel_safe is False:
+        return False
+    if tool.parallel_safe is True:
+        return True
+    if tool.name in ALWAYS_TOGETHER:
+        return True
+    if tool.name in NEVER_TOGETHER or tool.name.startswith(NEVER_TOGETHER_PREFIX) \
+            or tool.toolset in NEVER_TOGETHER_SETS:
+        return False
+    if tool.effect == "read":
+        return True
+    # A write to a path no other call of the group touches (Loop.same_path checks that).
+    return tool.toolset == "files" or (tool.effect == "write" and "path" in (tool.parameters.get("properties") or {}))
+
+
+def _call_paths(tool: Tool, args: dict, ctx) -> set[str]:
+    """The paths a call names, as the tool resolves them when it can."""
+    if tool is None:
+        return set()
+    out: set[str] = set()
+    try:
+        if tool.facts is not None:
+            p = (tool.facts(args, ctx) or {}).get("path")
+            if p:
+                out.add(os.path.normcase(str(p)))
+    except Exception:
+        pass
+    for k in PATH_ARGS:
+        v = args.get(k)
+        if isinstance(v, str) and v:
+            out.add(os.path.normcase(os.path.normpath(v)))
+    return out
+
+
 PARENT_ONLY = {"delegate", "ask_user", "remember", "memory_rewrite", "skill_save"}
 # A note the person sent while the run works (the desktop app puts it in ctx.state["inbox"]).
 PERSON_NOTE = "A note from the person, sent while you work (it may change or add to the task):\n{text}"
@@ -853,8 +900,9 @@ class Run:
                     self.record(call, ToolResult(prompts.STOPPED, ok=False))
                 return None
             j = i + 1
-            while self.parallel(calls[i]) and j < len(calls) and self.parallel(calls[j]):
-                j += 1
+            if self.parallel(calls[i]):
+                while j < len(calls) and self.parallel(calls[j]) and not self.same_path(calls[i:j], calls[j]):
+                    j += 1
             batch, i = calls[i:j], j
             prepared = [self.prepare(call, skip) for call in batch]
             # Replay learns from calls sent alone too (bridge.md section 3): their facts, read before they run.
@@ -879,8 +927,25 @@ class Run:
         return None
 
     def parallel(self, call: ToolCall) -> bool:
+        """May this call run beside its neighbours? [limits] parallel = 0: only parallel_safe tools."""
         tool = self.tools.get(call.name)
-        return bool(tool and tool.parallel_safe)
+        if tool is None or call.error:
+            return False
+        if not self.ctx.config.limit("parallel"):
+            return bool(tool.parallel_safe)
+        return may_run_together(tool, call.args)
+
+    def same_path(self, group: list[ToolCall], call: ToolCall) -> bool:
+        """Does this call touch a path a call of the group touches, one of them not a read?"""
+        tool = self.tools.get(call.name)
+        mine = _call_paths(tool, call.args, self.ctx)
+        if not mine:
+            return False
+        for other in group:
+            t = self.tools.get(other.name)
+            if (tool.effect != "read" or t.effect != "read") and mine & _call_paths(t, other.args, self.ctx):
+                return True
+        return False
 
     def prepare(self, call: ToolCall, skip: str) -> Tool | ToolResult:
         """The tool to run, or the result that says why it may not run."""

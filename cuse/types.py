@@ -31,7 +31,7 @@ class Tool:
     toolset: str                    # core | browser | app | shell | files | web | system | agents | memory
     effect: str = "read"            # read | act | write | exec | external
     available: Callable[[], bool] = lambda: True
-    parallel_safe: bool = False
+    parallel_safe: bool | None = None   # True/False: explicit; None: loop.may_run_together decides
     # What the gate needs to know about one call, worked out by the tool, never by a model:
     # {"path", "exists"} for files, {"command", "shell", "cwd"} for the shell,
     # {"role", "label", "url", "leaves_site", "secret"} for a browser control, {"url"} for the web.

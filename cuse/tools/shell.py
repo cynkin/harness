@@ -28,6 +28,7 @@ MAX_TIMEOUT = 600
 OUTPUT_CHARS = 40_000           # kept from one call; the loop files anything past its own cap
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07]*(?:\x07|\x1b\\)|\x1b[@-_]")
 WINDOWS = sys.platform == "win32"
+SHELL_TOOLS = ("shell_run", "bash_run")
 SHELLS = ("powershell", "bash") if WINDOWS else ("bash",)   # off Windows: the system's /bin/bash
 
 
@@ -176,9 +177,9 @@ def _admin_run(command: str, ctx: Context, timeout: int) -> ToolResult:
                       ok=bool(got.get("ok", code == 0)), data={"exit": code, "admin": True})
 
 
-@safe("Check the command and the shell.")
-def shell_run(args: dict, ctx: Context) -> ToolResult:
-    command, shell = (args.get("command") or "").strip(), (args.get("shell") or "").strip().lower()
+def _run(args: dict, ctx: Context, forced: str = "") -> ToolResult:
+    """shell_run's body; bash_run is the same with the shell fixed to Git bash."""
+    command, shell = (args.get("command") or "").strip(), forced or (args.get("shell") or "").strip().lower()
     if args.get("admin") is True:
         return _admin_run(command, ctx, int(args.get("timeout") or 0))
     if not WINDOWS and not shell:
@@ -221,6 +222,22 @@ def shell_run(args: dict, ctx: Context) -> ToolResult:
     return ToolResult(f"exit {code}\n{output}", ok=code == 0, changed=None, data=data)
 
 
+@safe("Check the command and the shell.")
+def shell_run(args: dict, ctx: Context) -> ToolResult:
+    return _run(args, ctx)
+
+
+def bash_available() -> bool:
+    """Git Bash (never WSL's bash) is installed; off Windows, the system's bash."""
+    from agent.shell import bash_exe
+    return bash_exe() is not None
+
+
+@safe("Check the command; bash_run needs Git for Windows.")
+def bash_run(args: dict, ctx: Context) -> ToolResult:
+    return _run(args, ctx, "bash")
+
+
 # ------------------------------------------------------------------ in the sandbox (docs/designs/sandbox.md)
 
 SANDBOX_PRELUDE = ("$null = New-PSDrive -Name work -PSProvider FileSystem -Scope Global "
@@ -234,13 +251,13 @@ def _sandboxed(ctx: Context) -> bool:
 def _approved_outside(ctx: Context) -> bool:
     """The person said yes to `outside_sandbox` for this very call (the loop's gate_last)."""
     last = ctx.state.get("gate_last") or {}
-    return last.get("tool") == "shell_run" and bool(last.get("outside_sandbox"))
+    return last.get("tool") in SHELL_TOOLS and bool(last.get("outside_sandbox"))
 
 
 def _network(ctx: Context) -> bool:
     """The gate judged this call a registry install or a fetch (the loop's gate_last)."""
     last = ctx.state.get("gate_last") or {}
-    return last.get("tool") == "shell_run" and bool(last.get("network"))
+    return last.get("tool") in SHELL_TOOLS and bool(last.get("network"))
 
 
 def _sandbox_refusal(shell: str, ctx: Context) -> str:
@@ -468,6 +485,19 @@ register(Tool(
                   "the person allowed administrator commands for this task; otherwise leave it out."}},
         optional=("admin",)),
     run=shell_run, toolset="shell", effect="exec", facts=shell_facts))
+
+register(Tool(
+    name="bash_run",
+    description="Run one command in Git bash (Git for Windows) and get its exit code and output. Same as "
+                "shell_run with shell=bash: commands start in the working folder, and background=true "
+                "with shell_output reads a long one. Paths are /c/Users/... style or C:/... .",
+    parameters=params({
+        "command": {"type": "string", "description": "The command; a pipeline or a few joined with ; is one."},
+        "timeout": {"type": "integer", "description": f"Seconds before it is killed; 0 = {DEFAULT_TIMEOUT}, "
+                                                      f"at most {MAX_TIMEOUT}. Ignored in the background."},
+        "background": {"type": "boolean", "description": "true: start it and return an id at once."}}),
+    run=bash_run, toolset="shell", effect="exec", available=bash_available,
+    facts=lambda args, ctx: {**shell_facts({"command": args.get("command", "")}, ctx), "shell": "bash"}))
 
 register(Tool(
     name="shell_output",
