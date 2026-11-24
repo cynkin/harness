@@ -298,8 +298,11 @@ def serve(pipe: str, key_file: str, parent: int) -> int:
     write({"event": "start"})
     worker = None
     try:
-        with Listener(address=pipe, family="AF_PIPE", authkey=key) as listener:
-            conn = listener.accept()                # one client, after the key handshake
+        with user_pipe_security(), Listener(address=pipe, family="AF_PIPE", authkey=key) as listener:
+            conn = accept_within(listener, ACCEPT_WAIT)     # one client, after the key handshake
+            if conn is None:
+                write({"event": "refused", "why": "no client connected in time"})
+                return 5
             if _client_pid(conn) != parent:
                 write({"event": "refused", "why": "the caller is not the process that started the helper"})
                 conn.close()
@@ -404,6 +407,97 @@ class Worker:
         self.conn = None
 
 
+ACCEPT_WAIT = 60            # seconds the helper waits for its parent to connect, then it ends
+
+
+def accept_within(listener, seconds: float):
+    """listener.accept(), or None when no client came within `seconds`. accept() cannot time out,
+    so a timer ends the wait by connecting once itself, without the key: that connection fails
+    the handshake and is dropped. A helper never waits forever for a parent that is gone."""
+    import threading
+    from multiprocessing.connection import Client
+    done = threading.Event()
+
+    def poke():
+        if not done.wait(seconds):
+            try:
+                Client(address=listener.address, family="AF_PIPE", authkey=b"\0" * 48)
+            except Exception:
+                pass
+    threading.Thread(target=poke, daemon=True).start()
+    try:
+        conn = listener.accept()
+    except Exception:
+        return None             # the timer's keyless connection (or any bad client): no parent came
+    finally:
+        done.set()
+    return conn
+
+
+class user_pipe_security:
+    """While active, named pipes made by multiprocessing (Listener) get a DACL that lets only this
+    user's account and SYSTEM in, with a medium mandatory label: the elevated helper's pipe can
+    then be opened by the same user's normal-integrity cuse process. Without it Windows gives an
+    elevated process's pipe a DACL and a high label that refuse a medium-integrity client (live
+    check, 24 Nov). The key handshake and the process-id check still decide who is served."""
+
+    def __enter__(self):
+        import ctypes
+        import _winapi
+        from ctypes import wintypes
+        self._winapi, self._orig = _winapi, _winapi.CreateNamedPipe
+        sid = _user_sid()
+        sddl = f"D:P(A;;GA;;;{sid})(A;;GA;;;SY)S:(ML;;NW;;;ME)"
+        sd = ctypes.c_void_p()
+        if not ctypes.windll.advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                ctypes.c_wchar_p(sddl), 1, ctypes.byref(sd), None):
+            raise OSError("the pipe's security could not be made")
+
+        class SA(ctypes.Structure):
+            _fields_ = [("nLength", wintypes.DWORD), ("lpSecurityDescriptor", ctypes.c_void_p),
+                        ("bInheritHandle", wintypes.BOOL)]
+        self._sa = SA(ctypes.sizeof(SA), sd, False)
+        self._sd = sd
+        address = ctypes.addressof(self._sa)
+        orig = self._orig
+
+        def create(name, openmode, pipemode, maxinst, outsize, insize, timeout, _sa):
+            return orig(name, openmode, pipemode, maxinst, outsize, insize, timeout, address)
+        _winapi.CreateNamedPipe = create
+        return self
+
+    def __exit__(self, *exc):
+        # Kept on while the listener lives (it makes a new pipe instance per accept): restored
+        # only when the with-block ends, together with the listener.
+        self._winapi.CreateNamedPipe = self._orig
+        return False
+
+
+def _user_sid() -> str:
+    """The SID of the user this process runs as (the same user, elevated or not)."""
+    import ctypes
+    from ctypes import wintypes
+    advapi32, kernel32 = ctypes.windll.advapi32, ctypes.windll.kernel32
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    token = wintypes.HANDLE()
+    advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), 0x0008, ctypes.byref(token)):
+        raise OSError("no process token")
+    try:
+        size = wintypes.DWORD()
+        advapi32.GetTokenInformation(token, 1, None, 0, ctypes.byref(size))      # TokenUser
+        buf = ctypes.create_string_buffer(size.value)
+        if not advapi32.GetTokenInformation(token, 1, buf, size, ctypes.byref(size)):
+            raise OSError("no token user")
+        psid = ctypes.cast(buf, ctypes.POINTER(ctypes.c_void_p))[0]
+        text = ctypes.c_wchar_p()
+        if not advapi32.ConvertSidToStringSidW(ctypes.c_void_p(psid), ctypes.byref(text)):
+            raise OSError("the SID could not be read")
+        return text.value
+    finally:
+        kernel32.CloseHandle(token)
+
+
 def accept_from(listener, expected_pid: int, client_pid=None):
     """The one connection `listener` accepts after the key handshake, or None when the client is
     not process `expected_pid` (it is closed). `client_pid` stands in for the OS in tests."""
@@ -429,7 +523,7 @@ def device_worker(pipe: str, parent: int, key_hex: str | None = None) -> int:
         return 3
     started, last = time.monotonic(), time.monotonic()
     windows: dict = {}
-    with Listener(address=pipe, family="AF_PIPE", authkey=key) as listener:
+    with user_pipe_security(), Listener(address=pipe, family="AF_PIPE", authkey=key) as listener:
         conn = accept_from(listener, parent)
         if conn is None:
             return 4

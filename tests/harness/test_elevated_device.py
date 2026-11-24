@@ -234,3 +234,41 @@ def test_a_routed_click_goes_through_the_helper_and_others_are_refused(monkeypat
     assert sent == [{"op": "click", "hwnd": 5, "control": {"id": "3", "kind": "click", "role": "button", "label": "OK"}}]
     r = app.app_scroll({"direction": "down", "id": "0"}, ctx)
     assert not r.ok and r.data.get("refusal") == "elevated_window"
+
+
+# ------------------------------------------------------------------ the pipe after the live check
+
+def test_the_helper_pipe_opens_for_this_user_with_the_key():
+    """Live check, 24 Nov: an elevated helper's default pipe refused the normal cuse process.
+    user_pipe_security gives the pipe this user's SID and a medium label."""
+    from multiprocessing.connection import Client, Listener
+    assert elevated._user_sid().startswith("S-1-5-")
+    pipe, key, out = _pipe(), secrets.token_bytes(48), {}
+
+    def serve():
+        with elevated.user_pipe_security(), Listener(address=pipe, family="AF_PIPE", authkey=key) as lst:
+            conn = elevated.accept_within(lst, 5)
+            out["got"] = conn.recv() if conn else None
+    t = threading.Thread(target=serve)
+    t.start()
+    c = _client(pipe, key)
+    c.send("hi")
+    t.join(5)
+    assert out["got"] == "hi"
+
+
+def test_a_helper_no_parent_reaches_ends_its_wait():
+    import time
+    from multiprocessing.connection import Listener
+    pipe, out = _pipe(), {}
+
+    def serve():
+        with elevated.user_pipe_security(), Listener(address=pipe, family="AF_PIPE",
+                                                     authkey=secrets.token_bytes(48)) as lst:
+            t0 = time.monotonic()
+            out["conn"] = elevated.accept_within(lst, 1.0)
+            out["s"] = time.monotonic() - t0
+    t = threading.Thread(target=serve)
+    t.start()
+    t.join(10)
+    assert not t.is_alive() and out["conn"] is None and out["s"] < 5
