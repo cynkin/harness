@@ -17,6 +17,23 @@ What keeps it narrow:
     (%ProgramData%\\cuse\\admin-log.jsonl), each line carrying the hash of the one before;
   * it ends when the parent goes, after IDLE seconds without a command, or at LIFETIME.
 
+Its second job (docs/designs/computer-use-next.md, section 4, 24 Nov 2026): the elevated device
+worker. UIPI keeps a normal process from reading or pressing anything in a window that runs as
+administrator. With the same tick, app_* calls aimed at such a window come here, as {"do": "device"}
+messages, after the gate has allowed them in the parent:
+  * the helper checks each one again (`device_refusal`, `target_refusal`): only read, click, fill,
+    select and key; text typed must pass the same never-allowed table as an administrator command
+    (a window run as administrator may be a terminal); the target must be a window that runs as
+    administrator; never a UAC prompt, never while the secure desktop is up, never a Windows
+    security prompt (consent, credential and sign-in UI);
+  * it logs the call to the same chained log before passing it on;
+  * the UI Automation work runs in a child, the device worker, which the helper starts with its own
+    executable, gives a fresh key on its stdin (never a file), and talks to over a second random
+    pipe; the worker accepts only the helper's process id and checks every message again;
+  * the worker ends with the helper (parent gone, IDLE, LIFETIME), and the helper ends it by its
+    handle, never by name.
+Nothing here reads, clicks or accepts a UAC prompt, or touches the secure desktop setting.
+
 What it cannot protect against, said plainly: a program already running as the owner that can
 drive the cuse process can drive this helper through it. That is true of every "approve once"
 scheme. It is why the tick is separate, off by default, and per session.
@@ -114,6 +131,116 @@ def may_start(state: dict, depth: int = 0, locks: dict | None = None, frozen_hom
     return ""
 
 
+# ---------------------------------------------------------------- the device worker: pure checks
+
+DEVICE_OPS = ("read", "click", "fill", "select", "key")
+DEVICE_TEXT = 4000                  # characters typed in one call at most
+# Windows' own security prompts and screens: the person's alone (UAC consent, credential prompts,
+# the sign-in screen). A safety rule about the OS, not a rule about any task's app.
+SECURITY_PROMPTS = {"consent.exe", "credentialuibroker.exe", "logonui.exe", "lockapp.exe"}
+DEVICE_WAIT = 90                    # seconds the helper waits on the worker for one call
+
+
+def device_refusal(msg) -> str:
+    """"" when a device call is of a shape the worker may carry out, else why not. Checks the
+    message alone (no OS calls): the op, the window handle, the control, and every character
+    that would be typed, against the never-allowed table of administrator commands."""
+    if not isinstance(msg, dict):
+        return "not a device call"
+    op = msg.get("op")
+    if op not in DEVICE_OPS:
+        return f"{op!r} is not done in a window run as administrator (only {', '.join(DEVICE_OPS)})"
+    hwnd = msg.get("hwnd")
+    if not isinstance(hwnd, int) or isinstance(hwnd, bool) or hwnd <= 0:
+        return "no window was named"
+    if op in ("click", "fill", "select"):
+        control = msg.get("control")
+        if not isinstance(control, dict) or not str(control.get("id") or "").strip():
+            return "no control was named"
+        if control.get("secret"):
+            return "a password or code is never typed or pressed for the person"
+        if control.get("role") == "terminal" and op == "fill":
+            return "commands are run with shell_run(admin=true), never typed into a terminal"
+    typed = ""
+    if op == "fill":
+        typed = msg.get("text")
+        if not isinstance(typed, str):
+            return "no text was given"
+    elif op == "select":
+        if not isinstance(msg.get("option"), str) or not msg["option"].strip():
+            return "no option was given"
+        typed = msg["option"]
+    elif op == "key":
+        keys = msg.get("keys")
+        if not isinstance(keys, str) or not keys.strip():
+            return "no keys were given"
+        parts = keys.replace(",", " ").split()
+        if any("win" in [k.lower() for k in p.split("+")] for p in parts):
+            return "keys with the Windows key go to Windows itself"
+        if any({"ctrl", "alt", "delete"} <= {k.lower() for k in p.split("+")} for p in parts):
+            return "ctrl+alt+delete is the person's"
+        typed = "".join(p for p in parts if len(p) == 1)        # characters spell words too
+    if len(typed) > DEVICE_TEXT:
+        return f"more than {DEVICE_TEXT} characters at once"
+    if typed.strip():
+        # A window run as administrator may be a terminal or a Run box: what is typed there is
+        # judged as an administrator command would be.
+        why = refusal(typed, os.environ.get("SystemRoot", "C:\\"))
+        if why:
+            return f"what would be typed is never allowed as administrator: {why}"
+    return ""
+
+
+def target_refusal(hwnd: int, facts=None) -> str:
+    """"" when window `hwnd` may be worked through the worker, else why not. `facts` stands in
+    for the OS in tests: {"secure_desktop", "exists", "exe", "elevated", "prompts_up"}."""
+    if facts is None:
+        facts = _target_facts(hwnd)
+    if facts.get("secure_desktop"):
+        return "Windows' secure desktop is up (a UAC prompt or the sign-in screen): only the person answers it"
+    if facts.get("prompts_up"):
+        return "a Windows security prompt is open: only the person answers it, and nothing is done meanwhile"
+    if not facts.get("exists"):
+        return "that window has closed"
+    if str(facts.get("exe") or "").lower() in SECURITY_PROMPTS:
+        return "a Windows security prompt is the person's: it is never read, clicked or accepted"
+    if facts.get("elevated") is not True:
+        return "the window does not run as administrator, so it is worked without the helper"
+    return ""
+
+
+def _target_facts(hwnd: int) -> dict:
+    from agent import primitives
+    from agent.native.window import _pid, process_name
+    user32 = ctypes.windll.user32
+    exists = bool(user32.IsWindow(hwnd)) and bool(user32.IsWindowVisible(hwnd))
+    pid = _pid(hwnd) if exists else 0
+    prompts_up = False
+    each = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+    def look(h, _):
+        nonlocal prompts_up
+        if user32.IsWindowVisible(h) and process_name(_pid(h)) in SECURITY_PROMPTS:
+            prompts_up = True
+        return True
+    user32.EnumWindows(each(look), 0)
+    return {"secure_desktop": bool(primitives.secure_desktop()), "exists": exists,
+            "exe": process_name(pid) if pid else "", "elevated": primitives._elevated(pid) if pid else None,
+            "prompts_up": prompts_up}
+
+
+def device_entry(msg: dict) -> dict:
+    """What the log keeps of a device call: the op, the window, the control's label, what is typed."""
+    control = msg.get("control") or {}
+    entry = {"event": "device", "op": msg.get("op"), "hwnd": msg.get("hwnd")}
+    if control:
+        entry["control"] = str(control.get("label") or "")[:200]
+    for k in ("text", "option", "keys"):
+        if isinstance(msg.get(k), str):
+            entry[k] = msg[k][:500]
+    return entry
+
+
 # ---------------------------------------------------------------- the helper process (elevated)
 
 def _is_admin() -> bool:
@@ -169,6 +296,7 @@ def serve(pipe: str, key_file: str, parent: int) -> int:
 
     started = time.monotonic()
     write({"event": "start"})
+    worker = None
     try:
         with Listener(address=pipe, family="AF_PIPE", authkey=key) as listener:
             conn = listener.accept()                # one client, after the key handshake
@@ -191,6 +319,17 @@ def serve(pipe: str, key_file: str, parent: int) -> int:
                         break
                     if not isinstance(msg, dict) or msg.get("do") == "stop":
                         break
+                    if msg.get("do") == "device":
+                        why = device_refusal(msg) or target_refusal(msg.get("hwnd"))
+                        if why:
+                            write({**device_entry(msg), "event": "refused", "why": why[:300]})
+                            conn.send({"ok": False, "refused": True, "text": why})
+                            continue
+                        write(device_entry(msg))                                # before it runs
+                        if worker is None:
+                            worker = Worker()
+                        conn.send(worker.call(msg))
+                        continue
                     command, cwd = str(msg.get("command") or ""), str(msg.get("cwd") or os.environ.get("SystemRoot", "C:\\"))
                     why = refusal(command, cwd)
                     if why:
@@ -209,8 +348,174 @@ def serve(pipe: str, key_file: str, parent: int) -> int:
                         write({"event": "done", "exit": None, "why": "timed out"})
                         conn.send({"ok": False, "exit": None, "text": "the command ran out of time and was ended"})
     finally:
+        if worker is not None:
+            worker.stop()
         write({"event": "end"})
     return 0
+
+
+class Worker:
+    """The helper's handle on its device worker: a child it starts with its own executable, a
+    fresh key passed on the child's stdin, a second random pipe. Ended by its handle."""
+
+    def __init__(self):
+        from multiprocessing.connection import Client
+        self.conn, self.proc = None, None
+        pipe = rf"\\.\pipe\cuse-device-{secrets.token_hex(12)}"
+        key = secrets.token_bytes(48)
+        args = ([sys.executable, "--elevated-device-worker", pipe, str(os.getpid())] if getattr(sys, "frozen", False)
+                else [sys.executable, "-m", "cuse.elevated", "--device-worker", pipe, str(os.getpid())])
+        self.proc = subprocess.Popen(args, stdin=subprocess.PIPE, creationflags=0x08000000)
+        self.proc.stdin.write(key.hex().encode("ascii") + b"\n")
+        self.proc.stdin.close()
+        for _ in range(100):
+            try:
+                self.conn = Client(address=pipe, family="AF_PIPE", authkey=key)
+                return
+            except (OSError, FileNotFoundError):
+                if self.proc.poll() is not None:
+                    break
+                time.sleep(0.1)
+
+    def call(self, msg: dict) -> dict:
+        if self.conn is None:
+            return {"ok": False, "text": "the device worker did not start"}
+        try:
+            self.conn.send(msg)
+            if not self.conn.poll(DEVICE_WAIT):
+                return {"ok": False, "text": "the device worker did not answer in time", "refusal": "timeout"}
+            return self.conn.recv()
+        except (EOFError, OSError):
+            self.conn = None
+            return {"ok": False, "text": "the device worker has ended"}
+
+    def stop(self) -> None:
+        try:
+            if self.conn is not None:
+                self.conn.send({"do": "stop"})
+                self.conn.close()
+        except (EOFError, OSError):
+            pass
+        if self.proc is not None and self.proc.poll() is None:
+            try:
+                self.proc.wait(3)
+            except subprocess.TimeoutExpired:
+                self.proc.terminate()               # this child, by its handle
+        self.conn = None
+
+
+def accept_from(listener, expected_pid: int, client_pid=None):
+    """The one connection `listener` accepts after the key handshake, or None when the client is
+    not process `expected_pid` (it is closed). `client_pid` stands in for the OS in tests."""
+    conn = listener.accept()
+    who = (client_pid or _client_pid)(conn)
+    if who != expected_pid:
+        conn.close()
+        return None
+    return conn
+
+
+def device_worker(pipe: str, parent: int, key_hex: str | None = None) -> int:
+    """The device worker's whole life: UI Automation reads and input for windows that run as
+    administrator, for the helper that started it and no one else."""
+    from multiprocessing.connection import Listener
+    if not _is_admin():
+        return 2
+    try:
+        key = bytes.fromhex((key_hex if key_hex is not None else sys.stdin.readline()).strip())
+    except ValueError:
+        return 3
+    if len(key) < 32:
+        return 3
+    started, last = time.monotonic(), time.monotonic()
+    windows: dict = {}
+    with Listener(address=pipe, family="AF_PIPE", authkey=key) as listener:
+        conn = accept_from(listener, parent)
+        if conn is None:
+            return 4
+        with conn:
+            while time.monotonic() - started < LIFETIME and _alive(parent):
+                if not conn.poll(5.0):
+                    if time.monotonic() - last >= IDLE:
+                        break
+                    continue
+                last = time.monotonic()
+                try:
+                    msg = conn.recv()
+                except (EOFError, OSError):
+                    break
+                if not isinstance(msg, dict) or msg.get("do") == "stop":
+                    break
+                why = device_refusal(msg) or target_refusal(msg.get("hwnd"))     # checked again here
+                if why:
+                    conn.send({"ok": False, "refused": True, "text": why})
+                    continue
+                try:
+                    conn.send(device_do(windows, msg))
+                except Exception as e:
+                    conn.send({"ok": False, "text": f"{type(e).__name__}: {str(e)[:300]}"})
+    return 0
+
+
+def _plain(state: dict) -> dict:
+    """A read without anything that cannot cross a pipe."""
+    return json.loads(json.dumps(state, default=str))
+
+
+TYPED_KEPT = 2000           # characters of what was typed in a window, judged together
+
+
+def typed_refusal(typed: dict, msg: dict) -> str:
+    """Judge what has been typed into a window since its last fill, with this call's characters
+    added, so a command cannot be spelled one call at a time. Updates `typed` when allowed."""
+    hwnd, op = msg.get("hwnd"), msg.get("op")
+    if op == "fill":
+        now = msg.get("text") or ""
+    elif op == "key":
+        parts = str(msg.get("keys") or "").replace(",", " ").split()
+        now = typed.get(hwnd, "")
+        for p in parts:
+            if len(p) == 1:
+                now += p
+            elif p.lower() in ("space",):
+                now += " "
+        now = now[-TYPED_KEPT:]
+    else:
+        return ""
+    if now.strip():
+        why = refusal(now, os.environ.get("SystemRoot", "C:\\"))
+        if why:
+            return f"what has been typed in this window would be never allowed as administrator: {why}"
+    typed[hwnd] = now
+    return ""
+
+
+def device_do(windows: dict, msg: dict) -> dict:
+    """One read or action in an elevated window, then a fresh read. Runs in the worker."""
+    from agent.native.window import Window, _pid
+    hwnd = msg["hwnd"]
+    why = typed_refusal(windows.setdefault("_typed", {}), msg)
+    if why:
+        return {"ok": False, "refused": True, "text": why}
+    win = windows.get(hwnd)
+    if win is None:
+        win = windows[hwnd] = Window(_pid(hwnd), bring_to_front=False, anchor=hwnd, only_anchor=True,
+                                     quiet_read=True, patterns_first=True)
+    op, out = msg["op"], {"ok": True}
+    if op == "read":
+        return {"ok": True, "state": _plain(win.observe())}
+    if op == "key":
+        from cuse.tools import app
+        rungs = [app._press_combo(win, hwnd, combo) for combo in app._keys(msg["keys"])]
+        out["detail"] = {"rung": rungs[-1] if rungs else "none"}
+    else:
+        control = dict(msg["control"])
+        option = {"label": msg["option"]} if op == "select" else None
+        ok, detail = win.act(control, text=msg.get("text"), option=option)
+        out.update(ok=bool(ok), detail=_plain(detail or {}))
+    time.sleep(0.3)
+    out["state"] = _plain(win.observe())
+    return out
 
 
 # ---------------------------------------------------------------- the parent's side
@@ -268,6 +573,20 @@ class Helper:
             self.conn = None
             return {"ok": False, "text": "the administrator helper has ended; it is started again only on a new prompt"}
 
+    def device(self, msg: dict, timeout: int = DEVICE_WAIT) -> dict:
+        """One app_* call in a window run as administrator, through the helper (and its worker).
+        The gate has allowed it in this process; the helper checks it again."""
+        if self.conn is None:
+            return {"ok": False, "text": "the administrator helper is not running"}
+        try:
+            self.conn.send({**msg, "do": "device"})
+            if not self.conn.poll(timeout + 15):
+                return {"ok": False, "text": "the administrator helper did not answer", "refusal": "timeout"}
+            return self.conn.recv()
+        except (EOFError, OSError):
+            self.conn = None
+            return {"ok": False, "text": "the administrator helper has ended; it is started again only on a new prompt"}
+
     def stop(self) -> None:
         if self.conn is not None:
             try:
@@ -281,5 +600,7 @@ class Helper:
 if __name__ == "__main__":
     if len(sys.argv) == 5 and sys.argv[1] == "--serve" and ENABLED:
         sys.exit(serve(sys.argv[2], sys.argv[3], int(sys.argv[4])))
+    if len(sys.argv) == 4 and sys.argv[1] == "--device-worker" and ENABLED:
+        sys.exit(device_worker(sys.argv[2], int(sys.argv[3])))
     print("The administrator helper is started by cuse itself, after the owner's tick and review.")
     sys.exit(1)

@@ -602,19 +602,27 @@ def _window_arg(ctx: Context, n) -> tuple[int, ToolResult | None]:
     return hwnd, None
 
 
-def _here(ctx: Context):
-    """(hwnd, Window, refusal) for the window last touched."""
+def _here(ctx: Context, routed: bool = False):
+    """(hwnd, Window, refusal) for the window last touched. A window run as administrator, with
+    the admin tick, gives Window None: the caller routes through the helper (app_elevated), and
+    only the callers that do (`routed`) may use it."""
     hwnd = _current(ctx)
     if not hwnd:
         return 0, None, _refuse("No app window is in use: app_open an app, or app_list and app_read one.")
     if (r := _guard(ctx, hwnd)):
         return hwnd, None, r
+    if app_elevated.routes(ctx, hwnd):
+        if not routed:
+            return hwnd, None, _refuse("This window runs as administrator: through the administrator helper "
+                                       "only app_read, app_click, app_fill, app_select and app_key work in it.",
+                                       "elevated_window")
+        return hwnd, None, None
     return hwnd, _surface(ctx, hwnd), None
 
 
 def _control(ctx: Context, sid):
     """(hwnd, Window, control, refusal) for control `sid` of the last read."""
-    hwnd, win, r = _here(ctx)
+    hwnd, win, r = _here(ctx, routed=True)
     if r:
         return hwnd, win, None, r
     seen = _st(ctx).get("app_seen")
@@ -1029,6 +1037,8 @@ def app_click(args: dict, ctx: Context) -> ToolResult:
     if c["kind"] == "fill":
         return _refuse(f"control {c['sid']} is a text field: app_fill replaces what it holds, app_key "
                        "presses keys in the window")
+    if win is None:                         # a window run as administrator: through the helper
+        return app_elevated.act(ctx, hwnd, "click", c, f"clicked {_name(c)}")
     if c.get("opens"):
         # An outline's row: no input at all, the next read lists that part whole.
         return _act(ctx, hwnd, win, c, lambda ctl: (win.act(ctl)[0], {"rung": "none"}), f"opened {_name(c)}")
@@ -1120,6 +1130,8 @@ def app_fill(args: dict, ctx: Context) -> ToolResult:
     if _secret(c):
         return _refuse(f"control {c['sid']} asks for a password or code, which is never typed for the "
                        "person: call ask_user so the person types it themself")
+    if win is None:
+        return app_elevated.act(ctx, hwnd, "fill", c, f"filled {_name(c)}", text=text)
 
     def extra(detail):
         held = detail.get("value")
@@ -1153,6 +1165,8 @@ def app_select(args: dict, ctx: Context) -> ToolResult:
             return _refuse(f"{'no' if not found else 'more than one'} option of control {c['sid']} matches "
                            f"{want!r}; its options: " + " | ".join(clean(o)[:40] for o in known[:30]))
         want = found[0]
+    if win is None:
+        return app_elevated.act(ctx, hwnd, "select", c, f"chose {want!r} in {_name(c)}", option=want)
     chosen = {"label": want}
 
     def act(ctl):
@@ -1190,7 +1204,7 @@ def _keys(text: str) -> list[list[str]]:
 
 
 def app_key(args: dict, ctx: Context) -> ToolResult:
-    hwnd, win, r = _here(ctx)
+    hwnd, win, r = _here(ctx, routed=True)
     if r:
         return r
     raw = str(args.get("keys") or "")
@@ -1206,6 +1220,9 @@ def app_key(args: dict, ctx: Context) -> ToolResult:
             return _refuse("keys with the Windows key go to Windows itself, not the app: not sent")
         if combo == ["alt", "f4"]:
             return _refuse("alt+F4 closes the window: use app_close, which closes only this run's windows")
+    if win is None:                         # a window run as administrator: through the helper
+        return app_elevated.act(ctx, hwnd, "key", None, "pressed " + " ".join("+".join(c) for c in combos),
+                                keys=raw)
     seen = _st(ctx).get("app_seen")
     before = seen["state"] if seen and seen["hwnd"] == hwnd else _observe(ctx, hwnd, win)
     before_windows = set(DESKTOP.windows_of(DESKTOP.pid(hwnd)))

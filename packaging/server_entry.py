@@ -70,6 +70,11 @@ if __name__ == "__main__":
         if not elevated.ENABLED:
             sys.exit(1)
         sys.exit(elevated.serve(sys.argv[2], sys.argv[3], int(sys.argv[4])))
+    if sys.argv[1:2] == ["--elevated-device-worker"] and len(sys.argv) == 4:
+        from cuse import elevated            # started by the helper only (computer-use-next.md 4)
+        if not elevated.ENABLED:
+            sys.exit(1)
+        sys.exit(elevated.device_worker(sys.argv[2], int(sys.argv[3])))
     args = [a for a in sys.argv[1:] if a != "--no-window"]
     try:
         seed_skills()

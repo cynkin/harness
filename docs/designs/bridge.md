@@ -297,6 +297,16 @@ risks are very different. Both are:
   the main agent of a visible session, and still asks whenever the request did not ask.
 - `CLAUDE.md`'s rule "the harness never elevates" becomes: "elevates only through the
   session's helper, after the owner's own click on the Windows prompt".
+- **Elevated windows (24 Nov, `computer-use-next.md` section 4):** with the same tick, the helper
+  also runs a device worker. `app_read`, `app_click`, `app_fill`, `app_select` and `app_key` on a
+  window that runs as administrator go to it after the gate. The helper and the worker each check
+  every call again:
+  - only those five operations;
+  - typed text, kept per window, against the never-allowed table;
+  - never a UAC or Windows security prompt, and never while the secure desktop is up.
+
+  Every call is logged in the same chained log. Without the tick, such a window gets the
+  `elevated_window` refusal, as before.
 
 ### Tick C (designed 20 Nov, owner's request): the administrator service, with a countdown
 
