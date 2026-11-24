@@ -188,3 +188,62 @@ The test plan of `compare-computer-use.md`, section 11, with these terms:
 Sections 1-8 are built with tests, the full suite passes, the desktop bench and sight bench show no
 loss, the head-to-head is run and reported, `docs/status/harness.md` and the handoff are updated,
 and the work is pushed.
+
+## As built (24 Nov 2026, Opus, no Fable)
+
+Every item is added beside what was there; the old path stays the fallback.
+
+1. **Reading.**
+   - `agent/native/bulk.py` reads a window in one UIA cache request (raw view, subtree). A `Cached`
+     proxy keeps the walk's attribute names; patterns that the cache says are absent cost no call.
+   - The live walk is the fallback when the request fails or takes more than 4 s. A window whose
+     regions the last read folded is walked live, because the walk skips those regions.
+   - `agent/native/wgc.py` captures through Windows.Graphics.Capture over the WinRT ABI with
+     ctypes, because pywinrt cannot wrap a D3D device. `primitives.window_pixels` uses it when
+     PrintWindow is one colour, and the blackout in `sight.capture` runs on it.
+   - `agent/native/msaa.py` reads IAccessible on a bulk timeout or a flat tree. A press is
+     accDoDefaultAction.
+   - `app_read(since=, full=)` gives diff reads: each read ends with `READ n`, and the last 8 reads
+     are kept. The listing cap is 400, or 5000 with `full`.
+   - Typed refusals come from `app._refuse(text, code)`, as `[refused: code]` plus
+     `data["refusal"]`.
+   - `scripts/bench_reads.py` measures read speed.
+2. **Seeing.**
+   - The vision answer cap is 400. `screen.describe_prompt` asks what changed, for the controls of
+     the plan step by mark number, and for any overlays.
+   - `cuse/driver_images.py` gives the latest screenshot per surface as a user image part after its
+     tool results. It applies when the profile has `vision = true` and `[limits] driver_images` is
+     not 0.
+   - `look(window, mode=tree|marks|screenshot)` is added; `look(question)` works as before.
+3. **Acting.**
+   - `agent/native/coords.py` covers monitors left of and above the primary and mixed DPI.
+     `sight.to_screen` carries a point over when the window only moved, and refuses on a resize or
+     when the point is on no monitor.
+   - `app_open` holds `LockSetForegroundWindow` while launching.
+   - `do_steps(read_after=true)` reads at the end through `prepare`, so the read passes the gate.
+4. **Elevated windows.**
+   - `cuse/elevated.py`: `device_refusal`, `target_refusal` and `typed_refusal` (text typed per
+     window is judged as a whole), `Worker` and `device_worker`. The worker's key goes over stdin,
+     and it accepts only the helper's pid.
+   - `cuse/tools/app_elevated.py` handles routing. Only read, click, fill, select and key are
+     routed; the other app tools refuse with `elevated_window`.
+   - Live check pending: it needs the owner's click.
+5. **Games.**
+   - `screen_key(scancode=true)` and `screen_move(dx, dy, steps)` send real input after `_turn`,
+     `check_turn` and `wait_for_pause`.
+   - `screen_watch(region, until, every_ms, max_seconds)` asks the vision model only about frames
+     that changed.
+6. **Isolated browser.** `browser_open(isolated=true)` goes through `agent.web.hidden.isolated`:
+   - only with a seeded profile, otherwise nothing is started;
+   - one at a time, through a lock file;
+   - its profile is deleted at the end of the run.
+7. **Daemon and MCP server.**
+   - `cuse/device_daemon.py` runs when `[desktop] daemon = "on"`. Facts come from the daemon, so the
+     gate stays in the loop and still judges what will really be pressed.
+   - `cuse/mcp_device.py` exposes the device tools over stdio, with the gate in `ask` mode and the
+     person asked through elicitation. A client that cannot ask gets a no.
+8. **Manifest.**
+   - `gate.manifest_refusal` covers tool families, apps by executable path or Start id, and
+     background-only input. Background-only also stops app windows from borrowing real input.
+   - It is read from `cuse.toml [manifest]`, from presets, and from `cuse.mcp_device --manifest`.
+   - An unreadable manifest fails closed.

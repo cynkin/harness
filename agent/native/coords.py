@@ -46,8 +46,8 @@ class Monitor:
 def monitors() -> list[Monitor]:
     """The monitors of this session, the primary first."""
     out: list[Monitor] = []
-    user32 = ctypes.windll.user32
-    shcore = getattr(ctypes.windll, "shcore", None)
+    user32 = ctypes.WinDLL("user32")        # its own handle: another module's argtypes on windll's do not apply
+    shcore = ctypes.WinDLL("shcore")
 
     class MONITORINFO(ctypes.Structure):
         _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT),
