@@ -12,6 +12,7 @@ import hashlib
 import mimetypes
 import os
 import re
+import shutil
 import time
 from datetime import datetime
 from pathlib import Path
@@ -417,22 +418,58 @@ def _glob_regex(pattern: str) -> str:
     return out
 
 
-@safe("Check the regex and the folder.")
-def search_text(args: dict, ctx: Context) -> ToolResult:
-    root = resolve(args.get("path", ""), ctx)
-    try:
-        regex = re.compile(args.get("pattern") or "")
-    except re.error as e:
-        return ToolResult(f"the pattern is not a valid regex ({e}). Escape special characters with \\.", ok=False)
-    if not regex.pattern:
-        return ToolResult("pattern is empty.", ok=False)
-    if not root.exists():
-        return ToolResult(f"{root} does not exist.", ok=False)
-    deadline = time.monotonic() + SECONDS
-    files = [root] if root.is_file() else _walk(root, deadline)
-    matches, searched, total = [], 0, 0
-    keys = _harness_keys(ctx)
-    for f in files:
+SEARCH_MODES = ("lines", "files", "counts")
+SPAN_LINES = 10                 # a multiline match shows at most this many of its lines
+CONTEXT_MAX = 20
+
+
+def _flag(value) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
+
+
+def _brace_expand(glob: str) -> list[str]:
+    """`a.{js,ts}` as ["a.js", "a.ts"]; nested and repeated groups work."""
+    m = re.search(r"\{([^{}]*)\}", glob)
+    if not m:
+        return [glob]
+    out = []
+    for alt in m.group(1).split(","):
+        out += _brace_expand(glob[:m.start()] + alt + glob[m.end():])
+    return out
+
+
+def _glob_filter(glob: str):
+    """A test on a path relative to the searched folder, with ripgrep's `-g` meaning: a pattern with
+    no `/` matches names at any depth, one with a `/` is anchored at the folder, `!` excludes."""
+    keep, drop = [], []
+    for g in (glob or "").replace("\\", "/").split():
+        for p in _brace_expand(g):
+            (drop if p.startswith("!") else keep).append(p.lstrip("!"))
+
+    def hit(pattern: str, rel: str, whole: bool) -> bool:
+        if "/" not in pattern.rstrip("/"):
+            names = rel.split("/")
+            return any(fnmatch.fnmatchcase(n, pattern.rstrip("/")) for n in (names if whole else names[-1:]))
+        regex = _glob_regex(pattern.strip("/"))
+        return bool(re.fullmatch(regex + ("(?:/.*)?" if whole else ""), rel.lstrip("/")))
+
+    def ok(rel: str) -> bool:
+        if keep and not any(hit(p, rel, False) for p in keep):
+            return False
+        return not any(hit(p, rel, True) for p in drop)
+    return ok
+
+
+def _scan_python(root: Path, regex, opts: dict, deadline: float, keys: set):
+    """The walk: ({file: [matches, [(first line, last line), ...]]}, text files searched)."""
+    found: dict = {}
+    searched = 0
+    accept = _glob_filter(opts["glob"]) if opts["glob"] else None
+    for f in ([root] if root.is_file() else _walk(root, deadline)):
+        if accept and root.is_dir() and not accept(f.relative_to(root).as_posix()):
+            continue
         if _never_read(f, keys):
             continue
         try:
@@ -444,17 +481,165 @@ def search_text(args: dict, ctx: Context) -> ToolResult:
         if _binary(data[:8192]):
             continue
         searched += 1
-        for n, line in enumerate(_decode(data).splitlines(), 1):
-            if regex.search(line):
-                total += 1
-                if len(matches) < SEARCH_MATCHES:
-                    matches.append(f"{_shown(f, ctx)}:{n}: {line.strip()[:300]}")
-    head = f"{total} matches in {searched} text files under {root}"
-    if total > SEARCH_MATCHES:
+        if opts["multiline"]:
+            text, spans = _decode(data).replace("\r\n", "\n"), []
+            for m in regex.finditer(text):
+                first = text.count("\n", 0, m.start()) + 1
+                spans.append((first, first + m.group().rstrip("\n").count("\n")))
+        else:
+            spans = [(n, n) for n, line in enumerate(_decode(data).splitlines(), 1) if regex.search(line)]
+        if spans:
+            found[f] = [len(spans), spans[:SEARCH_MATCHES]]
+    return found, searched
+
+
+def _scan_ripgrep(rg: str, root: Path, pattern: str, opts: dict, deadline: float, keys: set):
+    """The same result from ripgrep, or None when ripgrep cannot take the pattern (the caller then
+    walks in Python). Files are sorted by path, since ripgrep's threads finish in any order."""
+    import json
+    import subprocess
+    import threading
+    cmd = [rg, "--json", "--no-config", "--hidden", "--no-ignore", "--crlf",
+           "--max-filesize", str(SEARCH_FILE_BYTES)]
+    if opts["ignore_case"]:
+        cmd.append("-i")
+    if opts["multiline"]:
+        cmd.append("-U")
+    for g in (opts["glob"] or "").split():
+        cmd += ["-g", g]
+    for d in sorted(SKIP_DIRS):
+        cmd += ["-g", f"!{d}"]
+    cmd += ["-e", pattern, "--", str(root)]
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                                encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    timer = threading.Timer(max(0.1, deadline - time.monotonic()), proc.kill)
+    timer.start()
+    found: dict = {}
+    searched, summary, refused = 0, False, {}
+    try:
+        for raw in proc.stdout:
+            try:
+                msg = json.loads(raw)
+            except ValueError:
+                continue
+            kind, data = msg.get("type"), msg.get("data", {})
+            if kind == "summary":
+                summary = True
+                searched = int(data.get("stats", {}).get("searches", 0))
+            elif kind == "match":
+                name = data.get("path", {}).get("text")
+                if name is None:
+                    continue
+                f = Path(name)
+                if name not in refused:
+                    refused[name] = _never_read(f, keys)
+                if refused[name]:
+                    continue
+                first = int(data.get("line_number") or 0)
+                body = data.get("lines", {}).get("text") or ""
+                entry = found.setdefault(f, [0, []])
+                entry[0] += 1
+                if len(entry[1]) < SEARCH_MATCHES:
+                    entry[1].append((first, first + body.rstrip("\r\n").count("\n")))
+        proc.wait()
+    finally:
+        timer.cancel()
+        if proc.poll() is None:
+            proc.kill()
+    if not summary and time.monotonic() <= deadline:
+        return None
+    return dict(sorted(found.items(), key=lambda kv: str(kv[0]))), searched
+
+
+def _match_lines(f: Path, spans: list, context: int, ctx: Context, cache: dict) -> list[str]:
+    """path:n: text for each matching line, path-n- text for the lines around them."""
+    if f not in cache:
+        try:
+            cache[f] = _decode(f.read_bytes()).replace("\r\n", "\n").splitlines()
+        except OSError:
+            cache[f] = []
+    lines, name = cache[f], _shown(f, ctx)
+    mark: dict[int, str] = {}
+    for first, last in spans:
+        last = min(last, first + SPAN_LINES - 1)
+        for n in range(max(1, first - context), min(len(lines), last + context) + 1):
+            if first <= n <= last:
+                mark[n] = ":"
+            else:
+                mark.setdefault(n, "-")
+    out, prev = [], None
+    for n in sorted(mark):
+        if context and prev is not None and n > prev + 1:
+            out.append("--")
+        text = lines[n - 1].strip()[:300]
+        out.append(f"{name}:{n}: {text}" if mark[n] == ":" else f"{name}-{n}- {text}")
+        prev = n
+    return out
+
+
+@safe("Check the regex and the folder.")
+def search_text(args: dict, ctx: Context) -> ToolResult:
+    root = resolve(args.get("path", ""), ctx)
+    mode = str(args.get("mode") or "lines").strip().lower()
+    if mode not in SEARCH_MODES:
+        return ToolResult(f"mode {mode!r} is not one of {', '.join(SEARCH_MODES)}.", ok=False)
+    try:
+        context = max(0, min(CONTEXT_MAX, int(args.get("context") or 0)))
+    except (TypeError, ValueError):
+        context = 0
+    opts = {"glob": str(args.get("glob") or "").strip(), "ignore_case": _flag(args.get("ignore_case")),
+            "multiline": _flag(args.get("multiline"))}
+    try:
+        regex = re.compile(args.get("pattern") or "", (re.I if opts["ignore_case"] else 0)
+                           | (re.M if opts["multiline"] else 0))
+    except re.error as e:
+        return ToolResult(f"the pattern is not a valid regex ({e}). Escape special characters with \\.", ok=False)
+    if not regex.pattern:
+        return ToolResult("pattern is empty.", ok=False)
+    if not root.exists():
+        return ToolResult(f"{root} does not exist.", ok=False)
+    deadline = time.monotonic() + SECONDS
+    keys = _harness_keys(ctx)
+    scanned = None
+    rg = shutil.which("rg") if root.is_dir() else None     # a single file is quicker read here
+    if rg:
+        scanned = _scan_ripgrep(rg, root, regex.pattern, opts, deadline, keys)
+    if scanned is None:
+        scanned = _scan_python(root, regex, opts, deadline, keys)
+    found, searched = scanned
+    total = sum(c for c, _ in found.values())
+    if mode == "lines":
+        head, size = f"{total} matches in {searched} text files under {root}", total
+    elif mode == "files":
+        head, size = f"{len(found)} files match among {searched} text files under {root}", len(found)
+    else:
+        head = f"{total} matches in {len(found)} files ({searched} text files searched) under {root}"
+        size = len(found)
+    if size > SEARCH_MATCHES:
         head += f" (first {SEARCH_MATCHES} shown; narrow the pattern or the folder)"
     if time.monotonic() > deadline:
         head += f" (stopped after {SECONDS} s: search a smaller folder)"
-    return ToolResult(head + ("\n" + "\n".join(matches) if matches else ""))
+    out: list[str] = []
+    if mode == "files":
+        out = [_shown(f, ctx) for f in list(found)[:SEARCH_MATCHES]]
+    elif mode == "counts":
+        out = [f"{_shown(f, ctx)}: {c}" for f, (c, _) in list(found.items())[:SEARCH_MATCHES]]
+    else:
+        budget, cache = SEARCH_MATCHES, {}
+        for f, (_, spans) in found.items():
+            if budget <= 0:
+                break
+            spans = spans[:budget]
+            budget -= len(spans)
+            out += _match_lines(f, spans, context, ctx, cache)
+            if context:
+                out.append("--")
+        if out and out[-1] == "--":
+            out.pop()
+    return ToolResult(head + ("\n" + "\n".join(out) if out else ""))
 
 
 def _harness_keys(ctx: Context) -> set:
@@ -535,8 +720,19 @@ register(Tool(
 
 register(Tool(
     name="search_text",
-    description="Search the text of files for a regular expression (case-sensitive; start with (?i) to "
-                "ignore case). Gives path:line: text. Skips binary files and .git, .venv, node_modules.",
-    parameters=params({"pattern": {"type": "string", "description": "Python regular expression."},
-                       "path": _path("File or folder to search; \"\" = the working folder.")}),
+    description="Search the text of files for a regular expression (case-sensitive unless ignore_case, "
+                "or start with (?i)). Gives path:line: text (mode lines), the matching paths (files) or "
+                "path: count (counts). Skips binary files and .git, .venv, node_modules. Uses ripgrep "
+                "when it is installed.",
+    parameters=params({"pattern": {"type": "string", "description": "Regular expression."},
+                       "path": _path("File or folder to search; \"\" = the working folder."),
+                       "glob": {"type": "string", "description": "Only files matching this glob, e.g. *.py or "
+                                "**/*.{js,ts}; ! at the start excludes. Omit for all files."},
+                       "mode": {"type": "string", "enum": list(SEARCH_MODES),
+                                "description": "lines (default), files (paths only) or counts."},
+                       "context": {"type": "integer", "description": "Lines to show before and after each "
+                                   "match (lines mode); 0 = none."},
+                       "ignore_case": {"type": "boolean", "description": "Match without regard to case."},
+                       "multiline": {"type": "boolean", "description": "The pattern may span lines."}},
+                      optional=("glob", "mode", "context", "ignore_case", "multiline")),
     run=search_text, toolset="files", effect="read", parallel_safe=True, facts=file_facts))

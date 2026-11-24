@@ -140,7 +140,7 @@ def run(goal: str, *, config: Config | None = None, approver=None, session: Sess
         strong = strong or llm.provider("strong", config)
     if checker is None:
         checker = _from_llm("checker", config)
-    if reviewer is None and own_models and depth == 0 and int(config.limits.get("review", 1) or 0):
+    if reviewer is None and own_models and depth == 0 and int(config.limit("review") or 0):
         try:
             reviewer = review.model(config, checker)
         except Exception:

@@ -21,7 +21,7 @@ from rich.text import Text
 
 ROLES = ("driver", "strong", "helper", "checker", "vision")
 from ..config import MODES                      # plan, ask, edits, goal: strictest first
-DURING_RUN = {"help", "verbose", "plan", "cost", "changes", "tasks", "theme"}
+DURING_RUN = {"help", "verbose", "plan", "cost", "changes", "tasks", "theme", "compact"}
 
 
 # ---- reading past sessions (shared with `cuse sessions`) -----------------------------------------
@@ -621,8 +621,13 @@ def c_context(conv, arg):
 
 
 def c_compact(conv, arg):
-    if conv.running:
-        conv.say("/compact waits until the run ends (Esc stops it).", "warn")
+    if conv.running:                           # the live run's control dict: Loop.compact_asked takes it
+        control = (getattr(conv, "_run", None) or {}).get("control")
+        if control is None:
+            conv.say("No run is live to compact.")
+            return
+        control["compact"] = arg.strip()
+        conv.say("Compaction asked: it happens at the start of the next step.", "muted")
         return
     if conv.session is None:
         conv.say("No session to compact yet.")

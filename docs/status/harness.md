@@ -444,3 +444,12 @@ Its "As built" section lists the files.
 - `test_screen_tools.py`: the fakes take the `max_tokens` argument added in a531016.
 - **Suite:** 2,293 pass. `test_10a_clipboard` fails intermittently (another process holds the
   clipboard).
+- **Finish check off by default** (`[limits] review = 0`). The bench, one run per arm on mixed and
+  hard: off passed 21/21 for $0.138, on passed 18/21 for $0.250. Off made no false "done".
+- **`/compact` in the terminal UI** during a run (`cuse/tui/`, `test_tui_compact.py`).
+- **`search_text`** gains `glob`, `mode` (lines, files, counts), `context`, `ignore_case` and
+  `multiline`.
+  - It uses ripgrep when it is on the PATH. Ripgrep is not on this PC's PATH, so those cases are
+    skipped here.
+  - Tests: `test_search_text_options.py`.
+- **Suite:** 2,285 pass. `test_bash_run.py` is a draft in progress.

@@ -360,9 +360,10 @@ class Conversation:
         sess.listener = self.renderer.event
         secrets: list = []                       # shared with the loop, which adds what the agent types
         output = ShellStream(self._shell, secrets=secrets, keys=known_keys(self.cfg))
+        control: dict = {}                       # loop.Run.control: /compact puts its ask here
         kwargs = dict(config=self.cfg, approver=approver, session=sess,
                       state={"ask_user": approver.ask_user, "inbox": inbox, "on_delta": self._delta,
-                             "on_output": output, "secrets": secrets},
+                             "on_output": output, "secrets": secrets, "control": control},
                       cancel=cancel, workdir=self.workdir)
         if follow is not None:
             kwargs["follow_up"] = follow
@@ -378,7 +379,8 @@ class Conversation:
                 done.set()
                 self._wake()
 
-        self._run = {"approver": approver, "inbox": inbox, "cancel": cancel, "stopping": False}
+        self._run = {"approver": approver, "inbox": inbox, "cancel": cancel, "stopping": False,
+                     "control": control}
         self.running = True
         thread = threading.Thread(target=work, daemon=True, name=f"run-{sess.id}")
         left = False

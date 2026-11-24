@@ -25,7 +25,8 @@ def test_schemas_are_flat_and_all_required():
     for name in NAMES:
         p = registry.get(name).parameters
         assert p["additionalProperties"] is False
-        assert sorted(p["required"]) == sorted(p["properties"])
+        optional = {"glob", "mode", "context", "ignore_case", "multiline"} if name == "search_text" else set()
+        assert sorted(p["required"]) == sorted(set(p["properties"]) - optional)
 
 
 def test_read_numbers_lines_and_pages(ctx, tmp_path):

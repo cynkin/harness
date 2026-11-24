@@ -64,11 +64,14 @@ def test_the_compact_command_prints_before_and_after(tmp_path, monkeypatch):
     assert "compacted" in conv.text() and "->" in conv.text()
 
 
-def test_both_refuse_while_a_run_goes(tmp_path):
-    for line in ("/context", "/compact"):
-        conv = Conv(tmp_path, long_run(tmp_path / line[1:]), running=True)
-        commands.dispatch(conv, line)
-        assert "waits until the run ends" in conv.text()
+def test_context_refuses_while_a_run_goes_and_compact_is_asked_of_it(tmp_path):
+    conv = Conv(tmp_path, long_run(tmp_path / "context"), running=True)
+    commands.dispatch(conv, "/context")
+    assert "waits until the run ends" in conv.text()
+    # claude-code-adoption.md 1: /compact during a run is passed to the run (test_tui_compact.py)
+    conv = Conv(tmp_path, long_run(tmp_path / "compact"), running=True)
+    commands.dispatch(conv, "/compact")
+    assert "waits until the run ends" not in conv.text()
 
 
 def test_cost_shows_the_cache_hit_of_the_conversation_and_the_last_run(tmp_path):
