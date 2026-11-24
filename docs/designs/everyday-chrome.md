@@ -4,6 +4,15 @@
 cuse never starts it and never makes a profile (so `agent.web.hidden.seed_profile` is not needed
 here; the sign-in counter is still checked around live runs).
 
+Beside it since 24 Nov (`computer-use-next.md` section 6), `browser_open(isolated=true)` opens a
+headless throwaway browser in a profile seeded by `agent.web.hidden.seed_profile`
+(`agent.web.hidden.isolated`). Its rules:
+- it is never started when no older profile can seed it;
+- one at a time on the PC, with a lock file;
+- its profile is deleted when the run ends.
+
+The person's everyday Chrome stays the default.
+
 ## The order (`cuse/tools/browser.py`, `_everyday_page`)
 
 1. **CDP**, when the person ticked "Allow remote debugging" at chrome://inspect/#remote-debugging

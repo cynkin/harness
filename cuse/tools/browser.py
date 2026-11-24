@@ -254,6 +254,7 @@ def close(ctx: Context) -> None:
         with contextlib.suppress(Exception):
             page.close()
     stop = ctx.state.pop("browser_stop", None)
+    ctx.state.pop("browser_isolated", None)
     if stop:
         with contextlib.suppress(Exception):
             stop()
@@ -506,8 +507,39 @@ def address(url: str) -> str:
     return url
 
 
+def _open_isolated(ctx: Context, url: str) -> Page:
+    """The run's tab in an isolated browser (computer-use-next.md 6): a seeded throwaway profile,
+    headless, one at a time on this PC, stopped and deleted when the run ends (close)."""
+    from agent import browser as chrome
+    from agent.web import hidden
+    if ctx.state.get("browser") is not None:
+        close(ctx)                  # the run's own tabs only; then the isolated one is the run's
+    stack = contextlib.ExitStack()
+    try:
+        cdp = stack.enter_context(hidden.isolated(chrome.find("chrome")))
+    except BaseException:
+        stack.close()
+        raise
+    ctx.state["browser_stop"] = stack.close
+    atexit.register(stack.close)
+    page = Page(cdp, url, visible=False)
+    ctx.state["browser"] = page
+    ctx.state["browser_isolated"] = True
+    ctx.state["browser_opened"] = getattr(page, "opened", [])
+    return page
+
+
 def browser_open(args: dict, ctx: Context) -> ToolResult:
     url = address(args["url"])
+    if args.get("isolated") and not ctx.state.get("browser_isolated"):
+        from agent.web import hidden
+        try:
+            page = _open_isolated(ctx, url)
+        except (hidden.Busy, hidden.NotStarted) as e:
+            return ToolResult(f"The isolated browser was not started: {e}.", ok=False)
+        state = _look(ctx, page)
+        return ToolResult("In an isolated browser (a throwaway profile, deleted when the run ends; none of "
+                          "the person's sign-ins).\n" + _full(page, state), changed=True, signature=_sign(state))
     page = _page(ctx)
     before = ctx.state.get("browser_seen")
     if page is None:
@@ -1050,8 +1082,10 @@ ID = {"type": "integer", "description": "a control's id from the last browser_re
 
 TOOLS = [
     ("browser_open", "Open a web address in the run's browser tab and return the page read. Use it to "
-     "start on a site or go to a known address.", {"url": {"type": "string"}}, browser_open, "act",
-     lambda a, c: {"url": address(a.get("url", "")), "opens": True}),
+     "start on a site or go to a known address. isolated=true opens it in a throwaway browser profile "
+     "(none of the person's sign-ins; deleted at the end of the run).",
+     {"url": {"type": "string"}, "isolated": {"type": "boolean", "description": "a throwaway profile"}},
+     browser_open, "act", lambda a, c: {"url": address(a.get("url", "")), "opens": True}, ("isolated",)),
     ("browser_read", "Read the page: 'controls' lists every usable control with its id, 'text' gives "
      "the page text from the top of the view, 'both' gives controls and a shorter text.",
      {"mode": {"type": "string", "enum": ["controls", "text", "both"]}}, browser_read, "read", None),
@@ -1095,6 +1129,6 @@ TOOLS = [
      {"accept": {"type": "boolean"}, "text": {"type": "string"}}, browser_dialog, "act", _dialog_facts),
 ]
 
-for _name_, _desc, _props, _run, _effect, _facts in TOOLS:
-    register(Tool(name=_name_, description=_desc, parameters=params(_props), run=_safe(_name_, _run),
+for _name_, _desc, _props, _run, _effect, _facts, *_opt in TOOLS:
+    register(Tool(name=_name_, description=_desc, parameters=params(_props, *_opt), run=_safe(_name_, _run),
                   toolset="browser", effect=_effect, available=available, facts=_facts))

@@ -71,7 +71,9 @@ def test_ten_tools_registered_with_flat_schemas():
         t = get(n)
         assert t and t.toolset == "browser"
         p = t.parameters
-        assert p["required"] == list(p["properties"]) and p["additionalProperties"] is False
+        optional = {"isolated"} if n == "browser_open" else set()        # 24 Nov: isolated browser
+        assert p["required"] == [k for k in p["properties"] if k not in optional]
+        assert p["additionalProperties"] is False
     assert get("browser_read").effect == "read" and get("browser_click").effect == "act"
 
 

@@ -124,17 +124,69 @@ def seed_profile(folder):
     return False
 
 
+class Busy(RuntimeError):
+    """Another isolated browser is running: one at a time."""
+
+
+ISOLATED_LOCK = Path(tempfile.gettempdir()) / "cuse-isolated-browser.lock"
+
+
+def _take_isolated_lock():
+    """One isolated browser at a time, across every cuse process on this PC. A lock left by a
+    process that has ended is taken over."""
+    import psutil
+    for _ in range(2):
+        try:
+            fd = os.open(ISOLATED_LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.write(fd, str(os.getpid()).encode("ascii"))
+            os.close(fd)
+            return
+        except FileExistsError:
+            try:
+                holder = int(ISOLATED_LOCK.read_text().strip() or 0)
+            except (OSError, ValueError):
+                holder = 0
+            if holder and psutil.pid_exists(holder):
+                raise Busy("an isolated browser is already running: one at a time") from None
+            with contextlib.suppress(OSError):
+                ISOLATED_LOCK.unlink()
+    raise Busy("the isolated browser's lock could not be taken")
+
+
+def _drop_isolated_lock():
+    with contextlib.suppress(OSError, ValueError):
+        if int(ISOLATED_LOCK.read_text().strip() or 0) == os.getpid():
+            ISOLATED_LOCK.unlink()
+
+
 @contextlib.contextmanager
-def browser(program, start_timeout=20):
+def isolated(program, start_timeout=20):
+    """An isolated browser (docs/designs/computer-use-next.md, section 6): a seeded throwaway
+    profile, never a fresh one, one at a time, deleted when done. Refused, with nothing started,
+    when no older profile can seed it: each unseeded start is a failed Windows sign-in."""
+    _take_isolated_lock()
+    try:
+        with browser(program, start_timeout, require_seed=True) as connection:
+            yield connection
+    finally:
+        _drop_isolated_lock()
+
+
+@contextlib.contextmanager
+def browser(program, start_timeout=20, require_seed=False):
     """A CDP connection to `program` (Edge or Chrome) started headless.
 
     Stopped whole when done, every process that has its profile: Edge hands
     itself to a second process and exits, and killing only the one started
     left that copy running, headless and unseen, with its renderers, once for
-    every run that tried Edge (live, 15 Oct: the laptop ran out of memory)."""
+    every run that tried Edge (live, 15 Oct: the laptop ran out of memory).
+    `require_seed`: refuse, starting nothing, when the profile cannot be seeded."""
     sweep()
     folder = tempfile.mkdtemp(prefix=PREFIX)
-    seed_profile(folder)
+    if not seed_profile(folder) and require_seed:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise NotStarted("no older browser profile could seed a new one, and an unseeded start costs a "
+                         "failed Windows sign-in: the isolated browser is not started")
     process = subprocess.Popen(
         [program, "--headless=new", "--remote-debugging-port=0", f"--user-data-dir={folder}",
          "--no-first-run", "--no-default-browser-check", "--disable-gpu", "about:blank"],
