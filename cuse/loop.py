@@ -345,6 +345,10 @@ class Run:
         # The driver's model profile (llm.profile): tier, calls, thinking, one call per reply.
         chain = ctx.config.chain("driver")
         self.profile = (_from_llm("profile", chain[0], ctx.config) if chain else None) or {}
+        # A driver that can see gets the latest screenshot per surface (computer-use-next.md 2).
+        from . import driver_images
+        self.driver_sees = driver_images.wanted(self.profile, ctx.config)
+        ctx.state["driver_sees"] = self.driver_sees
         # A profile or provider may cap tool results lower than [limits] (a small local model's window).
         self.result_chars = int(self.profile.get("result_chars") or ctx.config.driver_provider().get("result_chars")
                                 or ctx.config.limit("result_chars"))
@@ -712,6 +716,9 @@ class Run:
             pass
         self.flush()
         messages = self.session.messages()
+        if getattr(self, "driver_sees", False):
+            from . import driver_images
+            messages = driver_images.attach(self.session.entries(), self.session._events)
         cap = self.ctx.config.limit("step_tokens") if tools else None     # O11: a step's reply is short
         # O1: the driver's reply streams (a stop closes it at once, so it stops paying); a
         # listener in ctx.state gets the pieces. Deltas never enter the log. Only our own

@@ -33,7 +33,7 @@ MODEL_WIDTH = 1280          # the picture a vision model is sent is at most this
 SETTLE = 0.45               # seconds after an action before the window is looked at again
 LIST_MAX = 40               # numbered regions listed in a reply
 NEAR_WORDS = 12             # OCR words "next to the target" given to the gate
-ANSWER_TOKENS = 64
+ANSWER_TOKENS = 400         # computer-use-next.md 2: room for a purposeful description (64 until 24 Nov)
 STOP = {"the", "a", "an", "button", "link", "tab", "icon", "field", "box", "on", "at", "in", "click", "press",
         "label", "labelled", "labeled", "named", "called", "text", "word", "words", "that", "says", "with",
         "of", "to", "item", "area", "region", "district", "menu", "option", "card", "control"}
@@ -165,6 +165,34 @@ def sending(ctx: Context, shot=None) -> bool:
     if shot is not None and not shot.checked:
         return False
     return bool(((getattr(cfg, "models", None) or {}).get("vision") or []))
+
+
+def driver_may_see(ctx: Context, shot) -> bool:
+    """May this picture go to the driver itself (computer-use-next.md 2)? Only to a driver that can
+    see, never with [screen] send = "never", never when the password check could not run."""
+    cfg = ctx.config
+    if not ctx.state.get("driver_sees") or shot is None or not shot.checked:
+        return False
+    return str(((getattr(cfg, "screen", None) or {}).get("send") or "window")).lower() != "never"
+
+
+def offer_image(ctx: Context, shot, data: dict) -> dict:
+    """Keep the (blacked-out) picture of `shot` for the driver: data["image_path"], data["surface"]."""
+    if not driver_may_see(ctx, shot):
+        return data
+    try:
+        import tempfile
+        from pathlib import Path
+        base = Path(getattr(getattr(ctx, "session", None), "dir", None) or tempfile.gettempdir())
+        folder = base / "shots"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{int(time.time() * 1000)}-{shot.hwnd}.png"
+        shot.image.save(path)
+        data["image_path"] = str(path)
+        data["surface"] = f"window {shot.hwnd}"
+    except Exception:
+        pass
+    return data
 
 
 def _data_uri(image) -> str:
@@ -595,7 +623,8 @@ def screen_find(args: dict, ctx: Context) -> ToolResult:
     head = _poor_line(found) + f"Looked at {_where(shot)}, {shot.image.width}x{shot.image.height}"
     head += " (covered in part: what covers it may show)" if shot.covered else ""
     head += f"; {len(shot.blacked)} password field(s) blacked out" if shot.blacked else ""
-    data = {"route": found["route"], "seconds": round(found.get("seconds", 0), 2), "hwnd": hwnd, "pid": shot.pid}
+    data = offer_image(ctx, shot, {"route": found["route"], "seconds": round(found.get("seconds", 0), 2),
+                                   "hwnd": hwnd, "pid": shot.pid})
     if found["found"] is not None:
         reg = found["found"]
         how = {"structure": "by its accessible name", "text": "by its text (OCR)", "marks": "by the vision model "
@@ -875,11 +904,10 @@ def screen_read(args: dict, ctx: Context) -> ToolResult:
     if question and sending(ctx, shot):
         small, _ = _small(shot.image)
         try:
-            answer = " ".join(ask_vision(ctx, small, (
-                f"Answer this question about the window factually and briefly: {question}\n"
-                "Describe only what is visible; if you cannot see it, say so.")).split())
-            return ToolResult(f"{head}. The vision model: {answer[:1500]}\nText read (OCR):\n{text}",
-                              data={"route": "vision"})
+            answer = " ".join(ask_vision(ctx, small, describe_prompt(ctx, question, found["regions"])).split())
+            _st(ctx)["last_description"] = answer[:600]
+            return ToolResult(f"{head}. The vision model: {answer[:3000]}\nText read (OCR):\n{text}",
+                              data=offer_image(ctx, shot, {"route": "vision", "hwnd": hwnd}))
         except Exception as e:              # the vision host is down: the text stands
             down = f"{type(e).__name__}: {str(e)[:120]}"
     else:
@@ -887,7 +915,26 @@ def screen_read(args: dict, ctx: Context) -> ToolResult:
     note = (f" (the vision model did not answer: {down}; the text is all there is)" if down else
             "" if not question else " (no vision model may see this window here: its text is all there is)")
     return ToolResult(f"{head}. Text read (OCR){note}:\n{text}\nMarks ({HOW}):\n{_listing(found['regions'])}",
-                      data={"route": "text"})
+                      data=offer_image(ctx, shot, {"route": "text", "hwnd": hwnd}))
+
+
+def describe_prompt(ctx: Context, question: str, regions=()) -> str:
+    """A purposeful description (computer-use-next.md 2): the question, then what changed since the
+    last look, the controls that matter for the current plan step by their mark numbers, and any
+    dialog, banner or overlay in front."""
+    from agent.native import sight
+    step = next((s.get("step") or s.get("text") or "" for s in ctx.state.get("plan") or ()
+                 if s.get("status") == "in_progress"), "")
+    last = _st(ctx).get("last_description") or ""
+    regions = list(regions)
+    marks = sight.listing(regions[:LIST_MAX], regions)[:2500] if regions else ""
+    return (f"Answer about this window: {question}\n"
+            + (f"The task's current step: {step}\n" if step else "")
+            + (f"Last time it looked like this: {last}\nSay first what changed since then.\n" if last else "")
+            + (f"Numbered marks on the window (name controls by these numbers):\n{marks}\n" if marks else "")
+            + "Then name the controls that matter for the question or the step, each with its mark number "
+              "and its visible label, and any dialog, banner or overlay in front. Describe only what is "
+              "visible; if something is not there, say so. Be brief.")
 
 
 # ------------------------------------------------------------------ the facts

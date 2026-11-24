@@ -41,6 +41,7 @@ DEFAULT_LIMITS = {
     "result_chars": 40_000, "context_tokens": 256_000, "approval_seconds": 300,
     "step_tokens": 16_000, "tasks": 20,
     "run_code": 1, "code_calls": 200, "code_seconds": 300,  # run-code.md: on for large models with the sandbox
+    "driver_images": 1,     # computer-use-next.md 2: screenshots to a driver whose profile has vision = true
 }
 DEFAULT_LIMIT_BY = "cost"
 DEFAULT_COST = 2.00                             # USD per run, when [limits] cost is not written

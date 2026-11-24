@@ -131,9 +131,34 @@ def _ask(model: str, image, question: str) -> str:
         f"plainly rather than guessing what a screen like this usually shows."))
 
 
+LOOK_MODES = ("answer", "tree", "marks", "screenshot")
+
+
+def _look_window(args: dict, ctx: Context, mode: str, question: str) -> ToolResult:
+    """The combined look (computer-use-next.md 2): one window as its accessibility tree (ids for
+    app_click), as numbered marks (numbers for screen_click), or as a picture described (and, for
+    a driver that can see, sent to it)."""
+    from . import app, screen
+    window = int(args.get("window") or 0)
+    if mode == "tree":
+        return app.app_read({"window": window, "mode": "controls"}, ctx)
+    found = screen.screen_find({"window": window, "target": ""}, ctx)
+    if mode == "marks" or not found.ok:
+        return found
+    read = screen.screen_read({"question": question or "What does this window show, and what can be done in it?"},
+                              ctx)
+    read.text += "\n" + found.text.split("\n", 1)[-1]
+    return read
+
+
 @safe("Try again in a moment, or read the window as text instead.")
 def look(args: dict, ctx: Context) -> ToolResult:
     question = (args.get("question") or "").strip()
+    mode = (args.get("mode") or "answer").strip().lower()
+    if mode not in LOOK_MODES:
+        return ToolResult(f"mode must be one of {', '.join(LOOK_MODES)}, not {mode!r}.", ok=False)
+    if mode != "answer":
+        return _look_window(args, ctx, mode, question)
     if not question:
         return ToolResult("question is empty: ask one thing about the screen.", ok=False)
     model = _vision_model(ctx.config)
@@ -173,6 +198,11 @@ register(Tool(
 register(Tool(
     name="look",
     description="Ask one short question about what is on the screen now; a vision model looks and answers "
-                "in words. For things text reads cannot give: images, charts, layout, what is showing.",
-    parameters=params({"question": {"type": "string", "description": "One specific question."}}),
+                "in words. For things text reads cannot give: images, charts, layout, what is showing. "
+                "With a window and a mode, one window three ways: mode='tree' its controls with ids for "
+                "app_click, 'marks' numbered marks for screen_click, 'screenshot' the picture described "
+                "(and shown to a driver that can see).",
+    parameters=params({"question": {"type": "string", "description": "One specific question."},
+                       "window": {"type": "integer", "description": "a window's number from app_list, or 0"},
+                       "mode": {"type": "string", "enum": list(LOOK_MODES)}}, optional=("window", "mode")),
     run=look, toolset="system", effect="read", available=available))
