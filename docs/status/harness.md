@@ -404,6 +404,16 @@ Its "As built" section lists the files.
 
 **Untested / pending**
 - The elevated device worker live: it needs the owner's one click on Windows' prompt.
+- **Update, 24 Nov evening (PC unlocked):**
+  - app bench 3/4 (the old editor-save fail); screen bench 5/5; sight bench on the person's
+    desktop 30/30;
+  - head-to-head through MCP: cuse reads 2-5x faster with 4-7x smaller replies;
+  - Cua v2 BenchLab tasks: cuse checker 3/7, cua-driver 0/7 (bounded mode refused part of its own
+    observation; a standard-mode rerun is needed), full undisturbed passes 0/7 each. cuse brings
+    BenchLab forward and moves the pointer: the next fix;
+  - `cuse.mcp_device` now runs every call on one COM-initialised thread (before this, reads failed
+    in its worker threads);
+  - see `compare-computer-use.md` section 12.
 - `bench_harness --set app` and `--set screen`, and the person-desktop sight bench: the PC was
   locked. The app set ran 0/4 because every task correctly refused on the lock. Rerun them
   unlocked.

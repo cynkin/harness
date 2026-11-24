@@ -65,6 +65,10 @@ class Device:
             if t is not None and t.available():
                 self.tools[name] = t
         self.lock = threading.Lock()        # one device call at a time: one pointer, one keyboard
+        # One thread for every call, with COM and UI Automation set up on it once (a pooled
+        # thread without them cannot read a window).
+        from concurrent.futures import ThreadPoolExecutor
+        self.executor = ThreadPoolExecutor(max_workers=1, initializer=_com_thread, thread_name_prefix="device")
 
     def call(self, name: str, args: dict) -> "ToolResult":
         """The gate, then the tool: what a run does for one call."""
@@ -108,6 +112,16 @@ class Device:
             self.session.append("end", status="closed", answer="")
         except Exception:
             pass
+
+
+def _com_thread():
+    try:
+        import comtypes
+        comtypes.CoInitialize()
+        import uiautomation as auto
+        auto.InitializeUIAutomationInCurrentThread()
+    except Exception:
+        pass
 
 
 class ElicitApprover:
@@ -190,7 +204,8 @@ def build(device: Device, approver: ElicitApprover | None = None, images: bool =
                 if approver is not None:
                     approver.ctx = ctx
                 try:
-                    result = await asyncio.to_thread(device.call, name, args)
+                    result = await asyncio.get_running_loop().run_in_executor(
+                        device.executor, device.call, name, args)
                 finally:
                     if approver is not None:
                         approver.ctx = None
@@ -213,6 +228,7 @@ def main(argv=None) -> int:
     ap.add_argument("--images", action="store_true")
     ap.add_argument("--no-elicit", action="store_true")
     ap.add_argument("--manifest", default="")
+    ap.add_argument("--own-desktop", action="store_true", help="[desktop] own = on: apps open on cuse's own desktop")
     a = ap.parse_args(argv)
     manifest = None
     if a.manifest:
@@ -223,6 +239,12 @@ def main(argv=None) -> int:
     approver = None if a.no_elicit else ElicitApprover(loop)
     device = Device(a.mode, a.goal, tuple(t for t in a.toolsets.split(",") if t), a.images, manifest,
                     approver=approver)
+    if a.own_desktop:
+        device.config.desktop = {**(device.config.desktop or {}), "own": "on"}
+        from .tools import app as app_tools
+        why = app_tools.use_own_desktop()
+        if why:
+            print(f"cuse's own desktop could not be made ({why})", file=sys.stderr)
     server = build(device, approver, a.images)
     try:
         loop.run_until_complete(server.run_stdio_async())

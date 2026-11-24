@@ -34,6 +34,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 
+OWN = False
 CUA_TOOLS = ["list_apps", "list_windows", "get_window_state", "get_accessibility_tree", "click", "double_click",
              "right_click", "type_text", "press_key", "hotkey", "scroll", "drag", "set_value",
              "zoom", "get_screen_size", "get_cursor_position", "move_cursor", "invoke_menu", "launch_app",
@@ -63,7 +64,8 @@ def arm(name: str, cua: str, pid: int = 0, hwnd: int = 0):
     from mcp import StdioServerParameters
     if name == "cuse":
         return StdioServerParameters(command=sys.executable, cwd=str(ROOT), args=[
-            "-m", "cuse.mcp_device", "--no-elicit", "--mode", "goal", "--toolsets", "app"])
+            "-m", "cuse.mcp_device", "--no-elicit", "--mode", "goal", "--toolsets", "app"]
+            + (["--own-desktop"] if OWN else []))
     env = {**os.environ, "CUA_DRIVER_RS_TELEMETRY_ENABLED": "0", "DO_NOT_TRACK": "1",
            "CUA_DRIVER_RS_UPDATE_CHECK": "false", "CUA_DRIVER_PERMISSION_MODE": "bounded",
            "CUA_DRIVER_CAPABILITY_MANIFEST_FILE": manifest_file(pid, hwnd), "CUA_DRIVER_CAPABILITY_MANIFEST_APPROVED": "1"}
@@ -79,12 +81,19 @@ def reply_stats(out) -> dict:
             "error": bool(getattr(out, "isError", False)) or refused}
 
 
+def _same_title(listed: str, title: str) -> bool:
+    """app_list cuts and cleans titles: compare the printable start of both."""
+    def key(t):
+        return "".join(ch for ch in t if ch.isascii() and ch.isprintable()).strip()[:40]
+    return key(listed) == key(title)
+
+
 async def one_read(session, name: str, hwnd: int, pid: int, title: str):
     if name == "cuse":
         listed = await session.call_tool("app_list", {})
         text = listed.content[0].text if listed.content else ""
         n = next((int(m.group(1)) for m in re.finditer(r'^\[(\d+)\] "(.*?)"', text, re.M)
-                  if m.group(2).strip() == title.strip()), 0)
+                  if _same_title(m.group(2), title)), 0)
         if not n:
             raise RuntimeError(f"cuse did not list {title!r}")
         start = time.perf_counter()
@@ -120,7 +129,10 @@ def main() -> int:
     ap.add_argument("--apps", default="settings,calculator,electron,browser,excel")
     ap.add_argument("--n", type=int, default=10)
     ap.add_argument("--cold", type=int, default=3)
+    ap.add_argument("--own-desktop", action="store_true")
     a = ap.parse_args()
+    global OWN
+    OWN = a.own_desktop
     import bench_reads as br
     from agent.native.window import _pid
     arms = [x for x in a.arms.split(",") if x]
