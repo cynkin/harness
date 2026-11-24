@@ -245,6 +245,10 @@ class FakeDesktop:
     def uac(self):
         return self.is_uac
 
+    def lock_foreground(self, on):
+        self.__dict__.setdefault("locks", []).append(on)
+        return True
+
     def start_apps(self):
         return {"Counter": "Fake.Counter_1!App", "Counter Pro": "Fake.CounterPro!App", "Notes": "Fake.Notes!App"}
 
@@ -786,3 +790,12 @@ def test_live_calculator_buttons_pressed_and_result_read(live):
     assert r.ok and "Display is 0" in call(live, "app_read", window=0, mode="text").text
     call(live, "app_key", keys="9 + 1 =")
     assert "Display is 10" in call(live, "app_read", window=0, mode="text").text
+
+
+def test_open_locks_the_foreground_while_launching_and_releases_it(desk):
+    """computer-use-next.md 7: the launching app cannot jump in front of the person's window."""
+    c = new_ctx()
+    seen = []
+    desk.on_launch = lambda spec: (seen.append(list(desk.locks)), desk.add(41, "Counter", pid=410))
+    assert call(c, "app_open", target="counter").ok
+    assert seen == [[True]] and desk.locks == [True, False]

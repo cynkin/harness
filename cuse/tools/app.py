@@ -198,6 +198,14 @@ class Desktop:
         self.user32.EnumChildWindows(hwnd, each(collect), 0)
         return bool(found)
 
+    def lock_foreground(self, on: bool) -> bool:
+        """LockSetForegroundWindow: while locked, a launching app cannot jump in front of the person's
+        window (computer-use-next.md 7). False when Windows refused it (cuse is not in front)."""
+        try:
+            return bool(self.user32.LockSetForegroundWindow(1 if on else 2))
+        except Exception:
+            return False
+
     def launch(self, spec: dict) -> None:
         if spec["how"] == "file":
             os.startfile(spec["path"])                  # its default app, as a double-click
@@ -895,26 +903,43 @@ def app_open(args: dict, ctx: Context) -> ToolResult:
     before = set(DESKTOP.top_windows())
     front = DESKTOP.foreground()
     launched = time.time()
-    DESKTOP.launch(spec)
-    start, found, others = time.monotonic(), 0, []
-    while time.monotonic() - start < OPEN_WAIT:
-        _sleep(0.2)
-        if DESKTOP.uac():
-            return _refuse(f"Opening {spec['name']} brought up a UAC prompt: it wants to run as "
-                           "administrator, which only the person can allow, and cuse never elevates. "
-                           "Call ask_user.")
-        new = [h for h in DESKTOP.top_windows() if h not in before and DESKTOP.title(h)
-               and not DESKTOP.cloaked(h)]
-        found = next((h for h in new if not spec["expect"] or DESKTOP.expected(h, spec["expect"])), 0)
-        others = new
-        if found:
-            break
+    locked = DESKTOP.lock_foreground(True)
+    try:
+        DESKTOP.launch(spec)
+        found, others = _wait_window(spec, before)
+    finally:
+        if locked:
+            DESKTOP.lock_foreground(False)       # released once the launch has settled
+    if found == -1:
+        return _refuse(f"Opening {spec['name']} brought up a UAC prompt: it wants to run as "
+                       "administrator, which only the person can allow; cuse never reads, clicks or "
+                       "accepts it. Call ask_user.", "secure_desktop")
     if not found:
         seen = (f" A window {quote(DESKTOP.title(others[0]), 60)} came up, but it is not {spec['name']}'s, "
                 "so it was not taken.") if others else ""
         return ToolResult(f"{spec['name']} was started, but no new window of it came up in "
                           f"{int(OPEN_WAIT)} seconds: it may have opened in a window that was already "
                           f"open (app_list), or failed to start.{seen}", ok=False, changed=bool(others))
+    return _opened(ctx, spec, found, front, launched)
+
+
+def _wait_window(spec: dict, before: set) -> tuple[int, list]:
+    """(the launched app's new window, other new windows); found -1 when a UAC prompt came up."""
+    start, found, others = time.monotonic(), 0, []
+    while time.monotonic() - start < OPEN_WAIT:
+        _sleep(0.2)
+        if DESKTOP.uac():
+            return -1, []
+        new = [h for h in DESKTOP.top_windows() if h not in before and DESKTOP.title(h)
+               and not DESKTOP.cloaked(h)]
+        found = next((h for h in new if not spec["expect"] or DESKTOP.expected(h, spec["expect"])), 0)
+        others = new
+        if found:
+            break
+    return found, others
+
+
+def _opened(ctx: Context, spec: dict, found: int, front: int, launched: float) -> ToolResult:
     _claim(ctx, found)
     with contextlib.suppress(Exception):     # held processes: only one this launch started
         from .. import processes

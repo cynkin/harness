@@ -39,11 +39,31 @@ def test_to_screen_adds_the_window_origin():
     assert sight.to_screen(_shot(), (10, 20), rect_now=(100, 50, 500, 350), dpi_now=96) == (110, 70)
 
 
-@pytest.mark.parametrize("rect_now,dpi_now", [((101, 50, 501, 350), 96), ((100, 50, 600, 350), 96),
-                                              ((100, 50, 500, 350), 144), (None, 96)])
-def test_to_screen_refuses_a_window_that_moved_or_changed_scale(rect_now, dpi_now):
+@pytest.mark.parametrize("rect_now,dpi_now", [((100, 50, 600, 350), 96), ((100, 50, 500, 350), 144),
+                                              (None, 96)])
+def test_to_screen_refuses_a_window_that_changed_size_or_is_gone(rect_now, dpi_now):
     with pytest.raises(sight.Moved):
-        sight.to_screen(_shot(), (10, 20), rect_now=rect_now, dpi_now=dpi_now)
+        sight.to_screen(_shot(), (10, 20), rect_now=rect_now, dpi_now=dpi_now, mons=MONS)
+
+
+# Since 24 Nov (computer-use-next.md 6) a window that only moved has the point carried over.
+from agent.native.coords import Monitor  # noqa: E402
+MONS = [Monitor(0, 0, 1920, 1080, 96, True), Monitor(-2880, -400, 0, 1220, 144)]
+
+
+def test_to_screen_converts_a_window_that_moved():
+    assert sight.to_screen(_shot(), (10, 20), rect_now=(101, 50, 501, 350), dpi_now=96, mons=MONS) == (111, 70)
+
+
+def test_to_screen_converts_a_window_moved_to_a_scaled_monitor_left_of_the_primary():
+    # 400x300 at 96 dpi becomes 600x450 at 144 dpi on the monitor left of the primary.
+    got = sight.to_screen(_shot(), (10, 20), rect_now=(-2000, 100, -1400, 550), dpi_now=144, mons=MONS)
+    assert got == (-1985, 130)
+
+
+def test_to_screen_refuses_a_point_on_no_monitor():
+    with pytest.raises(sight.Moved):
+        sight.to_screen(_shot(), (10, 20), rect_now=(5000, 5000, 5400, 5300), dpi_now=96, mons=MONS)
 
 
 def test_to_screen_refuses_a_point_outside_the_window():

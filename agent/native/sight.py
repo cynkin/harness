@@ -208,9 +208,11 @@ def capture(hwnd, extra_secret=()) -> Shot | None:
                 image=image, blacked=blacked, checked=checked, covered=covered, at=time.monotonic())
 
 
-def to_screen(shot: Shot, point, rect_now=None, dpi_now=None) -> tuple:
-    """Window-relative `point` of `shot` as a screen point, now. Moved when the window's
-    rectangle or its monitor's scale is no longer what it was at the look."""
+def to_screen(shot: Shot, point, rect_now=None, dpi_now=None, mons=None) -> tuple:
+    """Window-relative `point` of `shot` as a screen point, now. A window that only moved (to
+    another place or another monitor, at another scale) has the point carried over on the virtual
+    desktop (agent/native/coords.py, computer-use-next.md 6); Moved when it changed size, is gone,
+    or the point is on no monitor now."""
     if rect_now is None:
         from agent import primitives
         rect_now = primitives.window_rect(shot.hwnd)
@@ -218,12 +220,16 @@ def to_screen(shot: Shot, point, rect_now=None, dpi_now=None) -> tuple:
         dpi_now = dpi(shot.hwnd)
     if rect_now is None:
         raise Moved("the window is gone or minimised")
-    if tuple(rect_now) != tuple(shot.rect) or dpi_now != shot.dpi:
-        raise Moved("the window moved, changed size or moved to another screen since it was looked at")
     x, y = point
     if not (0 <= x < shot.image.width and 0 <= y < shot.image.height):
         raise ValueError(f"({x}, {y}) is outside the window, which is {shot.image.width} by {shot.image.height}")
-    return shot.rect[0] + int(x), shot.rect[1] + int(y)
+    if tuple(rect_now) == tuple(shot.rect) and dpi_now == shot.dpi:
+        return shot.rect[0] + int(x), shot.rect[1] + int(y)
+    from . import coords
+    try:
+        return coords.moved_point((int(x), int(y)), shot.rect, shot.dpi, rect_now, dpi_now, mons)
+    except coords.OffScreen as e:
+        raise Moved(f"{e}; look again") from e
 
 
 # ------------------------------------------------------------------ candidate regions

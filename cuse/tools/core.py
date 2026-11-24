@@ -155,12 +155,15 @@ register(Tool(
                  "sent alone. The list stops at the first step that is refused, fails, changes nothing, "
                  "opens a dialog, a new tab or another site, or whose expect is not seen; one result "
                  "comes back for the whole list. Use ids from your last read. For the same work on "
-                 "many records, do one record per list: after two, a replay is offered."),
+                 "many records, do one record per list: after two, a replay is offered. "
+                 "read_after=true: one line per step and one read of the window at the end."),
     parameters=params({"steps": {
         "type": "array", "description": "The calls, in order.",
         "items": params({"tool": {"type": "string"},
                          "args": {"type": "object", "description": "the tool's own arguments"},
-                         "expect": {"type": "string", "description": "words seen after it, or \"\""}})}}),
+                         "expect": {"type": "string", "description": "words seen after it, or \"\""}})},
+        "read_after": {"type": "boolean", "description": "read the surface once after the last step"}},
+        optional=("read_after",)),
     run=do_steps, toolset="core"))
 
 register(Tool(

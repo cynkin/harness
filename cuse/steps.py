@@ -147,7 +147,8 @@ class Steps:
             return ToolResult(fault, ok=False)
         steps = [{"tool": s["tool"], "args": s.get("args") or {}, "expect": str(s.get("expect") or "")}
                  for s in steps]
-        done, facts, out = self._run_list(outer, steps, f"{outer}.")
+        read_after = bool(args.get("read_after"))
+        done, facts, out = self._run_list(outer, steps, f"{outer}.", read_after=read_after)
         for step, seen in zip(steps[:done], facts):
             self._add(dict(step, facts=seen))
         if done < len(steps):
@@ -257,11 +258,14 @@ class Steps:
         return ""
 
     def _run_list(self, outer: str, steps: list[dict], prefix: str,
-                  signatures: list[dict] | None = None) -> tuple[int, list, ToolResult]:
+                  signatures: list[dict] | None = None, read_after: bool = False) -> tuple[int, list, ToolResult]:
         """Run `steps` in order through the loop's own path. Returns (steps that ran to the
-        end, the facts seen before each, the combined observation)."""
+        end, the facts seen before each, the combined observation). With `read_after`, each step
+        says one line and the surface the last step worked on is read once at the end, that
+        read too through the loop's own path (computer-use-next.md 8)."""
         run, ctx = self.run, self.run.ctx
         lines, facts, last_text, stop = [], [], "", ""
+        last_family = ""
         changed, done, n = False, 0, 0
         ctx.state["fast_steps"] = True      # the pointer glides fast through a list
         try:
@@ -288,6 +292,7 @@ class Steps:
                     stop = f"step {n} ({call.name}) was not run"
                     break
                 result, seconds = run.call_tool(prep, call.args, call.id)
+                last_family = call.name.split("_")[0]
                 note = run.allowed_notes.pop(call.id, "")
                 self._log(outer, call, result, seconds, ran=True)
                 run.watch(call, result)
@@ -298,7 +303,7 @@ class Steps:
                 last_text = f"{note}\n{text}" if note else text
                 first = " ".join(result.text.split())[:LINE]
                 lines.append(f"{n}. {call.name}: {'ok' if result.ok else 'failed'}: {first}")
-                if prep.effect == "read" and n < len(steps):
+                if prep.effect == "read" and n < len(steps) and not read_after:
                     lines.append(text)                  # a read in the middle is kept whole
                 if not result.ok:
                     stop = f"step {n} ({call.name}) failed"
@@ -320,10 +325,33 @@ class Steps:
             head = f"Stopped: {stop}. {done} of {total} steps ran as planned"
             head += f"; steps {n + 1}-{total} were not run." if n < total else "."
         body = [head, *lines]
-        if last_text:
+        final = self._read_at_end(outer, prefix, last_family) if read_after else None
+        if final is not None:
+            body += ["", "The surface after the last step:", final]
+        elif last_text:
             body += ["", "The last step's result:", last_text]
         return done, facts, ToolResult("\n".join(body), ok=not stop, changed=changed,
                                        data={"ran": done, "of": total, "stopped": stop})
+
+    END_READS = {"app": ("app_read", {"window": 0, "mode": "both"}),
+                 "screen": ("screen_find", {"window": 0, "target": ""}),
+                 "browser": ("browser_read", {"mode": "controls"})}
+
+    def _read_at_end(self, outer: str, prefix: str, family: str) -> str | None:
+        """One read of the surface family `family` last worked on, through prepare (the gate)
+        and call_tool, logged like a step; None when there is no such read here."""
+        name, args = self.END_READS.get(family, (None, None))
+        run = self.run
+        if not name or name not in run.tools:
+            return None
+        call = ToolCall(f"{prefix}read", name, dict(args))
+        prep = run.prepare(call, "")
+        if not hasattr(prep, "run"):
+            self._log(outer, call, prep, 0.0, ran=False)
+            return f"(the read at the end was not run: {prep.text[:LINE]})"
+        result, seconds = run.call_tool(prep, call.args, call.id)
+        self._log(outer, call, result, seconds, ran=True)
+        return prompts.wrap(result.text)
 
     def _facts(self, tool, args: dict) -> dict:
         if tool is None or tool.facts is None:

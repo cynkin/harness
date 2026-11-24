@@ -359,3 +359,23 @@ def test_run_plan_refuses_core_tools_and_unknown_keys(tmp_path):
     _, _, s = go(tmp_path, reply(PLAN), reply(("run_plan", {"plan": bad})), reply(done()))
     r = [e for e in of(s, "tool") if e["name"] == "run_plan"][0]
     assert not r["ok"] and "not a tool this run is offered" in r["content"] and not of(s, "substep")
+
+def test_read_after_reads_the_surface_once_at_the_end_through_the_gate(tmp_path):
+    """computer-use-next.md 8: do_steps(read_after=true): one line per step, one read at the end."""
+    reads = []
+    registry.register(Tool(name="app_fill", description="f", parameters=params({"id": {"type": "integer"}}),
+                           run=lambda a, c: ToolResult("filled, and the long window below", changed=True),
+                           toolset="test", effect="act"))
+    registry.register(Tool(name="app_read", description="r",
+                           parameters=params({"window": {"type": "integer"}, "mode": {"type": "string"}}),
+                           run=lambda a, c: reads.append(a) or ToolResult("WINDOW after"), toolset="test",
+                           effect="read"))
+    gate = Gate()
+    steps = [{"tool": "app_fill", "args": {"id": 1}, "expect": ""}, {"tool": "app_fill", "args": {"id": 2}, "expect": ""}]
+    out, driver, s = go(tmp_path, reply(PLAN, ("do_steps", {"steps": steps, "read_after": True})), reply(done()),
+                        gate=gate)
+    tool = [e for e in of(s, "tool") if e["name"] == "do_steps"][0]
+    assert "The surface after the last step:" in tool["content"] and "WINDOW after" in tool["content"]
+    assert "The last step's result:" not in tool["content"]
+    assert reads == [{"window": 0, "mode": "both"}]
+    assert [n for n, _, _ in gate.seen if n in ("app_fill", "app_read")] == ["app_fill", "app_fill", "app_read"]
