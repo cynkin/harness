@@ -1,0 +1,235 @@
+"""cuse's computer use as an MCP server over stdio (docs/designs/computer-use-next.md, section 7).
+
+    python -m cuse.mcp_device [--mode ask|edits|goal] [--goal "the person's request"]
+                              [--toolsets app,screen] [--images] [--no-elicit] [--manifest FILE]
+
+Other harnesses (Claude Code, Hermes, the head-to-head bench) get cuse's device tools: app_*,
+screen_* and look. **Every call still passes cuse's gate**, with a session of its own:
+
+- the gate is cuse's own (`cuse.gate.Gate` through `cuse.approve.decide`, the path a run takes),
+  in `ask` mode unless --mode says otherwise, so an outside harness gets cuse's safety;
+- when the gate asks, the person is asked through the client (MCP elicitation). A client that
+  cannot ask, or --no-elicit, gets a refusal that says what the gate wanted to ask: never a yes;
+- --goal is the person's request as the person who starts the server wrote it; the gate judges
+  "the request's words ask for it" by it. A client cannot change it;
+- a capability manifest (--manifest, section 8) can fix a ceiling for the whole server;
+- the session log is runs/sessions/<id> like any run's.
+
+Results are the tools' own text. With --images, a screenshot the tool kept for the driver (its
+passwords blacked out) is returned as an image block too.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import inspect
+import sys
+import threading
+from pathlib import Path
+
+DEVICE_TOOLSETS = ("app", "screen")
+EXTRA_TOOLS = ("look",)
+ELICIT_WAIT = 300               # seconds the person has to answer a question from the gate
+PY_TYPES = {"string": str, "integer": int, "boolean": bool, "number": float, "array": list, "object": dict}
+
+
+class Device:
+    """The server's one context: a session, cuse's gate, the device tools."""
+
+    def __init__(self, mode="ask", goal="", toolsets=DEVICE_TOOLSETS, images=False, manifest=None,
+                 root: Path | None = None, config=None, approver=None):
+        from . import config as cfgmod
+        from .gate import Gate
+        from .session import Session
+        from .tools import registry
+        from .types import Context
+        registry.load()
+        self.config = config or cfgmod.load()
+        if mode not in cfgmod.MODES:
+            raise ValueError(f"mode must be one of {', '.join(cfgmod.MODES)}")
+        self.config.mode = mode
+        if manifest is not None:
+            self.config.manifest = manifest
+        root = root or Path(self.config.root if hasattr(self.config, "root") else ".") / "runs" / "sessions"
+        self.session = Session.new(goal or "(cuse.mcp_device: device tools for another harness)", root=root,
+                                   workdir=str(Path.cwd()), source="mcp_device")
+        self.ctx = Context(goal=goal, session=self.session, workdir=Path.cwd(), config=self.config)
+        self.ctx.gate = Gate(self.config, None)
+        self.ctx.approver = approver
+        # Never the elevated helper from here: the admin tick is the person's, in a visible session.
+        self.ctx.state.update(driver_sees=bool(images), mcp_device=True, admin_auto=False, visible=False)
+        self.tools = {t.name: t for t in registry.tools_for(list(toolsets))
+                      if t.available()}
+        for name in EXTRA_TOOLS:
+            t = registry.get(name)
+            if t is not None and t.available():
+                self.tools[name] = t
+        self.lock = threading.Lock()        # one device call at a time: one pointer, one keyboard
+
+    def call(self, name: str, args: dict) -> "ToolResult":
+        """The gate, then the tool: what a run does for one call."""
+        from . import approve
+        from .types import ToolResult
+        tool = self.tools.get(name)
+        if tool is None:
+            return ToolResult(f"{name} is not one of cuse's device tools here.", ok=False)
+        with self.lock:
+            try:
+                allowed, message = approve.decide(self.ctx.gate, self.ctx.approver, tool, args, self.ctx)
+            except Exception as e:                  # a broken gate fails closed
+                allowed, message = False, f"Not run: the permission check failed ({type(e).__name__})."
+            if not allowed:
+                self.session.append("tool", call_id=f"mcp-{name}", name=name, args=args, content=message,
+                                    ok=False, changed=False, data={"gate": "refused"})
+                return ToolResult(message, ok=False, changed=False, data={"gate": "refused"})
+            try:
+                result = tool.run(args, self.ctx)
+            except Exception as e:
+                result = ToolResult(f"{name} failed: {type(e).__name__}: {str(e)[:200]}", ok=False)
+            if message:
+                result.text = f"{message}\n{result.text}"
+            self.session.append("tool", call_id=f"mcp-{name}", name=name, args=args, content=result.text,
+                                ok=result.ok, changed=result.changed, signature=result.signature,
+                                data={k: v for k, v in (result.data or {}).items() if k != "image"})
+            return result
+
+    def close(self) -> None:
+        from .tools import app
+        try:
+            app.close(self.ctx)                 # only the windows this server's calls opened
+        except Exception:
+            pass
+        try:
+            from .tools import browser
+            browser.close(self.ctx)
+        except Exception:
+            pass
+        try:
+            self.session.append("end", status="closed", answer="")
+        except Exception:
+            pass
+
+
+class ElicitApprover:
+    """The gate's question put to the person through the MCP client (elicitation). Anything but
+    an explicit yes is a no."""
+
+    def __init__(self, loop):
+        self.loop = loop
+        self.ctx = None                     # the MCP request context of the call under way
+
+    def ask(self, tool, args, decision) -> str:
+        if self.ctx is None:
+            return "no"
+        from pydantic import BaseModel
+
+        class Answer(BaseModel):
+            allow: bool = False
+
+        message = (f"cuse's gate asks before {tool.name}: {decision.reason or decision.kind}. "
+                   "Allow it this once?")
+        try:
+            fut = asyncio.run_coroutine_threadsafe(self.ctx.elicit(message, Answer), self.loop)
+            got = fut.result(ELICIT_WAIT)
+        except Exception:
+            return "no"
+        data = getattr(got, "data", None)
+        return "once" if getattr(got, "action", "") == "accept" and data is not None and data.allow else "no"
+
+
+def _py_name(key: str) -> str:
+    import keyword
+    return key + "_" if keyword.iskeyword(key) else key
+
+
+def _signature(schema: dict):
+    """A Python signature for a tool's JSON schema, so the MCP server lists the same parameters."""
+    from mcp.server.mcpserver import Context
+    params = [inspect.Parameter("ctx", inspect.Parameter.KEYWORD_ONLY, annotation=Context)]
+    required = set(schema.get("required") or ())
+    annotations = {"ctx": Context}
+    for key, prop in (schema.get("properties") or {}).items():
+        kind = PY_TYPES.get(prop.get("type") if isinstance(prop.get("type"), str) else "string", str)
+        default = inspect.Parameter.empty if key in required else None
+        ann = kind if key in required else (kind | None)
+        name = _py_name(key)
+        if name != key:                 # "from" (screen_drag): listed under its own name all the same
+            from typing import Annotated
+            from pydantic import Field
+            ann = Annotated[ann, Field(alias=key)]
+        params.append(inspect.Parameter(name, inspect.Parameter.KEYWORD_ONLY, default=default, annotation=ann))
+        annotations[name] = ann
+    return inspect.Signature(params), annotations
+
+
+def _content(result, images: bool):
+    """The tool's result for the client: its text, and an image it kept for the driver."""
+    from mcp.server.mcpserver import Image
+    text = result.text if result.ok else f"[not done] {result.text}"
+    path = (result.data or {}).get("image_path")
+    if images and path and Path(path).exists():
+        return [text, Image(path=path)]
+    return text
+
+
+def build(device: Device, approver: ElicitApprover | None = None, images: bool = False):
+    """The MCP server with one tool per device tool, each through `device.call`."""
+    from mcp.server.mcpserver import MCPServer
+    from mcp.types import ToolAnnotations
+    server = MCPServer("cuse-device", instructions=(
+        "cuse's computer use for Windows: app_* reads and drives app windows through UI Automation, "
+        "screen_* works windows by sight, look reads one window three ways. Every call passes cuse's "
+        "gate; a refusal says why and what to do instead."))
+    for name, tool in device.tools.items():
+        sig, annotations = _signature(tool.parameters)
+
+        def make(name=name):
+            async def fn(*, ctx, **kwargs):
+                names = {_py_name(k): k for k in (device.tools[name].parameters.get("properties") or {})}
+                args = {names.get(k, k): v for k, v in kwargs.items() if v is not None}
+                if approver is not None:
+                    approver.ctx = ctx
+                try:
+                    result = await asyncio.to_thread(device.call, name, args)
+                finally:
+                    if approver is not None:
+                        approver.ctx = None
+                return _content(result, images)
+            return fn
+        fn = make()
+        fn.__signature__ = sig
+        fn.__annotations__ = {**annotations, "return": object}
+        fn.__name__ = name
+        server.add_tool(fn, name=name, description=tool.description,
+                        annotations=ToolAnnotations(readOnlyHint=tool.effect == "read"))
+    return server
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="python -m cuse.mcp_device")
+    ap.add_argument("--mode", default="ask")
+    ap.add_argument("--goal", default="")
+    ap.add_argument("--toolsets", default=",".join(DEVICE_TOOLSETS))
+    ap.add_argument("--images", action="store_true")
+    ap.add_argument("--no-elicit", action="store_true")
+    ap.add_argument("--manifest", default="")
+    a = ap.parse_args(argv)
+    manifest = None
+    if a.manifest:
+        from .gate import load_manifest
+        manifest = load_manifest(Path(a.manifest))
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    approver = None if a.no_elicit else ElicitApprover(loop)
+    device = Device(a.mode, a.goal, tuple(t for t in a.toolsets.split(",") if t), a.images, manifest,
+                    approver=approver)
+    server = build(device, approver, a.images)
+    try:
+        loop.run_until_complete(server.run_stdio_async())
+    finally:
+        device.close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

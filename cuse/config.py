@@ -90,6 +90,9 @@ class Config:
     project_mcp: dict[str, dict] = field(default_factory=dict)
     untrusted: list[dict] = field(default_factory=list)
     profile: dict = field(default_factory=dict)                    # the run profile applied: {name, sha256, level, path}
+    # [manifest] (computer-use-next.md 8): a reviewed capability ceiling fixed for the run, or None
+    # for today's behaviour. cuse.gate.manifest_from reads it; the gate refuses what lies outside.
+    manifest: dict | None = None
     policy_path: Path = ROOT / "policy.toml"
     root: Path = ROOT
 
@@ -236,6 +239,14 @@ def _load_home(path: Path | None = None) -> Config:
     cfg.effort = {role: str(spec["effort"]).lower() for role, spec in (data.get("models") or {}).items()
                   if isinstance(spec, dict) and str(spec.get("effort") or "").lower() in EFFORTS}
     cfg.providers = dict(data.get("providers") or {})
+    if data.get("manifest") is not None:
+        from .gate import manifest_from
+        try:
+            cfg.manifest = manifest_from(data["manifest"])
+        except ValueError as e:
+            # A ceiling that cannot be read is not dropped: everything but the core tools is refused.
+            cfg.manifest = {"problem": f"cuse.toml's [manifest] cannot be read ({e})", "input": "background",
+                            "toolsets": []}
     for name, spec in BUILTIN_PROVIDERS.items():      # a cuse.toml written before a provider existed
         cfg.providers.setdefault(name, dict(spec))   # still offers it; the file's own entry wins
     cfg.limits.update(data.get("limits") or {})

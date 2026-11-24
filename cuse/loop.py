@@ -339,6 +339,11 @@ class Run:
 
     def __init__(self, ctx: Context, tools: dict[str, Tool], *, driver, checker, strong, helper,
                  follow_up: str | None = None, reviewer=None):
+        if str((getattr(ctx.config, "desktop", None) or {}).get("daemon", "off")) == "on":
+            # computer-use-next.md 7: app_*, screen_* and look run in cuse's device daemon; the gate
+            # stays here, with facts from the daemon's own state.
+            from . import device_daemon
+            tools = device_daemon.wrap(tools, ctx)
         self.ctx, self.session, self.tools = ctx, ctx.session, tools
         self.follow_up = follow_up
         self.hooks: list[hooks.Hook] = []   # read at the start of go()
@@ -1570,6 +1575,12 @@ class Run:
             shell.close(self.ctx)
         except Exception:
             pass
+        client = self.ctx.state.pop("device_client", None)
+        if client is not None:
+            try:
+                client.close()          # the daemon closes the windows this run opened
+            except Exception:
+                pass
         try:
             from . import code
             code.close(self.ctx)        # run_code's read grant on the working folder

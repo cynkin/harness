@@ -1817,6 +1817,121 @@ def plain(decision: Decision, call, mode: str = "ask") -> str:
 
 # ---------------------------------------------------------------- the gate
 
+# ---------------------------------------------------------------- the capability manifest
+# computer-use-next.md section 8 (cua-driver's bounded mode): a reviewed ceiling fixed for a run.
+# Optional: with no manifest the gate behaves as before. With one, a call outside it is refused
+# before any other check; inside it, every other check still runs. It can only refuse more.
+#
+#   [manifest]
+#   toolsets = ["app", "screen"]          # tool families a run may use besides core; absent = any
+#   apps = ['C:\Windows\System32\notepad.exe', "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"]
+#                                         # app_* / screen_* targets by executable path or Start id;
+#                                         # absent = any app
+#   input = "background"                  # "background": no real pointer or keyboard; "real" (default)
+
+MANIFEST_KEYS = {"toolsets", "apps", "input"}
+DESKTOP_TOOLSETS = {"app", "screen"}
+REAL_INPUT_TOOLS = {"screen_click", "screen_type", "screen_key", "screen_drag", "screen_scroll", "screen_move",
+                    "app_click_at"}
+NO_TARGET_TOOLS = {"app_list"}
+
+
+def load_manifest(path) -> dict:
+    """A manifest file (TOML, a [manifest] table or bare keys; or JSON) as the gate's dict.
+    ValueError for anything it does not know: a ceiling that cannot be read is not a ceiling."""
+    text = Path(path).read_text(encoding="utf-8")
+    data = json.loads(text) if str(path).lower().endswith(".json") else tomllib.loads(text)
+    return manifest_from(data.get("manifest", data))
+
+
+def manifest_from(data: dict) -> dict:
+    if not isinstance(data, dict):
+        raise ValueError("a manifest is a table")
+    unknown = set(data) - MANIFEST_KEYS
+    if unknown:
+        raise ValueError(f"unknown manifest keys: {', '.join(sorted(unknown))}")
+    out = {"input": str(data.get("input", "real")).lower()}
+    if out["input"] not in ("real", "background"):
+        raise ValueError('manifest input is "real" or "background"')
+    for key in ("toolsets", "apps"):
+        if key in data:
+            value = data[key]
+            if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
+                raise ValueError(f"manifest {key} is a list of names")
+            out[key] = [v.strip().lower() for v in value]
+    return out
+
+
+def _exe_path(pid: int) -> str:
+    """The full executable path of process `pid`, lower case, or ""."""
+    if not pid or _sys.platform != "win32":
+        return ""
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.windll.kernel32
+    k32.OpenProcess.restype = wintypes.HANDLE
+    h = k32.OpenProcess(0x1000, False, int(pid))
+    if not h:
+        return ""
+    try:
+        size = wintypes.DWORD(1024)
+        buf = ctypes.create_unicode_buffer(1024)
+        return buf.value.lower() if k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)) else ""
+    finally:
+        k32.CloseHandle(h)
+
+
+def _manifest_target(tool, args: dict, ctx) -> tuple[str, list[str]]:
+    """(what the call aims at, in words; the names it may match in `apps`) for a desktop call."""
+    from .tools import app as apptools
+    state = getattr(ctx, "state", {}) or {}
+    if tool.name == "app_open":
+        spec, why = apptools._resolve(str(args.get("target") or ""))
+        if spec is None:
+            return str(args.get("target") or ""), []
+        names = [str(spec.get(k) or "").lower() for k in ("path", "id") if spec.get(k)]
+        return spec.get("name") or "", names
+    hwnd = 0
+    n = args.get("window")
+    if isinstance(n, int) and n > 0:
+        hwnd = (state.get("app_list") or {}).get(n, 0)
+    if not hwnd and tool.name.startswith("screen_"):
+        shot = (state.get("screen") or {}).get("shot")
+        hwnd = getattr(shot, "hwnd", 0) if shot is not None else 0
+    if not hwnd:
+        hwnd = state.get("app_current") or 0
+    if not hwnd:
+        return "", []
+    pid = apptools.DESKTOP.pid(hwnd)
+    names = [_exe_path(pid)]
+    return apptools.DESKTOP.title(hwnd) or f"window {hwnd}", [x for x in names if x]
+
+
+def manifest_refusal(manifest, tool, args: dict, ctx) -> str:
+    """"" when the call is inside the manifest (or there is none), else why not."""
+    if not manifest:
+        return ""
+    toolset = getattr(tool, "toolset", "")
+    if manifest.get("problem") and toolset not in ("core", ""):
+        return manifest["problem"]
+    allowed = manifest.get("toolsets")
+    if allowed is not None and toolset not in ("core", "") and toolset not in allowed:
+        return f"the run's capability manifest does not allow the {toolset} tools"
+    if manifest.get("input") == "background" and tool.name in REAL_INPUT_TOOLS:
+        return "the run's capability manifest allows background input only, and this uses the real pointer or keyboard"
+    apps = manifest.get("apps")
+    if apps is not None and (toolset in DESKTOP_TOOLSETS or tool.name == "look") \
+            and tool.name not in NO_TARGET_TOOLS:
+        if tool.name == "look" and not args.get("mode"):
+            return "the run's capability manifest names its apps: look at one window (window and mode), not the screen"
+        what, names = _manifest_target(tool, args, ctx)
+        if not names:
+            return "the run's capability manifest names its apps, and this call's app could not be told"
+        if not any(n in apps for n in names):
+            return f"the run's capability manifest does not include {what or 'this app'}"
+    return ""
+
+
 class Gate:
     """One gate for every tool. `checker`: anything with yes_no(question, facts) ->
     (answer, confidence, reason), cuse.llm.Checker in a run; None works without one."""
@@ -1834,6 +1949,12 @@ class Gate:
     def check(self, tool, args: dict, ctx) -> Decision:
         call = None
         try:
+            # The capability manifest first (section 8): outside it, nothing else is asked.
+            ceiling = manifest_refusal(getattr(self.config, "manifest", None), tool, args or {}, ctx)
+            if ceiling:
+                decision = Decision("deny", "manifest", ceiling, "manifest")
+                _log(ctx, "approval", tool=tool.name, kind="manifest", verdict="deny", reason=ceiling)
+                return decision
             call = classify(tool, args or {}, ctx)
             decision, confidence = self._check(tool, call, ctx)
             if decision.verdict == "allow":

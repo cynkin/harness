@@ -541,6 +541,11 @@ class Window:
         """Real input, for a moment: after the person's own clicking or typing
         pauses, the app in front and the input sent, then the person's window
         and pointer put back where they were."""
+        if getattr(self, "no_real_input", False):
+            # The run's capability manifest allows background input only (computer-use-next.md 8).
+            from cuse.tools.own_desktop import NoRealInput
+            raise NoRealInput("this control takes only the real mouse or keyboard, and the run's capability "
+                              "manifest allows background input only")
         if getattr(self, "own_desktop", False):
             # Real input reaches only the person's desktop (docs/status/agent-desktop.md).
             from cuse.tools.own_desktop import NoRealInput

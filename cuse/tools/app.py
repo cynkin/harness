@@ -341,6 +341,9 @@ def _surface(ctx: Context, hwnd: int):
     win = s["app_surfaces"].get(hwnd)
     if win is None:
         win = s["app_surfaces"][hwnd] = DESKTOP.window(hwnd)
+    manifest = getattr(ctx.config, "manifest", None) or {}
+    if manifest.get("input") == "background":
+        win.no_real_input = True                # computer-use-next.md 8: no borrowed pointer or keys
     return win
 
 

@@ -130,6 +130,12 @@ def _set(cfg: Config, data: dict, path: Path) -> None:
         cfg.sandbox = {**(cfg.sandbox or {}), "shell": shell}
     if "memory" in data:
         cfg.memory = bool(data["memory"])
+    if "manifest" in data:                      # a preset may carry a capability ceiling (section 8)
+        from .gate import manifest_from
+        try:
+            cfg.manifest = manifest_from(data["manifest"])
+        except ValueError as e:
+            raise ProfileError(f"{path}: manifest: {e}") from None
 
 
 CREATE_KEYS = {"name", "description", "brief", "mode", "toolsets", "effort", "limits", "memory", "overwrite"}
