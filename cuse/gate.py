@@ -1421,6 +1421,104 @@ def _from_content(call: "Call", tool, args: dict, f: dict, ctx, workdir: str) ->
         call.add("from_content", why)
 
 
+def _named_place(destination: str, texts) -> bool:
+    """The person's words name this place: its host is a site they named (or below it), or the
+    whole address or recipient is in their words. A named host elsewhere in the address (in its
+    query, say) does not count."""
+    d = destination.strip().lower()
+    if not d:
+        return False
+    if d in " ".join(" ".join(texts).lower().split()):
+        return True
+    if "://" in d:
+        try:
+            host = urlparse(d).hostname or ""
+        except ValueError:
+            return False
+    elif "@" in d:
+        host = d.rsplit("@", 1)[1]
+    else:
+        host = d.split("/")[0]
+    return _on_named_site(host, named_hosts(texts))
+
+
+REACHES_SETS = {"web", "mcp", "mail"}             # tools whose every call is a request to another machine
+ELEMENT_ID = re.compile(r"[a-z]{0,3}\d{1,6}")    # a control's id from a read (e12), carried beside the words
+
+
+def _program_taint(call: "Call", tool, args: dict, f: dict, ctx, workdir: str) -> None:
+    """A run_code program carries the taint of everything it has read (run-code.md, section 4).
+
+    While a program runs, ctx.state["code_taint"] is {source: first place} for the sources
+    ("outside", "private") of every inner result so far. Each later inner call is judged as if
+    its arguments held a piece from each tainted source, whatever the program did to the text
+    (encoded, reversed, split over calls, computed from it), so the provenance verdicts apply
+    unchanged: outside text into a secret field is refused; private text sent off the PC asks
+    the person; going to a place that is not the person's asks. Against outside taint the
+    person's own words still win: a call whose every text is a run of the person's words (at
+    least provenance.MIN characters, so a secret cannot be typed a letter at a time) or a control
+    id is judged as their words. Against private taint only a named place does."""
+    taint = (getattr(ctx, "state", None) or {}).get("code_taint")
+    if not taint or not isinstance(taint, dict):
+        return
+    from . import provenance
+
+    def strings(v):
+        if isinstance(v, str):
+            yield v
+        elif isinstance(v, dict):
+            for x in v.values():
+                yield from strings(x)
+        elif isinstance(v, (list, tuple)):
+            for x in v:
+                yield from strings(x)
+    # Only a truly empty value carries nothing; whitespace alone can still carry data.
+    values = [" ".join(v.lower().split()) or v for v in strings(args) if v != ""]
+    texts = person_texts(ctx)
+    said = " ".join(" ".join(texts).lower().split())
+    payload = max(values, key=len, default="")
+    # The person's own words, typed as they gave them (a control id may ride along). This wins
+    # over outside taint only: under private taint even a choice among their words can carry
+    # bits, so there only a place the person named lets data out.
+    persons = (len(payload) >= provenance.MIN and payload in said
+               and all((len(v) >= provenance.MIN and v in said) or ELEMENT_ID.fullmatch(v) for v in values))
+    if persons and "private" not in taint:
+        return
+    kinds = set(call.kinds)
+    command = str(f.get("command") or "")
+    cwd = str(f.get("cwd") or workdir)
+    field = "role" in f and str(f.get("role") or "").lower() in FIELD_ROLES
+    fetch = bool(command) and _fetches(command, cwd)
+    leaves = bool(LEAVES & kinds) or tool.effect == "external" or fetch or field
+    destination = "" if (field or command) else str(f.get("url") or f.get("to") or "")
+    dest_named = bool(destination) and _named_place(destination, texts)
+    if "outside" in taint and not persons and (f.get("secret") or "credentials" in kinds):
+        call.hard = (f"it types into a secret field from a run_code program that read "
+                     f"{taint['outside'] or 'a page'}; a secret is only ever the person's own" + HAND_OVER)
+        return
+    if "private" in taint:
+        # Any request to another machine can carry data in its address, query or body, so a
+        # web read (effect "read") counts here too, and so does a shell command that may reach
+        # the network: one the gate sees fetching or installing, or any command at all when the
+        # shell is not sandboxed (nothing then holds it to the working folder).
+        install = _install_of(command, segments(command, cwd))[0] == "package" if command else False
+        unheld = bool(command) and (not sandbox_on(ctx) or "outside_sandbox" in kinds)
+        reaches = (leaves or install or unheld or bool(f.get("url") or f.get("to"))
+                   or tool.toolset in REACHES_SETS or str(tool.name).startswith("mcp__"))
+        if reaches and not dest_named:
+            call.add("from_content", f"it is made by a run_code program that read {taint['private'] or 'your own files'}, "
+                                     f"and it sends data off this PC"
+                                     + (f" to {destination[:80]}" if destination else ""))
+            return
+    if "outside" in taint and leaves and not field and not persons:
+        if destination and not dest_named:
+            call.add("from_content", f"the place it goes to ({destination[:80]}) may have been computed by a "
+                                     f"run_code program from {taint['outside'] or 'a page'}, not given by the request")
+        elif not destination:
+            call.add("from_content", f"it is made by a run_code program that read {taint['outside'] or 'a page'}, "
+                                     f"and may carry an address that page supplied")
+
+
 def _sight_apps(ctx) -> set:
     """Apps the person has agreed, in this session, to have operated by sight."""
     return ctx.state.setdefault("gate_sight_apps", set()) if ctx is not None else set()
@@ -1448,6 +1546,8 @@ def classify(tool, args: dict, ctx, facts: dict | None = None) -> Call:
             call.add("overwrite", "it writes, and the tool does not say where")
         elif tool.effect == "external":
             call.add("download", "it reaches outside this PC")
+        if not call.hard:
+            _program_taint(call, tool, args, {}, ctx, workdir)
         return call
     if "app" in f and "role" not in f:
         # app_open: starting a program or opening a file in its app changes no file, so it is
@@ -1493,6 +1593,8 @@ def classify(tool, args: dict, ctx, facts: dict | None = None) -> Call:
     # A tool whose whole job is one kind says so itself (a send_email tool: "message").
     if f.get("kind") in DEFAULT and not call.hard:
         call.add(f["kind"], str(f.get("why") or f"it is a {f['kind']} action"))
+    if not call.hard:
+        _program_taint(call, tool, args, f, ctx, workdir)       # after every kind is known
     return call
 
 

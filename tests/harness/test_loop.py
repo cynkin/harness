@@ -131,6 +131,7 @@ def reminders(session):
 # ---- the happy path ---------------------------------------------------------------------------
 
 def test_a_run_plans_acts_and_finishes_verified(tmp_path, monkeypatch):
+    from cuse import code as _code
     monkeypatch.chdir(tmp_path)         # the repo's own CLAUDE.md would join the first message
     checker = Checker(True)
     out, driver, s = go(tmp_path, reply(PLAN), reply(("echo", {"text": "hi"})), reply(done()), checker=checker)
@@ -141,7 +142,8 @@ def test_a_run_plans_acts_and_finishes_verified(tmp_path, monkeypatch):
     assert first["messages"][0] == {"role": "system", "content": prompts.SYSTEM}
     assert first["messages"][1]["content"] == f"Goal: find the answer\n\nWorking folder: {Path.cwd()}"
     assert [t["function"]["name"] for t in first["tools"]] == ["ask_user", "do_steps", "echo", "finish", "note",
-                                                               "process_list", "process_stop", "replay", "run_plan", "update_plan", "wait"]
+                                                               "process_list", "process_stop", "replay", *(["run_code"] if _code.available()[0] else []),
+                                                               "run_plan", "update_plan", "wait"]
     assert all(seen["tools"] == first["tools"] for seen in driver.seen)      # a fixed prefix
     assert s.events()[-1]["type"] == "end"
 

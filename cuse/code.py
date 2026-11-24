@@ -1,0 +1,615 @@
+"""run_code: a program that calls tools, each call gated (docs/designs/run-code.md).
+
+    result = run(run, {"code": ..., "purpose": ...}, outer_call_id)     # the run_code tool
+    offered(config, profile)                                             # is the tool offered
+
+The program is Python 3, standard library only, started as `python -I -S` in its own
+AppContainer ("cuse.code", sandbox.code_box) and its own job: network off, one process,
+512 MB. It may read the working folder and write only its own temp folder. Its calls come
+over stdout as framed JSON lines (sandbox/site/cuse_tools.py) and each goes through
+Steps.inner: Run.prepare (the gate, the person, before_tool hooks), Run.call_tool, the
+substep log with its provenance label, watch, the after_tool hooks. There is no other path.
+
+Taint (section 4): ctx.state["code_taint"] = {source: first place} for "outside" and "private"
+while the program runs; gate._program_taint judges every later inner call by it. It starts with
+what the program's own text was copied from (a value an earlier result held), and what an
+earlier tainted program wrote into the working folder (taint_files), and grows
+with every inner result. It is cleared when the program ends.
+
+What a program could leave behind for a later one is wiped: its temp folder is removed, and
+the container's own storage (its AC folder and registry key, which any AppContainer may
+write) is deleted and made anew before and after each program. One program runs at a time on
+this PC (a lock in cuse's home), so two programs never share that storage.
+"""
+from __future__ import annotations
+
+import json
+import os
+import queue
+import shutil
+import sys
+import threading
+import uuid
+from pathlib import Path
+
+from . import awake, prompts
+from .types import ToolResult
+
+FRAME = b"\x1e"
+MEMORY = 512 * 1024 ** 2
+PROCESSES = 1
+LINES = 20                       # call lines in the result
+LINE = 160                       # characters of each
+STDERR = 2000                    # characters of stderr shown when the program fails
+KEEP = 4_000_000                 # bytes of output kept (the rest counted, its tail kept)
+TAIL = 65_536
+FRAME_MAX = 16 * 1024 ** 2       # one request
+REPLY_MAX = 8_000_000            # characters of one result's text handed to the program
+NOT_CALLABLE = ("finish", "update_plan", "note", "ask_user", "delegate", "run_code", "do_steps", "run_plan",
+                "replay", "use_tools", "tool_search")
+IN_A_PROGRAM = ("wait",)         # the only core tool a program may call
+SOURCES = ("outside", "private")
+
+_lock = threading.Lock()         # one program at a time in this process (and code.lock across processes)
+
+
+# ---------------------------------------------------------------- offered?
+
+def python() -> str:
+    """The base interpreter: a venv's python.exe is a launcher that starts another process,
+    which a one-process job refuses. "" when this is no plain Python (a frozen build)."""
+    exe = getattr(sys, "_base_executable", "") or sys.executable
+    return exe if exe and Path(exe).name.lower().startswith("python") and Path(exe).is_file() else ""
+
+
+def available() -> tuple[bool, str]:
+    from . import sandbox
+    ok, why = sandbox.available()
+    if not ok:
+        return False, why
+    if not python():
+        return False, "no plain Python interpreter to run programs with"
+    return True, ""
+
+
+def offered(config, profile: dict) -> bool:
+    """[limits] run_code (1 by default since 24 Nov), a large-tier driver, and the sandbox
+    available. Never unsandboxed."""
+    try:
+        from .config import DEFAULT_LIMITS
+        on = int(config.limits.get("run_code", DEFAULT_LIMITS["run_code"]) or 0)
+    except (TypeError, ValueError):
+        on = 0
+    if not on or (profile or {}).get("tier", "large") != "large":
+        return False
+    return available()[0]
+
+
+# ---------------------------------------------------------------- taint
+
+def _where(where: str) -> str:
+    return str(where or "")[:120]
+
+
+def start_taint(ctx, code: str) -> dict[str, str]:
+    """The taint a program starts with: the sources of earlier results its text copies (the
+    person's own words win, as in provenance.Store.origin), and what earlier tainted programs
+    wrote into the working folder, which this one can read directly."""
+    taint: dict[str, str] = {}
+    store = (ctx.state or {}).get("provenance")
+    if store is not None:
+        try:
+            from .gate import person_texts
+            for t in person_texts(ctx):
+                store.saw("person", t)
+            for f in store.trace(code):
+                taint.setdefault(f["source"], _where(f["where"] or f["source"]))
+        except Exception:
+            pass
+    for sources in taint_files(ctx).values():
+        for s, w in sources.items():
+            taint.setdefault(s, w)
+    return {s: taint[s] for s in SOURCES if s in taint}
+
+
+def taint_files(ctx) -> dict:
+    """{path key or "*": {source: where}}: what tainted programs wrote. Kept on the run's
+    provenance store, which a sub-agent shares, so a child's program inherits it too."""
+    state = getattr(ctx, "state", None)
+    if not isinstance(state, dict):
+        return {}
+    store = state.get("provenance")
+    if store is not None:
+        if not hasattr(store, "code_files"):
+            store.code_files = {}
+        return store.code_files
+    return state.setdefault("code_taint_files", {})
+
+
+def written_taint(ctx, args: dict) -> dict[str, str]:
+    """For a local read (Run.sources_of): the taint of what a tainted program wrote there. "*"
+    (a write whose target the tool did not say, or a shell command) covers every local read."""
+    files = taint_files(ctx)
+    if not files:
+        return {}
+    out: dict[str, str] = {}
+    path = str((args or {}).get("path") or "")
+    key = _key(ctx, path) if path else ""
+    for k, sources in files.items():
+        if k == "*" or (key and k == key):
+            for s, w in sources.items():
+                out.setdefault(s, f"a file written by a run_code program that read {w}"[:120])
+    return out
+
+
+def _key(ctx, path: str) -> str:
+    try:
+        return os.path.normcase(os.path.realpath(os.path.join(str(ctx.workdir), path)))
+    except (OSError, ValueError):
+        return "*"
+
+
+def _mark_written(run, name: str, args: dict, taint: dict) -> None:
+    """A call that may change something, made while the program carried taint: what it wrote now
+    carries that taint (its path when the tool names one, else the whole working folder)."""
+    tool = run.tools.get(name)
+    if not taint or tool is None or tool.effect == "read":
+        return
+    keys = []
+    try:
+        f = (tool.facts(args, run.ctx) if tool.facts else None) or {}
+    except Exception:
+        f = {}
+    for _, pf in f.get("parts") or [(args, f)]:
+        pf = pf or {}
+        if tool.toolset == "files" and pf.get("path") and not pf.get("command"):
+            keys.append(_key(run.ctx, str(pf["path"])))
+        else:
+            keys.append("*")
+    files = taint_files(run.ctx)
+    for k in keys or ["*"]:
+        have = files.setdefault(k, {})
+        for s, w in taint.items():
+            have.setdefault(s, w)
+
+
+# ---------------------------------------------------------------- the folders
+
+class _Box:
+    """The program's container for one run: its read grant on the working folder (kept for the
+    run, revoked in close), and a fresh temp folder per program (granted, revoked, removed)."""
+
+    def __init__(self, ctx):
+        from . import sandbox
+        self.sb = sandbox.code_box()
+        self.ctx = ctx
+        base = getattr(ctx.session, "dir", None)
+        self.root = Path(base) / "code-tmp" if base else Path(os.environ.get("TEMP", ".")) / "cuse-code"
+        self.root.mkdir(parents=True, exist_ok=True)
+        st = ctx.state.setdefault("code_box", {"granted": []})
+        workdir = Path(ctx.workdir)
+        if str(workdir) not in st["granted"]:
+            self.sb.grant(workdir, "RX")
+            st["granted"].append(str(workdir))
+
+    def wipe(self) -> None:
+        """The container's own storage (AC folder, registry key) is deleted and made anew: same
+        name, same SID, nothing left from an earlier program."""
+        from .sandbox import windows
+        hr = windows.userenv.DeleteAppContainerProfile(self.sb.name)
+        folder = Path(os.environ.get("LOCALAPPDATA", "")) / "Packages" / self.sb.name
+        if hr != 0 or folder.exists():             # fails closed: no program runs on old storage
+            raise OSError(f"the program's container storage could not be wiped (HRESULT {hr & 0xFFFFFFFF:#x})")
+        windows.container_sid(self.sb.name)
+
+    def folder(self) -> Path:
+        tmp = self.root / uuid.uuid4().hex[:12]
+        tmp.mkdir()
+        self.sb.grant(tmp, "M")
+        return tmp
+
+    def drop(self, tmp: Path) -> None:
+        try:
+            self.sb.revoke(tmp)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+def close(ctx) -> None:
+    """Take back the run's read grant on the working folder."""
+    st = (getattr(ctx, "state", None) or {}).pop("code_box", None)
+    if not st or not st.get("granted"):
+        return
+    from . import sandbox
+    sb = sandbox.code_box()
+    for p in st["granted"]:
+        try:
+            sb.revoke(Path(p))
+        except Exception:
+            pass
+
+
+SCAN_MAX = 300_000               # entries of the working folder checked for credential files
+
+
+def secret_in(workdir) -> str:
+    """A credential file or folder inside the working folder (what the gate refuses to read
+    anywhere: key folders, saved logins, password databases), or "". A program could open it
+    directly under its read grant, so run_code does not run while one is there."""
+    from .gate import CRED_NAME_CODE, cred_path
+    root = str(workdir)
+    n = 0
+    for here, dirs, files in os.walk(root, followlinks=False):
+        for name in dirs + files:
+            n += 1
+            if n > SCAN_MAX:
+                return f"more than {SCAN_MAX} entries (too many to check for credential files)"
+            full = os.path.join(here, name)
+            if cred_path(full) or CRED_NAME_CODE.search(full):
+                return os.path.relpath(full, root)
+    return ""
+
+
+class _PcLock:
+    """One program at a time on this PC: the container's storage is shared by its SID."""
+
+    def __init__(self, cancel):
+        from .config import ROOT
+        self.path = Path(ROOT) / "code.lock"
+        self.cancel = cancel
+        self.f = None
+
+    def __enter__(self):
+        import msvcrt
+        _lock.acquire()
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.f = open(self.path, "a+b")
+            while True:
+                try:
+                    self.f.seek(0)
+                    msvcrt.locking(self.f.fileno(), msvcrt.LK_NBLCK, 1)
+                    return self
+                except OSError:
+                    if self.cancel.wait(0.2):
+                        raise InterruptedError("stopped while waiting for another program to end")
+        except BaseException:
+            if self.f:
+                self.f.close()
+            _lock.release()
+            raise
+
+    def __exit__(self, *exc):
+        import msvcrt
+        try:
+            self.f.seek(0)
+            msvcrt.locking(self.f.fileno(), msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass
+        finally:
+            self.f.close()
+            _lock.release()
+
+
+# ---------------------------------------------------------------- the program's output
+
+class _Output:
+    """stdout split into the program's text and its requests. Bounded: the first KEEP bytes
+    and a TAIL are kept, the rest only counted."""
+
+    def __init__(self):
+        self.head = bytearray()
+        self.tail = bytearray()
+        self.dropped = 0
+        self.total = 0
+
+    def add(self, b: bytes) -> None:
+        if not b:
+            return
+        self.total += len(b)
+        room = KEEP - len(self.head)
+        if room > 0:
+            self.head += b[:room]
+            b = b[room:]
+        if b:
+            self.tail += b
+            if len(self.tail) > TAIL:
+                cut = len(self.tail) - TAIL
+                self.dropped += cut
+                del self.tail[:cut]
+
+    def text(self) -> str:
+        head = self.head.decode("utf-8", "replace")
+        if self.tail:
+            gap = f"\n[... {self.dropped} bytes not kept ...]\n" if self.dropped else ""
+            head += gap + self.tail.decode("utf-8", "replace")
+        return head.replace("\r\n", "\n")
+
+
+def _reader(stream, q: "queue.Queue", out: _Output) -> None:
+    """stdout: ordinary text goes to `out`; a FRAME starts a request that ends at the newline."""
+    pending = bytearray()
+    framing = False
+    try:
+        for chunk in iter(lambda: stream.read1(65536), b""):
+            pending += chunk
+            while True:
+                if not framing:
+                    at = pending.find(FRAME)
+                    if at < 0:
+                        # keep a partial line short: everything before the last newline is text
+                        nl = pending.rfind(b"\n")
+                        if nl >= 0 or len(pending) > 65536:
+                            upto = nl + 1 if nl >= 0 else len(pending)
+                            out.add(bytes(pending[:upto]))
+                            del pending[:upto]
+                        break
+                    out.add(bytes(pending[:at]))
+                    del pending[:at + 1]
+                    framing = True
+                nl = pending.find(b"\n")
+                if nl < 0:
+                    if len(pending) > FRAME_MAX:
+                        q.put(("bad", f"a request over {FRAME_MAX // 1024 ** 2} MB"))
+                        return
+                    break
+                q.put(("req", bytes(pending[:nl])))
+                del pending[:nl + 1]
+                framing = False
+        if pending and not framing:
+            out.add(bytes(pending))
+    except (OSError, ValueError):
+        pass
+    finally:
+        q.put(("eof", None))
+
+
+def _drain(stream, keep: list) -> None:
+    """stderr: only its last part is kept (a traceback ends there)."""
+    buf = bytearray()
+    try:
+        for chunk in iter(lambda: stream.read1(65536), b""):
+            buf += chunk
+            if len(buf) > 16 * STDERR:
+                del buf[:len(buf) - 8 * STDERR]
+    except (OSError, ValueError):
+        pass
+    keep.append(bytes(buf))
+
+
+# ---------------------------------------------------------------- one program
+
+def run(run_, args: dict, outer: str) -> ToolResult:
+    """Run one program; its inner calls go through Steps.inner under the loop's own path."""
+    ctx = run_.ctx
+    code = args.get("code")
+    purpose = str(args.get("purpose") or "")
+    if not isinstance(code, str) or not code.strip():
+        return ToolResult("code must be a Python program (standard library only).", ok=False)
+    ok, why = available()
+    if not ok:
+        return ToolResult(f"run_code is not available here: {why}.", ok=False)
+    steps = ctx.state.get("steps")
+    if steps is None:
+        return ToolResult("run_code is not available in this run.", ok=False)
+    limits = ctx.config
+    max_calls = max(1, int(limits.limits.get("code_calls", 200) or 200))
+    max_seconds = max(1, int(limits.limits.get("code_seconds", 300) or 300))
+    from .loop import PARENT_ONLY
+    # The run_plan filter, less what only the agent itself may do: start other agents (the agents
+    # set, like delegate) and write the person's long-term memory and skills (PARENT_ONLY).
+    callable_ = {t for t in run_.offered if t in run_.tools
+                 and (run_.tools[t].toolset != "core" or t in IN_A_PROGRAM) and t not in NOT_CALLABLE
+                 and t not in PARENT_ONLY and run_.tools[t].toolset != "agents"}
+
+    held = secret_in(ctx.workdir)
+    if held:
+        return ToolResult(f"run_code does not run here: the working folder holds {held}, which a program could "
+                          "read; use the other tools for this work.", ok=False)
+    taint = start_taint(ctx, f"{code}\n{purpose}")
+    lines: list[str] = []
+    counts = {"calls": 0, "refused": 0, "failed": 0}
+    stop_reason = ""            # a limit or the person; "" when the program ended by itself
+    stopped_by_program = ""
+    out = _Output()
+    errs: list[bytes] = []
+    began = awake.clock()
+    waited = [0.0, None]        # seconds not counted (the gate and the person, a pause); since when
+
+    def elapsed() -> float:
+        now = awake.clock()
+        extra = now - waited[1] if waited[1] is not None else 0.0
+        return now - began - waited[0] - extra
+
+    try:
+        with _PcLock(ctx.cancel):
+            box = _Box(ctx)
+            box.wipe()
+            tmp = box.folder()
+            proc = drain = None
+            done = threading.Event()
+            try:
+                (tmp / "program.py").write_text(code, encoding="utf-8")
+                from . import sandbox
+                client = Path(sandbox.SITE) / "cuse_tools.py"
+                env = box.sb.env(tmp)
+                line = subprocess_line([python(), "-I", "-S", "-X", "utf8", "-B", str(client), str(tmp / "program.py")])
+                proc = box.sb.start(line, str(ctx.workdir), env=env, network=False, live=True,
+                                    keep_stderr=True, processes=PROCESSES, memory=MEMORY)
+                q: queue.Queue = queue.Queue(maxsize=4)   # a program that floods requests waits on its pipe
+                threading.Thread(target=_reader, args=(proc.stdout, q, out), daemon=True).start()
+                drain = threading.Thread(target=_drain, args=(proc.stderr, errs), daemon=True)
+                drain.start()
+
+                def watchdog():
+                    nonlocal stop_reason
+                    while not done.wait(0.05):
+                        if ctx.cancel.is_set():
+                            stop_reason = stop_reason or "stopped by the person"
+                        elif elapsed() > max_seconds:
+                            stop_reason = stop_reason or f"the time limit ({max_seconds} s, [limits] code_seconds)"
+                        else:
+                            continue
+                        proc.kill()
+                        return
+                threading.Thread(target=watchdog, daemon=True).start()
+                ctx.state["code_taint"] = dict(taint)
+                ctx.state["fast_steps"] = True
+                while True:
+                    kind, item = q.get()
+                    if kind == "eof":
+                        break
+                    if kind == "bad":
+                        stop_reason = stop_reason or str(item)
+                        proc.kill()
+                        continue
+                    if stop_reason:
+                        continue                    # killed: read what is left, run nothing more
+                    try:
+                        req = json.loads(item)
+                    except ValueError:
+                        _reply(proc, {"ok": False, "text": "the request was not JSON"})
+                        continue
+                    if not isinstance(req, dict):
+                        _reply(proc, {"ok": False, "text": "a request is a JSON object"})
+                        continue
+                    if "stop" in req:
+                        stopped_by_program = str(req.get("stop") or "")[:400]
+                        continue
+                    name, a = req.get("call"), req.get("args")
+                    if not isinstance(name, str) or not isinstance(a, dict):
+                        _reply(proc, {"ok": False, "text": "a request is {\"call\": name, \"args\": {...}}"})
+                        continue
+                    if counts["calls"] >= max_calls:
+                        stop_reason = f"the call limit ({max_calls} calls, [limits] code_calls)"
+                        _reply(proc, {"end": True, "text": stop_reason})
+                        proc.kill()
+                        continue
+                    waited[1] = awake.clock()       # a pause is not program time
+                    waited[0] += _hold(run_, ctx)
+                    waited[1] = None
+                    if ctx.cancel.is_set():
+                        continue                    # the watchdog kills it
+                    counts["calls"] += 1
+                    n = counts["calls"]
+                    if name not in callable_:
+                        result = ToolResult(f"{name} is not callable from a program" +
+                                            ("" if name in run_.tools else " (no such tool)"), ok=False,
+                                            data={"refused": True})
+                    else:
+                        waited[1] = awake.clock()
+                        result, _ = _inner(steps, outer, f"{outer}.{n}", name, a, waited)
+                    refused = bool((result.data or {}).get("refused")) if isinstance(result.data, dict) else False
+                    if refused:
+                        counts["refused"] += 1
+                    elif not result.ok:
+                        counts["failed"] += 1
+                    if not refused and name in callable_:
+                        from .types import ToolCall
+                        for s, w in run_.sources_of(ToolCall(f"{outer}.{n}", name, a), result).items():
+                            if s in SOURCES and s not in taint:
+                                taint[s] = _where(w)
+                        _mark_written(run_, name, a, taint)
+                        ctx.state["code_taint"] = dict(taint)
+                    if len(lines) < LINES:
+                        lines.append(f"{n}. {name}: {'refused' if refused else 'ok' if result.ok else 'failed'}: "
+                                     f"{' '.join(result.text.split())[:LINE]}")
+                    data = result.data
+                    try:
+                        json.dumps(data)
+                    except (TypeError, ValueError):
+                        data = json.loads(json.dumps(data, default=str))
+                    _reply(proc, {"ok": result.ok, "text": result.text[:REPLY_MAX], "data": data})
+                try:
+                    proc.wait(10)
+                except Exception:
+                    proc.kill()
+            finally:
+                done.set()
+                ctx.state.pop("code_taint", None)
+                ctx.state.pop("fast_steps", None)
+                if proc is not None:
+                    proc.kill()
+                    try:
+                        proc.stdin.close()
+                    except Exception:
+                        pass
+                box.drop(tmp)
+                try:
+                    box.wipe()
+                except Exception:
+                    pass
+    except InterruptedError as e:
+        return ToolResult(f"The program was not run: {e}.", ok=False)
+    except (OSError, PermissionError) as e:
+        return ToolResult(f"The program could not be started in its sandbox: {e}", ok=False)
+
+    seconds = round(elapsed(), 1)
+    code_exit = proc.returncode if proc is not None else None
+    if drain is not None:
+        drain.join(5)                               # the pipe closed with the job
+    stderr = (errs[0] if errs else b"").decode("utf-8", "replace")
+    failed_program = bool(stop_reason) or (code_exit not in (0, None) and not stopped_by_program)
+    head = (f"Ran {counts['calls']} tool calls ({counts['refused']} refused, {counts['failed']} failed) "
+            f"in {seconds:g} s.")
+    if stop_reason:
+        head += f" Stopped: {stop_reason}."
+    elif stopped_by_program:
+        head += f" The program stopped itself: {stopped_by_program}"
+    elif code_exit not in (0, None):
+        head += f" The program failed (exit {code_exit})."
+    body = [head]
+    if lines:
+        more = counts["calls"] - len(lines)
+        body += ["Calls" + (f" (first {LINES} of {counts['calls']}):" if more > 0 else ":"), *lines]
+    if failed_program and stderr.strip():
+        err = stderr.strip()
+        body += ["", "Its errors (stderr):", err[-STDERR:] if len(err) > STDERR else err]
+    printed = out.text()
+    room = max(2000, run_.result_chars - sum(len(b) + 1 for b in body) - 400)
+    saved = None
+    if len(printed) > room:
+        saved = ctx.session.save_output(printed)
+        h, t = printed[: room * 2 // 3], printed[-(room // 4):]
+        printed = h + prompts.CUT.format(cut=len(printed) - len(h) - len(t), path=saved) + t
+    body += ["", "Its output:" if printed.strip() else "It printed nothing."]
+    if printed.strip():
+        body.append(prompts.wrap(printed) if "outside" in taint else printed)
+    data = {"calls": counts["calls"], "refused": counts["refused"], "failed": counts["failed"],
+            "seconds": seconds, "taint": dict(taint), "exit": code_exit, "stopped": stop_reason,
+            "output_bytes": out.total, **({"saved": str(saved)} if saved else {})}
+    return ToolResult("\n".join(body), ok=not failed_program, changed=counts["calls"] > 0, data=data)
+
+
+def subprocess_line(argv: list[str]) -> str:
+    import subprocess
+    return subprocess.list2cmdline(argv)
+
+
+def _reply(proc, obj: dict) -> None:
+    try:
+        proc.stdin.write((json.dumps(obj, ensure_ascii=True) + "\n").encode("ascii"))
+        proc.stdin.flush()
+    except (OSError, ValueError):
+        pass                                        # it ended or was killed: the reader sees eof
+
+
+def _hold(run_, ctx) -> float:
+    """A pause holds the program at its next call; the seconds held are not program time."""
+    pause = ctx.state.get("pause")
+    if pause is None or not pause.is_set():
+        return 0.0
+    at = awake.clock()
+    while pause.is_set() and not ctx.cancel.wait(0.1):
+        pass
+    return awake.clock() - at
+
+
+def _inner(steps, outer: str, call_id: str, name: str, a: dict, waited: list):
+    """Steps.inner, with the seconds spent in the gate and with the person taken off the clock."""
+    try:
+        result, gate_seconds = steps.inner(outer, call_id, name, a)
+    finally:
+        waited[1] = None            # while a call ran the watchdog waited; from now it counts again
+    waited[0] += gate_seconds
+    return result, gate_seconds

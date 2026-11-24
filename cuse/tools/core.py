@@ -201,6 +201,33 @@ register(Tool(
         "required": ["plan"]},
     run=run_plan, toolset="core"))
 
+def run_code(args: dict, ctx: Context) -> ToolResult:
+    """A program that calls tools (cuse/code.py; docs/designs/run-code.md)."""
+    steps = ctx.state.get("steps")
+    if steps is None:
+        return ToolResult("run_code is not available in this run.", ok=False)
+    from .. import code
+    return code.run(steps.run, args, str(ctx.state.get("outer_call") or "code"))
+
+
+# Fixed text: no per-run tool listing, so the prompt prefix stays cached (cache-forks.md B3).
+register(Tool(
+    name="run_code",
+    description=(
+        "Run a short Python 3 program (standard library only) that calls tools: tools.<name>(**args) or "
+        "tools.call(name, args) returns a Result with .ok, .text and .data; a refused or failed call gives "
+        "ok=False with the reason and does not raise; tools.stop(why) ends the program. Every call is checked "
+        "as if sent alone. Only what the program prints comes back, with one line per call. For computing "
+        "over many results, following links until a condition, or reducing many reads to one answer; for a "
+        "fixed list of calls use do_steps, for the same steps over records use run_plan. The program runs in "
+        "a sandbox: no network (use the web tools), the working folder read only (write with write_file), "
+        "no other programs; at most 200 calls and 300 s. It can call the tools you have opened, and wait; "
+        "not finish, update_plan, note, ask_user, delegate or the list tools."),
+    parameters=params({"code": {"type": "string", "description": "The program."},
+                       "purpose": {"type": "string", "description": "What it is for, in a few words."}},
+                      optional=("purpose",)),
+    run=run_code, toolset="core"))
+
 register(Tool(
     name="use_tools",
     description=("Open a tool set: its tools are offered from your next reply for the rest of the "

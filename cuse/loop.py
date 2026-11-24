@@ -348,6 +348,10 @@ class Run:
         # A profile or provider may cap tool results lower than [limits] (a small local model's window).
         self.result_chars = int(self.profile.get("result_chars") or ctx.config.driver_provider().get("result_chars")
                                 or ctx.config.limit("result_chars"))
+        if "run_code" in tools:         # run-code.md, section 6: on, a large model, and the sandbox here
+            from . import code
+            if not code.offered(ctx.config, self.profile):
+                self.tools = tools = {n: t for n, t in tools.items() if n != "run_code"}
         self.calls_mode = None          # "constrained" once native calls came back empty twice
         self.empty_native = 0           # empty replies in a row from native Ollama calls
         self.think_next = False         # think = "plan": think on the next step (after a stall or refusal)
@@ -1070,15 +1074,45 @@ class Run:
     def label(self, call: ToolCall, result: ToolResult) -> None:
         """Give a result's text to the provenance store under its source: pages, searches, MCP,
         apps and the screen are "outside"; a file read from outside the working folder is
-        "private"; the run's own files, commands and notes are "own"."""
+        "private"; the run's own files, commands and notes are "own". A run_code program's output
+        carries the sources its program read (run-code.md, section 4)."""
         store = self.ctx.state.get("provenance") if isinstance(getattr(self.ctx, "state", None), dict) else None
-        tool = (getattr(self, "tools", None) or {}).get(call.name)
-        if store is None or tool is None or not result.ok or tool.toolset == "core" or not result.text:
+        if store is None or not result.text:
             return
+        if call.name == "run_code":                 # a failed program's output is labelled too
+            taint = (result.data or {}).get("taint") if isinstance(result.data, dict) else None
+            try:
+                for source, where in (taint or {}).items():
+                    store.saw(source, result.text, step=self.steps, where=f"a run_code program that read {where}"[:120])
+                if not taint:
+                    store.saw("own", result.text, step=self.steps, where="run_code")
+            except Exception:
+                pass
+            return
+        tool = (getattr(self, "tools", None) or {}).get(call.name)
+        if tool is None or tool.toolset == "core" or not result.ok:
+            return
+        try:
+            for source, where in Run.sources_of(self, call, result).items():
+                store.saw(source, result.text, step=self.steps, where=where[:120])
+        except Exception:
+            pass                        # labelling never stops a run; the gate then sees less
+
+    def sources_of(self, call: ToolCall, result: ToolResult) -> dict[str, str]:
+        """{source: where} of one result, whether it succeeded or not (a failed page read may
+        still hold the page): one source, or more for a local read of a file that a run_code
+        program wrote while it carried taint (code.taint_files)."""
+        tool = (getattr(self, "tools", None) or {}).get(call.name)
+        if tool is None or tool.toolset == "core":
+            return {"own": call.name}
         source, where = "own", call.name
         if tool.toolset in OUTSIDE_SETS or call.name.startswith(("mcp__", "web_", "browser_", "app_", "screen_")):
             source = "outside"
             where = str((result.data or {}).get("url") or call.args.get("url") or call.name) if isinstance(result.data, dict) else call.name
+        elif tool.toolset == "system" and tool.effect == "read":
+            # The clipboard is the person's (it may hold anything they copied); the screen shows
+            # other programs and pages.
+            source = "private" if "clipboard" in call.name else "outside"
         elif tool.toolset in ("files", "memory") and tool.effect == "read":
             path = str(call.args.get("path") or "")
             if path:
@@ -1092,10 +1126,13 @@ class Run:
                     source, where = "private", path
             if tool.toolset == "memory":
                 source = "private"
-        try:
-            store.saw(source, result.text, step=self.steps, where=where[:120])
-        except Exception:
-            pass                        # labelling never stops a run; the gate then sees less
+        out = {source: where}
+        if source == "own" and tool.toolset in ("files", "shell") and tool.effect in ("read", "exec"):
+            from . import code
+            out.update(code.written_taint(self.ctx, call.args))
+            if len(out) > 1:
+                out.pop("own")
+        return out
 
     def run_seconds(self) -> float:
         """Seconds the run has worked: wall time less the time it waited for the person (23 Nov:
@@ -1524,6 +1561,11 @@ class Run:
         try:
             from .tools import shell
             shell.close(self.ctx)
+        except Exception:
+            pass
+        try:
+            from . import code
+            code.close(self.ctx)        # run_code's read grant on the working folder
         except Exception:
             pass
         if getattr(self, "own_desktop", False):

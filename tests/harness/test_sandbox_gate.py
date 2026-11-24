@@ -197,9 +197,9 @@ def _listing(folders) -> set:
     return {str(p) for f in folders if Path(f).is_dir() for p in Path(f).iterdir()}
 
 
-def test_the_site_folder_holds_only_sitecustomize_and_may_be_granted():
+def test_the_site_folder_holds_only_sitecustomize_and_the_run_code_client_and_may_be_granted():
     from cuse.sandbox import SITE
-    assert sorted(p.name for p in SITE.iterdir() if p.name != "__pycache__") == ["sitecustomize.py"]
+    assert sorted(p.name for p in SITE.iterdir() if p.name != "__pycache__") == ["cuse_tools.py", "sitecustomize.py"]
     if sys.platform == "win32":
         from cuse.sandbox.windows import refused
         assert refused(SITE, ROOT) == ""

@@ -40,6 +40,7 @@ DEFAULT_LIMITS = {
     "steps": 0, "seconds": 0, "tokens": 2_000_000,          # 0 = off (looser-limits.md)
     "result_chars": 40_000, "context_tokens": 256_000, "approval_seconds": 300,
     "step_tokens": 16_000, "tasks": 20,
+    "run_code": 1, "code_calls": 200, "code_seconds": 300,  # run-code.md: on for large models with the sandbox
 }
 DEFAULT_LIMIT_BY = "cost"
 DEFAULT_COST = 2.00                             # USD per run, when [limits] cost is not written

@@ -35,3 +35,9 @@ desktop/%USERPROFILE%/
 !/plugins/defaults/
 /plugins.lock
 /plugin-sources/
+
+# the sandbox's records and locks in a home that is the repo (run_code: code.lock)
+/sandbox.json
+/sandbox-code.json
+/*.json.lock
+/code.lock

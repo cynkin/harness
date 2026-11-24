@@ -14,6 +14,8 @@ from pathlib import Path
 
 _lock = threading.Lock()
 _sandbox = None
+_code = None                    # run_code's own container (code_box): never the shell's grants
+CODE_NAME = "cuse.code"
 _available: tuple[bool, str] | None = None
 SITE = Path(__file__).resolve().parent / "site"      # only sitecustomize.py; granted RX (windows.py)
 
@@ -30,6 +32,23 @@ def get():
             sb.sweep()
             _sandbox = sb
         return _sandbox
+
+
+def code_box():
+    """The AppContainer run_code programs run in (docs/designs/run-code.md, section 3). A profile
+    and SID of its own, with its own record of grants, so the shell's write grant on the working
+    folder (same folder, shell's SID) never reaches a program: a program may only read it."""
+    global _code
+    with _lock:
+        if _code is None:
+            if sys.platform != "win32":
+                raise OSError("the sandbox is not built for this system yet")
+            from ..config import ROOT
+            from .windows import Sandbox
+            sb = Sandbox(CODE_NAME, state=Path(ROOT) / "sandbox-code.json")
+            sb.sweep()
+            _code = sb
+        return _code
 
 
 def available() -> tuple[bool, str]:
@@ -77,12 +96,13 @@ def revoke(path) -> None:
 
 def cleanup() -> None:
     """Revoke every grant this process still holds, and the stale ones of ended processes."""
-    if _sandbox is None:
-        return
-    for p in _sandbox.mine():
-        try:
-            _sandbox.revoke(Path(p))
-        except Exception:
-            pass
-    _sandbox._tools = None                  # granted again on the next start
-    _sandbox.sweep()
+    for sb in (_sandbox, _code):
+        if sb is None:
+            continue
+        for p in sb.mine():
+            try:
+                sb.revoke(Path(p))
+            except Exception:
+                pass
+        sb._tools = None                    # granted again on the next start
+        sb.sweep()

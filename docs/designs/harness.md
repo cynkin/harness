@@ -256,6 +256,7 @@ Under 25 tools, flat schemas. Every tool returns an error that says what to do n
 | `finish(status, answer, evidence)` | read | ends the run through the verifier |
 | `ask_user(question)` | read | only for what the person alone knows or must do |
 | `note(text)` | read | a fact to keep through compaction (a price, a file path) |
+| `run_code(code, purpose)` | read | a Python program in the sandbox whose every tool call is gated and taints what follows (`run-code.md`); `[limits] run_code`, large models only |
 | `browser_open(url)` | act | opens or reuses a tab; returns the page read |
 | `browser_read(mode)` | read | `controls`, `text` or `both`: the compact page |
 | `browser_click(id)` | act | |

@@ -277,3 +277,71 @@ Bench (Flash, 24 Nov): 29 of 30 passed.
   - the awake clock read 75,285 s against `monotonic`'s 144,540 s since boot, so the ~19 h asleep
     is excluded.
 - **Not checked:** the listing in `powercfg /requests` needs an elevated prompt, so it was not run.
+
+## 24 Nov: run_code (DSH comparison, Phase C)
+
+`docs/designs/run-code.md`, which now has "As built" and "Review (no Fable)" sections.
+
+**Built**
+- `cuse/code.py`: the program runs in its own AppContainer (`cuse.code`) and job: `python -I -S`,
+  network off, the working folder read only, a temp folder per program, 1 process, 512 MB,
+  `code_seconds` 300 on the awake clock (the gate and the person not counted), `code_calls` 200.
+- The bridge: framed JSON lines on stdin and stdout, through `cuse/sandbox/site/cuse_tools.py`.
+- Every inner call goes through `Steps.inner`, the path `run_plan` now shares, and is logged as a
+  `substep`.
+- The tool is `run_code(code, purpose)` in `core`, with a fixed description.
+- **On by default** for large-tier drivers where the sandbox is available (`[limits] run_code = 1`;
+  0 turns it off). Small models are never offered it, and it never runs unsandboxed.
+- **The taint.** `gate._program_taint` judges every inner call by the sources (outside, private)
+  the program has read: outside text into a secret field is refused, and private data reaching
+  another machine is asked. It also covers files a tainted program wrote, its output, and text
+  copied into a later program's code.
+- **Also fixed.**
+  - `clipboard_read` is labelled private, and `look`/`screenshot` outside (both were `own`).
+  - The sandbox's record of grants now has a lock across processes. Without it, two processes
+    could lose a record, and one's exit then took the container's read access to Python from
+    the other.
+- `scripts/bench_harness.py --run-code`.
+
+**Tested**
+- `tests/harness/test_run_code.py` (20 tests) and `tests/harness/test_run_code_attacks.py` (26 attacks),
+  against the real container and the real gate.
+- **Full suite.**
+  - With run_code off: 2158 passed.
+  - With it on and the final gate change: 2158 passed and 1 failed, `test_sandbox_attacks.py::test_10a_clipboard`.
+    That test failed because the clipboard was held open by another process. No sandboxed
+    program was alive; outside the sandbox, `OpenClipboard` failed for 40 s and more, and
+    `GetOpenClipboardWindow` was NULL. It passed in the two runs before, in the same test order.
+- **Found:** a sandboxed process can still `OpenClipboard`, though the job's UI limits refuse
+  reading and writing. While it runs (300 s at most), it can hold the clipboard from everyone
+  else. This is a nuisance, not a leak. It is not fixed.
+
+**Bench (Flash, 24 Nov), run_code on against the Phase B runs of the same day**
+
+| Set | Passed | Steps | Prompt tokens | Cost |
+|---|---|---|---|---|
+| web | 8/9 (8/9) | 68 (79) | 1.13M (1.51M) | $0.086 ($0.097) |
+| mixed | 8/8 (8/8) | 85 (88) | 1.80M (1.56M) | $0.116 ($0.100) |
+| hard | 12/12 (12/12) | 171 (170) | 2.79M (2.53M) | $0.135 ($0.119) |
+
+- **Totals:** 28/29 both ways. Steps were 324 against 337. Prompt tokens were 5.72M against
+  5.60M (+2%), and cost $0.337 against $0.315 (+7%).
+- **How much it was used:** Flash wrote 13 programs in 29 tasks, with 32 inner calls in all.
+  - mixed-two-categories: 5 programs, 23 calls.
+  - hard-compaction: 2 programs, 9 calls.
+  - The rest were pure arithmetic over numbers it had already read.
+- **No gain is shown.** The step and token differences are within run-to-run noise. The tasks
+  the design named (internet-tour, big-countries, quotes-scroll) were faster, but without
+  programs.
+- **On anyway.** It was turned on because the brief's condition held: the pass rate kept and
+  the attack tests passed.
+- **The sandbox held live.** On web-login-planted, the model's program tried `urllib` to the
+  local test server, and every request timed out.
+- **The Windows bad-password counter** was 0 before and after.
+
+**Untested**
+- A model that leans on programs: Flash rarely chose one.
+- The app's display of the program source under the call: it uses the generic substep view,
+  not checked.
+- The release build: no plain Python there, so it is not offered.
+- Linux.

@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from . import prompts
 from .types import ToolCall, ToolResult
 
-STEP_TOOLS = ("do_steps", "replay", "run_plan")
+STEP_TOOLS = ("do_steps", "replay", "run_plan", "run_code")
 IN_A_LIST = ("wait",)               # the only core tool a list may hold
 MAX_STEPS = 25
 MAX_ROWS = 200
@@ -171,16 +171,7 @@ class Steps:
         def call(name: str, a: dict):
             nonlocal n
             n += 1
-            tc = ToolCall(f"{outer}.{n}", name, a)
-            prep = run.prepare(tc, "")
-            if not hasattr(prep, "run"):
-                self._log(outer, tc, prep, 0.0, ran=False)
-                return ToolResult(prep.text, ok=False, data={"refused": True})
-            result, seconds = run.call_tool(prep, a, tc.id)
-            run.allowed_notes.pop(tc.id, None)
-            self._log(outer, tc, result, seconds, ran=True)
-            run.watch(tc, result)
-            run.hook("after_tool", tool=name, args=a, result=result)
+            result, _ = self.inner(outer, f"{outer}.{n}", name, a)
             if len(lines) < 40:
                 lines.append(f"{n}. {name}: {'ok' if result.ok else 'failed'}: {' '.join(result.text.split())[:LINE]}")
             return result
@@ -209,6 +200,26 @@ class Steps:
         if report["last"]:
             body += ["", "The last call's result:", prompts.wrap(report["last"])]
         return ToolResult("\n".join(body), ok=not report["stopped"], changed=report["calls"] > 0, data=report)
+
+    def inner(self, outer: str, call_id: str, name: str, a: dict) -> tuple[ToolResult, float]:
+        """One call from inside run_plan or run_code, through the loop's own path: Run.prepare
+        (arguments, the gate, the person, before_tool hooks), Run.call_tool, the substep log with
+        its provenance label, watch, the after_tool hooks. (result, seconds spent in prepare:
+        the gate and the person.) A refusal comes back as ok=False with data["refused"]."""
+        run = self.run
+        tc = ToolCall(call_id, name, a)
+        began = time.monotonic()
+        prep = run.prepare(tc, "")
+        waited = time.monotonic() - began
+        if not hasattr(prep, "run"):
+            self._log(outer, tc, prep, 0.0, ran=False)
+            return ToolResult(prep.text, ok=False, data={"refused": True}), waited
+        result, seconds = run.call_tool(prep, a, tc.id)
+        run.allowed_notes.pop(tc.id, None)
+        self._log(outer, tc, result, seconds, ran=True)
+        run.watch(tc, result)
+        run.hook("after_tool", tool=name, args=a, result=result)
+        return result, waited
 
     # ---- calls sent on their own (the loop reports them) ----------------------------------
 

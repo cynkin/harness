@@ -312,6 +312,53 @@ class Process:
 
 # ------------------------------------------------------------------ the sandbox
 
+class _StateLock:
+    """A lock in this process and, through a locked byte of a file, in every other process."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self._thread = threading.RLock()
+        self._f = None
+        self._depth = 0
+
+    def __enter__(self):
+        self._thread.acquire()
+        try:
+            if self._depth == 0:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                f = open(self.path, "a+b")
+                for _ in range(60):                 # LK_LOCK itself tries for 10 s; up to 10 min in all
+                    try:
+                        f.seek(0)
+                        msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
+                        break
+                    except OSError:
+                        continue
+                else:
+                    f.close()
+                    raise OSError(f"the sandbox's record of grants is locked by another process ({self.path})")
+                self._f = f
+            self._depth += 1
+            return self
+        except BaseException:
+            self._thread.release()
+            raise
+
+    def __exit__(self, *exc):
+        try:
+            self._depth -= 1
+            if self._depth == 0 and self._f is not None:
+                try:
+                    self._f.seek(0)
+                    msvcrt.locking(self._f.fileno(), msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
+                self._f.close()
+                self._f = None
+        finally:
+            self._thread.release()
+
+
 class Sandbox:
     def __init__(self, name: str = NAME, state: Path | None = None, root: Path | None = None):
         if sys.platform != "win32":
@@ -325,7 +372,10 @@ class Sandbox:
             from ..config import ROOT as root
         self.root = Path(root)
         self.state = Path(state) if state else self.root / "sandbox.json"
-        self._lock = threading.Lock()
+        # Across processes too (the app and a bench run at once): the records are read, changed
+        # and written whole, and a lost record lets another process's revoke take away a folder a
+        # live process still uses (24 Nov: its Python then failed to start, 0xC0000142).
+        self._lock = _StateLock(self.state.with_name(self.state.name + ".lock"))
         self._tools: tuple[list[str], list[str]] | None = None
 
     # ---------------------------------------------------------------- the record of grants
@@ -428,10 +478,15 @@ class Sandbox:
     # ---------------------------------------------------------------- starting a process
 
     def start(self, command_line: str, cwd, *, env: dict, network: bool = False,
-              stdin: bytes | None = None, live: bool = False) -> Process:
+              stdin: bytes | None = None, live: bool = False, keep_stderr: bool = False,
+              processes: int = ACTIVE_PROCESSES, memory: int = JOB_MEMORY) -> Process:
         """Start `command_line` in the container, in a job, its output (stdout and stderr) on one pipe.
         live=True: a two-way pipe for a long-lived program (an MCP server): `proc.stdin` stays
-        open for writing, and stderr has a pipe of its own, read and dropped."""
+        open for writing, and stderr has a pipe of its own, read and dropped; with keep_stderr it
+        is `proc.stderr` instead, for the caller to read (run_code). processes and memory: the
+        job's limits (run_code: 1 process, 512 MB)."""
+        if processes < 1 or memory < 64 * 1024 ** 2:
+            raise ValueError("a job needs at least one process and 64 MB")
         sa = SECURITY_ATTRIBUTES(ctypes.sizeof(SECURITY_ATTRIBUTES), None, True)
         out_r, out_w, in_r, in_w = w.HANDLE(), w.HANDLE(), w.HANDLE(), w.HANDLE()
         err_r, err_w = w.HANDLE(), w.HANDLE()
@@ -482,7 +537,7 @@ class Sandbox:
                 err = ctypes.get_last_error()
                 raise OSError(f"the sandbox could not start the command: {ctypes.FormatError(err)} ({err})")
             try:
-                job = self._job()
+                job = self._job(processes, memory)
                 if not k32.AssignProcessToJobObject(job, pi.hProcess):
                     raise ctypes.WinError(ctypes.get_last_error())
             except Exception:
@@ -507,10 +562,12 @@ class Sandbox:
         feed = os.fdopen(stdin_fd, "wb")
         if live:
             err = os.fdopen(msvcrt.open_osfhandle(err_r.value, os.O_RDONLY), "rb")
-            threading.Thread(target=lambda: [None for _ in iter(lambda: err.read1(65536), b"")],
-                             daemon=True).start()          # drained, never shown: a server's log
+            if not keep_stderr:
+                threading.Thread(target=lambda: [None for _ in iter(lambda: err.read1(65536), b"")],
+                                 daemon=True).start()          # drained, never shown: a server's log
             proc = Process(pi, job, msvcrt.open_osfhandle(out_r.value, os.O_RDONLY))
             proc.stdin = feed
+            proc.stderr = err if keep_stderr else None
             return proc
 
         def write_stdin():
@@ -528,15 +585,15 @@ class Sandbox:
         return Process(pi, job, msvcrt.open_osfhandle(out_r.value, os.O_RDONLY))
 
     @staticmethod
-    def _job():
+    def _job(processes: int = ACTIVE_PROCESSES, memory: int = JOB_MEMORY):
         job = k32.CreateJobObjectW(None, None)
         if not job:
             raise ctypes.WinError(ctypes.get_last_error())
         info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
         info.BasicLimitInformation.LimitFlags = (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS
                                                  | JOB_OBJECT_LIMIT_JOB_MEMORY)
-        info.BasicLimitInformation.ActiveProcessLimit = ACTIVE_PROCESSES
-        info.JobMemoryLimit = JOB_MEMORY
+        info.BasicLimitInformation.ActiveProcessLimit = processes
+        info.JobMemoryLimit = memory
         ui = w.DWORD(sum(v for k, v in UI_LIMITS.items() if k not in DROPPED_UI_LIMITS))
         if not (k32.SetInformationJobObject(job, JobObjectExtendedLimitInformation, ctypes.byref(info),
                                             ctypes.sizeof(info))
