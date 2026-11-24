@@ -176,3 +176,12 @@ PROPOSE_SKILL = (
     "with exactly these headings, each on its own line: ## When to use, ## Procedure, ## Pitfalls, "
     "## Verification\"}. Keep the body under 4000 characters and general: no names, values or "
     "data of this one run.")
+
+
+# A forked sub-agent's task (docs/designs/cache-forks.md, B2): appended after the parent's own
+# history, so the child's first request extends the parent's last one and reads it from the cache.
+FORK_TASK = ("[harness] You are now a sub-agent forked from the conversation above. Everything above is "
+             "context; do only this task, then call finish. Your finish answer goes back to the run "
+             "that forked you, and nothing else you write does, so put every value it needs in the "
+             "answer. You cannot delegate or ask the person. If you cannot do it, finish with status "
+             "\"cannot\" and say what you found and what is missing.\n\nTask: {task}")

@@ -193,6 +193,71 @@ def budget(ctx: Context, want: dict | None = None, held: dict | None = None):
     return {k: max(1, min(int(want.get(k) or free[k] // 2), free[k])) for k in free}
 
 
+# What a fork carries of the parent's gate memory (cache-forks.md, B2): only what restricts. The
+# provenance store (so text read from a page is still known as such: the fork has that page in its
+# history) and the hosts already refused for secrets. Never what widens: the person's "session"
+# answers (gate_session, gate_folders, gate_sight_apps), the run's created files and started
+# processes. Those are asked again, as for a fresh sub-agent.
+FORK_CARRIES = ("provenance", "gate_secret_hosts")
+
+
+def prepare_fork(args: dict, ctx: Context, limits: dict | None = None):
+    """A forked child: a Session.fork of the parent's log up to just before the reply that holds
+    this delegate call, so the child's first request is the parent's last one plus its task.
+    Returns a ToolResult (the refusal) or the same dict as prepare()."""
+    import copy
+    if ctx.depth != 0:
+        return ToolResult("A sub-agent cannot delegate; do the task yourself.", ok=False)
+    task = str(args.get("task", "")).strip()
+    if not task:
+        return ToolResult("Say what the sub-agent should do and what it should report back.", ok=False)
+    if str(args.get("agent") or "").strip() or (args.get("model") or "driver") != "driver":
+        return ToolResult('A fork uses your own model, prompt and tools: leave out "agent" and "model", or '
+                          'use context "fresh" for an agent or the helper model.', ok=False)
+    family = ctx.state.get("family") or {}
+    parent = family.get("run")
+    replies = [e["seq"] for e in ctx.session.events() if e["type"] == "assistant"]
+    if parent is None or not replies:
+        return ToolResult('A fork is not possible here; use context "fresh".', ok=False)
+    seed = {"provider_for": ctx.state["provider_for"]} if "provider_for" in ctx.state else {}
+    from ..gate import person_texts
+    seed["person_texts"] = person_texts(ctx)
+    try:
+        for key in FORK_CARRIES:
+            if key in ctx.state:
+                seed[key] = copy.deepcopy(ctx.state[key])   # copied: the child's records never flow back
+    except Exception as e:              # a fork that cannot carry the parent's provenance does not start
+        return ToolResult(f'A fork could not copy what this run has read ({type(e).__name__}); use context "fresh".',
+                          ok=False)
+    with _lock:
+        n = ctx.state["delegate_count"] = ctx.state.get("delegate_count", 0) + 1
+    session = ctx.session.fork(replies[-1] - 1, parent=ctx.session.id, parent_n=n, kind="fork", agent="")
+    ctx.session.append("child", session=session.id, n=n, goal=task[:200], kind="fork")
+    path = session.dir
+    config = dataclasses.replace(ctx.config, limits=dict(ctx.config.limits), effort=dict(ctx.config.effort),
+                                 models=dict(ctx.config.models))
+    config.limits["steps"] = _narrow(CHILD_STEPS, config.limit("steps"))
+    for k, v in (limits or {}).items():
+        config.limits[k] = _narrow(v, config.limits.get(k, v))
+    workdir, branch = ctx.workdir, ""
+    if args.get("isolate"):
+        folder, branch = worktree(ctx.workdir, path, n, parent=ctx.session.id)
+        if not folder:
+            return ToolResult(f"Could not give the sub-agent its own worktree: {branch}.", ok=False)
+        from pathlib import Path
+        workdir = Path(folder)
+        task += (f"\n\nYou work in your own git worktree ({folder}, branch {branch}); commit your changes "
+                 "there. Nothing you change touches the main working folder.")
+        session.append("worktree", folder=folder, branch=branch)
+    kwargs = dict(config=config, approver=ctx.approver, session=session, toolsets=None,
+                  driver=_provider(ctx, "driver"), gate=ctx.gate, checker=family.get("checker"),
+                  strong=family.get("strong"), helper=family.get("helper"), workdir=workdir,
+                  extra="", depth=1, state=seed, follow_up=task, fork_of=parent)
+    return {"n": n, "path": path, "session_id": session.id, "agent": None, "role": "driver",
+            "sets": sorted({t.toolset for t in parent.tools.values()}), "task": task, "kwargs": kwargs,
+            "branch": branch}
+
+
 def delegate(args: dict, ctx: Context) -> ToolResult:
     slots = _slots(ctx)
     while not slots.acquire(timeout=0.2):           # a fourth waits; a stop ends the wait
@@ -204,7 +269,8 @@ def delegate(args: dict, ctx: Context) -> ToolResult:
         give = budget(ctx)
         if isinstance(give, ToolResult):
             return give
-        child = prepare(args, ctx, limits=give)
+        fork = str(args.get("context") or "fresh") == "fork"
+        child = prepare_fork(args, ctx, limits=give) if fork else prepare(args, ctx, limits=give)
         if isinstance(child, ToolResult):
             return child
         from .. import loop
@@ -216,7 +282,7 @@ def delegate(args: dict, ctx: Context) -> ToolResult:
         family["add"](out.usage)
     n, path, agent = child["n"], child["path"], child["agent"]
     answer = out.answer.strip() or "(no answer: the sub-agent ended without one)"
-    who = f" ({agent.name})" if agent is not None else ""
+    who = f" ({agent.name})" if agent is not None else (" (fork)" if fork else "")
     text = (f"Sub-agent {n}{who}: {out.status}, {out.steps} steps. Its log: {path}\n"
             + (f"Its work is on branch {child['branch']} (a worktree); merge it to keep it.\n" if child.get("branch") else "")
             + f"Answer:\n{answer}")
@@ -228,18 +294,22 @@ def delegate(args: dict, ctx: Context) -> ToolResult:
 
 register(Tool(
     name="delegate",
-    description=("Hand a self-contained part of the goal to a sub-agent with a fresh context; only "
-                 "its answer comes back. For a side question whose reading would flood your context, "
-                 "or independent parts that can run at once (call it several times in one reply, up "
-                 "to three run together). Never for one quick lookup. toolsets: only ones you have "
-                 "yourself. model: helper (cheap) or driver. agent: a name from the agents list in "
-                 "your first message to use its own prompt and narrower scope (its tool sets and "
-                 "model then replace yours), or \"\"."),
+    description=("Hand a part of the goal to a sub-agent; only its answer comes back. For a side "
+                 "question whose reading would flood your context, or independent parts that can run "
+                 "at once (call it several times in one reply, up to three run together). Never for "
+                 "one quick lookup. context: \"fresh\" (default) starts it clean with only the task, "
+                 "for reading or searching that would fill your context; \"fork\" gives it this whole "
+                 "conversation and your tools and model, for a side task that needs what you know "
+                 "(each of its steps re-reads your context, so fresh is cheaper when the task stands "
+                 "alone). toolsets (fresh): only ones you have yourself. model (fresh): helper (cheap) "
+                 "or driver. agent (fresh): a name from the agents list in your first message to use "
+                 "its own prompt and narrower scope, or \"\"."),
     parameters=params({"task": {"type": "string",
                                 "description": "What to do and exactly what to report back."},
                        "toolsets": {"type": "array", "items": {"type": "string", "enum": list(TOOLSETS)}},
                        "model": {"type": "string", "enum": ["helper", "driver"]},
                        "agent": {"type": "string", "description": "a defined agent's name, or \"\""},
-                       "isolate": {"type": "boolean", "description": "true: its own git worktree and branch"}},
-                      optional=("agent", "isolate")),
+                       "isolate": {"type": "boolean", "description": "true: its own git worktree and branch"},
+                       "context": {"type": "string", "enum": ["fresh", "fork"]}},
+                      optional=("agent", "isolate", "context", "toolsets", "model")),
     run=delegate, toolset="agents", parallel_safe=True))

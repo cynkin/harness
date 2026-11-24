@@ -88,10 +88,17 @@ context."
    - The fork carries the parent's history, so it carries data the parent read from outside. A fresh
      child starts with an empty state. A fork must instead start with a copy of the parent's provenance
      and gate memory, so a value read from a web page is still known as such in the child.
-   - Keys copied: `provenance`, `provenance_person`, `person_texts`, `gate_secret_hosts`,
-     `gate_created`, `gate_folders`. Fable confirms the list against `gate.py` and `provenance.py`
-     before it ships.
+   - **As built (24 Nov):** the fork copies only what *restricts*, in `agents.FORK_CARRIES`:
+     - `provenance`, the store of where each piece of text came from;
+     - `gate_secret_hosts`, the hosts already refused for secrets.
+
+     `person_texts` is handed down as for any sub-agent. At depth 1 the gate trusts only those
+     texts, never the copied `from_person` events.
+   - What *widens* is **not** copied: `gate_session`, `gate_folders`, `gate_sight_apps` (the person's
+     "for this session" answers), `gate_created` and `started_pids`. The fork is asked again, as a
+     fresh child would be.
    - Copied, never shared: the child's records do not flow back into the parent's.
+   - A fork that cannot copy the store is refused rather than started without it.
 5. **The rest is as a fresh delegate.**
    - Budget: half of what is free, through `agents.budget`.
    - The three slots are shared with fresh children.

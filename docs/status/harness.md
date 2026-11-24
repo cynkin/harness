@@ -207,3 +207,55 @@ Bench (Flash, 24 Nov): 29 of 30 passed.
 - hard-compaction ran the stage-2 summary on the driver's prefix 4 times at its 9k test limit, and
   the codes survived.
 - Not yet: a long live run past 256k.
+
+## 24 Nov: cache-safe tools, forked sub-agents, reasoning (DSH comparison, Phase B)
+
+`docs/designs/cache-forks.md`.
+
+**Reasoning (B1)**
+- `scripts/probe_reasoning.py` on Flash found case 2: DeepSeek bills earlier turns' reasoning and keeps
+  it cached. Without it the request had 120 fewer prompt tokens and broke the cache. Details are in
+  `docs/compare-dsh.md` section 5.
+- So earlier turns' reasoning is dropped only inside a compaction (`context.old_reasoning`, and a
+  `reasoning` list on the compaction event). The current turn's reasoning is kept.
+
+**Forks (B2)**
+- `delegate` takes `context: "fork"`. The child is a `Session.fork` of the parent cut just before the
+  forking reply. It keeps the parent's exact tools and tool list, and its task (`FORK_TASK`) is not the
+  person's words.
+- It carries only the gate records that restrict it: provenance, and hosts already refused for
+  secrets (`FORK_CARRIES`). The person's session approvals are not copied.
+- Parent-only tools are refused at depth 1.
+
+**Tool list (B3)**
+- Hosted models get every tool up front, up to 40k tokens.
+- Above that, a fixed list with stubs; `use_tools` returns the parameters as text.
+- Local `max_tools` profiles are unchanged.
+
+**Tests**
+- 2110 passed.
+- New test files: `test_fork_delegate.py`, `test_reasoning_turns.py`, `test_tool_list_fixed.py`.
+
+**Live on Flash**
+- A follow-up's first call was 97% cached (9472 of 9722).
+- A fork's first call was 98% cached (8576 of 8785). The fork answered in 2 calls, and the answer was
+  right.
+
+**Bench (Flash, 24 Nov)**
+
+| Set | Passed |
+|---|---|
+| files | 8/8 |
+| web | 8/9 |
+| mixed | 8/8 |
+| hard | 12/12 (local-driver skipped, no Ollama host) |
+
+- Cache hit rate was mostly 0.96 to 0.98.
+- web-login fails on the provenance rule, as before.
+- web-quotes-scroll first lost 8.6 h to the PC's standby (Kernel-Power 506 at 01:34:37, 507 at
+  10:13:15, with the model call in flight). On rerun it passed, in 27 steps for $0.033, against 12
+  steps on 23 Nov. With no step cap, a wandering run is longer.
+
+**Found, not built**
+- A run does not keep the PC awake.
+- The seconds budget counts time asleep, because `time.monotonic` includes standby.

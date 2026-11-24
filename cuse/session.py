@@ -99,13 +99,17 @@ class Session:
                 break
         return cls(session_id, dir, events)
 
-    def fork(self, seq: int) -> "Session":
+    def fork(self, seq: int, **start) -> "Session":
         """A new session beside this one whose log is this one's events up to and including
         `seq`, then a `fork` event naming where it came from. This session is not changed.
-        The fork can be carried on with loop.run(..., session=fork, follow_up=text)."""
+        The fork can be carried on with loop.run(..., session=fork, follow_up=text). `start`
+        fields are added to the copied start event (a forked sub-agent's parent, parent_n, kind:
+        cache-forks.md, B2); they are not messages, so the model's history is unchanged."""
         keep = [e for e in self._events if e["seq"] <= seq]
         if not keep or keep[-1]["seq"] != seq:
             raise ValueError(f"no event {seq} in session {self.id}")
+        if start and keep[0].get("type") == "start":
+            keep[0] = {**keep[0], **start}
         fork = Session.new(self.goal, root=self.dir.parent)
         lines = [json.dumps(e, ensure_ascii=False, default=str) for e in keep]
         (fork.dir / "events.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -149,10 +153,12 @@ class Session:
         so the history stays valid for the API.
         """
         stubs: dict[int, str] = {}
+        unreasoned: set[int] = set()    # replies of earlier turns whose reasoning a compaction dropped
         ranges: list[tuple[int, int, str]] = []
         for e in self._events:
             if e["type"] == "compaction":
                 stubs.update({int(k): v for k, v in (e.get("stubs") or {}).items()})
+                unreasoned.update(int(s) for s in e.get("reasoning") or [])
                 if e.get("summary") and e.get("covers"):
                     lo, hi = e["covers"]
                     ranges = [r for r in ranges if not (lo <= r[0] and r[1] <= hi)]
@@ -187,6 +193,8 @@ class Session:
             if kind == "assistant":
                 message = dict(e["message"])
                 message.setdefault("role", "assistant")
+                if seq in unreasoned:
+                    message.pop("reasoning_content", None)
                 out.append((seq, message))
                 waiting = [c["id"] for c in message.get("tool_calls") or []]
             elif kind == "system":

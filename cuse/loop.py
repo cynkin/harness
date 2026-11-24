@@ -74,7 +74,7 @@ def run(goal: str, *, config: Config | None = None, approver=None, session: Sess
         state: dict | None = None, cancel: threading.Event | None = None,
         workdir: Path | None = None, extra: str | None = None, memory: bool | None = None,
         depth: int = 0, follow_up: str | None = None, effort: str | None = None,
-        reviewer=None) -> Outcome:
+        reviewer=None, fork_of: "Run | None" = None) -> Outcome:
     """Run `goal` to an Outcome. Pass `session` (from Session.load) to resume a stopped run.
 
     `follow_up`, with `session`: the person's next request in the same conversation. It is
@@ -99,6 +99,9 @@ def run(goal: str, *, config: Config | None = None, approver=None, session: Sess
     `memory`, or else config.memory, is off) and the skills index (only for a run that has
     skill_view), read once here. `depth` 1 is a sub-agent
     (tools/agents.py): it has no PARENT_ONLY tools and leaves the usage tally alone.
+    `fork_of`, with `session` (a Session.fork of the parent's) and `follow_up` (the task): a
+    forked sub-agent (cache-forks.md, B2). It keeps the parent's exact tools and tool list, so
+    its first request extends the parent's last one; PARENT_ONLY calls are refused instead.
     """
     config = config or load_config()
     if follow_up is not None and session is None:
@@ -167,6 +170,8 @@ def run(goal: str, *, config: Config | None = None, approver=None, session: Sess
             for server, info in sorted(mcp.status().items()):
                 if server in config.mcp and not info["ok"]:
                     session.append("mcp", server=server, ok=False, error=info["error"])
+    if fork_of is not None:             # the parent's own tools, parent-only ones included (refused in prepare)
+        tools = dict(fork_of.tools)
     only = (state or {}).get("only_tools")
     if only:                            # an agent definition's allowlist, inside its tool sets
         tools = {n: t for n, t in tools.items() if n in only or t.toolset == "core"}
@@ -192,8 +197,19 @@ def run(goal: str, *, config: Config | None = None, approver=None, session: Sess
                   gate=gate, approver=approver, depth=depth)
     if follow_up is not None:
         ctx.state["request"] = follow_up.strip()
+    if fork_of is not None:
+        ctx.state["forked"] = True
     run_ = Run(ctx, tools, driver=driver, checker=checker, strong=strong, helper=helper,
                follow_up=follow_up, reviewer=reviewer if depth == 0 else None)
+    if fork_of is not None:             # byte-identical tool list: the cached prefix holds
+        run_.schemas = [dict(s) for s in fork_of.schemas]
+        run_.offered = list(fork_of.offered)
+        run_.lazy = fork_of.lazy
+        for name in ("stub_mode", "stubbed"):     # B3's fixed-list state, when present
+            if hasattr(fork_of, name):
+                setattr(run_, name, getattr(fork_of, name))
+        if getattr(fork_of, "lazy", False) and "loader" in fork_of.ctx.state:
+            ctx.state["loader"] = Loader(run_)
     if depth == 0:
         word = str(effort or "").lower()
         run_.effort = word if word in ("off", "low", "medium", "high") else \
@@ -203,7 +219,9 @@ def run(goal: str, *, config: Config | None = None, approver=None, session: Sess
         # for the child's tokens and cost.
         ctx.state["family"] = {"checker": checker, "strong": strong, "helper": helper,
                                "extra": extra, "add": run_.add_child, "left": run_.left,
-                               "toolsets": {t.toolset for t in tools.values()}}
+                               "toolsets": {t.toolset for t in tools.values()},
+                               "run": run_}          # a fork copies its history and tool list
+
     return run_.go(extra)
 
 
@@ -344,15 +362,22 @@ class Run:
         self.rounds = 0                 # finishes the review or the code checks turned down
         self.turn_started = time.time() # files modified since then were written by this request's work
         # Lazy tool loading (local-harness.md section 3): the run may start with only the core
-        # tools; use_tools and tool_search append schemas, never re-sort, so the cached prefix
-        # holds. Off: use_tools and tool_search are not offered and the list is today's.
+        # tools. A profile with max_tools (local): use_tools and tool_search append schemas, never
+        # re-sort (a re-read of the local cache costs time, not money). A hosted profile: one fixed
+        # list for the run, full schemas for core and a stub for every other tool; opening a set
+        # only adds names to `offered` and puts the parameters in the result (cache-forks.md B3).
+        # Off: use_tools and tool_search are not offered and the list is today's.
         full = [t for t in tools.values() if t.name not in registry.LOADERS]
         self.lazy = registry.lazy_wanted(full, self.profile, ctx.config.tool_loading())
         if not self.lazy:
             self.tools = tools = {n: t for n, t in tools.items() if n not in registry.LOADERS}
         first = list(tools.values()) if not self.lazy else [t for t in tools.values() if t.toolset == "core"]
         self.offered: list[str] = [t.name for t in sorted(first, key=lambda t: t.name)]
-        self.schemas = registry.schemas(first)     # the start is fixed for the run: cached prefix
+        self.stubbed = bool(self.lazy and not self.profile.get("max_tools"))
+        self.schemas = registry.schemas(first)
+        if self.stubbed:
+            rest = [t for t in tools.values() if t.toolset != "core"]
+            self.schemas = sorted(self.schemas + registry.stub_schemas(rest), key=lambda s: s["function"]["name"])
         self.unoffered_calls: set[str] = set()      # call ids answered "open its set first"
         self.hinted: set[str] = set()               # tools whose first such answer was no stall
         if self.lazy:
@@ -519,6 +544,18 @@ class Run:
                 self.planned = True
             elif e["type"] == "tool" and e.get("ok") and e.get("name") == "note":
                 self.ctx.state.setdefault("notes", []).append(e["args"]["text"])
+        if self.follow_up is not None and self.ctx.state.get("forked"):
+            # A forked sub-agent (cache-forks.md, B2): the task follows the parent's history. It is
+            # the parent model's words, not the person's, so the gate does not trust it as theirs.
+            turn = 2 + sum(1 for e in events if e["type"] == "user" and e.get("follow_up"))
+            self.ctx.state["plan"] = []
+            self.session.append("user", content=prompts.FORK_TASK.format(task=self.follow_up.strip()),
+                                from_person=False, follow_up=True, fork_task=True, turn=turn,
+                                request=self.follow_up.strip())
+            self.planned = False
+            self.hook("run_start")
+            self.accept(self.follow_up.strip(), turn, background=self.ctx.goal)
+            return
         if self.follow_up is not None:
             # A turn's limits are its own (conversation.md, 1): no tokens carried from earlier turns.
             turn = 2 + sum(1 for e in events if e["type"] == "user" and e.get("follow_up"))
@@ -749,11 +786,21 @@ class Run:
         return [s for s in registry.SET_LINES if s in have]
 
     def offer(self, names: list[str]) -> list[str]:
-        """Append these tools' schemas (in name order) to the list; returns the ones that were new."""
+        """Offer these tools; returns the ones that were new. A local profile appends their schemas
+        (in name order) to the list; a hosted one (stubbed) never changes the list."""
         new = sorted(n for n in dict.fromkeys(names) if n in self.tools and n not in self.offered)
         self.offered.extend(new)
-        self.schemas.extend(registry.schemas([self.tools[n] for n in new]))
+        if not self.stubbed:
+            self.schemas.extend(registry.schemas([self.tools[n] for n in new]))
         return new
+
+    def opened_text(self, names: list[str]) -> str:
+        """Stubbed list only: the full parameters of these tools as compact JSON, for the result."""
+        if not self.stubbed:
+            return ""
+        return "\nParameters:\n" + "\n".join(
+            f"{n}: {json.dumps(self.tools[n].parameters, ensure_ascii=False, separators=(',', ':'))}"
+            for n in names if n in self.tools)
 
     # ---- one reply's tool calls -----------------------------------------------------------------
 
@@ -803,6 +850,9 @@ class Run:
         tool = self.tools.get(call.name)
         if tool is None:
             return ToolResult(prompts.UNKNOWN_TOOL.format(name=call.name, names=", ".join(self.tools)), ok=False)
+        if self.ctx.depth and call.name in PARENT_ONLY:     # a fork keeps them in its list, never uses them
+            return ToolResult(f"A sub-agent cannot use {call.name}; only the run that started you can. "
+                              "Do the task yourself, or say in your finish answer what is needed.", ok=False)
         if self.plan_first() and not self.planned and call.name != "update_plan":
             return ToolResult(prompts.PLAN_FIRST, ok=False)
         if call.name not in self.offered:    # lazy loading: a real tool whose set is not open
@@ -1564,15 +1614,18 @@ class Loader:
             if not names:
                 return ToolResult(f"No tools of an MCP server {name[4:]!r} in this run.", ok=False)
             new = self.run.offer(names)
-            return ToolResult(prompts.SET_OPENED.format(set=name, names=", ".join(new or names)), data={"added": new})
+            return ToolResult(prompts.SET_OPENED.format(set=name, names=", ".join(new or names))
+                              + self.run.opened_text(new or names), data={"added": new})
         sets = self.run.set_names()
         if name not in sets:
             return ToolResult(prompts.NO_SUCH_SET.format(set=name, sets=", ".join(sets)), ok=False)
         names = sorted(n for n, t in self.run.tools.items() if t.toolset == name)
         new = self.run.offer(names)
         if not new:
-            return ToolResult(prompts.SET_ALREADY_OPEN.format(set=name, names=", ".join(names)), data={"added": []})
-        return ToolResult(prompts.SET_OPENED.format(set=name, names=", ".join(new)), data={"added": new})
+            return ToolResult(prompts.SET_ALREADY_OPEN.format(set=name, names=", ".join(names))
+                              + self.run.opened_text(names), data={"added": []})
+        return ToolResult(prompts.SET_OPENED.format(set=name, names=", ".join(new))
+                          + self.run.opened_text(new), data={"added": new})
 
     def find(self, words: str) -> ToolResult:
         pool = [t for t in self.run.tools.values() if t.toolset != "core"]
@@ -1582,7 +1635,8 @@ class Loader:
         new = self.run.offer([t.name for t in found])
         lines = "\n".join(f"{t.name} ({t.toolset}): {t.description.split('. ')[0].strip().rstrip('.')}"
                           for t in found)
-        return ToolResult(prompts.TOOLS_FOUND.format(lines=lines), data={"added": new})
+        return ToolResult(prompts.TOOLS_FOUND.format(lines=lines)
+                          + self.run.opened_text([t.name for t in found]), data={"added": new})
 
 
 def _mask(args: dict) -> dict:

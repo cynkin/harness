@@ -12,6 +12,10 @@ ordinary session next to its parent.
   agent=<definition name or "">)`. Same workdir: it groups under the same workspace in the
   sidebar. With `isolate`, the worktree goes in the child's own folder and the start event still
   names the parent's workdir (the workspace); a `worktree` event names the worktree.
+- A forked child (`delegate` with `context: "fork"`, cache-forks.md B2) is a `Session.fork` of the
+  parent's log up to the reply that forked it; its copied start event gains `parent`, `parent_n`
+  and `kind="fork"`, and a `fork` event marks where the copy ends. Its task is a `user` event with
+  `fork_task: true` and `from_person: false`. The app shows the copied part collapsed.
 - The parent's log gets `{"type": "child", "session": <child id>, "n", "goal", "kind"}` the
   moment the child is made, before it runs, so the parent's view can link to it at once.
 - `n` still counts children within the run (`delegate_count`); branch names stay

@@ -74,7 +74,8 @@ SET_LINES = {
     "screen": "work a window by looking at it",
 }
 LOADERS = ("use_tools", "tool_search")     # offered only while loading is lazy
-LAZY_TOKENS = 12000      # the shipped list is ~6000: well above it, so a few added words or one MCP server never flips hosted runs to lazy by accident
+LAZY_TOKENS_HOSTED = 40000   # a profile without max_tools: a big list is cheap at the cache-hit price, one fixed list never breaks the cache
+LAZY_TOKENS = 12000     # the shipped list is ~6000: well above it, so a few added words or one MCP server never flips hosted runs to lazy by accident
 
 
 def schema_tokens(tools: list[Tool]) -> int:
@@ -87,10 +88,24 @@ def schema_tokens(tools: list[Tool]) -> int:
 def lazy_wanted(tools: list[Tool], profile: dict, mode: str) -> bool:
     """Whether a run starts with only the core tools: [limits] tool_loading "lazy" forces it,
     "all" forbids it; "auto" turns it on for a profile with max_tools, or a full list over
-    LAZY_TOKENS."""
+    LAZY_TOKENS_HOSTED (a profile without max_tools)."""
     if mode in ("lazy", "all"):
         return mode == "lazy"
-    return bool(profile.get("max_tools")) or schema_tokens(tools) > LAZY_TOKENS
+    if profile.get("max_tools"):
+        return True
+    return schema_tokens(tools) > LAZY_TOKENS_HOSTED
+
+
+def stub_schemas(tools: list[Tool]) -> list[dict]:
+    """Stubs for tools not yet opened (cache-forks.md B3): name, the first sentence of the
+    description, no parameters. The list they sit in is fixed for the run."""
+    out = []
+    for t in sorted(tools, key=lambda t: t.name):
+        first = t.description.split(". ")[0].strip().rstrip(".")
+        out.append({"type": "function", "function": {
+            "name": t.name, "description": f"{first}. Open its set with use_tools for its parameters.",
+            "parameters": {"type": "object"}}})
+    return out
 
 
 def search(tools: list[Tool], words: str, limit: int = 5) -> list[Tool]:

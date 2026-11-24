@@ -80,6 +80,21 @@ def stubs(session: Session) -> dict[int, str]:
     return out
 
 
+def old_reasoning(session: Session) -> list[int]:
+    """Replies of earlier person turns that still carry reasoning_content (cache-forks.md, B1).
+    DeepSeek bills old reasoning and keeps it cached (the 24 Nov probe), so it is dropped only
+    inside a compaction, which rewrites the history anyway. The current turn's reasoning is never
+    dropped: DeepSeek refuses a tool-calling turn without it."""
+    events = session.events()
+    turns = [e["seq"] for e in events if e["type"] == "user" and (e.get("turn") or e.get("follow_up"))]
+    if len(turns) < 2:
+        return []
+    current = turns[-1]
+    done = {int(s) for e in events if e["type"] == "compaction" for s in e.get("reasoning") or []}
+    return [e["seq"] for e in events if e["type"] == "assistant" and e["seq"] < current and e["seq"] not in done
+            and (e.get("message") or {}).get("reasoning_content")]
+
+
 def drop(session: Session, seq: int) -> dict:
     """The person's "Drop from context" (conversation.md, section 2): tool result `seq` becomes
     its stub, as stage 1 would make it; the log keeps the full text. ValueError when `seq` is
@@ -122,8 +137,10 @@ def compact(session: Session, *, limit: int, helper=None, tokens_now: int | None
         return None
     event = None
     found = stubs(session)
-    if found:
-        event = session.append("compaction", stage=1, stubs={str(k): v for k, v in found.items()})
+    old = old_reasoning(session)
+    if found or old:
+        event = session.append("compaction", stage=1, stubs={str(k): v for k, v in found.items()},
+                               **({"reasoning": old} if old else {}))
         if estimate(session.messages()) <= limit:
             return event
     if helper is None and driver is None:
@@ -168,4 +185,5 @@ def compact(session: Session, *, limit: int, helper=None, tokens_now: int | None
     summary = prompts.SUMMARY_HEAD + reply.content.strip()
     if notes:
         summary += "\n\nNotes:\n" + "\n".join(f"- {n}" for n in notes)
-    return session.append("compaction", stage=2, covers=[lo, hi], summary=summary)
+    return session.append("compaction", stage=2, covers=[lo, hi], summary=summary,
+                          **({"reasoning": old} if (old := old_reasoning(session)) else {}))

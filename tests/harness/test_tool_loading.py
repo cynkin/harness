@@ -34,6 +34,8 @@ def core_and_two_sets(monkeypatch):
 
 
 def go(tmp_path, *script, loading="lazy", profiles=None, session=None, follow_up=None):
+    if profiles is None and loading == "lazy":      # these tests are about the local, appending list
+        profiles = {"m": {"max_tools": 12}}         # (a hosted profile gets a fixed list: test_tool_list_fixed.py)
     config = Config(root=tmp_path, models={"driver": ["d:m"]}, providers={"d": {"kind": "openai", "url": "https://x"}},
                     profiles=profiles or {})
     if loading:
