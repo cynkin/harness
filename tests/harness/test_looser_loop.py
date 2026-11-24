@@ -13,7 +13,7 @@ from .test_loop import PLAN, Checker, add, done, go, only_core_and_test_tools, r
 
 
 def _run(config, cost=0.0, prompt=0, cached=0, steps=0):
-    run = SimpleNamespace(ctx=SimpleNamespace(config=config), steps=steps, started=time.monotonic(),
+    run = SimpleNamespace(ctx=SimpleNamespace(config=config), steps=steps, started=__import__("cuse.awake").awake.clock(),
                           usage=Usage(prompt=prompt, cached=cached), cost=cost, warned=set())
     run.remind = lambda kind, text: None
     run.context_full = lambda: 0

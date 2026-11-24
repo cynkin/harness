@@ -30,7 +30,7 @@ from typing import Iterable
 
 from agent import timing
 
-from . import acceptance, context, hooks, prompts, review, verify
+from . import acceptance, awake, context, hooks, prompts, review, verify
 from .config import Config, load as load_config
 from .session import Session
 from .steps import STEP_TOOLS, Steps
@@ -385,7 +385,8 @@ class Run:
             for e in self.session.events():         # a resume or follow-up: the same list again
                 if e["type"] == "tool" and e.get("ok") and e.get("name") in registry.LOADERS:
                     self.offer(list((e.get("data") or {}).get("added") or []))
-        self.started = time.monotonic()
+        self.started = awake.clock()    # stops while the PC sleeps (keep-awake.md)
+        self.wall_started = time.time()
         self.steps = 0                  # replies from the driver
         self.usage, self.calls = Usage(), 0     # this run's model calls, and its children's
         self.cost = 0.0                 # USD of this run's own model calls, and its children's
@@ -460,6 +461,12 @@ class Run:
     # ---- the loop ---------------------------------------------------------------------------
 
     def go(self, extra: str = "") -> Outcome:
+        """The run, with the PC kept from idle-sleeping meanwhile (keep-awake.md; [limits]
+        keep_awake = 0 turns that off)."""
+        with awake.hold(bool(int(self.ctx.config.limits.get("keep_awake", 1) or 0))):
+            return self._go(extra)
+
+    def _go(self, extra: str = "") -> Outcome:
         try:
             self.hooks = hooks.load(self.ctx.config)
         except hooks.HookError as e:    # a bad entry is reported, never skipped
@@ -503,10 +510,10 @@ class Run:
         and again before a reply's first tool runs. Paused time is not run time."""
         pause = self.ctx.state.get("pause")
         if pause is not None and pause.is_set():
-            paused_at = time.monotonic()
+            paused_at = awake.clock()
             while pause.is_set() and not self.ctx.cancel.wait(0.1):
                 pass
-            self.started += time.monotonic() - paused_at
+            self.started += awake.clock() - paused_at
 
     def compact_asked(self) -> None:
         """"Compact now" pressed in the app while the run was going: done here, at the top of
@@ -611,7 +618,7 @@ class Run:
         limit = self.ctx.config.limit
         new_tokens = self.usage.prompt - self.usage.cached + self.usage.completion
         used = {"steps": (self.steps, limit("steps")),
-                "seconds": (int(time.monotonic() - self.started - getattr(self, "person_wait", 0.0)), limit("seconds")),
+                "seconds": (int(awake.clock() - self.started - getattr(self, "person_wait", 0.0)), limit("seconds")),
                 "tokens": (new_tokens, limit("tokens"))}
         by = self.ctx.config.limit_by()
         cost_cap = self.ctx.config.cost_cap() if by in ("cost", "both") else 0
@@ -1093,7 +1100,7 @@ class Run:
     def run_seconds(self) -> float:
         """Seconds the run has worked: wall time less the time it waited for the person (23 Nov:
         a run with 14 approvals ran out of its 900 s mostly while waiting on them)."""
-        return time.monotonic() - self.started - getattr(self, "person_wait", 0.0)
+        return awake.clock() - self.started - getattr(self, "person_wait", 0.0)
 
     def sync_milestones(self) -> None:
         """The plan's steps are the milestones. A step the plan marks done closes its milestone
@@ -1446,7 +1453,7 @@ class Run:
         with self.tally:
             used = self.usage.prompt - self.usage.cached + self.usage.completion
         tokens, seconds = int(limit("tokens") or 0), int(limit("seconds") or 0)
-        spent = int(time.monotonic() - self.started - getattr(self, "person_wait", 0.0))
+        spent = int(awake.clock() - self.started - getattr(self, "person_wait", 0.0))
         return {"tokens": max(0, tokens - used) if tokens > 0 else None,      # None: that budget is off
                 "seconds": max(0, seconds - spent) if seconds > 0 else None}
 
@@ -1573,7 +1580,8 @@ class Run:
             usage["cost"] = report["cost"]
         if self.children:
             usage["sub_agents"] = self.children
-        seconds = round(time.monotonic() - self.started, 1)
+        seconds = round(awake.clock() - self.started, 1)
+        slept = round(time.time() - getattr(self, "wall_started", time.time()) - seconds)
         self.close()
         self.hook("run_end", status=status, answer=answer)
         pause = self.ctx.state.get("pause")
@@ -1581,7 +1589,7 @@ class Run:
             pause.clear()
             self.session.append("pause", on=False)
         self.session.append("end", status=status, answer=answer, steps=self.steps, seconds=seconds,
-                            usage=usage, verified=self.verified)
+                            usage=usage, verified=self.verified, **({"slept": slept} if slept > 5 else {}))
         if self.ctx.depth == 0 and getattr(self.ctx.config, "skills_propose", False):
             # A proposed skill (next-features.md, 4): off the run's path, its tokens not the run's.
             try:

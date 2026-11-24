@@ -9,7 +9,7 @@ from cuse.types import Usage
 
 
 def _run(config, cost=0.0, tokens=0):
-    run = SimpleNamespace(ctx=SimpleNamespace(config=config), steps=0, started=time.monotonic(),
+    run = SimpleNamespace(ctx=SimpleNamespace(config=config), steps=0, started=__import__("cuse.awake").awake.clock(),
                           usage=Usage(prompt=tokens), cost=cost, warned=set())
     run.remind = lambda kind, text: None
     run.context_full = lambda: 0

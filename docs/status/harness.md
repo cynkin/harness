@@ -259,3 +259,21 @@ Bench (Flash, 24 Nov): 29 of 30 passed.
 **Found, not built**
 - A run does not keep the PC awake.
 - The seconds budget counts time asleep, because `time.monotonic` includes standby.
+
+## 24 Nov: runs keep the PC awake; sleep is not run time
+
+`docs/designs/keep-awake.md`, `cuse/awake.py`.
+- **Keep-awake.** `Run.go` holds one Windows power request (system required) from start to end.
+  - The hold is counted, so parallel runs and children share it.
+  - `[limits] keep_awake = 0` turns it off.
+  - It never changes a power setting.
+- **Run clock.** The run clock is `QueryUnbiasedInterruptTime`, which stops in standby. That clock
+  drives the seconds budget, `left()` and the end event's `seconds`.
+- **Sleep in the log.** The end event gets `slept` when the wall time exceeds the awake time by more
+  than 5 s.
+- **Tests:** `tests/harness/test_awake.py`.
+- **Checked on this PC:**
+  - the request handle is made and cleared;
+  - the awake clock read 75,285 s against `monotonic`'s 144,540 s since boot, so the ~19 h asleep
+    is excluded.
+- **Not checked:** the listing in `powercfg /requests` needs an elevated prompt, so it was not run.
