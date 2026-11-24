@@ -345,3 +345,72 @@ Bench (Flash, 24 Nov): 29 of 30 passed.
   not checked.
 - The release build: no plain Python there, so it is not offered.
 - Linux.
+
+## 24/25 Nov: computer use next (cua-driver's strengths added; elevation through the helper)
+
+`docs/designs/computer-use-next.md`, sections 1-8 built; each section is its own commit on `harness`.
+Its "As built" section lists the files.
+
+**Built and tested**
+1. **Reading** (`test_cu_next_reading.py`):
+   - bulk UIA reads, with the old walk as the fallback;
+   - WGC capture when PrintWindow is black; the blackout runs on it;
+   - `app_read(since=, full=)`; listing cap 200/150 raised to 400;
+   - MSAA when a read times out or the tree is flat;
+   - typed refusals `[refused: code]`.
+2. **Seeing** (`test_cu_next_seeing.py`):
+   - vision descriptions up to 400 tokens and purposeful (mark picks keep 64);
+   - the latest screenshot per surface as an image part, for drivers with `vision = true`
+     (`[limits] driver_images`);
+   - `look(window, mode=tree|marks|screenshot)`.
+3. **Acting** (`test_coords.py`, `test_steps.py`, `test_app_tools.py`):
+   - virtual-desktop coordinates: a window that only moved is converted instead of refused;
+   - `LockSetForegroundWindow` during `app_open`;
+   - `do_steps(read_after=true)`.
+4. **Elevated windows through the admin helper's device worker** (`test_elevated_device.py`, 33
+   tests): routing only with the tick, pipe key and pid checks, and the helper's and the worker's
+   re-checks:
+   - five operations only;
+   - typed text, kept per window, against the never-allowed table;
+   - never UAC or a security prompt, never while the secure desktop is up.
+5. **Games** (`test_cu_next_games.py`):
+   - `screen_key(scancode=true)` and `screen_move`, after the person's pause;
+   - `screen_watch`.
+6. **Isolated browser** (`test_isolated_browser.py`): seeded profile only, one at a time, deleted at
+   run end.
+7. **`cuse.device` daemon** (`[desktop] daemon = "on"`) and **`python -m cuse.mcp_device`**
+   (`test_cu_next_daemon_mcp.py`):
+   - live: the server listed 21 tools over stdio;
+   - an `ask`-mode action with no one to ask was refused with the gate's reason.
+8. **Capability manifest** in the gate: tool families, apps by executable, background-only input;
+   unreadable means fail closed.
+
+**Measured**
+- **Read speed**, bulk against the old walk (median of 10 cold reads):
+  - Electron 0.16 s vs 1.15 s;
+  - Edge 0.34 vs 0.64;
+  - Excel 0.58 vs 1.51;
+  - Calculator 0.026 vs 0.058;
+  - Settings 0.48 vs 0.55.
+
+  Same controls each time. Details: `docs/compare-computer-use.md`, section 12.
+- **WGC:** 0.09-0.2 s for a window.
+- **Sight bench, own desktop, PC locked:** 29/30 (baseline 29/30).
+- **Live isolated browser start:** BadPasswordAttempts 0 → 0. Failed sign-ins over the session: 0.
+- **Full suite:** 2248 passed, 2 failed.
+  - The coords monitor test failed and is fixed.
+  - `test_10a_clipboard` fails because the Windows clipboard could not be opened at all on this PC
+    at the time (plain `Set-Clipboard` failed too): environmental, not these changes.
+
+**Untested / pending**
+- The elevated device worker live: it needs the owner's one click on Windows' prompt.
+- `bench_harness --set app` and `--set screen`, and the person-desktop sight bench: the PC was
+  locked. The app set ran 0/4 because every task correctly refused on the lock. Rerun them
+  unlocked.
+- The head-to-head with cua-driver: its build needs VS's Spectre-mitigated libs, or the owner's
+  yes to download the release binary. `scripts/bench_cua_h2h.py` is ready, and its cuse arm runs.
+- Driver images with a real vision driver (none configured).
+- MSAA on a real VCL-class window.
+- `screen_move` and scan codes in a real game.
+- The daemon in a live run.
+- MCP elicitation with a real client.
