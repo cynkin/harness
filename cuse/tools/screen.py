@@ -34,6 +34,7 @@ SETTLE = 0.45               # seconds after an action before the window is looke
 LIST_MAX = 40               # numbered regions listed in a reply
 NEAR_WORDS = 12             # OCR words "next to the target" given to the gate
 ANSWER_TOKENS = 400         # computer-use-next.md 2: room for a purposeful description (64 until 24 Nov)
+PICK_TOKENS = 64            # a mark pick or a point is a few numbers: the old cap, kept for them
 STOP = {"the", "a", "an", "button", "link", "tab", "icon", "field", "box", "on", "at", "in", "click", "press",
         "label", "labelled", "labeled", "named", "called", "text", "word", "words", "that", "says", "with",
         "of", "to", "item", "area", "region", "district", "menu", "option", "card", "control"}
@@ -201,7 +202,7 @@ def _data_uri(image) -> str:
     return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
 
 
-def ask_vision(ctx: Context, image, prompt: str, json_reply: bool = False) -> str:
+def ask_vision(ctx: Context, image, prompt: str, json_reply: bool = False, max_tokens: int = ANSWER_TOKENS) -> str:
     """One question about one picture to the `vision` role's chain, read on its own (an empty
     role never falls back to the driver, which cannot see). Any provider of the chain."""
     from .. import llm
@@ -209,7 +210,7 @@ def ask_vision(ctx: Context, image, prompt: str, json_reply: bool = False) -> st
     chain = llm.Chain([llm.Model(s, ctx.config) for s in specs], "vision")
     reply = chain.chat([{"role": "user", "content": [
         {"type": "text", "text": prompt},
-        {"type": "image_url", "image_url": {"url": _data_uri(image)}}]}], max_tokens=ANSWER_TOKENS, thinking="off",
+        {"type": "image_url", "image_url": {"url": _data_uri(image)}}]}], max_tokens=max_tokens, thinking="off",
         json_mode=json_reply)
     return reply.content or ""
 
@@ -235,7 +236,7 @@ def _pick_mark(ctx: Context, shot, regions, target: str):
         "Each numbered box marks a region of this window.\n" + sight.listing(regions)[:3000] +
         f"\n\nWhich number is: {target}?\nAnswer 0 unless one box is clearly it. "
         'Reply with only this JSON: {"index": <number>, "sure": <0 to 100>, "second": <the next most likely '
-        'number, or 0>}.'), json_reply=True)
+        'number, or 0>}.'), json_reply=True, max_tokens=PICK_TOKENS)
     m = re.search(r'"index"\s*:\s*(\d+)', raw) or re.search(r"\d+", raw)
     n = int(m.group(1) if m and m.groups() else m.group(0)) if m else 0
     picked = next((r for r in regions if r.n == n), None) if n else None
@@ -257,7 +258,8 @@ def _ground(ctx: Context, shot, target: str):
     small, k = _small(shot.image)
     raw = ask_vision(ctx, small, (
         f"This picture is {small.width} by {small.height} pixels. Where is: {target}? "
-        'Reply with only {"x": <int>, "y": <int>} for its centre, or {"x": -1, "y": -1} if it is not there.'))
+        'Reply with only {"x": <int>, "y": <int>} for its centre, or {"x": -1, "y": -1} if it is not there.'),
+        max_tokens=PICK_TOKENS)
     try:
         from agent.vision import _extract_xy
         x, y = _extract_xy(raw)
@@ -928,7 +930,8 @@ def screen_watch(args: dict, ctx: Context) -> ToolResult:
     if words and sending(ctx, shot):
         def ask(frame):
             small, _ = _small(frame)
-            raw = ask_vision(ctx, small, f"Has this happened in the picture: {until}? Answer only yes or no.")
+            raw = ask_vision(ctx, small, f"Has this happened in the picture: {until}? Answer only yes or no.",
+                             max_tokens=PICK_TOKENS)
             return raw.strip().lower().startswith("yes")
     elif words:
         until = "text:" + until             # no model may see it: its words must show
