@@ -35,7 +35,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 CUA_TOOLS = ["list_apps", "list_windows", "get_window_state", "get_accessibility_tree", "click", "double_click",
-             "right_click", "type_text", "type_text_chars", "press_key", "hotkey", "scroll", "drag", "set_value",
+             "right_click", "type_text", "press_key", "hotkey", "scroll", "drag", "set_value",
              "zoom", "get_screen_size", "get_cursor_position", "move_cursor", "invoke_menu", "launch_app",
              "bring_to_front", "get_config"]
 
@@ -50,20 +50,23 @@ def bad_passwords() -> int:
         return -1
 
 
-def manifest_file() -> str:
+def manifest_file(pid: int = 0, hwnd: int = 0) -> str:
+    """Bounded: only the tools below, and only the window under test."""
     path = Path(tempfile.gettempdir()) / "cuse-h2h-cua-manifest.yaml"
-    path.write_text("version: 3\nallow:\n  tools: [" + ", ".join(CUA_TOOLS) + "]\n", encoding="utf-8")
+    res = (f"resources:\n  desktop:\n    windows:\n      - pid: {pid}\n        window_id: {hwnd}\n"
+           if pid and hwnd else "")
+    path.write_text("version: 3\nexpires_after: 1h\nidle_timeout: 10m\n" + res + "allow:\n  tools: [" + ", ".join(CUA_TOOLS) + "]\n", encoding="utf-8")
     return str(path)
 
 
-def arm(name: str, cua: str):
+def arm(name: str, cua: str, pid: int = 0, hwnd: int = 0):
     from mcp import StdioServerParameters
     if name == "cuse":
         return StdioServerParameters(command=sys.executable, cwd=str(ROOT), args=[
             "-m", "cuse.mcp_device", "--no-elicit", "--mode", "goal", "--toolsets", "app"])
     env = {**os.environ, "CUA_DRIVER_RS_TELEMETRY_ENABLED": "0", "DO_NOT_TRACK": "1",
            "CUA_DRIVER_RS_UPDATE_CHECK": "false", "CUA_DRIVER_PERMISSION_MODE": "bounded",
-           "CUA_DRIVER_CAPABILITY_MANIFEST_FILE": manifest_file(), "CUA_DRIVER_CAPABILITY_MANIFEST_APPROVED": "1"}
+           "CUA_DRIVER_CAPABILITY_MANIFEST_FILE": manifest_file(pid, hwnd), "CUA_DRIVER_CAPABILITY_MANIFEST_APPROVED": "1"}
     return StdioServerParameters(command=cua, args=["mcp"], env=env)
 
 
@@ -97,7 +100,7 @@ async def measure(name: str, cua: str, hwnd: int, pid: int, title: str, n: int, 
     from mcp.client.stdio import stdio_client
     colds, warms, stats = [], [], {}
     for k in range(cold + 1):
-        async with stdio_client(arm(name, cua)) as (r, w):
+        async with stdio_client(arm(name, cua, pid, hwnd)) as (r, w):
             async with ClientSession(r, w) as s:
                 await s.initialize()
                 secs, stats = await one_read(s, name, hwnd, pid, title)
