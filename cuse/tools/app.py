@@ -29,6 +29,7 @@ import time
 from pathlib import Path
 
 from ..types import Context, Tool, ToolResult
+from . import app_elevated
 from . import app_render as render
 from .browser_render import clean, quote
 from .registry import params, register
@@ -363,8 +364,19 @@ def _local_driver(ctx: Context) -> bool:
 
 # ------------------------------------------------------------------ refusals
 
-def _refuse(text: str) -> ToolResult:
-    return ToolResult(text, ok=False, changed=False)
+# Typed refusals (docs/designs/computer-use-next.md item 5): every read or action that cannot
+# go ahead says why in one of these words, so the model knows what to do next.
+REFUSALS = ("elevated_window", "secure_desktop", "no_pattern", "stale_element", "offscreen",
+            "blocked_by_window", "timeout")
+
+
+def _refuse(text: str, code: str | None = None) -> ToolResult:
+    data = {}
+    if code:
+        assert code in REFUSALS, code
+        text = f"[refused: {code}] {text}"
+        data["refusal"] = code
+    return ToolResult(text, ok=False, changed=False, data=data)
 
 
 def _guard(ctx: Context, hwnd: int) -> ToolResult | None:
@@ -372,24 +384,32 @@ def _guard(ctx: Context, hwnd: int) -> ToolResult | None:
     a window run as administrator. A local-only app's text never goes to a hosted model."""
     if DESKTOP.uac():
         return _refuse("Windows is showing a UAC prompt or its sign-in screen: only the person can "
-                       "answer it, and cuse never elevates. Call ask_user to have them deal with it.")
+                       "answer it; cuse never reads, clicks or accepts it. Call ask_user to have them "
+                       "deal with it.", "secure_desktop")
     if DESKTOP.locked():
         return _refuse("The screen is locked: nothing can be read or pressed until the person unlocks "
-                       "it. Call ask_user.")
+                       "it. Call ask_user.", "secure_desktop")
     if not hwnd:
         return None
     if not DESKTOP.exists(hwnd):
         return _refuse("That window has closed: call app_list.")
-    if DESKTOP.elevated(DESKTOP.pid(hwnd)):
-        return _refuse(f"{quote(DESKTOP.title(hwnd), 80)} runs as administrator: Windows lets cuse "
-                       "neither read nor press anything in it, and cuse never elevates. Call ask_user "
-                       "to have the person do this part.")
+    if DESKTOP.elevated(DESKTOP.pid(hwnd)) and not _elevated_route(ctx, hwnd):
+        return _refuse(f"{quote(DESKTOP.title(hwnd), 80)} runs as administrator: Windows keeps a normal "
+                       "process from reading or pressing anything in it. With 'Allow administrator "
+                       "commands' ticked for the task, cuse works it through its admin helper; without "
+                       "it, call ask_user to have the person do this part.", "elevated_window")
     app = DESKTOP.app_of(hwnd)
     if app.lower() in {a.lower() for a in agent_config.LOCAL_ONLY_APPS} and not _local_driver(ctx):
         return _refuse(f"{app} is a local-only app (policy.toml): what it shows is never sent to a "
                        "hosted model, so it is not read here. Call ask_user to have the person do it, "
                        "or run with a local driver.")
     return None
+
+
+def _elevated_route(ctx: Context, hwnd: int) -> bool:
+    """Is there an elevated device worker for this task (section 4 of computer-use-next.md),
+    started by the admin helper after the person ticked "Allow administrator commands"?"""
+    return app_elevated.available(ctx)
 
 
 # ------------------------------------------------------------------ reading
@@ -423,7 +443,29 @@ def _register(ctx: Context, hwnd: int, win, state: dict) -> dict:
         c["sid"] = sid
         controls[sid] = c
     _st(ctx)["app_seen"] = {"hwnd": hwnd, "state": state, "controls": controls}
+    # Diff reads (computer-use-next.md item 3): each read has a number, and the last few are kept
+    # as {sid: line} so app_read(since=n) can say only what was added, changed or removed.
+    reads = _st(ctx).setdefault("app_reads", {}).setdefault(hwnd, {"n": 0, "kept": {}})
+    reads["n"] += 1
+    reads["kept"][reads["n"]] = {sid: render.line(c) for sid, c in controls.items()}
+    for old in [n for n in reads["kept"] if n <= reads["n"] - READS_KEPT]:
+        del reads["kept"][old]
+    state["read_id"] = reads["n"]
     return controls
+
+
+READS_KEPT = 8
+
+
+def diff_lines(old: dict, new: dict) -> list[str]:
+    """What changed between two reads' {sid: line}: added, changed, removed."""
+    added = [new[s] for s in new if s not in old]
+    changed = [new[s] for s in new if s in old and old[s] != new[s]]
+    removed = [s for s in old if s not in new]
+    out = ["+ " + line for line in added] + ["~ " + line for line in changed]
+    if removed:
+        out.append("- gone: " + ", ".join(f"[{s}]" for s in removed))
+    return out or ["(no control added, changed or removed)"]
 
 
 def _fill_values(win, state: dict) -> None:
@@ -450,8 +492,11 @@ def _others(ctx: Context, hwnd: int) -> int:
     return sum(1 for h in set(s["app_windows"]) | set(s["app_surfaces"]) if h != hwnd and DESKTOP.exists(h))
 
 
-def _full(ctx: Context, hwnd: int, state: dict, mode: str = "both") -> str:
-    return render.compact(state, mode, DESKTOP.app_of(hwnd), _others(ctx, hwnd))
+FULL_CAP = 5000         # app_read(full=true): controls listed at most
+
+
+def _full(ctx: Context, hwnd: int, state: dict, mode: str = "both", limit: int | None = None) -> str:
+    return render.compact(state, mode, DESKTOP.app_of(hwnd), _others(ctx, hwnd), limit=limit)
 
 
 def _fresh_read(ctx: Context) -> str:
@@ -588,16 +633,37 @@ def _name(c: dict) -> str:
 
 def _refused(c: dict, detail: dict, sig: str | None) -> ToolResult:
     why = detail.get("why") or "it could not be used"
+    code = None
     if why == "stale":
         text = f"control {c['sid']} changed since the window was read ({detail.get('now', '')}): read the window again (app_read)"
+        code = "stale_element"
     elif why == "covered":
         text = (f"control {c['sid']} is covered by {quote(detail.get('by') or 'something', 60)}: "
                 "answer or close that first, then try again")
+        code = "blocked_by_window"
     elif "no longer there" in why:
         text = f"control {c['sid']} is no longer there: read the window again (app_read)"
+        code = "stale_element"
     else:
         text = f"control {c['sid']} could not be used: {clean(why)[:200]}"
-    return ToolResult(text, ok=False, changed=False, signature=sig)
+        code = _refusal_of(why)
+    if code:
+        text = f"[refused: {code}] {text}"
+    return ToolResult(text, ok=False, changed=False, signature=sig, data={"refusal": code} if code else {})
+
+
+def _refusal_of(why: str) -> str | None:
+    """The refusal word for a failure the Window described in prose, when one fits."""
+    w = why.lower()
+    if "timed out" in w or "timeout" in w or "still waiting" in w:
+        return "timeout"
+    if "off screen" in w or "offscreen" in w or "outside" in w:
+        return "offscreen"
+    if "pattern" in w and ("not" in w or "no " in w):
+        return "no_pattern"
+    if "covered" in w or "in front" in w or "blocked" in w:
+        return "blocked_by_window"
+    return None
 
 
 def _new_windows(ctx: Context, hwnd: int, pid: int, before: set) -> list[int]:
@@ -879,10 +945,27 @@ def app_read(args: dict, ctx: Context) -> ToolResult:
         return r
     if (r := _guard(ctx, hwnd)):
         return r
+    if app_elevated.routes(ctx, hwnd):
+        return app_elevated.read(ctx, hwnd, args)
+    since = int(args.get("since") or 0)
+    full = bool(args.get("full"))
     win = _surface(ctx, hwnd)
-    state = _observe(ctx, hwnd, win)
+    win.full = full
+    try:
+        state = _observe(ctx, hwnd, win)
+    finally:
+        win.full = False
     _touch(ctx, hwnd)
-    text = _full(ctx, hwnd, state, mode)
+    reads = _st(ctx).get("app_reads", {}).get(hwnd, {"kept": {}})
+    if since and since in reads["kept"] and since != state["read_id"]:
+        lines = diff_lines(reads["kept"][since], reads["kept"][state["read_id"]])
+        text = "\n".join(render.header(state, DESKTOP.app_of(hwnd), _others(ctx, hwnd))
+                         + [f"READ {state['read_id']}: changes since read {since}"] + lines)
+        return ToolResult(text, signature=state["fingerprint"], data={"hwnd": hwnd, "read": state["read_id"]})
+    text = _full(ctx, hwnd, state, mode, limit=FULL_CAP if full else None)
+    gone = f" (read {since} is no longer kept: the whole window follows)" if since else ""
+    text += (f"\nREAD {state['read_id']}{gone}: app_read(since={state['read_id']}) later lists only "
+             "what changed")
     if _drawn(hwnd, state):
         # Its controls say almost nothing (docs/designs/vision-click.md): what it shows is drawn.
         # Worked by sight from here, so a bare app_click_at is refused for screen_click, which
@@ -891,7 +974,7 @@ def app_read(args: dict, ctx: Context) -> ToolResult:
         text += ("\nThis window names almost no controls: what it shows is drawn. Work it by sight: "
                  "screen_click(target=\"<the words or shape you want>\") finds and clicks it, and says "
                  "what changed; do not guess pixel points.")
-    return ToolResult(text, signature=state["fingerprint"], data={"hwnd": hwnd})
+    return ToolResult(text, signature=state["fingerprint"], data={"hwnd": hwnd, "read": state["read_id"]})
 
 
 FRAME = {"system", "minimize", "maximize", "restore", "close"}
@@ -1421,9 +1504,12 @@ TOOLS = [
      "with its default app. Returns the new window's read.",
      {"target": {"type": "string"}}, app_open, "act", open_facts),
     ("app_read", "Read an app window without touching it: 'controls' lists usable controls with ids, "
-     "'text' gives its text and what its fields hold, 'both' both.",
-     {"window": WINDOW, "mode": {"type": "string", "enum": ["controls", "text", "both"]}},
-     app_read, "read", None),
+     "'text' gives its text and what its fields hold, 'both' both. since=<READ number> lists only the "
+     "controls added, changed or removed since that read; full=true lists up to 5000 controls.",
+     {"window": WINDOW, "mode": {"type": "string", "enum": ["controls", "text", "both"]},
+      "since": {"type": "integer", "description": "a READ number from an earlier app_read, or 0"},
+      "full": {"type": "boolean", "description": "list every control, up to 5000"}},
+     app_read, "read", None, ("since", "full")),
     ("app_click", "Click a control (button, menu item, tab, list item, checkbox) of the window last used, "
      "by its id.", {"id": ID}, app_click, "act", control_facts),
     ("app_fill", "Replace what a text field of the window last used holds with `text`. Reports what the "
@@ -1446,6 +1532,6 @@ TOOLS = [
      "used). Never closes the person's own windows.", {"window": WINDOW}, app_close, "act", close_facts),
 ]
 
-for _name_, _desc, _props, _run, _effect, _facts in TOOLS:
-    register(Tool(name=_name_, description=_desc, parameters=params(_props), run=_safe(_name_, _run),
+for _name_, _desc, _props, _run, _effect, _facts, *_opt in TOOLS:
+    register(Tool(name=_name_, description=_desc, parameters=params(_props, *_opt), run=_safe(_name_, _run),
                   toolset="app", effect=_effect, available=available, facts=_facts))

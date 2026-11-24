@@ -193,6 +193,9 @@ INPUTS_PER_STEP = 5
 # Read an app's whole window with OCR too, for text UI Automation does not name
 # (agent/native/window.py); off: only where the tree is blank.
 WINDOW_OCR = os.environ.get("CUSE_WINDOW_OCR", "1") != "0"
+# One UI Automation cache request per window read (agent/native/bulk.py); the
+# element-by-element walk stays the fallback. CUSE_BULK_READS=0 turns it off.
+BULK_READS = os.environ.get("CUSE_BULK_READS", "1") != "0"
 SURE_OF_VALUE = 0.8
 # Websites a run may use, and ones it never may (browser-use's allowed_domains
 # and prohibited_domains), as site names: "booking.com". Empty ALLOWED_SITES

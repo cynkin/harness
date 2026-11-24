@@ -43,7 +43,7 @@ from PIL import ImageGrab
 
 from .. import clipboard, commands, config, marks, ollama, primitives, timing, vision
 from ..web.page import PageChanged
-from . import ocr
+from . import bulk, msaa, ocr
 
 user32 = ctypes.windll.user32
 user32.WindowFromPoint.argtypes = [wintypes.POINT]
@@ -101,7 +101,8 @@ MAX_DEPTH = 14
 # below its page, and 22 below Chrome's window, so a live run never saw it.
 # Inside a document the walk goes this far below the document instead.
 PAGE_DEPTH = 30
-MAX_CONTROLS = 200
+MAX_CONTROLS = 400          # computer-use-next.md section 2 (200 until 24 Nov)
+FULL_CONTROLS = 5000        # a full read (app_read full=true)
 # typesafe's press_offscreen: a control UI Automation knows but that is off the
 # screen (a row parked below a list's fold, a button scrolled out of a pane)
 # is offered as such, at most this many a read, never one already in view.
@@ -452,6 +453,9 @@ class Window:
         self._owed = None           # the person's window to put back once a menu the run opened closes
         self._owed_at = 0.0         # when it became owed: the person's own input since cancels it
         self._no_posts = set()      # windows that dropped a posted click, this run (escalate)
+        self.bulk = config.BULK_READS   # one cache request per window (bulk.py), the walk as fallback
+        self.cap_elements = 5000    # elements a bulk read fetches at most
+        self.read_how = ""          # how the last read was made: bulk, walk, timeout, fallback:...
 
     # ------------------------------------------------- the person's front kept
 
@@ -705,7 +709,22 @@ class Window:
             before, said, gaps, hidden = len(controls), len(words), len(self._gaps), len(self._hidden)
             f = w.BoundingRectangle
             self._frame = (f.left, f.top, f.right, f.bottom)
-            self._walk(w, 0, set(), controls, words, covered, inside, title, title)
+            # One cache request for the whole window (agent/native/bulk.py);
+            # the live element-by-element walk when it fails or hangs.
+            # A window whose large regions the last read folded is walked live: the walk skips
+            # them (outline first), while one cache request would fetch them all again.
+            use_bulk = getattr(self, "bulk", False) and not getattr(self, "_fold", None)
+            root = bulk.cached(w, cap=getattr(self, "cap_elements", 5000)) if use_bulk else None
+            self.read_how = bulk.last["how"] if use_bulk else "walk"
+            self._walk(root if root is not None else w, 0, set(), controls, words, covered, inside,
+                       title, title)
+            if len(controls) == before and w.ControlTypeName == "WindowControl" and not self._popup(w) \
+                    and not self._file_dialog(w, controls[before:]):
+                # Flat (one pane, nothing in it) or UIA hung: IAccessible may
+                # still name what the window shows (agent/native/msaa.py).
+                flat = root is not None and bulk.size(root) <= 3
+                if flat or self.read_how == "timeout":
+                    controls += self._msaa(w, title, covered, inside, len(controls))
             if covered:
                 del self._hidden[hidden:]           # behind a dialog: not pressed past it
             if self._file_dialog(w, controls[before:]):
@@ -730,7 +749,8 @@ class Window:
                 self._scrolls[f"s{len(self._scrolls) + 1}"] = (
                     (r.left, r.top, r.right, r.bottom), _clean(gap[0].Name) or "the list read from the screen")
         controls += self._off_screen(controls)
-        outlined = outline(controls, self.opened)
+        cap = FULL_CONTROLS if getattr(self, "full", False) else MAX_CONTROLS
+        outlined = outline(controls, self.opened, cap=cap)
         self._fold = self._to_fold(outlined)
         controls = outlined
         if config.WINDOW_OCR:
@@ -752,7 +772,7 @@ class Window:
         return {
             "url": self._address(controls), "title": (front.Name or "").strip(),
             "text": "\n".join(words)[:4000],
-            "controls": controls[:MAX_CONTROLS], "omitted": max(0, len(controls) - MAX_CONTROLS),
+            "controls": controls[:cap], "omitted": max(0, len(controls) - cap),
             "dialogs": dialogs, "popups": popups, "kept_local": kept_local,
             # A password box in a dialog is the app's own sign-in, not a pop-up.
             "passwords": self._passwords, "passwords_in_layers": 0,
@@ -1159,6 +1179,32 @@ class Window:
             rows.append(control)
         return rows
 
+    def _msaa(self, window, title, covered, inside, start):
+        """Rows for what IAccessible names in `window`, when UI Automation
+        gave nothing (agent/native/msaa.py). A press is accDoDefaultAction,
+        then a click at the row's centre."""
+        rows = []
+        for item in msaa.read(window.NativeWindowHandle):
+            if item["kind"] == "text" or not item["name"] or not item["enabled"] or not item["box"]:
+                continue
+            control = {"id": str(start + len(rows) + 1), "kind": "click" if item["kind"] != "fill" else "fill",
+                       "role": item["role"], "label": item["name"], "where": "in view",
+                       "seen": "by MSAA (IAccessible): UI Automation gave this window nothing"}
+            if item["kind"] == "fill":
+                control.update(secret="a password", value="") if item["password"]                     else control.update(value=item["value"] or "")
+            if covered:
+                control["covered_by"] = covered
+            if inside:
+                control["inside"] = inside
+            box = item["box"]
+            self.elements[control["id"]] = {"msaa": item, "box": box, "label": item["name"],
+                                            "role": item["role"],
+                                            "point": ((box[0] + box[2]) // 2, (box[1] + box[3]) // 2)}
+            rows.append(control)
+            if len(rows) >= MAX_CONTROLS:
+                break
+        return rows
+
     def _listed_options(self, combo):
         """A dropdown's options as UI Automation lists them while it is closed
         (a Win32 combo keeps its list in the tree), with no input; [] when it
@@ -1209,6 +1255,9 @@ class Window:
         if element is None:
             return False, {"why": "it is no longer there"}
         if isinstance(element, dict):
+            if element.get("msaa") is not None and control["kind"] == "click":
+                if msaa.press(element["msaa"]) is not False:
+                    return True, {"rung": "pattern", "via": "msaa"}
             if not self.background:
                 self._front()
             return self._click_seen(element)

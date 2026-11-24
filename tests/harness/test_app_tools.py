@@ -323,7 +323,9 @@ def test_ten_tools_registered_with_flat_schemas():
         t = get(n)
         assert t and t.toolset == "app", n
         p = t.parameters
-        assert p["required"] == list(p["properties"]) and p["additionalProperties"] is False
+        optional = {"since", "full"} if n == "app_read" else set()     # diff and full reads (24 Nov)
+        assert p["required"] == [k for k in p["properties"] if k not in optional]
+        assert p["additionalProperties"] is False
     assert {n for n in NAMES if get(n).effect == "read"} == {"app_list", "app_read"}
     assert all(get(n).facts for n in ("app_open", "app_click", "app_fill", "app_select", "app_key"))
 

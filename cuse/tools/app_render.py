@@ -10,7 +10,7 @@ import re
 
 from .browser_render import clean, quote, short
 
-MAX_CONTROLS = 150
+MAX_CONTROLS = 400      # listed at most (computer-use-next.md section 2; 150 until 24 Nov)
 VALUE = 80
 OPTIONS = 15
 NEW_SHOWN = 25
@@ -149,10 +149,11 @@ def field_texts(state: dict, cap: int) -> list[str]:
     return out
 
 
-def compact(state: dict, mode: str = "both", app: str = "", others: int = 0) -> str:
+def compact(state: dict, mode: str = "both", app: str = "", others: int = 0,
+            limit: int | None = None) -> str:
     out = header(state, app, others)
     if mode in ("controls", "both"):
-        out += control_lines(state)
+        out += control_lines(state, limit or MAX_CONTROLS)
     if mode in ("text", "both"):
         cap = TEXT_ONLY if mode == "text" else TEXT_BOTH
         body = body_text(state)

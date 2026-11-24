@@ -308,15 +308,36 @@ def window_pixels(handle):
     None when PrintWindow cannot draw it: its own pixels, whatever covers it."""
     rect = window_rect(handle) if _shown(handle) else None
     printed = _printed(handle) if rect is not None else None
-    if printed is None:
-        return None
+    if printed is None or printed[0].getcolors(1) is not None:      # one colour: it did not draw
+        # DirectComposition, GPU and some occluded windows: the compositor's own copy of the
+        # window through Windows.Graphics.Capture, before any crop of the screen
+        # (docs/designs/computer-use-next.md item 2). The callers' password blackout runs on it.
+        return _wgc_pixels(handle, rect) if rect is not None else None
     image, (ox, oy) = printed
-    if image.getcolors(1) is not None:               # one colour: it did not draw
-        return None
     left, top, right, bottom = rect
     k = _dpi_scale(handle)
     box = (round((left - ox) * k), round((top - oy) * k), round((right - ox) * k), round((bottom - oy) * k))
     return image.crop(box).resize((right - left, bottom - top)), rect
+
+
+WGC = os.environ.get("CUSE_WGC", "1") != "0"
+
+
+def _wgc_pixels(handle, rect):
+    """(the window through Windows.Graphics.Capture at the screen's scale, its rect), or None."""
+    if not WGC:
+        return None
+    try:
+        from .native import wgc
+        image = wgc.capture(handle)
+    except Exception:
+        return None
+    if image is None or image.getcolors(1) is not None:
+        return None
+    left, top, right, bottom = rect
+    if image.size != (right - left, bottom - top):
+        image = image.resize((right - left, bottom - top))
+    return image, rect
 
 
 class _LastInput(ctypes.Structure):
