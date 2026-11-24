@@ -303,7 +303,7 @@ function usageView(id, body) {
   const startedAt = s.started ? new Date(toMs(s.started)) : null;
   const endedAt = !isLive(status) && last?.t ? new Date(toMs(last.t)) : null;
   const roles = Object.entries(cfg.models || {}).map(([k, v]) => [k, k === 'driver' ? (start.model || model) : (v || [])[0]]).filter(([, v]) => v);
-  const ticks = [start.sign_ins === true ? 'Sign-ins on' : '', start.admin === true ? 'Administrator on' : ''].filter(Boolean);
+  const ticks = [start.sign_ins === true ? 'Sign-ins on' : '', start.admin === true ? 'Administrator on' : '', start.bot_checks === true ? 'Bot checks on' : ''].filter(Boolean);
   const nTasks = r.tasks?.length || 0;
   const summary = h('div', { class: 'det-summary' },
     h('section', { class: 'det-group' }, h('h3', { class: 'det-h' }, 'Task'),

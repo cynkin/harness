@@ -286,7 +286,7 @@ def _check_settings(body: dict, cfg) -> list[tuple[str, str, object]]:
                 raise ValueError("limits.cost: a number of US dollars above 0")
             edits.append(("limits", name, float(value)))
             continue
-        can_be_off = name in ("steps", "seconds", "tokens", "run_code")   # 0 = no limit (run_code: off)
+        can_be_off = name in ("steps", "seconds", "tokens", "run_code", "bot_checks", "driver_images", "review")   # 0 = off
         if name not in config_module.DEFAULT_LIMITS or not isinstance(value, int) or isinstance(value, bool) \
                 or value < 0 or (value == 0 and not can_be_off):
             raise ValueError(f"limits.{name}: a known limit with a whole number above 0"

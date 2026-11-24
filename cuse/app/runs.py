@@ -43,7 +43,7 @@ def untrusted_for_prompt(cfg, workdir) -> list[dict]:
                     "folder": str(workdir)})
     return out
 
-OPTIONS = ("mode", "driver", "workdir", "toolsets", "browser", "effort", "sign_ins", "admin", "profile")
+OPTIONS = ("mode", "driver", "workdir", "toolsets", "browser", "effort", "sign_ins", "admin", "bot_checks", "profile")
 
 
 class Deltas:
@@ -508,6 +508,7 @@ class Runs:
                  "toolsets": list(cfg.toolsets), "model": (cfg.chain("driver") or [None])[0],
                  "sign_ins": options.get("sign_ins") is True,
                  "admin": options.get("admin") is True,
+                 "bot_checks": options.get("bot_checks") is True,
                  "untrusted": untrusted_for_prompt(cfg, workdir),
                  "untrusted_line": config_mod.untrusted_line(cfg)}
         line = json.dumps(start, ensure_ascii=False, default=str)
@@ -535,6 +536,8 @@ class Runs:
                                 "security_auto": options.get("sign_ins") is True,
                                 # Tick B: administrator commands for this task (bridge.md 4).
                                 "admin_auto": options.get("admin") is True,
+                                # Tick D: solve CAPTCHAs and bot checks in this task (captcha.md).
+                                "bot_checks_auto": options.get("bot_checks") is True,
                                 "visible": cfg.browser.get("use") != "headless",
                                 "scheduled": bool(options.get("scheduled")),
                                 "board_box": live.boards,

@@ -338,7 +338,8 @@ def org_locks() -> dict:
     try:
         return dict(policy.read_org()[1])
     except Exception:
-        return {"security_auto": False, "admin_helper": False, "project_trust": False, "unreadable": True}
+        return {"security_auto": False, "admin_helper": False, "project_trust": False, "bot_checks": False,
+                "unreadable": True}
 
 
 _first = {"at": -1e9, "value": None, "key": None}

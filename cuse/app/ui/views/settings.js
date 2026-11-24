@@ -295,6 +295,17 @@ function desktopSection(cfg) {
     h('div', { class: 'row' }, button('Save desktop', () => saveSettings({ desktop: { handover: on.checked ? 'on' : 'off', handover_key: key.value.trim(), own: own.checked ? 'on' : 'off' } }, 'Desktop'), { kind: 'primary' })));
 }
 
+// Bot checks (docs/designs/captcha.md): one switch, saved at once, for every task from now on.
+function botChecksSection(cfg) {
+  const org = (state.info?.locks || {}).bot_checks === false;
+  const sw = h('input', { type: 'checkbox', role: 'switch', class: 'switch', checked: !org && Number(cfg.limits?.bot_checks || 0) !== 0, disabled: org,
+    onchange: (ev) => saveSettings({ limits: { bot_checks: ev.target.checked ? 1 : 0 } }, 'Bot checks') });
+  return section('Bot checks',
+    h('label', { class: 'check' }, sw, h('span', null, 'Solve CAPTCHAs and bot checks in every task')),
+    h('p', { class: 'small muted' }, org ? 'Set by your organization: bot checks are not solved by the agent.'
+      : 'Every kind, in the hidden browser and in sub-agents too. You are asked only for one-time codes, e-mail checks, payments and sign-ins not saved in Settings › Sign-ins. Sites use these checks to keep automation out: solving them may break their terms or get your account blocked.'));
+}
+
 function workspace() {
   const cfg = state.info?.config || {};
   const use = createSelect('Default browser context', BROWSERS, cfg.browser?.use || 'own');
@@ -307,6 +318,7 @@ function workspace() {
       h('div', { class: 'drow' }, h('dt', null, 'Project organization'), h('dd', null, 'Pins and the unsent task draft are kept on this device only.'))),
     ),
     desktopSection(cfg),
+    botChecksSection(cfg),
     section('Diagnostics', h('p', { class: 'small muted' }, 'The checks of cuse doctor: keys, each role’s model, the browser, Ollama, the home folder and the versions. Nothing is changed.'),
       h('div', { class: 'row' }, button('Run diagnostics', () => openDiagnostics(), { kind: 'quiet', icon: 'spark' }))));
 }

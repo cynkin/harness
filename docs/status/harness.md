@@ -424,3 +424,23 @@ Its "As built" section lists the files.
 - `screen_move` and scan codes in a real game.
 - The daemon in a live run.
 - MCP elicitation with a real client.
+
+## 24 Nov 2026 (late): bot checks, the finish-check switch, Claude Code comparison
+
+- **Bot checks** (`docs/designs/captcha.md`): one Settings switch (`[limits] bot_checks`) or the
+  task's tick lets every agent of a run solve every kind of CAPTCHA. This covers the hidden browser
+  and sub-agents. The agent asks the owner only for codes, e-mail checks, payments and sign-ins
+  that are not in the vault.
+  - New tools `browser_look` and `browser_point` (`cuse/tools/browser_sight.py`): page vision, and
+    click or drag at a place through CDP.
+  - Tests: `test_bot_checks.py`, 13.
+  - Untested live: no third-party CAPTCHA is used. The local fixture run is still to do.
+- **Finish check:** a switch, `[limits] review` (0 = off), and the bench flag `--no-review`.
+  - Its cost over 104 reviewed runs: median 49k tokens, 30% of tokens and 33% of cost per run
+    (`scripts/finish_check_cost.py`).
+  - The bench with it on and off is running: mixed and hard sets.
+- **Comparison and design:** `docs/compare-claude-code.md`, and `docs/designs/claude-code-adoption.md`
+  (10 items in order, plus a note on DeepSeek V4.1-Flash-1017 and hosted search).
+- `test_screen_tools.py`: the fakes take the `max_tokens` argument added in a531016.
+- **Suite:** 2,293 pass. `test_10a_clipboard` fails intermittently (another process holds the
+  clipboard).

@@ -147,6 +147,8 @@ def prepare(args: dict, ctx: Context, limits: dict | None = None, kind: str = "d
     seed = {"provider_for": ctx.state["provider_for"]} if "provider_for" in ctx.state else {}
     from ..gate import person_texts
     seed["person_texts"] = person_texts(ctx)    # the gate trusts these words, not the task
+    if ctx.state.get("bot_checks_auto"):        # captcha.md: the person's tick covers the children too
+        seed["bot_checks_auto"] = True
     if agent is not None and sc["tools"]:
         seed["only_tools"] = sc["tools"]
     if own_agent:

@@ -542,6 +542,15 @@ class Run:
 
     # ---- start --------------------------------------------------------------------------------
 
+    def bot_checks(self) -> bool:
+        """The agent may solve bot checks in this run (docs/designs/captcha.md). Locks are read
+        only when it is on."""
+        from . import bot_checks
+        state, switch = self.ctx.state, bot_checks.switch_on(self.ctx.config)
+        if not (switch or state.get("bot_checks_auto")):
+            return False
+        return bot_checks.may_solve(state, switch, bot_checks.org_locks()) == ""
+
     def begin(self, extra: str) -> None:
         """A new run writes the fixed prefix; a resumed one gets its plan and notes back; a
         follow-up gets them too, then the person's new request at the end of the history (the
@@ -551,7 +560,12 @@ class Run:
             if self.lazy and self.set_names():
                 sets = "; ".join(f"{s} — {registry.SET_LINES[s]}" for s in self.set_names())
                 extra = "\n\n".join(p for p in (extra.strip(), prompts.TOOL_SETS.format(sets=sets)) if p)
+            solve = self.bot_checks()
+            if solve:
+                extra = "\n\n".join(p for p in (extra.strip(), prompts.BOT_CHECKS) if p)
             self.session.append("system", content=prompts.SYSTEM)
+            if solve:
+                self.session.append("bot_checks", on=True)
             self.session.append("user", content=prompts.goal_message(self.ctx.goal, extra, str(self.ctx.workdir)),
                                 turn=1, **({"effort": self.effort} if self.effort else {}))
             self.hook("run_start")

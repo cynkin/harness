@@ -42,6 +42,8 @@ DEFAULT_LIMITS = {
     "step_tokens": 16_000, "tasks": 20,
     "run_code": 1, "code_calls": 200, "code_seconds": 300,  # run-code.md: on for large models with the sandbox
     "driver_images": 1,     # computer-use-next.md 2: screenshots to a driver whose profile has vision = true
+    "review": 1,            # verification.md: 0 = no acceptance list and no review of finish (cheap check only)
+    "bot_checks": 0,        # captcha.md: 1 = every run solves CAPTCHAs and bot checks itself (Settings switch)
 }
 DEFAULT_LIMIT_BY = "cost"
 DEFAULT_COST = 2.00                             # USD per run, when [limits] cost is not written

@@ -521,6 +521,8 @@ def run_task(task: Task, workdir: Path, args, rep: int) -> dict:
             cfg.limits["replay"] = 0        # do_steps stays; no macro is offered (bridge.md section 3)
         if getattr(args, "run_code", False):
             cfg.limits["run_code"] = 1      # offer run_code (run-code.md); the approver is unchanged
+        if getattr(args, "no_review", False):
+            cfg.limits["review"] = 0        # no acceptance list, no review of finish (to measure what they buy)
         if task.driver or args.driver:
             cfg.models["driver"] = [task.driver or args.driver]
         if hasattr(cfg, "memory"):
@@ -651,6 +653,7 @@ def main(argv=None) -> int:
                     help="wait between tasks, so browsers started one after another do not pile up")
     ap.add_argument("--no-replay", action="store_true", help="offer no replay macros (to measure what they save)")
     ap.add_argument("--run-code", action="store_true", help="offer run_code (programs that call tools) to the driver")
+    ap.add_argument("--no-review", action="store_true", help="no acceptance list and no review of finish")
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--seed-check", action=argparse.BooleanOptionalAction, default=True,
                     help="refuse to run when a new browser profile cannot be seeded (default on)")

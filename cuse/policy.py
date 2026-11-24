@@ -39,6 +39,7 @@ LOCKS = {                                           # key -> (type check, what i
     "remote": (lambda v: isinstance(v, bool), "true or false"),
     "security_auto": (lambda v: isinstance(v, bool), "true or false"),
     "admin_helper": (lambda v: isinstance(v, bool), "true or false"),
+    "bot_checks": (lambda v: isinstance(v, bool), "true or false"),
 }
 
 
