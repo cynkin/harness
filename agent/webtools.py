@@ -27,8 +27,13 @@ SEARCH = "https://html.duckduckgo.com/html/"
 TAGS = re.compile(r"<[^>]+>")
 LINK = re.compile(r'<a\b[^>]*href=["\']([^"\'#]+)["\'][^>]*>(.*?)</a>', re.S | re.I)
 FILES = re.compile(r"\.(exe|msi|zip|7z|cab|inf|pdf|iso|dmg|pkg|tar\.gz|whl)(\?|$)", re.I)
-PAGE_CHARS = 3000
-MAX_LINKS = 40
+
+
+def _limit(key: str):
+    """The limit `key` (Settings > Limits), read when used; None means no limit. Imported
+    here, not at the top: cuse imports agent, and this must not make a cycle."""
+    from cuse import limits
+    return limits.get(None, key)
 
 
 def _text(fragment):
@@ -60,7 +65,7 @@ def search(query, results=8, timeout=15):
 
 def page(url, timeout=20):
     """(title, text, [(link text, address)]) of the page at `url`. Links to
-    files come first, then the rest, MAX_LINKS in all.
+    files come first, then the rest, web.max_links in all.
 
     A site that turns plain requests away (intel.com: 403) or fills its page
     in with JavaScript (nvidia.com's driver pages: a template) is read again
@@ -118,7 +123,7 @@ def read(source, base):
             seen.add(href)
             links.append(("(in the page)", href))
     links.sort(key=lambda l: not FILES.search(urlparse(l[1]).path))
-    return title, _text(body)[:PAGE_CHARS], links[:MAX_LINKS]
+    return title, _text(body)[:_limit("web.read_chars")], links[:_limit("web.max_links")]
 
 
 def download(url, path, log=print, timeout=60):

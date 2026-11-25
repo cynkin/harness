@@ -30,6 +30,7 @@ import unicodedata
 from pathlib import Path
 
 from . import seal
+from .. import limits as catalogue
 
 FILE = "devices.dat"
 LOG = ("runs", "remote-log.jsonl")
@@ -54,6 +55,32 @@ CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"                   # no 0/O, 1
 CODE_LENGTH = 10
 _NAME_BAD = re.compile(r"[\x00-\x1f\x7f<>]")
 _proof_lock = threading.Lock()  # one verifier at a time: Argon2id takes memory
+# The constants above are the defaults; Settings › Limits (cuse/limits.py) may change them, read at
+# use time through _limit. The catalogue's floors hold: a safety counter is never below 1, the
+# iterations never below 600,000 and the password never shorter than 8 (docs/designs/limits.md).
+
+
+def _limit(key: str, default):
+    """[limits] key from the current config when cuse.toml sets it (floor and ceiling applied),
+    else default, the module constant (today's behaviour; a test may patch it)."""
+    cfg = catalogue.current()
+    table = getattr(cfg, "limits", None)
+    if isinstance(table, dict) and key in table:
+        got = catalogue.get(cfg, key)
+        return default if got is None else got
+    return default
+
+
+def lock_times() -> tuple[float, float]:
+    """(first lock-out, longest lock-out) in seconds. Never 0: a lock-out of no time would make
+    failed unseals unlimited guesses, whatever cuse.toml says."""
+    first = max(1.0, float(_limit("devices.lock_first", LOCK_FIRST)))
+    return first, max(first, float(_limit("devices.lock_max", LOCK_MAX)))
+
+
+def counter(key: str, default: int) -> int:
+    """A security counter (failed tries before a lock): at least 1, never unlimited."""
+    return max(1, int(_limit(key, default)))
 
 
 def b64(data: bytes) -> str:
@@ -110,7 +137,7 @@ def _best_alg() -> tuple[str, dict]:
         from cryptography.hazmat.primitives.kdf.argon2 import Argon2id  # noqa: F401
         return "argon2id", dict(ARGON2)
     except ImportError:
-        return "pbkdf2-sha256", {"iterations": PBKDF2_ITERATIONS}
+        return "pbkdf2-sha256", {"iterations": max(PBKDF2_ITERATIONS, int(_limit("devices.pbkdf2_iterations", PBKDF2_ITERATIONS)))}
 
 
 def _dpapi(data: bytes, protect: bool) -> bytes:
@@ -247,9 +274,10 @@ class Devices:
             if rec is None:
                 return False
             rec["fails"] = int(rec.get("fails") or 0) + 1
-            if rec["fails"] >= MAX_UNSEAL_FAILS:
+            if rec["fails"] >= counter("devices.max_unseal_fails", MAX_UNSEAL_FAILS):
                 n = int(rec.get("lockouts") or 0)
-                rec["locked_until"] = self.clock() + min(LOCK_MAX, LOCK_FIRST * (2 ** min(n, 16)))
+                first, most = lock_times()
+                rec["locked_until"] = self.clock() + min(most, first * (2 ** min(n, 16)))
                 rec["lockouts"], rec["fails"] = n + 1, 0
             self._save()
             return self._locked(rec, self.clock())
@@ -278,7 +306,7 @@ class Devices:
             rec["last_seen"] = now
             changed = bool(rec.get("fails") or rec.get("lockouts"))
             rec["fails"] = rec["lockouts"] = 0      # five failures in a row shut it out
-            if changed or now - self._seen_saved.get(rec["id"], 0) >= SEEN_EVERY:
+            if changed or now - self._seen_saved.get(rec["id"], 0) >= _limit("devices.seen_every", SEEN_EVERY):
                 self._seen_saved[rec["id"]] = now
                 self._save()
 
@@ -314,17 +342,21 @@ class Devices:
 
     def set_password(self, did: str, password: str) -> None:
         password = str(password or "")
-        if len(password) < MIN_PASSWORD or len(password) > 256:
-            raise ValueError(f"A phone password has {MIN_PASSWORD} to 256 characters.")
+        shortest = max(MIN_PASSWORD, int(_limit("devices.min_password", MIN_PASSWORD)))
+        if len(password) < shortest or len(password) > 256:
+            raise ValueError(f"A phone password has {shortest} to 256 characters.")
         salt, salt2 = os.urandom(16), os.urandom(16)
-        h = phone_hash(password, salt, PHONE_ITERATIONS)
+        # Read now and kept with this password: a later change of the setting never breaks it (the
+        # phone is told the stored count, and check_proof uses the stored verifier parameters).
+        iterations = int(_limit("devices.phone_iterations", PHONE_ITERATIONS))
+        h = phone_hash(password, salt, iterations)
         alg, params = _best_alg()
         verifier = _verifier(h, salt2, alg, params)
         with self.lock:
             rec = self.data["devices"].get(str(did or ""))
             if rec is None:
                 raise KeyError("no such device")
-            rec["password"] = {"salt": b64(salt), "iterations": PHONE_ITERATIONS, "alg": alg, "params": params,
+            rec["password"] = {"salt": b64(salt), "iterations": iterations, "alg": alg, "params": params,
                                "salt2": b64(salt2), "verifier": b64(verifier)}
             rec["pw_fails"], rec["pw_locked"] = 0, False
             self._save()
@@ -379,7 +411,7 @@ class Devices:
                         self._save()
                     return True
                 rec["pw_fails"] = int(rec.get("pw_fails") or 0) + 1
-                if rec["pw_fails"] >= MAX_PROOF_FAILS:
+                if rec["pw_fails"] >= counter("devices.max_proof_fails", MAX_PROOF_FAILS):
                     rec["pw_locked"] = True
                 self._save()
                 return False
@@ -399,8 +431,9 @@ class Devices:
         now = self.clock()
         with self.lock:
             self._pairing("")           # drop the expired
-            self.pairings[did] = {"id": did, "code": code, "created": now, "expires": now + PAIR_SECONDS, "claimed": None}
-        return {"id": did, "code": code, "expires_in": PAIR_SECONDS, "pc": b64(self.pc_public())}
+            lasts = float(_limit("devices.pair_seconds", PAIR_SECONDS))
+            self.pairings[did] = {"id": did, "code": code, "created": now, "expires": now + lasts, "claimed": None}
+        return {"id": did, "code": code, "expires_in": lasts, "pc": b64(self.pc_public())}
 
     def claim(self, code: str, public: bytes, name: str, key: bytes) -> str | None:
         """A phone that knows the code asks to pair: its device id, or None. A second claim of a
@@ -414,7 +447,7 @@ class Devices:
                     continue
                 if p["claimed"] is None and not p.get("contested"):
                     p["claimed"] = {"pk": b64(public), "name": clean_name(name), "key": key, "at": self.clock()}
-                    p["expires"] = self.clock() + CONFIRM_SECONDS
+                    p["expires"] = self.clock() + float(_limit("devices.confirm_seconds", CONFIRM_SECONDS))
                     return p["id"]
                 p["contested"], p["claimed"] = True, None
                 return None
@@ -424,7 +457,7 @@ class Devices:
     def note_pair_failure(self) -> None:
         with self.lock:
             self.pair_fails += 1
-            if self.pair_fails >= MAX_PAIR_FAILS:
+            if self.pair_fails >= counter("devices.max_pair_fails", MAX_PAIR_FAILS):
                 self.pairings.clear()
                 self.pair_fails = 0
 
@@ -456,9 +489,11 @@ class Devices:
             got = re.sub(r"\s", "", str(check or "")).upper()[:4]
             if len(got) != 4 or not hmac.compare_digest(want.encode(), got.encode()):
                 p["tries"] = int(p.get("tries") or 0) + 1
-                if p["tries"] >= CONFIRM_TRIES:
+                tries = counter("devices.confirm_tries", CONFIRM_TRIES)
+                if p["tries"] >= tries:
                     del self.pairings[p["id"]]
-                    raise ValueError("Wrong three times: the pairing is cancelled. Make a new code.")
+                    raise ValueError(("Wrong three times" if tries == 3 else f"Wrong {tries} times")
+                                     + ": the pairing is cancelled. Make a new code.")
                 raise ValueError("Those are not the first four characters the phone shows.")
             if any(r["pk"] == c["pk"] for r in self.data["devices"].values()):
                 del self.pairings[p["id"]]

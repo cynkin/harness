@@ -45,8 +45,19 @@ JobObjectExtendedLimitInformation = 9
 JOB_OBJECT_LIMIT_ACTIVE_PROCESS = 0x00000008
 JOB_OBJECT_LIMIT_JOB_MEMORY = 0x00000200
 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
-ACTIVE_PROCESSES = 64
-JOB_MEMORY = 2 * 1024 ** 3
+ACTIVE_PROCESSES = 64                   # [limits] sandbox.processes
+JOB_MEMORY = 2 * 1024 ** 3              # [limits] sandbox.memory_bytes
+
+
+def job_limits(processes: int | None = None, memory: int | None = None) -> tuple[int, int]:
+    """The job's (processes, memory): what the caller asks (run_code: its own code.* limits), else
+    [limits] sandbox.processes and sandbox.memory_bytes, read now through the catalogue."""
+    from .. import limits
+    if processes is None:
+        processes = limits.get(None, "sandbox.processes")
+    if memory is None:
+        memory = limits.get(None, "sandbox.memory_bytes")
+    return int(processes), int(memory)
 UI_LIMITS = {"HANDLES": 0x1, "READCLIPBOARD": 0x2, "WRITECLIPBOARD": 0x4, "SYSTEMPARAMETERS": 0x8,
              "DISPLAYSETTINGS": 0x10, "GLOBALATOMS": 0x20, "DESKTOP": 0x40, "EXITWINDOWS": 0x80}
 # Checked on this PC (16 Nov): PowerShell 5.1 and Python start with every one of these set.
@@ -479,12 +490,14 @@ class Sandbox:
 
     def start(self, command_line: str, cwd, *, env: dict, network: bool = False,
               stdin: bytes | None = None, live: bool = False, keep_stderr: bool = False,
-              processes: int = ACTIVE_PROCESSES, memory: int = JOB_MEMORY) -> Process:
+              processes: int | None = None, memory: int | None = None) -> Process:
         """Start `command_line` in the container, in a job, its output (stdout and stderr) on one pipe.
         live=True: a two-way pipe for a long-lived program (an MCP server): `proc.stdin` stays
         open for writing, and stderr has a pipe of its own, read and dropped; with keep_stderr it
         is `proc.stderr` instead, for the caller to read (run_code). processes and memory: the
-        job's limits (run_code: 1 process, 512 MB)."""
+        job's limits (run_code: 1 process, 512 MB); None: [limits] sandbox.processes and
+        sandbox.memory_bytes."""
+        processes, memory = job_limits(processes, memory)
         if processes < 1 or memory < 64 * 1024 ** 2:
             raise ValueError("a job needs at least one process and 64 MB")
         sa = SECURITY_ATTRIBUTES(ctypes.sizeof(SECURITY_ATTRIBUTES), None, True)
@@ -585,7 +598,8 @@ class Sandbox:
         return Process(pi, job, msvcrt.open_osfhandle(out_r.value, os.O_RDONLY))
 
     @staticmethod
-    def _job(processes: int = ACTIVE_PROCESSES, memory: int = JOB_MEMORY):
+    def _job(processes: int | None = None, memory: int | None = None):
+        processes, memory = job_limits(processes, memory)
         job = k32.CreateJobObjectW(None, None)
         if not job:
             raise ctypes.WinError(ctypes.get_last_error())

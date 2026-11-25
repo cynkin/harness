@@ -86,7 +86,7 @@ def schema_tokens(tools: list[Tool]) -> int:
     return context.estimate([{"content": json.dumps(schemas(tools))}])
 
 
-def lazy_wanted(tools: list[Tool], profile: dict, mode: str) -> bool:
+def lazy_wanted(tools: list[Tool], profile: dict, mode: str, config=None) -> bool:
     """Whether a run starts with only the core tools: [limits] tool_loading "lazy" forces it,
     "all" forbids it; "auto" turns it on for a profile with max_tools, or a full list over
     LAZY_TOKENS_HOSTED (a profile without max_tools)."""
@@ -94,7 +94,8 @@ def lazy_wanted(tools: list[Tool], profile: dict, mode: str) -> bool:
         return mode == "lazy"
     if profile.get("max_tools"):
         return True
-    return schema_tokens(tools) > LAZY_TOKENS_HOSTED
+    from .. import limits
+    return schema_tokens(tools) > limits.get(config, "model.lazy_tokens_hosted")
 
 
 def stub_schemas(tools: list[Tool]) -> list[dict]:

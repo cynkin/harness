@@ -8,15 +8,20 @@ from __future__ import annotations
 
 import re
 
+from .. import limits
 from .browser_render import clean, quote, short
 
-MAX_CONTROLS = 400      # listed at most (computer-use-next.md section 2; 150 until 24 Nov)
-VALUE = 80
-OPTIONS = 15
-NEW_SHOWN = 25
-TEXT_BOTH = 3000
-TEXT_ONLY = 8000
-FIELD_TEXT = 3000       # a long field's whole value (a document), in TEXT
+# The caps are read from the limits catalogue each time they are used (Settings > Limits);
+# `render.NEW_SHOWN` and the others still work for callers, as the value now.
+_KEYS = {"MAX_CONTROLS": "apps.max_controls", "VALUE": "apps.value_chars", "OPTIONS": "apps.options",
+         "NEW_SHOWN": "apps.new_shown", "TEXT_BOTH": "apps.text_both", "TEXT_ONLY": "apps.text_only",
+         "FIELD_TEXT": "apps.field_text"}
+
+
+def __getattr__(name):
+    if name in _KEYS:
+        return limits.get(None, _KEYS[name])
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 ICONS = re.compile("[-]")     # icon-font glyphs apps put in names: no meaning as text
@@ -42,13 +47,14 @@ def line(c: dict, one_cover: bool = False) -> str:
     out = f"[{c['sid']}] {kind_word(c)} {quote(label)}"
     value = c.get("value")
     if c["kind"] in ("fill", "select") and value and not c.get("secret"):
-        out += f" = {quote(value, VALUE)}"
+        out += f" = {quote(value, limits.get(None, 'apps.value_chars'))}"
     if "checked" in c and c["kind"] != "fill":
         out += " = on" if c["checked"] else " = off"
     if c["kind"] == "select" and c.get("options"):
         names = [short(clean(o["label"]), 40) for o in c["options"]]
-        more = f" | +{len(names) - OPTIONS} more" if len(names) > OPTIONS else ""
-        out += " {" + " | ".join(names[:OPTIONS]) + more + "}"
+        options = limits.get(None, "apps.options")
+        more = f" | +{len(names) - options} more" if len(names) > options else ""
+        out += " {" + " | ".join(names[:options]) + more + "}"
     flags = [k for k in ("selected", "pressed") if c.get(k)]
     if "expanded" in c:
         flags.append("open" if c["expanded"] else "closed")
@@ -67,10 +73,12 @@ def line(c: dict, one_cover: bool = False) -> str:
     return out
 
 
-def kept(controls: list[dict], limit=MAX_CONTROLS) -> tuple[list[dict], int]:
+def kept(controls: list[dict], limit=None) -> tuple[list[dict], int]:
     """At most `limit` controls, in window order: a dialog's first, then fields and dropdowns,
     then what is on screen, then what is off it. Returns (kept, how many left out)."""
-    if len(controls) <= limit:
+    if limit is None:
+        limit = limits.get(None, "apps.max_controls")
+    if limit is None or len(controls) <= limit:
         return controls, 0
     order = ([c for c in controls if c.get("inside")]
              + [c for c in controls if c["kind"] in ("fill", "select")]
@@ -83,7 +91,7 @@ def kept(controls: list[dict], limit=MAX_CONTROLS) -> tuple[list[dict], int]:
     return [c for c in controls if id(c) in keep], len(controls) - len(keep)
 
 
-def control_lines(state: dict, limit=MAX_CONTROLS) -> list[str]:
+def control_lines(state: dict, limit=None) -> list[str]:
     rows = state.get("controls") or []
     shown, left = kept(rows, limit)
     covers = {c["covered_by"] for c in rows if c.get("covered_by")}
@@ -141,9 +149,9 @@ def field_texts(state: dict, cap: int) -> list[str]:
     out = []
     for c in state.get("controls") or ():
         value = c.get("value") or ""
-        if c["kind"] == "fill" and not c.get("secret") and len(value) > VALUE:
+        if c["kind"] == "fill" and not c.get("secret") and len(value) > limits.get(None, "apps.value_chars"):
             body = clean(value.replace("\r\n", "\n").replace("\r", "\n"))
-            if len(body) > cap:
+            if cap and len(body) > cap:
                 body = body[:cap].rstrip() + f"\n[cut at {cap:,} of {len(value):,} characters]"
             out.append(f"FIELD [{c['sid']}] {quote(c.get('label') or '', 60)} holds:\n{body}")
     return out
@@ -153,12 +161,12 @@ def compact(state: dict, mode: str = "both", app: str = "", others: int = 0,
             limit: int | None = None) -> str:
     out = header(state, app, others)
     if mode in ("controls", "both"):
-        out += control_lines(state, limit or MAX_CONTROLS)
+        out += control_lines(state, limit)
     if mode in ("text", "both"):
-        cap = TEXT_ONLY if mode == "text" else TEXT_BOTH
+        cap = limits.get(None, "apps.text_only" if mode == "text" else "apps.text_both")
         body = body_text(state)
-        if len(body) > cap:
+        if cap and len(body) > cap:
             body = body[:cap].rstrip() + f"\n[cut at {cap:,} of {len(body):,} characters]"
         out += ["TEXT", body or "(no other text)"]
-        out += field_texts(state, cap)
+        out += field_texts(state, limits.get(None, "apps.field_text") if mode == "both" else cap)
     return "\n".join(out)

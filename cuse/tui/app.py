@@ -34,7 +34,17 @@ from . import theme as theme_module
 from .approver import KEYS, TuiApprover, YesApprover
 from .render import Renderer
 
-STOP_WAIT = 5.0          # seconds a stopping run gets to close what it opened, when leaving
+STOP_WAIT = 5.0          # seconds a stopping run gets to close what it opened, when leaving (run.stop_wait)
+
+
+def _stop_wait() -> float:
+    """[limits] run.stop_wait when the current config sets it, else STOP_WAIT."""
+    from .. import limits
+    cfg = limits.current()
+    table = getattr(cfg, "limits", None)
+    if isinstance(table, dict) and "run.stop_wait" in table:
+        return float(limits.get(cfg, "run.stop_wait"))
+    return STOP_WAIT
 _DONE, _STOP, _LEAVE = object(), object(), object()
 
 
@@ -405,7 +415,7 @@ class Conversation:
                 elif isinstance(got, str):
                     self._typed(got, approver, inbox)
             if left:
-                thread.join(STOP_WAIT)
+                thread.join(_stop_wait())
             else:
                 thread.join()
         sess.listener = None

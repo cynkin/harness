@@ -74,6 +74,8 @@ STRICTER_UP = "The gate's own input: it may only be raised (stricter)."
 STRICTER_DOWN = "The gate's own input: it may only be lowered (stricter)."
 GUESSES = "A security counter: 0 never means unlimited guesses."
 OUTSIDE = "Protects the PC from outside requests: 0 means the built-in maximum, not unlimited."
+WALL = ("A wall of the run_code sandbox: the program cannot start other processes, which would run "
+        "unseen by the gate (run-code.md). Fixed at 1.")
 NEXT_RUN = ""
 
 
@@ -108,7 +110,6 @@ _ENTRIES = [
     _L("tool_loading", "auto", MODEL, "choice", "How tools are offered: all at once, lazily, or chosen automatically.",
        choices=("auto", "lazy", "all")),
     _L("model.network_wait", 60.0, MODEL, "seconds", "How long a model call waits for the network to come back."),
-    _L("model.lazy_tokens", 12_000, MODEL, "tokens", "Tool list size above which a local model gets tools lazily."),
     _L("model.lazy_tokens_hosted", 40_000, MODEL, "tokens", "Tool list size above which a hosted model gets tools lazily."),
     _L("model.advice_words", 120, MODEL, "count", "Words of advice the advisor gives a stuck run."),
     # ---- Context and memory
@@ -218,16 +219,20 @@ _ENTRIES = [
     _L("shell.default_timeout", 60, SHELL, "seconds", "How long a shell command runs when no timeout is asked."),
     _L("shell.max_timeout", 600, SHELL, "seconds", "The longest timeout a shell command may ask for."),
     _L("shell.output_chars", 40_000, SHELL, "chars", "Characters of a command's output kept from one call.", off=True),
-    _L("code.memory_bytes", 512 * MiB, SHELL, "bytes", "Memory a run_code program may use."),
-    _L("code.processes", 1, SHELL, "count", "Processes a run_code program may run."),
+    _L("code.memory_bytes", 512 * MiB, SHELL, "bytes", "Memory a run_code program may use.", floor=64 * MiB,
+       note="A job needs at least 64 MB."),
+    _L("code.processes", 1, SHELL, "count", "Processes a run_code program may run.", floor=1, ceiling=1,
+       note=WALL),
     _L("code.lines", 20, SHELL, "count", "Call lines shown in a run_code result."),
     _L("code.line_chars", 160, SHELL, "chars", "Characters of each of those lines."),
     _L("code.stderr_chars", 2000, SHELL, "chars", "Characters of stderr shown when a program fails."),
     _L("code.keep_bytes", 4_000_000, SHELL, "bytes", "Bytes of a program's output kept (the rest counted, its tail kept)."),
     _L("code.tail_bytes", 65_536, SHELL, "bytes", "Bytes of the output's tail kept."),
     _L("code.reply_chars", 8_000_000, SHELL, "chars", "Characters of one tool result handed to a program."),
-    _L("sandbox.processes", 64, SHELL, "count", "Processes a sandboxed command may run at once."),
-    _L("sandbox.memory_bytes", 2 * GiB, SHELL, "bytes", "Memory a sandboxed command may use."),
+    _L("sandbox.processes", 64, SHELL, "count", "Processes a sandboxed command may run at once.", floor=1,
+       note="A job needs at least one process."),
+    _L("sandbox.memory_bytes", 2 * GiB, SHELL, "bytes", "Memory a sandboxed command may use.", floor=64 * MiB,
+       note="A job needs at least 64 MB."),
     _L("elevated.idle", 600, SHELL, "seconds", "The admin helper ends after this long without a command."),
     _L("elevated.lifetime", 1800, SHELL, "seconds", "The admin helper ends after this long, whatever happens."),
     _L("elevated.output_chars", 20_000, SHELL, "chars", "Characters of an admin command's output."),
@@ -313,7 +318,7 @@ _ENTRIES = [
     _L("devices.seen_every", 60.0, PHONE, "seconds", "A phone's last-seen time is written at most this often."),
     _L("telegram.message_chars", 4000, PHONE, "chars", "Characters of one Telegram message; longer ones are split.",
        floor=100, ceiling=4096, note="Telegram's own limit is 4096."),
-    _L("telegram.answer_chars", 3500, PHONE, "chars", "Characters of a run's answer sent to Telegram.", off=True),
+    _L("telegram.answer_chars", 0, PHONE, "chars", "Characters of a run's answer sent to Telegram (0: all of it, in parts).", off=True),
     _L("telegram.button_chars", 190, PHONE, "chars", "Characters of the note shown after a button press.", floor=1,
        ceiling=200, note="Telegram's own limit is 200."),
     _L("telegram.poll_seconds", 25.0, PHONE, "seconds", "Telegram's long poll for new messages."),

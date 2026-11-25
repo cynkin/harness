@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import prompts
+from . import limits, prompts
 
 CAP = 8000                      # characters of each file
 NAMES = ("CUSE.md", "AGENTS.md", "CLAUDE.md")
@@ -23,8 +23,9 @@ def _read(path: Path) -> str:
         text = path.read_text(encoding="utf-8", errors="replace").strip()
     except OSError:
         return ""
-    if len(text) > CAP:
-        text = text[:CAP] + CUT.format(n=len(text), cap=CAP)
+    cap = limits.get(None, "context.instructions_chars")      # None: the whole file
+    if cap and len(text) > cap:
+        text = text[:cap] + CUT.format(n=len(text), cap=cap)
     return text
 
 

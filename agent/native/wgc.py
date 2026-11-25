@@ -22,7 +22,15 @@ from ctypes import POINTER, byref, c_int32, c_uint32, c_void_p, wintypes
 from PIL import Image
 
 HRESULT = ctypes.c_long
-WAIT = 1.0                  # seconds for the first frame
+
+
+def _limit(key: str):
+    """The limit `key` (Settings > Limits), read when used; None means no limit. Imported
+    here, not at the top: cuse imports agent, and this must not make a cycle."""
+    from cuse import limits
+    return limits.get(None, key)
+
+
 BGRA = 87                   # DirectXPixelFormat.B8G8R8A8UIntNormalized
 
 _lock = threading.Lock()
@@ -214,9 +222,10 @@ def _capture(hwnd, wait):
             _release(obj)
 
 
-def capture(hwnd, wait=WAIT):
+def capture(hwnd, wait=None):
     """The window `hwnd` as WGC sees it (a PIL RGB image at its pixel size), or None."""
     start = time.perf_counter()
+    wait = _limit("sight.first_frame") if wait is None else wait
     with _lock:
         try:
             ctypes.windll.combase.RoInitialize(1)       # multithreaded; already set is fine

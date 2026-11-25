@@ -22,6 +22,8 @@ import sqlite3
 import threading
 from pathlib import Path
 
+from . import limits
+
 INDEX = "index.db"
 RESULT_CHARS = 2000
 TEXT_CHARS = 8000               # any one row; a model's essay is not worth more
@@ -67,7 +69,7 @@ def _rows(events: list[dict]) -> tuple[dict, list[tuple[int, str, str]]]:
     def add(seq, kind, text):
         text = str(text or "").strip()
         if text:
-            docs.append((seq, kind, text[:TEXT_CHARS]))
+            docs.append((seq, kind, text[:limits.get(None, "search.text_chars")]))
 
     for e in events:
         seq, kind = e.get("seq", 0), e.get("type")
@@ -92,7 +94,7 @@ def _rows(events: list[dict]) -> tuple[dict, list[tuple[int, str, str]]]:
                 add(seq, "call", f"{fn.get('name') or ''} {args}")
         elif kind == "tool":
             content = e.get("content")
-            add(seq, "result", (content if isinstance(content, str) else json.dumps(content))[:RESULT_CHARS])
+            add(seq, "result", (content if isinstance(content, str) else json.dumps(content))[:limits.get(None, "search.result_chars")])
         elif kind == "end":
             meta["status"] = str(e.get("status") or "")
             meta["answer"] = str(e.get("answer") or "")

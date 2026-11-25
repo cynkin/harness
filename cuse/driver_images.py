@@ -3,7 +3,7 @@
 A tool that looked at a window (screen_find, screen_read, look) may leave the picture it used,
 password fields already blacked out, as `data["image_path"]` with `data["surface"]`. When the
 driver's profile says `vision = true` and `[limits] driver_images` is not 0, the latest picture of
-each surface goes to the driver as an image part, long edge at most LONG_EDGE px, in a user
+each surface goes to the driver as an image part, long edge at most sight.long_edge px, in a user
 message right after the tool results it belongs to. An older picture of the same surface is not
 sent again; one line says a newer one replaced it (the "latest per surface" rule of observations).
 
@@ -15,7 +15,13 @@ import base64
 import io
 from pathlib import Path
 
-LONG_EDGE = 1568
+
+
+def __getattr__(name):
+    if name == "LONG_EDGE":                 # the limit sight.long_edge, read when asked
+        from . import limits
+        return limits.get(None, "sight.long_edge")
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def wanted(profile: dict, config) -> bool:
@@ -34,9 +40,11 @@ def data_uri(path: str | Path) -> str | None:
         image = Image.open(path).convert("RGB")
     except Exception:
         return None
+    from . import limits
+    edge = limits.get(None, "sight.long_edge")
     long_edge = max(image.size)
-    if long_edge > LONG_EDGE:
-        k = LONG_EDGE / long_edge
+    if long_edge > edge:
+        k = edge / long_edge
         image = image.resize((round(image.width * k), round(image.height * k)))
     buf = io.BytesIO()
     image.save(buf, "PNG")

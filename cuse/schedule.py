@@ -20,6 +20,8 @@ import sys
 import tomllib
 from pathlib import Path
 
+from . import limits
+
 EVERY = ("day", "weekday", "week", "hour")
 SCHEDULE_MODES = ("plan", "ask", "edits")          # never "goal": nobody is there to read the goal's yes
 ID = re.compile(r"^[0-9a-f]{6}$")
@@ -194,8 +196,8 @@ def add_next(root, parent_id: str, goal: str, run_at: dt.datetime, *, system: bo
         raise ScheduleError("Scheduled runs are paused (cuse schedule resume), so no next run is set.")
     parent = get(root, parent_id)
     chain = int(parent.get("chain") or 0) + 1
-    if chain > MAX_CHAIN:
-        raise ScheduleError(f"A chain stops after {MAX_CHAIN} self-set runs.")
+    if chain > limits.get(None, "schedule.max_chain"):
+        raise ScheduleError(f"A chain stops after {limits.get(None, 'schedule.max_chain')} self-set runs.")
     s = validate({"goal": goal, "every": "once", "run_at": run_at.isoformat(), "mode": parent.get("mode"),
                   "workdir": parent.get("workdir"), "toolsets": parent.get("toolsets"),
                   "active_from": parent.get("active_from"), "active_to": parent.get("active_to"),

@@ -29,7 +29,7 @@ from pathlib import Path
 
 DEVICE_TOOLSETS = ("app", "screen")
 EXTRA_TOOLS = ("look",)
-ELICIT_WAIT = 300               # seconds the person has to answer a question from the gate
+ELICIT_WAIT = 300               # seconds the person has to answer a question from the gate ([limits] device.elicit_wait)
 PY_TYPES = {"string": str, "integer": int, "boolean": bool, "number": float, "array": list, "object": dict}
 
 
@@ -56,6 +56,8 @@ class Device:
         self.ctx = Context(goal=goal, session=self.session, workdir=Path.cwd(), config=self.config)
         self.ctx.gate = Gate(self.config, None)
         self.ctx.approver = approver
+        if isinstance(approver, ElicitApprover) and approver.config is None:
+            approver.config = self.config
         # Never the elevated helper from here: the admin tick is the person's, in a visible session.
         self.ctx.state.update(driver_sees=bool(images), mcp_device=True, admin_auto=False, visible=False)
         self.tools = {t.name: t for t in registry.tools_for(list(toolsets))
@@ -131,6 +133,7 @@ class ElicitApprover:
     def __init__(self, loop):
         self.loop = loop
         self.ctx = None                     # the MCP request context of the call under way
+        self.config = None                  # the Device's config, for [limits] device.elicit_wait
 
     def ask(self, tool, args, decision) -> str:
         if self.ctx is None:
@@ -144,7 +147,8 @@ class ElicitApprover:
                    "Allow it this once?")
         try:
             fut = asyncio.run_coroutine_threadsafe(self.ctx.elicit(message, Answer), self.loop)
-            got = fut.result(ELICIT_WAIT)
+            from . import limits
+            got = fut.result(limits.get(self.config, "device.elicit_wait"))
         except Exception:
             return "no"
         data = getattr(got, "data", None)

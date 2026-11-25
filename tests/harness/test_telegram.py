@@ -298,11 +298,13 @@ def test_end_of_run_message_is_sent(make):
     assert any(r["action"] == "sent a run's end" and r["session"] == sid for r in log_rows(c))
 
 
-def test_a_long_answer_is_cut(make, monkeypatch):
+def test_a_long_answer_arrives_whole_in_parts(make, monkeypatch):
+    # limits.md: telegram.answer_chars is off by default, so the whole answer goes, split at 4096
     c = make()
     c.tg._end("nosuch", {"status": "done", "answer": "x" * 9000})
-    msg = c.fake.wait_sent(lambda b: b["text"].startswith("Run done"))[0]
-    assert msg["text"].count("x") == tg.ANSWER_CAP and "whole answer is at the PC" in msg["text"]
+    c.fake.wait_sent(lambda b: b["text"].startswith("Run done"))
+    sent = [b["text"] for b in c.fake.sent() if "text" in b]
+    assert sum(t.count("x") for t in sent) >= 9000 and all(len(t) <= 4096 for t in sent)
 
 
 def test_goal_is_refused_below_the_start_level_and_runs_in_ask_mode_at_it(make):

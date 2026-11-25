@@ -11,7 +11,7 @@ import { showResult, openDiagnostics } from './sheets.js';
 import { qrMatrix } from '../vendor/qrcode.js';
 
 const SECTIONS = [
-  ['models', 'Models and keys', 'cpu'], ['permissions', 'Permissions', 'shield'], ['signins', 'Sign-ins', 'key'], ['devices', 'Devices', 'globe'], ['channels', 'Channels', 'send'], ['trust', 'Trust', 'shield'], ['limits', 'Limits', 'gauge'], ['alllimits', 'All limits', 'gauge'],
+  ['models', 'Models and keys', 'cpu'], ['permissions', 'Permissions', 'shield'], ['signins', 'Sign-ins', 'key'], ['devices', 'Devices', 'globe'], ['channels', 'Channels', 'send'], ['trust', 'Trust', 'shield'], ['limits', 'Limits', 'gauge'],
   ['workspace', 'Workspace', 'folder'], ['memory', 'Memory', 'bookmark'], ['skills', 'Skills', 'book'], ['connections', 'Connections', 'branch'], ['plugins', 'Plugins', 'layers'],['appearance', 'Appearance', 'sun'], ['about', 'About', 'info'],
 ];
 // Where the agent browses, with what each choice means for the person.
@@ -33,7 +33,8 @@ export function mountSettings() {
   el.root.addEventListener('keydown', (ev) => { if (ev.key === 'Tab') trapIn(ev, el.root); });
   document.getElementById('layer').append(el.shade);
   on(['view', 'section'], render);
-  on(['info'], () => { if (state.view === 'settings' && ['models', 'permissions', 'limits', 'workspace', 'about'].includes(state.section)) render(); });
+  // Limits is rebuilt on new info only while it holds no unsaved change (a rebuild would lose it).
+  on(['info'], () => { if (state.view === 'settings' && ['models', 'permissions', 'limits', 'workspace', 'about'].includes(state.section) && !(state.section === 'limits' && limitsUi.dirty)) render(); });
 }
 
 let before = null;
@@ -57,7 +58,7 @@ function render() {
   clear(el.root, nav, h('div', { class: 'set-scroll' }, el.page));
   const title = SECTIONS.find(([k]) => k === state.section)?.[1] || '';
   el.page.append(h('h1', { class: 'set-title' }, title));
-  ({ models, permissions, signins, devices, channels, trust, limits, alllimits, workspace, memory, skills, connections, plugins, appearance, about })[state.section]?.();
+  ({ models, permissions, signins, devices, channels, trust, limits, workspace, memory, skills, connections, plugins, appearance, about })[state.section]?.();
   if (had) (nav.querySelector(`[data-k="${had}"]`) || nav.querySelector('.set-link.on'))?.focus();
 }
 
@@ -232,7 +233,9 @@ function ruleList(items, label) {
   };
 }
 
-// --- Limits ---
+// --- Limits (docs/designs/limits.md): one page. The Run group opens with the run's budget (steps,
+// minutes, tokens, cost and what caps the spend), saved as before through /api/settings; every
+// other cap follows, grouped, from GET /api/limits.
 
 // Steps, minutes and tokens may be left empty: no limit (saved as 0, looser-limits.md).
 const OPTIONAL = new Set(['steps', 'seconds', 'tokens']);
@@ -240,12 +243,11 @@ const LIMITS = [
   ['steps', 'Steps per run', 'The most model calls one run may make. Empty: no limit.', 1],
   ['seconds', 'Minutes per run', 'A run stops after this long. Empty: no limit.', 60],
   ['tokens', 'New tokens per run', 'Prompt and reply tokens; cache hits not counted. Empty: no limit.', 1],
-  ['approval_seconds', 'Seconds to answer a request', 'An unanswered request counts as no.', 1],
-  ['context_tokens', 'Context size', 'Older results are shortened above this.', 1],
-  ['result_chars', 'Characters kept per result', 'Longer tool results are cut to this.', 1],
 ];
+// Shown in the budget block, so not again as catalogue rows.
+const BUDGET_KEYS = new Set(['steps', 'seconds', 'tokens', 'cost', 'limit_by']);
 
-function limits() {
+function runBudget() {
   const lim = state.info?.config?.limits || {};
   const inputs = {};
   // Tokens and Cost ($) show together: a run stops at whichever it reaches first
@@ -260,7 +262,7 @@ function limits() {
     return h('div', { class: 'limit-row', dataset: { k } }, h('div', null, h('div', null, t), h('div', { class: 'small muted' }, d)), inputs[k]);
   });
   rows.splice(LIMITS.findIndex(([k]) => k === 'tokens') + 1, 0, costRow);
-  el.page.append(section('', h('div', { class: 'limits' }, rows), h('div', { class: 'row' }, button('Save limits', () => {
+  return h('div', { class: 'run-budget' }, h('div', { class: 'limits' }, rows), h('div', { class: 'row' }, button('Save run budget', () => {
     const out = {};
     for (const [k, , , scale] of LIMITS) {
       const v = parseInt(inputs[k].value, 10);
@@ -270,15 +272,16 @@ function limits() {
       const c = parseFloat(cost.value);
       if (c > 0) { out.limit_by = 'both'; out.cost = c; } else out.limit_by = 'tokens';
     }
-    saveSettings({ limits: out }, 'Limits');
-  }, { kind: 'primary' }))));
+    saveSettings({ limits: out }, 'Run budget');
+  }, { kind: 'primary' })));
 }
 
-// --- All limits (docs/designs/limits.md): every cap in cuse, grouped, from GET /api/limits ---
+// --- every other cap in cuse, grouped, from GET /api/limits ---
 
+const RUN_GROUP = 'Run';
 const UNIT_WORDS = { count: '', chars: 'characters', tokens: 'tokens', bytes: 'bytes', seconds: 'seconds', ms: 'ms', px: 'px',
   ratio: '0 to 1', percent: '%', usd: 'US$', switch: '', choice: '' };
-const limitsUi = { open: new Set(), query: '' };      // kept while Settings stays open
+const limitsUi = { open: new Set([RUN_GROUP]), query: '', dirty: false };      // kept while Settings stays open
 
 const fmtNum = (v) => (typeof v === 'number' ? v.toLocaleString() : String(v));
 function limitNotes(l) {
@@ -290,7 +293,8 @@ function limitNotes(l) {
   return out.join(' · ');
 }
 
-async function alllimits() {
+async function limits() {
+  limitsUi.dirty = false;
   const slot = h('div', null, skeleton(10));
   el.page.append(slot);
   let data;
@@ -354,21 +358,23 @@ async function alllimits() {
     }
     for (const g of groups) {
       const shown = g.rows.filter((x) => !x.r.hidden).length;
-      g.box.hidden = shown === 0;
+      g.box.hidden = shown === 0 && !(g.name === RUN_GROUP && !limitsUi.query);
       g.count.textContent = `${shown}${g.rows.some((x) => x.r.classList.contains('custom')) ? ' · changed from default' : ''}`;
       if (limitsUi.query) g.box.open = shown > 0;
     }
     const n = Object.keys(edits).length;
+    limitsUi.dirty = n > 0;
     save.disabled = n === 0;
     status.textContent = n ? `${n} unsaved change${n === 1 ? '' : 's'}` : '';
   }
 
   const groups = data.groups.map((name) => {
-    const gRows = data.limits.filter((l) => l.group === name).map(row);
+    const gRows = data.limits.filter((l) => l.group === name && !BUDGET_KEYS.has(l.key)).map(row);
     rows.push(...gRows);
     const count = h('span', { class: 'small muted' });
+    const budget = name === RUN_GROUP ? runBudget() : null;
     const box = h('details', { class: 'lim-group', open: limitsUi.open.has(name) },
-      h('summary', null, h('span', { class: 'lim-group-name' }, name), count), h('div', { class: 'limits' }, gRows.map((x) => x.r)));
+      h('summary', null, h('span', { class: 'lim-group-name' }, name), count), budget, h('div', { class: 'limits' }, gRows.map((x) => x.r)));
     box.addEventListener('toggle', () => { if (!limitsUi.query) { if (box.open) limitsUi.open.add(name); else limitsUi.open.delete(name); } });
     return { name, box, count, rows: gRows };
   });

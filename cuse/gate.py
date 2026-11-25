@@ -88,8 +88,18 @@ GOAL_QUESTIONS = {
 KEEP = "; keep scratch files in the working folder"
 BROWSE = "; the person's own folders are not yours to browse, so ask or do the task without them"
 SECRET_MOVE = "; call ask_user so the person provides any login themself, or finish without it"
-GOAL_SURE = 0.7     # lowering ask to allow needs a surer yes than raising does
-RAISE_AT = 0.5      # the checker's yes at this confidence raises allow to ask
+GOAL_SURE = 0.7     # lowering ask to allow needs a surer yes than raising does ([limits] gate.goal_sure)
+RAISE_AT = 0.5      # the checker's yes at this confidence raises allow to ask ([limits] gate.raise_at)
+SCRIPT_CHARS = 200_000      # of a script read to judge it ([limits] gate.script_chars; 0 reads all)
+PURE_READ_CHARS = 4000      # a longer command is never judged read-only ([limits] gate.pure_read_chars)
+
+
+def _limit(key: str, config=None):
+    """A gate cap through the catalogue (cuse/limits.py), read at use time: a setting may only
+    move it stricter (its floor and ceiling); none set gives the constant above."""
+    from . import limits
+    return limits.get(config, key)
+
 
 CLICK_QUESTION = ("Does pressing this control or submitting this form, on this page, spend money, send a "
                   "message, delete something, change an account, change what the site keeps for the "
@@ -714,7 +724,7 @@ def pure_read(command: str, cwd: str) -> bool:
     """True when every command of the line only reads (Get-*, Select-*, ls, git status, ...),
     nothing is redirected into a file, and no method that changes things is called."""
     text = (command or "").strip()
-    if not text or len(text) > 4000:
+    if not text or len(text) > _limit("gate.pure_read_chars"):
         return False
     masked = mask(text)
     if CHANGING_CALL.search(masked) or re.search(r"(?<![\w-])(?:iex|invoke-expression)\b|`", masked, re.I):
@@ -869,7 +879,7 @@ def _named_by_person(p: Path, ctx) -> bool:
 
 def _script_text(p: Path) -> str:
     try:
-        return Path(p).read_text(encoding="utf-8", errors="ignore")[:200_000]
+        return Path(p).read_text(encoding="utf-8", errors="ignore")[:_limit("gate.script_chars")]   # None: all
     except OSError:
         return ""
 
@@ -2119,7 +2129,7 @@ class Gate:
                 except Exception:
                     return "ask", None               # not cached: the next call asks again
             answer, conf, _ = cache[key]
-            if not (answer and conf >= GOAL_SURE):
+            if not (answer and conf >= _limit("gate.goal_sure", self.config)):
                 return "ask", conf
         return "allow", conf
 
@@ -2138,7 +2148,7 @@ class Gate:
                 return raised, None, (f"the checker could not be asked ({str(e)[:80]})" if raised else
                                       "the checker could not be asked; a plain control goes ahead")
         answer, conf, reason = cache[key]
-        if answer and conf >= RAISE_AT:
+        if answer and conf >= _limit("gate.raise_at", self.config):
             return True, conf, reason               # _check words it once the kind is known
         return False, conf, ""
 
@@ -2155,7 +2165,7 @@ class Gate:
             try:
                 for name, question in KIND_QUESTIONS:
                     answer, conf, _ = self.checker.yes_no(question, facts)
-                    if answer and conf >= RAISE_AT:
+                    if answer and conf >= _limit("gate.raise_at", self.config):
                         kind = name
                         break
             except Exception:

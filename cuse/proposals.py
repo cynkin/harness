@@ -14,7 +14,7 @@ import json
 import re
 from collections import Counter
 
-from . import prompts, skills
+from . import limits, prompts, skills
 
 LONG_RUN = 15           # more steps than this is worth a look
 FAILED_CALLS = 3        # failed calls of one tool
@@ -45,8 +45,8 @@ def worth_proposing(session) -> bool:
     refused = any(e["type"] == "verify" and not e.get("ok") for e in events)
     failed = Counter(e.get("name") for e in events if e["type"] == "tool" and not e.get("ok")
                      and e.get("name") != "finish")
-    many_failed = any(n >= FAILED_CALLS for n in failed.values())
-    return stalled or refused or many_failed or int(end.get("steps") or 0) > LONG_RUN
+    many_failed = any(n >= limits.get(None, "skills.failed_calls") for n in failed.values())
+    return stalled or refused or many_failed or int(end.get("steps") or 0) > limits.get(None, "skills.long_run")
 
 
 def _arg(value) -> str:

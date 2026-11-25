@@ -41,6 +41,13 @@ EFFECTS = ("read", "act", "write", "exec", "external")
 TRANSPORTS = ("http", "sse")            # `transport` of a remote server; left out: http, then sse
 LOGIN_SECONDS = 300                     # how long `cuse mcp login` waits for the browser's answer
 HTTP_SECONDS = 15                       # one request of the sign-in (discovery, register, token)
+# The numbers above are the defaults of [limits] mcp.* (cuse/limits.py); code reads `_limit`.
+
+
+def _limit(key: str, config=None):
+    """[limits] mcp.<key> through the catalogue, read at use time (None: the current config)."""
+    from . import limits
+    return limits.get(config, f"mcp.{key}")
 BASE_ENV = ("PATH", "SYSTEMROOT", "TEMP", "TMP", "USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA",
             "PYTHONPATH")
 _CONTROL = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|[\x00-\x1f\x7f-\x9f]")
@@ -194,11 +201,12 @@ def tool_name(server: str, tool: str) -> str:
     return re.sub(r"[^a-z0-9_]", "_", f"mcp_{server}_{tool}".lower())
 
 
-def clean_description(server: str, text: str) -> str:
+def clean_description(server: str, text: str, config=None) -> str:
     """The server's description is untrusted: no control characters, one line, capped."""
     text = " ".join(_CONTROL.sub(" ", text or "").split())
-    if len(text) > DESCRIPTION_CHARS:
-        text = text[:DESCRIPTION_CHARS - 1].rstrip() + "…"
+    most = _limit("description_chars", config)
+    if len(text) > most:
+        text = text[:max(0, most - 1)].rstrip() + "…"
     return f'(from the MCP server "{server}") {text}'.rstrip()
 
 
@@ -236,7 +244,7 @@ def check(name: str, entry) -> str:
     bad = [e for e in effects if e not in EFFECTS]
     if bad:
         return f"effect {bad[0]!r} is not one of {', '.join(EFFECTS)}"
-    timeout = entry.get("timeout", CALL_SECONDS)
+    timeout = entry.get("timeout", 1)             # left out: [limits] mcp.call_seconds, at call time
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
         return "timeout must be a positive number of seconds"
     return ""
@@ -293,13 +301,15 @@ class Manager:
             self.failed.clear()
 
     def _reap(self) -> None:
-        """Every 30 s: stop servers nobody called for IDLE_SECONDS."""
+        """Every 30 s: stop servers nobody called for [limits] mcp.idle_seconds (0: never)."""
         import time as _t
         while True:
             _t.sleep(30)
             with self._lock:
+                idle = _limit("idle_seconds", self._config)
                 for name, s in list(self.servers.items()):
-                    if s.session is not None and s.used and _t.monotonic() - s.used > IDLE_SECONDS:
+                    if (idle is not None and s.session is not None and s.used
+                            and _t.monotonic() - s.used > idle):
                         self._stop_one(s)
                         self.servers.pop(name, None)
                         self.idle_stopped.add(name)
@@ -355,7 +365,7 @@ class Manager:
                 server.root = getattr(config, "root", None)
                 todo.append(server)
             if todo:
-                results = self._call(self._start_all(todo), START_SECONDS + 10)
+                results = self._call(self._start_all(todo), _limit("start_seconds", config) + 10)
                 for server, error in zip(todo, results):
                     if error:
                         self.errors[server.name] = error
@@ -371,13 +381,14 @@ class Manager:
         ready = asyncio.get_running_loop().create_future()
         server.done = asyncio.Event()
         server.task = asyncio.create_task(self._serve(server, ready))
+        seconds = _limit("start_seconds", self._config)
         try:
-            await asyncio.wait_for(asyncio.shield(ready), START_SECONDS)
+            await asyncio.wait_for(asyncio.shield(ready), seconds)
             return ""
         except asyncio.TimeoutError:
             server.task.cancel()
             _kill(server.pids)
-            return f"did not start within {START_SECONDS} s"
+            return f"did not start within {seconds} s"
         except Exception as e:  # noqa: BLE001 - any failure to start is reported, not raised
             return _plain(e)
 
@@ -520,7 +531,7 @@ class Manager:
             async with contextlib.AsyncExitStack() as stack:
                 if kind == "sse":
                     from mcp.client.sse import sse_client
-                    read, write = await stack.enter_async_context(sse_client(url, auth=auth, timeout=START_SECONDS))
+                    read, write = await stack.enter_async_context(sse_client(url, auth=auth, timeout=_limit("start_seconds", self._config)))
                 else:
                     from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
                     client = await stack.enter_async_context(create_mcp_http_client(auth=auth))
@@ -548,7 +559,7 @@ class Manager:
 
     def _revive(self, name: str) -> str:
         """A server that died or was stopped for idling: start it again. Idle stops always
-        restart; a dead server gets RESTARTS tries a run, each after a longer wait. "" when it
+        restart; a dead server gets [limits] mcp.restarts tries a run, each after a longer wait. "" when it
         is running again, else why not."""
         import time as _t
         with self._lock:
@@ -557,8 +568,9 @@ class Manager:
             idle = name in self.idle_stopped
             if not idle:
                 n = self.restarts.get(name, 0)
-                if n >= RESTARTS:
-                    self.failed[name] = f"stopped {RESTARTS} times; off until the next run"
+                most = _limit("restarts", self._config)
+                if n >= most:
+                    self.failed[name] = f"stopped {most} times; off until the next run"
                     return self.failed[name]
                 self.restarts[name] = n + 1
                 wait = RESTART_WAIT[min(n, len(RESTART_WAIT) - 1)]
@@ -579,7 +591,7 @@ class Manager:
             if s.stale and s.session is not None:
                 s.stale = False
                 try:
-                    s.listed = list(self._call(s.session.list_tools(), CALL_SECONDS).tools)
+                    s.listed = list(self._call(s.session.list_tools(), _limit("call_seconds", self._config)).tools)
                     done.append(name)
                 except Exception:  # noqa: BLE001
                     pass
@@ -590,8 +602,8 @@ class Manager:
         server = self.servers.get(name)
         if server is None or server.session is None:
             return []
-        got = self._call(server.session.list_prompts(), CALL_SECONDS)
-        return [{"name": p.name, "description": clean_description(name, getattr(p, "description", "") or ""),
+        got = self._call(server.session.list_prompts(), _limit("call_seconds", self._config))
+        return [{"name": p.name, "description": clean_description(name, getattr(p, "description", "") or "", self._config),
                  "arguments": [a.name for a in getattr(p, "arguments", None) or []]}
                 for p in getattr(got, "prompts", []) or []]
 
@@ -600,7 +612,7 @@ class Manager:
         server = self.servers.get(name)
         if server is None or server.session is None:
             raise MCPConfigError(f'the MCP server "{name}" is not running')
-        got = self._call(server.session.get_prompt(prompt, arguments), CALL_SECONDS)
+        got = self._call(server.session.get_prompt(prompt, arguments), _limit("call_seconds", self._config))
         parts = []
         for m in getattr(got, "messages", []) or []:
             c = getattr(m, "content", None)
@@ -612,7 +624,7 @@ class Manager:
         if server is None or server.session is None:
             return ToolResult(f'The MCP server "{name}" is not running.', ok=False)
         try:
-            listed = self._call(server.session.list_resources(), CALL_SECONDS)
+            listed = self._call(server.session.list_resources(), _limit("call_seconds", self._config))
         except Exception as e:  # noqa: BLE001
             return ToolResult(f'"{name}" lists no resources: {_plain(e)}.', ok=False)
         rows = [f"{r.uri}  {getattr(r, 'name', '') or ''}  {getattr(r, 'description', '') or ''}"[:300]
@@ -625,7 +637,7 @@ class Manager:
             return ToolResult(f'The MCP server "{name}" is not running.', ok=False)
         server.used = __import__("time").monotonic()
         try:
-            got = self._call(server.session.read_resource(uri), CALL_SECONDS)
+            got = self._call(server.session.read_resource(uri), _limit("call_seconds", self._config))
         except Exception as e:  # noqa: BLE001
             return ToolResult(f'Reading {uri} from "{name}" failed: {_plain(e)}.', ok=False)
         parts = []
@@ -662,7 +674,7 @@ class Manager:
                     schema = getattr(listed, "input_schema", None) or getattr(listed, "inputSchema", None)
                     schema = schema if isinstance(schema, dict) else None
                     size = len(json.dumps(schema)) if schema is not None else 0
-                    if not schema or schema.get("type") != "object" or size >= SCHEMA_BYTES:
+                    if not schema or schema.get("type") != "object" or size >= _limit("schema_bytes", config):
                         skipped.append(listed.name)
                         continue
                     sha = digest(listed.name, listed.description or "", schema)
@@ -683,7 +695,7 @@ class Manager:
                     origin[full] = f"{name}.{listed.name}"
                     effect = (entry.get("effects") or {}).get(listed.name) or entry.get("effect") or "external"
                     out[full] = self._tool(server, listed.name, full, effect,
-                                           clean_description(name, listed.description or ""), schema)
+                                           clean_description(name, listed.description or "", config), schema)
                     exposed.append(full)
                 self.exposed[name], self.skipped[name] = exposed, skipped
                 if name not in pins and root is not None:
@@ -741,7 +753,7 @@ class Manager:
         if server is None or server.session is None:
             why = (server.dead if server else self.errors.get(name)) or "it is not running"
             return ToolResult(f'The MCP server "{name}" cannot be reached: {why}.', ok=False)
-        timeout = float(server.entry.get("timeout", CALL_SECONDS))
+        timeout = float(server.entry.get("timeout") or _limit("call_seconds", self._config))
         try:
             result = self._call(asyncio.wait_for(server.session.call_tool(tool, args or {}), timeout),
                                 timeout + 5)
@@ -956,7 +968,7 @@ def _http(method: str, url: str, form: dict | None = None, body: dict | None = N
     request = urllib.request.Request(url, data=data, headers=head, method=method)
     opener = urllib.request.build_opener(NoRedirect, urllib.request.ProxyHandler({}))
     try:
-        with opener.open(request, timeout=HTTP_SECONDS) as r:
+        with opener.open(request, timeout=_limit("http_seconds")) as r:
             return r.status, {k.lower(): v for k, v in r.headers.items()}, r.read(1_000_000)
     except urllib.error.HTTPError as e:
         return e.code, {k.lower(): v for k, v in (e.headers or {}).items()}, e.read(100_000) if e.fp else b""
@@ -1089,7 +1101,7 @@ def _callback_server():
     return server, got
 
 
-def login(config, name: str, open_url=None, wait: float = LOGIN_SECONDS) -> dict:
+def login(config, name: str, open_url=None, wait: float | None = None) -> dict:
     """The person's sign-in to a remote server (`cuse mcp login <name>`): OAuth 2.1 authorization
     code with PKCE (S256) and a state check, the browser sent to the authorization server, the
     answer taken on 127.0.0.1, the tokens kept in the vault. Only for an entry the person
@@ -1109,6 +1121,8 @@ def login(config, name: str, open_url=None, wait: float = LOGIN_SECONDS) -> dict
     if entry.get("key"):
         raise MCPAuthError(f"{name} signs in with the stored key {entry['key']!r}, not OAuth")
     url, root = str(entry["url"]), config.root
+    if wait is None:
+        wait = _limit("login_seconds", config)
     meta = discover(url)
     listener, got = _callback_server()
     try:

@@ -28,9 +28,13 @@ STATE_INVISIBLE = 0x8000
 STATE_OFFSCREEN = 0x10000
 STATE_UNAVAILABLE = 0x1
 STATE_PROTECTED = 0x20000000          # a password field: its value is never read
-WAIT = 3.0
-CAP = 400
-DEPTH = 25
+
+
+def _limit(key: str):
+    """The limit `key` (Settings > Limits), read when used; None means no limit. Imported
+    here, not at the top: cuse imports agent, and this must not make a cycle."""
+    from cuse import limits
+    return limits.get(None, key)
 
 # MSAA roles, as the web engine's kinds and roles (window.ROLES).
 ROLES = {
@@ -139,13 +143,15 @@ def _walk(acc, child, depth, path, out, cap):
                         "enabled": not (state & STATE_UNAVAILABLE),
                         "password": bool(state & STATE_PROTECTED), "value": value,
                         "acc": sub, "child": cid})
-        if cid == CHILDID_SELF and depth < DEPTH:
+        if cid == CHILDID_SELF and depth < _limit("apps.msaa_depth"):
             _walk(sub, cid, depth + 1, here, out, cap)
 
 
-def read(hwnd, wait=WAIT, cap=CAP):
+def read(hwnd, wait=None, cap=None):
     """What IAccessible names in window `hwnd`, or [] when it has nothing or
-    did not answer within `wait` seconds."""
+    did not answer within `wait` seconds (apps.msaa_wait); `cap` is apps.msaa_cap."""
+    wait = _limit("apps.msaa_wait") if wait is None else wait
+    cap = _limit("apps.msaa_cap") if cap is None else cap
     out, done = [], {}
 
     def run():
@@ -165,9 +171,10 @@ def read(hwnd, wait=WAIT, cap=CAP):
     return list(out)
 
 
-def press(item, wait=WAIT):
+def press(item, wait=None):
     """accDoDefaultAction on `item`: True when it returned, False when it
     refused, None when it is still waiting (a dialog it opened)."""
+    wait = _limit("apps.msaa_wait") if wait is None else wait
     done = {}
 
     def run():

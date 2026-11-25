@@ -55,11 +55,66 @@ import time
 from pathlib import Path
 
 ENABLED = True              # the owner read this file and turned it on (21 Nov 2026); the tick is still needed per session
-IDLE = 600                  # seconds without a command before the helper ends
-LIFETIME = 1800             # seconds, whatever happens
-OUTPUT_CHARS = 20000
-TIMEOUT = 300
+IDLE = 600                  # seconds without a command before the helper ends ([limits] elevated.idle)
+LIFETIME = 1800             # seconds, whatever happens ([limits] elevated.lifetime)
+OUTPUT_CHARS = 20000        # [limits] elevated.output_chars
+TIMEOUT = 300               # [limits] elevated.timeout
 LOG_NAME = "admin-log.jsonl"
+KEY_BYTES = 48
+
+
+# ---------------------------------------------------------------- limits, fixed at start
+#
+# The numbers in this file are the defaults of [limits] elevated.* and gate.typed_chars
+# (cuse/limits.py). The helper and its worker never read a settings file: a normal-integrity
+# process could change one while they run. The parent reads the limits through the catalogue when
+# it starts the helper and writes them into the key file, after the key; the helper reads that
+# file once, before it serves anything, and removes it, as it always did for the key. The helper
+# hands its values to the worker on the worker's stdin, after the worker's key (never a file).
+# Each side holds every value to the catalogue's floor and ceiling (limits.get), so a value
+# passed in cannot loosen what the catalogue allows; a missing or bad one is the default.
+
+_fixed = None               # in the helper and its worker: the limits of their whole life
+
+
+def passed_keys() -> tuple:
+    """The limits a helper is started with: its own, and the gate's caps its refusals read."""
+    from . import limits
+    return tuple(k for k in limits.CATALOG if k.startswith(("elevated.", "gate.")))
+
+
+def passed_limits(config=None) -> dict:
+    """What the parent (or the helper, for its worker) hands on at start: each key's value, held
+    to the catalogue, 0 for a limit that is off."""
+    from . import limits
+    return {k: limits.value(config, k) for k in passed_keys()}
+
+
+def fix_limits(passed) -> object:
+    """Fix this process's limits for its life from what its starter passed. Only known keys are
+    kept; each is clamped on every read by limits.get. The gate's own reads in `refusal` see the
+    same values (limits.set_current), so nothing in the helper reads a file for a limit."""
+    global _fixed
+    from types import SimpleNamespace
+    from . import limits
+    keys = passed_keys()
+    table = {k: v for k, v in passed.items() if k in keys} if isinstance(passed, dict) else {}
+    _fixed = SimpleNamespace(limits=table)
+    limits.set_current(_fixed)
+    return _fixed
+
+
+def key_file_bytes(key: bytes, passed: dict) -> bytes:
+    """The key file the parent writes for the helper: the key, then the limits as JSON."""
+    return key + json.dumps(passed, sort_keys=True).encode("utf-8")
+
+
+def _lim(key: str, config=None):
+    """A limit: the fixed one in the helper or worker, else the parent's through the catalogue."""
+    from . import limits
+    if _fixed is not None:
+        return limits.get(_fixed, key)
+    return limits.get(config, key)
 
 
 # ---------------------------------------------------------------- pure parts (testable without elevation)
@@ -134,11 +189,11 @@ def may_start(state: dict, depth: int = 0, locks: dict | None = None, frozen_hom
 # ---------------------------------------------------------------- the device worker: pure checks
 
 DEVICE_OPS = ("read", "click", "fill", "select", "key")
-DEVICE_TEXT = 4000                  # characters typed in one call at most
+DEVICE_TEXT = 4000                  # characters typed in one call at most ([limits] elevated.device_text)
 # Windows' own security prompts and screens: the person's alone (UAC consent, credential prompts,
 # the sign-in screen). A safety rule about the OS, not a rule about any task's app.
 SECURITY_PROMPTS = {"consent.exe", "credentialuibroker.exe", "logonui.exe", "lockapp.exe"}
-DEVICE_WAIT = 90                    # seconds the helper waits on the worker for one call
+DEVICE_WAIT = 90                    # seconds the helper waits on the worker for one call ([limits] elevated.device_wait)
 
 
 def device_refusal(msg) -> str:
@@ -180,8 +235,9 @@ def device_refusal(msg) -> str:
         if any({"ctrl", "alt", "delete"} <= {k.lower() for k in p.split("+")} for p in parts):
             return "ctrl+alt+delete is the person's"
         typed = "".join(p for p in parts if len(p) == 1)        # characters spell words too
-    if len(typed) > DEVICE_TEXT:
-        return f"more than {DEVICE_TEXT} characters at once"
+    most = _lim("elevated.device_text")
+    if len(typed) > most:
+        return f"more than {most} characters at once"
     if typed.strip():
         # A window run as administrator may be a terminal or a Run box: what is typed there is
         # judged as an administrator command would be.
@@ -272,12 +328,20 @@ def serve(pipe: str, key_file: str, parent: int) -> int:
     if not _is_admin():
         return 2
     try:
-        key = Path(key_file).read_bytes()
+        data = Path(key_file).read_bytes()
         Path(key_file).unlink()                     # read once, then gone
     except OSError:
         return 3
+    key, rest = data[:KEY_BYTES], data[KEY_BYTES:]
     if len(key) < 32:
         return 3
+    try:                                            # the limits the parent passed, after the key
+        passed = json.loads(rest.decode("utf-8")) if rest.strip() else {}
+    except ValueError:
+        passed = {}                                 # unreadable: the defaults
+    fix_limits(passed)                              # fixed now, for the helper's whole life
+    idle_max, lifetime = _lim("elevated.idle"), _lim("elevated.lifetime")
+    output_chars, timeout_max = _lim("elevated.output_chars"), _lim("elevated.timeout")
     log = log_path()
     log.parent.mkdir(parents=True, exist_ok=True)
     last = ""
@@ -299,7 +363,7 @@ def serve(pipe: str, key_file: str, parent: int) -> int:
     worker = None
     try:
         with user_pipe_security(), Listener(address=pipe, family="AF_PIPE", authkey=key) as listener:
-            conn = accept_within(listener, ACCEPT_WAIT)     # one client, after the key handshake
+            conn = accept_within(listener, _lim("elevated.accept_wait"))   # one client, after the key handshake
             if conn is None:
                 write({"event": "refused", "why": "no client connected in time"})
                 return 5
@@ -308,11 +372,11 @@ def serve(pipe: str, key_file: str, parent: int) -> int:
                 conn.close()
                 return 4
             with conn:
-                while time.monotonic() - started < LIFETIME and _alive(parent):
-                    if not conn.poll(min(5.0, IDLE)):
-                        if time.monotonic() - started >= IDLE and not conn.poll(0):
+                while time.monotonic() - started < lifetime and _alive(parent):
+                    if not conn.poll(min(5.0, idle_max)):
+                        if time.monotonic() - started >= idle_max and not conn.poll(0):
                             idle_for = time.monotonic() - getattr(serve, "_last", started)
-                            if idle_for >= IDLE:
+                            if idle_for >= idle_max:
                                 break
                         continue
                     serve._last = time.monotonic()
@@ -342,9 +406,11 @@ def serve(pipe: str, key_file: str, parent: int) -> int:
                     write({"event": "run", "command": command[:8000], "cwd": cwd})      # before it runs
                     try:
                         done = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
-                                              cwd=cwd, capture_output=True, timeout=min(int(msg.get("timeout") or TIMEOUT), TIMEOUT),
+                                              cwd=cwd, capture_output=True,
+                                              timeout=min(int(msg.get("timeout") or timeout_max), timeout_max),
                                               creationflags=0x08000000)
-                        out = (done.stdout + done.stderr).decode("utf-8", errors="replace")[-OUTPUT_CHARS:]
+                        out = (done.stdout + done.stderr).decode("utf-8", errors="replace")
+                        out = out[max(0, len(out) - output_chars):]
                         write({"event": "done", "exit": done.returncode})
                         conn.send({"ok": done.returncode == 0, "exit": done.returncode, "text": out})
                     except subprocess.TimeoutExpired:
@@ -370,6 +436,8 @@ class Worker:
                 else [sys.executable, "-m", "cuse.elevated", "--device-worker", pipe, str(os.getpid())])
         self.proc = subprocess.Popen(args, stdin=subprocess.PIPE, creationflags=0x08000000)
         self.proc.stdin.write(key.hex().encode("ascii") + b"\n")
+        # The helper's own fixed limits, on the same pipe: the worker reads them once, at start.
+        self.proc.stdin.write(json.dumps(passed_limits(_fixed)).encode("utf-8") + b"\n")
         self.proc.stdin.close()
         for _ in range(100):
             try:
@@ -385,7 +453,7 @@ class Worker:
             return {"ok": False, "text": "the device worker did not start"}
         try:
             self.conn.send(msg)
-            if not self.conn.poll(DEVICE_WAIT):
+            if not self.conn.poll(_lim("elevated.device_wait")):
                 return {"ok": False, "text": "the device worker did not answer in time", "refusal": "timeout"}
             return self.conn.recv()
         except (EOFError, OSError):
@@ -407,7 +475,7 @@ class Worker:
         self.conn = None
 
 
-ACCEPT_WAIT = 60            # seconds the helper waits for its parent to connect, then it ends
+ACCEPT_WAIT = 60            # seconds the helper waits for its parent to connect, then it ends ([limits] elevated.accept_wait)
 
 
 def accept_within(listener, seconds: float):
@@ -509,9 +577,10 @@ def accept_from(listener, expected_pid: int, client_pid=None):
     return conn
 
 
-def device_worker(pipe: str, parent: int, key_hex: str | None = None) -> int:
+def device_worker(pipe: str, parent: int, key_hex: str | None = None, passed: dict | None = None) -> int:
     """The device worker's whole life: UI Automation reads and input for windows that run as
-    administrator, for the helper that started it and no one else."""
+    administrator, for the helper that started it and no one else. Its key and its limits come
+    on its stdin from the helper (`key_hex`, `passed` stand in for them in tests)."""
     from multiprocessing.connection import Listener
     if not _is_admin():
         return 2
@@ -521,6 +590,14 @@ def device_worker(pipe: str, parent: int, key_hex: str | None = None) -> int:
         return 3
     if len(key) < 32:
         return 3
+    if passed is None and key_hex is None:
+        try:
+            line = sys.stdin.readline().strip()
+            passed = json.loads(line) if line else {}
+        except ValueError:
+            passed = {}                             # unreadable: the defaults
+    fix_limits(passed or {})                        # fixed now, for the worker's whole life
+    idle_max, lifetime = _lim("elevated.idle"), _lim("elevated.lifetime")
     started, last = time.monotonic(), time.monotonic()
     windows: dict = {}
     with user_pipe_security(), Listener(address=pipe, family="AF_PIPE", authkey=key) as listener:
@@ -528,9 +605,9 @@ def device_worker(pipe: str, parent: int, key_hex: str | None = None) -> int:
         if conn is None:
             return 4
         with conn:
-            while time.monotonic() - started < LIFETIME and _alive(parent):
+            while time.monotonic() - started < lifetime and _alive(parent):
                 if not conn.poll(5.0):
-                    if time.monotonic() - last >= IDLE:
+                    if time.monotonic() - last >= idle_max:
                         break
                     continue
                 last = time.monotonic()
@@ -556,7 +633,7 @@ def _plain(state: dict) -> dict:
     return json.loads(json.dumps(state, default=str))
 
 
-TYPED_KEPT = 2000           # characters of what was typed in a window, judged together
+TYPED_KEPT = 2000           # characters of what was typed in a window, judged together ([limits] gate.typed_chars)
 
 
 def typed_refusal(typed: dict, msg: dict) -> str:
@@ -573,7 +650,9 @@ def typed_refusal(typed: dict, msg: dict) -> str:
                 now += p
             elif p.lower() in ("space",):
                 now += " "
-        now = now[-TYPED_KEPT:]
+        kept = _lim("gate.typed_chars")             # only ever more than the default; None: all of it
+        if kept is not None:
+            now = now[-kept:]
     else:
         return ""
     if now.strip():
@@ -618,10 +697,12 @@ class Helper:
     """The session's handle on its helper. One per session; `run` is called by the shell tool
     only after the gate has decided, with the request's own words, that the command may run."""
 
-    def __init__(self, session_dir):
+    def __init__(self, session_dir, config=None):
         self.dir = Path(session_dir)
         self.conn = None
         self.pipe = ""
+        self.config = config                # None: the run's current config (limits.set_current)
+        self.passed = None                  # the limits the running helper was started with
 
     def start(self, state: dict, depth: int = 0, locks: dict | None = None) -> str:
         """Start the helper: Windows shows its prompt and the owner answers it. "" on success,
@@ -633,9 +714,10 @@ class Helper:
             return ""
         from multiprocessing.connection import Client
         self.pipe = rf"\\.\pipe\cuse-helper-{secrets.token_hex(12)}"
-        key = secrets.token_bytes(48)
+        key = secrets.token_bytes(KEY_BYTES)
         key_file = self.dir / f"helper-{secrets.token_hex(6)}.key"
-        key_file.write_bytes(key)
+        passed = passed_limits(self.config)
+        key_file.write_bytes(key_file_bytes(key, passed))     # the key, then the limits, read once at start
         exe = sys.executable                        # the installed program, or the venv's python
         args = (f'-m cuse.elevated --serve "{self.pipe}" "{key_file}" {os.getpid()}' if not getattr(sys, "frozen", False)
                 else f'--elevated-helper "{self.pipe}" "{key_file}" {os.getpid()}')
@@ -650,14 +732,23 @@ class Helper:
         for _ in range(100):                        # the owner may take a moment to answer
             try:
                 self.conn = Client(address=self.pipe, family="AF_PIPE", authkey=key)
+                self.passed = passed
                 return ""
             except (OSError, FileNotFoundError):
                 time.sleep(0.3)
         return "the administrator helper did not start"
 
-    def run(self, command: str, cwd: str, timeout: int = TIMEOUT) -> dict:
+    def _limit(self, key: str):
+        """A limit as the running helper has it (fixed at its start), else the config's."""
+        from types import SimpleNamespace
+        from . import limits
+        return limits.get(SimpleNamespace(limits=self.passed) if self.passed is not None else self.config, key)
+
+    def run(self, command: str, cwd: str, timeout: int | None = None) -> dict:
         if self.conn is None:
             return {"ok": False, "text": "the administrator helper is not running"}
+        most = self._limit("elevated.timeout")      # the helper holds a command to this anyway
+        timeout = min(int(timeout or most), most)
         try:
             self.conn.send({"command": command, "cwd": cwd, "timeout": timeout})
             if not self.conn.poll(timeout + 15):
@@ -667,11 +758,13 @@ class Helper:
             self.conn = None
             return {"ok": False, "text": "the administrator helper has ended; it is started again only on a new prompt"}
 
-    def device(self, msg: dict, timeout: int = DEVICE_WAIT) -> dict:
+    def device(self, msg: dict, timeout: int | None = None) -> dict:
         """One app_* call in a window run as administrator, through the helper (and its worker).
         The gate has allowed it in this process; the helper checks it again."""
         if self.conn is None:
             return {"ok": False, "text": "the administrator helper is not running"}
+        if timeout is None:
+            timeout = self._limit("elevated.device_wait")
         try:
             self.conn.send({**msg, "do": "device"})
             if not self.conn.poll(timeout + 15):

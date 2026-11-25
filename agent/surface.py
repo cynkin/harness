@@ -518,11 +518,15 @@ def paths_named(goal):
     return found
 
 
-# How long a new window that is not the expected app's is passed over, waiting
-# for the app's own: a Store app's frame is ApplicationFrameHost's, not its own.
-OTHER_WINDOW_GRACE = 2.0
+def _limit(key: str):
+    """The limit `key` (Settings > Limits), read when used; None means no limit. Imported
+    here, not at the top: cuse imports agent, and this must not make a cycle."""
+    from cuse import limits
+    return limits.get(None, key)
 
 
+# How long a new window that is not the expected app's is passed over (apps.other_window_grace),
+# waiting for the app's own: a Store app's frame is ApplicationFrameHost's, not its own.
 def _new_window(before, front_before, timeout, expect=None):
     """The window a start just opened, as a surface, or None.
 
@@ -541,7 +545,7 @@ def _new_window(before, front_before, timeout, expect=None):
         found = next((h for h in new if _is_expected(h, expect)), None)
         if found is None and new:
             first_other = first_other or time.monotonic()
-            if not expect or time.monotonic() - first_other >= OTHER_WINDOW_GRACE:
+            if not expect or time.monotonic() - first_other >= _limit("apps.other_window_grace"):
                 found = new[0]
         if found:
             time.sleep(0.8)                 # let its controls fill in
@@ -551,7 +555,7 @@ def _new_window(before, front_before, timeout, expect=None):
         # A Store app's frame is not its own process: taken after the grace.
         if now and now != front_before and time.monotonic() > start + 3 \
                 and (not expect or _is_expected(now, expect)
-                     or time.monotonic() > start + 3 + OTHER_WINDOW_GRACE):
+                     or time.monotonic() > start + 3 + _limit("apps.other_window_grace")):
             return Window(_pid(now), anchor=now)
     return None
 

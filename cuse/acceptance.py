@@ -19,10 +19,10 @@ import json
 import re
 from pathlib import Path
 
-MAX_LINES = 10
+from . import limits
+
+MAX_LINES = limits.get_default("acceptance.max_lines")      # kept for callers; the run reads the limit
 FORMATS = ("csv", "json", "number", "text")
-LINE_CHARS = 300
-BIG_FILE = 50 * 1024 * 1024             # over this a file is compared by size, not by hash
 
 PROMPT = (
     "You turn a person's request to a computer agent into an acceptance list: what must be true "
@@ -74,9 +74,10 @@ def make(request: str, helper, *, background: str = "") -> dict | None:
         data, _ = parse_args(match.group(0))
     except Exception:
         return None
-    lines = [line.strip()[:LINE_CHARS] for line in data.get("lines", [])
+    line_chars = limits.get(None, "acceptance.line_chars")
+    lines = [line.strip()[:line_chars] for line in data.get("lines", [])
              if isinstance(line, str) and line.strip()] if isinstance(data.get("lines"), list) else []
-    lines = lines[:MAX_LINES]
+    lines = lines[:limits.get(None, "acceptance.max_lines")]
     if not lines:
         return None
     outputs = []
@@ -110,7 +111,7 @@ def snapshot(paths: list[str], workdir) -> dict[str, str | None]:
             key = str(p)
             if not p.is_file():
                 out[key] = None
-            elif p.stat().st_size > BIG_FILE:
+            elif (big := limits.get(None, "files.compare_bytes")) is not None and p.stat().st_size > big:
                 out[key] = f"size:{p.stat().st_size}"
             else:
                 out[key] = hashlib.sha256(p.read_bytes()).hexdigest()

@@ -28,6 +28,7 @@ from pathlib import Path
 
 import requests
 
+from . import limits as catalogue
 from .config import Config
 from .types import Reply, ToolCall, Usage
 
@@ -772,7 +773,7 @@ class Chain(Provider):
                     failures.append(str(e))
                     network = network or e.network
             pause = NETWORK_BACKOFF[min(round_, len(NETWORK_BACKOFF) - 1)]
-            if not network or waited + pause > NETWORK_WAIT:
+            if not network or waited + pause > catalogue.get(None, "model.network_wait"):
                 raise ProviderError(f"no model of {self.role or 'the chain'} answered: "
                                     + " | ".join(failures or ["none set"]))
             _sleep(pause)

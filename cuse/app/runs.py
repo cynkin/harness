@@ -24,6 +24,8 @@ from .approver import AppApprover, Requests
 
 MAX_RUNNING = 3
 STOP_WAIT = 5.0             # seconds a stopping run gets to close its browsers and write its end
+# MAX_RUNNING and STOP_WAIT are the defaults of server.runs_at_once and run.stop_wait in
+# Settings › Limits, read when they are used.
 FINAL = ("done", "doubted", "gave_up", "stopped", "error", "out_of_budget", "plan")
 
 def untrusted_for_prompt(cfg, workdir) -> list[dict]:
@@ -130,6 +132,18 @@ class Refused(Exception):
         self.status = status
 
 
+def _limit(key: str, default):
+    """[limits] `key` (cuse/limits.py, floor and ceiling applied) when the current config sets it,
+    else `default`, the module constant: no setting behaves as before."""
+    from .. import limits
+    cfg = limits.current()
+    table = getattr(cfg, "limits", None)
+    if isinstance(table, dict) and key in table:
+        got = limits.get(cfg, key)
+        return default if got is None else got
+    return default
+
+
 class Hub:
     """The stream's subscribers: each gets its own queue of messages. None ends a subscription."""
 
@@ -179,14 +193,20 @@ class Runs:
     """`config` makes a fresh Config for each run (settings may change between runs); `inject`
     gives extra loop.run arguments (tests hand in a scripted driver, a gate and a checker)."""
 
-    def __init__(self, hub: Hub, config=None, inject=None, max_running: int = MAX_RUNNING):
+    def __init__(self, hub: Hub, config=None, inject=None, max_running: int | None = None):
         self.hub = hub
         self.config = config or load_config
         self.inject = inject or (lambda: {})
-        self.max_running = max_running
+        self._max_running = max_running     # None: server.runs_at_once at each start
         self.live: dict[str, Live] = {}
         self.lock = threading.Lock()
         self.requests = Requests(self._request_changed)
+
+    @property
+    def max_running(self) -> int:
+        if self._max_running is not None:
+            return self._max_running
+        return max(1, int(_limit("server.runs_at_once", MAX_RUNNING)))
 
     @property
     def root(self) -> Path:
@@ -291,8 +311,10 @@ class Runs:
             live.thread.join(wait)
         return True
 
-    def stop_all(self, wait: float = STOP_WAIT) -> None:
+    def stop_all(self, wait: float | None = None) -> None:
         """Stop every run and give each a moment to close what it opened (loop's own close)."""
+        if wait is None:
+            wait = float(_limit("run.stop_wait", STOP_WAIT))
         lives = list(self.live.values())
         for live in lives:
             live.cancel.set()

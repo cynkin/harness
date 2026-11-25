@@ -29,8 +29,14 @@ ANSWER_KEYS = {"decision", "reason", "note", "keep"}
 VERSION = 1
 BLOCK = 2
 DEFAULT_TIMEOUT, MAX_TIMEOUT = 10, 120
-NOTE_CHARS = 1000                       # of a hook's stdout (a note) or stderr (a reason)
-RESULT_CHARS = 4000                     # of a tool result in the after_tool payload
+NOTE_CHARS = 1000                       # of a hook's stdout (a note) or stderr (a reason) ([limits] hooks.note_chars)
+RESULT_CHARS = 4000                     # of a tool result in the after_tool payload ([limits] hooks.result_chars)
+
+
+def _limit(ctx, key: str) -> int:
+    """[limits] `key` through the catalogue, read at use time; none set: the constants above."""
+    from . import limits
+    return limits.get(getattr(ctx, "config", None), key)
 
 
 class HookError(ValueError):
@@ -129,6 +135,7 @@ def fire(event: str, ctx, hooks: list[Hook] | None = None, **payload) -> HookRes
     if not chosen:
         return out
     data = _payload(event, ctx, payload)
+    note_chars = _limit(ctx, "hooks.note_chars")
     for hook in chosen:
         if hook.kind != "command":
             code, note, error = _builtin(hook, event, data, ctx, payload)
@@ -141,11 +148,11 @@ def fire(event: str, ctx, hooks: list[Hook] | None = None, **payload) -> HookRes
         if why:
             error = why
         blocked = event in BLOCKING and (code == BLOCK or answer.get("decision") == "block")
-        reason = (answer.get("reason") or stderr.strip())[:NOTE_CHARS]
+        reason = (answer.get("reason") or stderr.strip())[:note_chars]
         if code == 0 and hook.kind == "command":
-            note = (str(answer.get("note") or "") if answer or why else stdout.strip())[:NOTE_CHARS]
+            note = (str(answer.get("note") or "") if answer or why else stdout.strip())[:note_chars]
             if answer.get("keep") and event == "before_compact":
-                out.keep = (out.keep + "\n" + str(answer["keep"])).strip()[:NOTE_CHARS]
+                out.keep = (out.keep + "\n" + str(answer["keep"])).strip()[:note_chars]
             elif answer.get("keep"):
                 error = "keep is only heard from a before_compact hook"
             if answer.get("decision") == "block" and event not in BLOCKING:
@@ -185,14 +192,14 @@ def _payload(event: str, ctx, payload: dict) -> dict:
         data["args"] = payload.get("args") or {}
     if event == "after_tool" and payload.get("result") is not None:
         r = payload["result"]
-        data["result"] = {"ok": r.ok, "changed": r.changed, "text": str(r.text)[:RESULT_CHARS]}
+        data["result"] = {"ok": r.ok, "changed": r.changed, "text": str(r.text)[:_limit(ctx, "hooks.result_chars")]}
     if event == "prompt":
         data["text"] = str(payload.get("text") or "")
     if event == "approval":
         data.update(tool=payload.get("tool", ""), args=payload.get("args") or {},
                     kind=payload.get("kind", ""), reason=payload.get("reason", ""))
     if event == "verify":
-        data.update(ok=payload.get("ok"), reason=str(payload.get("reason") or "")[:RESULT_CHARS])
+        data.update(ok=payload.get("ok"), reason=str(payload.get("reason") or "")[:_limit(ctx, "hooks.result_chars")])
     if event in ("before_compact", "after_compact"):
         data["tokens"] = int(payload.get("tokens") or 0)
     if event in ("finish", "run_end", "session_end"):

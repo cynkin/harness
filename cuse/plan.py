@@ -18,6 +18,8 @@ import os
 import re
 from pathlib import Path
 
+from . import limits
+
 MAX_ROWS = 500
 MAX_INLINE = 20
 MAX_STEPS = 30
@@ -45,13 +47,13 @@ def validate(plan, offered) -> None:
     if plan.get("on_surprise", "stop") != "stop":
         raise PlanError("on_surprise can only be \"stop\"")
     cap = plan.get("max_rows", 100)
-    if not isinstance(cap, int) or isinstance(cap, bool) or not 0 < cap <= MAX_ROWS:
-        raise PlanError(f"max_rows must be a whole number from 1 to {MAX_ROWS}")
+    if not isinstance(cap, int) or isinstance(cap, bool) or not 0 < cap <= limits.get(None, "plan.max_rows"):
+        raise PlanError(f"max_rows must be a whole number from 1 to {limits.get(None, 'plan.max_rows')}")
     rows = plan.get("rows")
     if rows is not None:
         if isinstance(rows, list):
-            if len(rows) > MAX_INLINE:
-                raise PlanError(f"at most {MAX_INLINE} rows may be written in the plan; put more in a file "
+            if len(rows) > limits.get(None, "plan.max_inline"):
+                raise PlanError(f"at most {limits.get(None, 'plan.max_inline')} rows may be written in the plan; put more in a file "
                                 f"and use {{\"file\": \"name.csv\"}}")
         elif not (isinstance(rows, dict) and len(rows) == 1 and next(iter(rows)) in ("file", "from_call")):
             raise PlanError("rows is a list, {\"file\": \"...\"} or {\"from_call\": {\"call\": ..., \"args\": ...}}")
@@ -65,9 +67,9 @@ def validate(plan, offered) -> None:
 def _steps(steps, offered: set, depth: int) -> None:
     if not isinstance(steps, list) or not steps:
         raise PlanError("steps is a list with at least one step")
-    if len(steps) > MAX_STEPS:
-        raise PlanError(f"at most {MAX_STEPS} steps in one list")
-    if depth > MAX_DEPTH:
+    if len(steps) > limits.get(None, "plan.max_steps"):
+        raise PlanError(f"at most {limits.get(None, 'plan.max_steps')} steps in one list")
+    if depth > limits.get(None, "plan.max_depth"):
         raise PlanError("steps are nested too deeply")
     for s in steps:
         if not isinstance(s, dict):
@@ -106,8 +108,8 @@ def _steps(steps, offered: set, depth: int) -> None:
 
 
 def _pattern(text) -> re.Pattern:
-    if not isinstance(text, str) or len(text) > PATTERN_CHARS:
-        raise PlanError(f"a match pattern is text of at most {PATTERN_CHARS} characters")
+    if not isinstance(text, str) or len(text) > limits.get(None, "plan.pattern_chars"):
+        raise PlanError(f"a match pattern is text of at most {limits.get(None, 'plan.pattern_chars')} characters")
     if re.search(r"\([^)]*[+*][^)]*\)[+*]", text):          # (a+)+ and its kin can take for ever
         raise PlanError("that pattern can take too long to run; write a simpler one")
     try:
@@ -148,7 +150,7 @@ def load_rows(spec, workdir, call=None, cap: int = 100) -> list[dict]:
         else:
             out.append({"value": str(r)})
     if len(out) > cap:
-        raise PlanError(f"{len(out)} rows, and max_rows is {cap}: raise max_rows (up to {MAX_ROWS}) or split the file")
+        raise PlanError(f"{len(out)} rows, and max_rows is {cap}: raise max_rows (up to {limits.get(None, 'plan.max_rows')}) or split the file")
     return out
 
 
@@ -232,7 +234,7 @@ def run(plan: dict, call, workdir, offered, check: bool = False, cancelled=lambd
     """
     validate(plan, offered)
     # A preview runs nothing, so max_rows (a guard on what runs) never refuses it.
-    rows = load_rows(plan.get("rows"), workdir, call, MAX_ROWS if check else plan.get("max_rows", 100))
+    rows = load_rows(plan.get("rows"), workdir, call, limits.get(None, "plan.max_rows") if check else plan.get("max_rows", 100))
     report = {"rows": len(rows), "done": 0, "calls": 0, "stopped": "", "at": None, "last": "", "vars": {}}
     would = []
     for index, row in enumerate(rows, 1):
@@ -271,8 +273,8 @@ def _run_steps(steps, env, state, call, report, would) -> None:
                 continue
             expect = fill(s["expect"], env) if isinstance(s.get("expect"), str) else ""
             for attempt in range(s.get("retry", 0) + 1):
-                if report["calls"] >= MAX_CALLS:
-                    raise _Stop(f"the plan reached {MAX_CALLS} calls")
+                if report["calls"] >= limits.get(None, "plan.max_calls"):
+                    raise _Stop(f"the plan reached {limits.get(None, 'plan.max_calls')} calls")
                 report["calls"] += 1
                 result = call(s["call"], args)
                 text, data = str(getattr(result, "text", "")), (getattr(result, "data", None) or {})
@@ -290,7 +292,7 @@ def _run_steps(steps, env, state, call, report, would) -> None:
             if would is not None:
                 env.setdefault(s["set"], f"<{s['set']}>")
                 continue
-            text = state["last"][:SEARCH_CHARS]
+            text = state["last"][:limits.get(None, "plan.search_chars")]
             if "match" in s:
                 m = _pattern(s["match"]).search(text)
                 value = (m.group(1) if m.groups() else m.group(0)) if m else None

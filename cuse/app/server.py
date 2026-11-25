@@ -32,12 +32,32 @@ UI = Path(__file__).resolve().parent / "ui"
 FILE_CAP = 200 * 1024
 BODY_CAP = 1024 * 1024
 KEEPALIVE = 15.0
+ATTACHMENT_BYTES = None            # limits.md: no size cap of its own by default; the body cap still holds
+# FILE_CAP, BODY_CAP, KEEPALIVE, IMAGE_CAP and ATTACHMENT_BYTES are the defaults of server.* in
+# Settings › Limits (cuse/limits.py), read at each request through _limit; the body cap keeps its
+# floor and ceiling (0 is the built-in maximum, never unlimited).
 TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
          ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8",
          ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png",
          ".ico": "image/x-icon", ".woff2": "font/woff2", ".txt": "text/plain; charset=utf-8"}
 # Files /file never serves, wherever they are: keys and secrets.
 SECRET_NAMES = re.compile(r"^(keys\.dat|\.env(\..*)?|.*\.(pem|key|pfx|p12|kdbx)|id_(rsa|ed25519|ecdsa)(\.pub)?)$", re.I)
+
+
+def _limit(key: str, default):
+    """[limits] `key` (floor and ceiling applied) when the current config sets it, else `default`,
+    the module constant. An off entry set to 0 gives None (no limit)."""
+    from .. import limits
+    cfg = limits.current()
+    table = getattr(cfg, "limits", None)
+    if isinstance(table, dict) and key in table:
+        return limits.get(cfg, key)
+    return default
+
+
+def body_cap() -> int:
+    got = _limit("server.body_cap", BODY_CAP)
+    return int(got) if got else BODY_CAP        # never None: server.body_cap has no "off"
 
 
 class ApiError(Exception):
@@ -49,12 +69,19 @@ class ApiError(Exception):
 class App:
     """What the handlers share: the token, the runs, the stream, the flags."""
 
+    @property
+    def keepalive(self) -> float:
+        """The event stream's keep-alive: what the caller gave, else server.keepalive (at each wait)."""
+        if self._keepalive is not None:
+            return self._keepalive
+        return max(0.05, float(_limit("server.keepalive", KEEPALIVE)))
+
     def __init__(self, runs: Runs, hub: Hub, *, token: str | None = None, dev: bool = False,
-                 keepalive: float = KEEPALIVE, ui: Path = UI, reveal=None, version: str = "",
+                 keepalive: float | None = None, ui: Path = UI, reveal=None, version: str = "",
                  pick=None, launch=None):
         self.runs, self.hub = runs, hub
         self.token = token or secrets.token_urlsafe(32)
-        self.dev, self.keepalive, self.ui = dev, keepalive, Path(ui).resolve()
+        self.dev, self._keepalive, self.ui = dev, keepalive, Path(ui).resolve()
         self.reveal = reveal or _explorer
         self.pick = pick or _pick_folder            # the native folder dialog (tests hand in their own)
         self.launch = launch or subprocess.Popen    # starts the bench (tests hand in their own)
@@ -172,7 +199,7 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             return
-        if 0 < length <= BODY_CAP:
+        if 0 < length <= body_cap():
             try:
                 self.connection.settimeout(2)       # a client that never sends its body does not hold us
                 self.rfile.read(length)
@@ -182,7 +209,7 @@ class Handler(BaseHTTPRequestHandler):
     def _body(self) -> dict:
         self._read_body = True
         length = int(self.headers.get("Content-Length") or 0)
-        if length > BODY_CAP:
+        if length > body_cap():
             raise ApiError(413, "The request is too large.")
         raw = self.rfile.read(length) if length else b""
         if not raw.strip():
@@ -564,14 +591,16 @@ def read_file(app, sid, query, **_):
     size = path.stat().st_size
     kind = IMAGE_TYPES.get(path.suffix.lower())
     if kind:                                    # a picture: as a data URL, up to IMAGE_CAP
-        if size > IMAGE_CAP:
-            raise ApiError(413, "The picture is over 5 MB; open its folder instead.")
+        image_cap = _limit("server.image_cap", IMAGE_CAP)
+        if image_cap is not None and size > image_cap:
+            raise ApiError(413, f"The picture is over {image_cap / (1024 * 1024):g} MB; open its folder instead.")
         import base64
         return {"path": str(path), "size": size, "truncated": False, "image": True,
                 "content": f"data:{kind};base64,{base64.b64encode(path.read_bytes()).decode()}"}
+    file_cap = _limit("server.file_cap", FILE_CAP)       # None: the whole file
     with open(path, "rb") as f:
-        data = f.read(FILE_CAP)
-    return {"path": str(path), "size": size, "truncated": size > FILE_CAP,
+        data = f.read(file_cap) if file_cap is not None else f.read()
+    return {"path": str(path), "size": size, "truncated": file_cap is not None and size > file_cap,
             "content": data.decode("utf-8", errors="replace")}
 
 
@@ -1243,8 +1272,9 @@ def add_attachment(app, body, **_):
         data = base64.b64decode(str((body or {}).get("data") or ""), validate=True)
     except ValueError:
         raise ApiError(400, "data is the file in base64") from None
-    if not data or len(data) > 25 * 1024 * 1024:
-        raise ApiError(400, "an attachment is 1 byte to 25 MB")
+    most = _limit("server.attachment_bytes", ATTACHMENT_BYTES)      # None: no cap of its own (the body cap holds)
+    if not data or (most is not None and len(data) > most):
+        raise ApiError(400, f"an attachment is 1 byte to {most / (1024 * 1024):g} MB" if most else "an attachment is empty")
     workdir = Path((body or {}).get("workdir") or app.runs.workdir(cfg)).resolve()
     folder = workdir / "attachments"
     folder.mkdir(parents=True, exist_ok=True)

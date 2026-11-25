@@ -17,6 +17,7 @@ from __future__ import annotations
 import dataclasses
 import threading
 
+from .. import limits as catalogue
 from ..types import Context, Tool, ToolResult
 from .registry import params, register
 
@@ -51,7 +52,7 @@ def read_tool_names(sets) -> set[str]:
 
 def _slots(ctx: Context) -> threading.Semaphore:
     with _lock:
-        return ctx.state.setdefault("delegate_slots", threading.Semaphore(MAX_AT_ONCE))
+        return ctx.state.setdefault("delegate_slots", threading.Semaphore(catalogue.get(ctx.config, "agents.at_once")))
 
 
 def _child_session(ctx: Context, task: str, kind: str, agent: str):
@@ -148,7 +149,7 @@ def prepare(args: dict, ctx: Context, limits: dict | None = None, kind: str = "d
     path = session.dir
     config = dataclasses.replace(ctx.config, limits=dict(ctx.config.limits), effort=dict(ctx.config.effort),
                                  models=dict(ctx.config.models))
-    config.limits["steps"] = _narrow(CHILD_STEPS, config.limit("steps"))
+    config.limits["steps"] = _narrow(catalogue.get(ctx.config, "agents.child_steps"), config.limit("steps"))
     for k, v in (limits or {}).items():
         config.limits[k] = _narrow(v, config.limits.get(k, v))
     prompt, memory_on, own_agent = "", None, ""
@@ -270,7 +271,7 @@ def prepare_fork(args: dict, ctx: Context, limits: dict | None = None):
     path = session.dir
     config = dataclasses.replace(ctx.config, limits=dict(ctx.config.limits), effort=dict(ctx.config.effort),
                                  models=dict(ctx.config.models))
-    config.limits["steps"] = _narrow(CHILD_STEPS, config.limit("steps"))
+    config.limits["steps"] = _narrow(catalogue.get(ctx.config, "agents.child_steps"), config.limit("steps"))
     for k, v in (limits or {}).items():
         config.limits[k] = _narrow(v, config.limits.get(k, v))
     workdir, branch = ctx.workdir, ""

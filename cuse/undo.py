@@ -15,7 +15,13 @@ import sys
 import time
 from pathlib import Path
 
-BIGGEST = 50 * 1024 * 1024          # bytes: a bigger file is not copied (said in the record)
+BIGGEST = 50 * 1024 * 1024          # the default of files.undo_bytes; set another value here to override it
+
+
+def _biggest():
+    """Bytes of the biggest file copied before a change (files.undo_bytes; None: any size)."""
+    from . import limits
+    return BIGGEST if BIGGEST != limits.get_default("files.undo_bytes") else limits.get(None, "files.undo_bytes")
 
 
 def _folder(session_dir) -> Path:
@@ -35,9 +41,10 @@ def back_up(session_dir, paths: list[str], *, tool: str, args: dict, kind: str =
     folder = root / str(n)
     folder.mkdir()
     kept, skipped = {}, []
+    biggest = _biggest()
     for i, p in enumerate(paths):
         p = p.resolve()
-        if p.is_file() and p.stat().st_size <= BIGGEST:
+        if p.is_file() and (biggest is None or p.stat().st_size <= biggest):
             copy = folder / f"{i}_{p.name}"
             shutil.copy2(p, copy)
             kept[str(p)] = copy.name

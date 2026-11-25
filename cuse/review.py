@@ -29,19 +29,12 @@ import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from . import limits
 from .types import Context, Tool, ToolResult
 from .tools import registry
 from .tools.registry import params
 
-STEPS = 5                               # the reviewer's replies, the last one only for the verdict
-                                        # (was 10: every review on the bench passed in its first round,
-                                        # and replies are most of its time)
 READ_TOOLS = ("read_file", "list_dir", "find_files", "search_text", "web_fetch", "web_search")
-RESULT_CHARS = 6000                     # one tool result as the reviewer reads it
-ANSWER_CHARS = 3000
-FILES_LISTED = 30
-SCAN_ENTRIES = 5000                     # entries of the working folder looked at for changed files
-CHECK_TIMEOUT = 60                      # seconds for one run_check command
 VERDICTS = ("met", "not_met", "cannot_tell")
 SKIP_DIRS = {".git", ".cuse-packages", "node_modules", "__pycache__", ".venv", "venv", "runs"}
 WRITE_TOOLS = {"write_file": ("path",), "edit_file": ("path",), "move_file": ("destination",)}
@@ -197,7 +190,7 @@ def written(events: list[dict], workdir, since: float) -> list[str]:
             dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".")]
             for name in files:
                 seen += 1
-                if seen > SCAN_ENTRIES:
+                if seen > limits.get(None, 'review.scan_entries'):
                     return out
                 p = Path(root) / name
                 try:
@@ -212,14 +205,14 @@ def written(events: list[dict], workdir, since: float) -> list[str]:
 
 def _listing(paths: list[str]) -> str:
     rows = []
-    for s in paths[:FILES_LISTED]:
+    for s in paths[:limits.get(None, 'review.files_listed')]:
         p = Path(s)
         try:
             rows.append(f"- {p} ({p.stat().st_size:,} bytes)" if p.is_file() else f"- {p} (not there now)")
         except OSError:
             rows.append(f"- {p}")
-    if len(paths) > FILES_LISTED:
-        rows.append(f"- ... and {len(paths) - FILES_LISTED} more")
+    if len(paths) > limits.get(None, 'review.files_listed'):
+        rows.append(f"- ... and {len(paths) - limits.get(None, 'review.files_listed')} more")
     return "\n".join(rows) or "(none)"
 
 
@@ -228,8 +221,8 @@ def first_message(request: str, lines: list[str], files: list[str], answer: str,
     """The reviewer's whole briefing: the request, the list, the files and the answer. Nothing
     of the transcript, the plan, the notes or the driver's evidence can reach it from here."""
     answer = str(answer or "")
-    if len(answer) > ANSWER_CHARS:
-        answer = answer[:ANSWER_CHARS] + " ...(cut)"
+    if len(answer) > limits.get(None, 'review.answer_chars'):
+        answer = answer[:limits.get(None, 'review.answer_chars')] + " ...(cut)"
     return FIRST.format(
         request=str(request or "").strip(),
         background=(f"\nAn earlier request of the same conversation, already handled (background only):\n"
@@ -238,8 +231,6 @@ def first_message(request: str, lines: list[str], files: list[str], answer: str,
         files=_listing(files), answer=answer.strip() or "(empty)", contents=_contents(files))
 
 
-INLINE_FILES = 4                        # small written files shown in the briefing itself, so most
-INLINE_CHARS = 3000                     # reviews end in one reply instead of a read per file
 
 
 def _contents(files: list[str]) -> str:
@@ -247,19 +238,19 @@ def _contents(files: list[str]) -> str:
     A file not shown here can still be read with read_file."""
     parts = []
     for s in files:
-        if len(parts) >= INLINE_FILES:
+        if len(parts) >= limits.get(None, 'review.inline_files'):
             break
         p = Path(s)
         try:
-            if not p.is_file() or p.stat().st_size > INLINE_CHARS * 4:
+            if not p.is_file() or p.stat().st_size > limits.get(None, 'review.inline_chars') * 4:
                 continue
             text = p.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
         if "\x00" in text[:2000]:
             continue
-        cut = text[:INLINE_CHARS] + (f"\n...({len(text) - INLINE_CHARS} more characters; read_file for the rest)"
-                                     if len(text) > INLINE_CHARS else "")
+        cut = text[:limits.get(None, 'review.inline_chars')] + (f"\n...({len(text) - limits.get(None, 'review.inline_chars')} more characters; read_file for the rest)"
+                                     if len(text) > limits.get(None, 'review.inline_chars') else "")
         parts.append(f"--- {p} ---\n{cut}")
     return ("\nThe text of small written files, as they are now:\n" + "\n".join(parts)) if parts else ""
 
@@ -372,7 +363,7 @@ def run_check(args: dict, ctx: Context) -> ToolResult:
                 argv, stdin = sh._argv("powershell", sh.SANDBOX_PRELUDE + command)
                 argv[0] = rf"{os.environ.get('SystemRoot', r'C:\Windows')}\System32\WindowsPowerShell\v1.0\powershell.exe"
                 proc = sandbox.run(subprocess.list2cmdline(argv), str(workdir), tmp=tmp, network=False, stdin=stdin)
-                code, out, _stopped = sh._follow(proc, ctx, command, CHECK_TIMEOUT, proc.kill, sandboxed=True)
+                code, out, _stopped = sh._follow(proc, ctx, command, limits.get(ctx.config, 'review.check_timeout'), proc.kill, sandboxed=True)
             finally:
                 sandbox.revoke(tmp)
                 sandbox.revoke(workdir)
@@ -388,7 +379,7 @@ def run_check(args: dict, ctx: Context) -> ToolResult:
     text = _clean(out.decode("utf-8", errors="replace")).strip() or "(printed nothing)"
     seconds = round(time.perf_counter() - started, 1)
     if code is None:
-        return ToolResult(f"Stopped after {CHECK_TIMEOUT} s. Output so far:\n{text}", ok=False)
+        return ToolResult(f"Stopped after {limits.get(ctx.config, 'review.check_timeout')} s. Output so far:\n{text}", ok=False)
     return ToolResult(f"exit {code} ({seconds} s)\n{text}", ok=code == 0)
 
 
@@ -403,7 +394,7 @@ def _gate_ok(tool: Tool, args: dict, ctx: Context) -> str:
     judged = tool
     if tool.name == "run_check":
         judged = registry._tools.get("shell_run") or tool
-        args = {"command": args.get("command", ""), "shell": "powershell", "timeout": CHECK_TIMEOUT,
+        args = {"command": args.get("command", ""), "shell": "powershell", "timeout": limits.get(ctx.config, 'review.check_timeout'),
                 "background": False}
     if tool.toolset == "review" and tool.name != "run_check":
         return ""                       # the verdict and the surface read touch nothing
@@ -438,9 +429,6 @@ def _parse(args: dict, lines: list[str]) -> list[dict]:
 # and Jev (0.3 s a question, all lines at once) is asked whether they show each line. Only a sure
 # yes on every line ends the review here; anything less, and any line that needs a value
 # recomputed from the source, goes to the reviewer exactly as before. Jev never fails a line.
-JEV_MET = 0.9
-QUICK_FILES = 6
-QUICK_CHARS = 2500
 COMPUTED = re.compile(r"\b(?:counts?|sums?|totals?|average|mean|median|how many|number of|calculat\w*|comput\w*"
                       r"|rank\w*|percent\w*|differen\w*|cheapest|fastest|slowest|largest|smallest|highest"
                       r"|lowest|most|least|correct\w*|accurate\w*|match\w*|equals?|runs?|passe?s?|works?"
@@ -453,7 +441,7 @@ def _quick_facts(request: str, files: list[str], answer: str) -> str:
     parts = [f"Request: {request.strip()}", f"The agent's answer (a claim, not proof): {str(answer or '')[:800]}"]
     shown = 0
     for s in files:
-        if shown >= QUICK_FILES:
+        if shown >= limits.get(None, 'review.quick_files'):
             break
         p = Path(s)
         try:
@@ -464,7 +452,7 @@ def _quick_facts(request: str, files: list[str], answer: str) -> str:
             continue
         if "\x00" in text[:2000]:
             continue
-        cut = text[:QUICK_CHARS] + (f"\n...({len(text) - QUICK_CHARS} more characters)" if len(text) > QUICK_CHARS else "")
+        cut = text[:limits.get(None, 'review.quick_chars')] + (f"\n...({len(text) - limits.get(None, 'review.quick_chars')} more characters)" if len(text) > limits.get(None, 'review.quick_chars') else "")
         parts.append(f"--- file {p} ({len(text)} characters) ---\n{cut}")
         shown += 1
     return "\n\n".join(parts) if shown else ""
@@ -483,7 +471,7 @@ def quick_pass(request: str, lines: list[str], files: list[str], answer: str, ch
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=min(8, len(lines))) as pool:
         ps = list(pool.map(lambda line: checker.jev_p(QUICK_QUESTION.format(line=line), facts), lines))
-    if any(p is None or p < JEV_MET for p in ps):
+    if any(p is None or p < limits.get(None, 'review.jev_met') for p in ps):
         return None
     return Verdict(lines=[{"n": i, "line": line, "verdict": "met",
                            "evidence": f"the files as written show it (Jev, p={p:.2f})"}
@@ -503,17 +491,17 @@ def review(request: str, lines: list[str], files: list[str], answer: str, *, rev
                    | {"parent_sandbox": ctx.state.get("sandbox") or {}})
     tools = tools_for(rctx, parent_tools)
     schemas = registry.schemas([*tools.values(), VERDICT_TOOL])
-    messages = [{"role": "system", "content": SYSTEM.format(steps=STEPS)},
+    messages = [{"role": "system", "content": SYSTEM.format(steps=limits.get(ctx.config, 'review.steps'))},
                 {"role": "user", "content": first_message(request, lines, files, answer,
                                                           workdir=ctx.workdir, background=background)}]
     if log is not None:
         log.append("review_start", first=messages[1]["content"],
                    tools=sorted(n for n, t in tools.items() if t.toolset != ABSENT))
     out = Verdict(shell=_sandbox_on(ctx.config))
-    for step in range(STEPS):
+    for step in range(limits.get(ctx.config, 'review.steps')):
         if ctx.cancel.is_set():
             break
-        last = step == STEPS - 1
+        last = step == limits.get(ctx.config, 'review.steps') - 1
         if last:
             messages.append({"role": "user", "content": LAST_STEP})
         try:
@@ -551,8 +539,8 @@ def review(request: str, lines: list[str], files: list[str], answer: str, *, rev
                 except Exception as e:
                     result = ToolResult(f"{call.name} failed: {type(e).__name__}: {e}", ok=False)
             text = str(result.text or "")
-            if len(text) > RESULT_CHARS:
-                text = text[:RESULT_CHARS] + f"\n... ({len(text) - RESULT_CHARS} more characters; read a narrower part)"
+            if len(text) > limits.get(ctx.config, 'review.result_chars'):
+                text = text[:limits.get(ctx.config, 'review.result_chars')] + f"\n... ({len(text) - limits.get(ctx.config, 'review.result_chars')} more characters; read a narrower part)"
             if log is not None:
                 log.append("review_tool", name=call.name, args=call.args, ok=result.ok, content=text[:2000])
             messages.append({"role": "tool", "tool_call_id": call.id, "content": text})
@@ -593,8 +581,6 @@ redo it from the source.
 Read several things in one reply (you have at most 3 replies). When you have checked every line, reply with ONLY a JSON object and no tool call:
 {{"lines": [{{"n": 1, "verdict": "met|not_met|cannot_tell", "evidence": "what you read just now"}}]}}"""
 
-FORK_STEPS = 3                          # each forked reply re-sends the whole run (cached, but counted):
-                                        # 23 Nov, a DSH run spent ~0.4M tokens on 9 review replies
 FORK_LAST = ("[harness] Last reply of the review: give the JSON verdict now, one entry per line. A line "
              "you could not check is cannot_tell.")
 
@@ -653,10 +639,10 @@ def review_forked(request: str, lines: list[str], files: list[str], answer: str,
     if log is not None:
         log.append("review_start", first=first, tools=sorted(tools), forked=True)
     out = Verdict(shell="run_check" in tools)
-    for step in range(FORK_STEPS):
+    for step in range(limits.get(ctx.config, 'review.fork_steps')):
         if ctx.cancel.is_set():
             break
-        if step == FORK_STEPS - 1:
+        if step == limits.get(ctx.config, 'review.fork_steps') - 1:
             messages.append({"role": "user", "content": FORK_LAST})
         try:
             reply = driver.chat(messages, schemas)     # the driver's own tools: the cache holds
@@ -692,8 +678,8 @@ def review_forked(request: str, lines: list[str], files: list[str], answer: str,
                 except Exception as e:
                     result = ToolResult(f"{call.name} failed: {type(e).__name__}: {e}", ok=False)
             text = str(result.text or "")
-            if len(text) > RESULT_CHARS:
-                text = text[:RESULT_CHARS] + f"\n... ({len(text) - RESULT_CHARS} more characters; read a narrower part)"
+            if len(text) > limits.get(ctx.config, 'review.result_chars'):
+                text = text[:limits.get(ctx.config, 'review.result_chars')] + f"\n... ({len(text) - limits.get(ctx.config, 'review.result_chars')} more characters; read a narrower part)"
             if log is not None:
                 log.append("review_tool", name=call.name, args=call.args, ok=result.ok, content=text[:2000])
             messages.append({"role": "tool", "tool_call_id": call.id, "content": text})

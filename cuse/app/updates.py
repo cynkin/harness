@@ -20,8 +20,19 @@ import time
 import urllib.request
 
 URL = "https://updates.cynkin.in/cuse/latest.json"   # the same file the shell's updater reads
-EVERY = 3 * 3600          # seconds between checks
-TIMEOUT = 10
+EVERY = 3 * 3600          # seconds between checks (updates.every in Settings › Limits)
+TIMEOUT = 10              # updates.timeout
+
+
+def _limit(key: str, default):
+    """[limits] `key` (cuse/limits.py) when the current config sets it, else `default`."""
+    from .. import limits
+    cfg = limits.current()
+    table = getattr(cfg, "limits", None)
+    if isinstance(table, dict) and key in table:
+        got = limits.get(cfg, key)
+        return default if got is None else got
+    return default
 
 
 def manifest_url() -> str:
@@ -65,7 +76,7 @@ def fetch(url: str) -> dict:
         with open(path, encoding="utf-8") as f:
             return json.load(f)
     req = urllib.request.Request(url, headers={"User-Agent": "cuse-updater"})
-    with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+    with urllib.request.urlopen(req, timeout=_limit("updates.timeout", TIMEOUT)) as r:
         return json.load(r)
 
 
@@ -88,7 +99,7 @@ class Updates:
         if not self.enabled():
             return {**decide(self.version, None), "error": "", "enabled": False}
         with self.lock:
-            if refresh or time.time() - self.at > EVERY:
+            if refresh or time.time() - self.at > _limit("updates.every", EVERY):
                 self.at = time.time()
                 try:
                     self.manifest = self.fetcher(manifest_url())

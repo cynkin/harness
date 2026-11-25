@@ -28,6 +28,7 @@ import sys
 import time
 from pathlib import Path
 
+from .. import limits
 from ..types import Context, Tool, ToolResult
 from . import app_elevated
 from . import app_render as render
@@ -47,12 +48,20 @@ else:                                       # imported on another OS: the tools 
 
 WM_CLOSE, WM_KEYDOWN, WM_KEYUP = 0x10, 0x100, 0x101
 GW_OWNER, GA_ROOTOWNER = 4, 3
-OPEN_WAIT = 45.0            # seconds an opened app has to show its window (a Store app cold-starts in 20+)
-CLOSE_WAIT = 2.0
-SETTLE_CAP = 2.5            # a read after an action: until two agree, at most this long
-UNCHANGED_WAIT = 1.0        # ...and while it still looks as before, at least this long
-POLL = 0.15
-VALUE_WAIT = 1.0            # a field's value read back until it holds the text, at most this long
+# The waits are the limits apps.open_wait ... apps.value_wait (Settings > Limits), read where used.
+# These module values are the catalogue defaults; setting one here (a test does) overrides the limit.
+OPEN_WAIT = limits.get_default("apps.open_wait")
+CLOSE_WAIT = limits.get_default("apps.close_wait")
+SETTLE_CAP = limits.get_default("apps.settle_cap")
+UNCHANGED_WAIT = limits.get_default("apps.unchanged_wait")
+POLL = limits.get_default("apps.poll")
+VALUE_WAIT = limits.get_default("apps.value_wait")
+READS_KEPT = limits.get_default("apps.reads_kept")
+
+
+def _lim(key: str, module_value):
+    """The limit `key`, unless this module's own value was changed from the default."""
+    return module_value if module_value != limits.get_default(key) else limits.get(None, key)
 SECRET_LABEL = re.compile(r"password|passcode|one[- ]time|\botp\b|\bcvv\b|\bcvc\b|card number|"
                           r"security code|\bpin\b", re.I)
 SCRIPTS = {".bat", ".cmd", ".ps1", ".psm1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".msi", ".msc",
@@ -459,13 +468,11 @@ def _register(ctx: Context, hwnd: int, win, state: dict) -> dict:
     reads = _st(ctx).setdefault("app_reads", {}).setdefault(hwnd, {"n": 0, "kept": {}})
     reads["n"] += 1
     reads["kept"][reads["n"]] = {sid: render.line(c) for sid, c in controls.items()}
-    for old in [n for n in reads["kept"] if n <= reads["n"] - READS_KEPT]:
+    for old in [n for n in reads["kept"] if n <= reads["n"] - _lim("apps.reads_kept", READS_KEPT)]:
         del reads["kept"][old]
     state["read_id"] = reads["n"]
     return controls
 
-
-READS_KEPT = 8
 
 
 def diff_lines(old: dict, new: dict) -> list[str]:
@@ -503,9 +510,6 @@ def _others(ctx: Context, hwnd: int) -> int:
     return sum(1 for h in set(s["app_windows"]) | set(s["app_surfaces"]) if h != hwnd and DESKTOP.exists(h))
 
 
-FULL_CAP = 5000         # app_read(full=true): controls listed at most
-
-
 def _full(ctx: Context, hwnd: int, state: dict, mode: str = "both", limit: int | None = None) -> str:
     return render.compact(state, mode, DESKTOP.app_of(hwnd), _others(ctx, hwnd), limit=limit)
 
@@ -523,7 +527,7 @@ def _fresh_read(ctx: Context) -> str:
 
 def _settle(ctx: Context, hwnd: int, win, before_sig: str | None) -> dict | None:
     """Read until two reads agree (polled, never a fixed wait); while the window still looks
-    as it did before the action, keep reading for at least UNCHANGED_WAIT. None when the
+    as it did before the action, keep reading for at least apps.unchanged_wait. None when the
     window has closed."""
     start, last, state = time.monotonic(), None, None
     while True:
@@ -535,12 +539,12 @@ def _settle(ctx: Context, hwnd: int, win, before_sig: str | None) -> dict | None
             state = None
         took = time.monotonic() - start
         sig = state["fingerprint"] if state else None
-        if state and sig == last and (sig != before_sig or took >= UNCHANGED_WAIT):
+        if state and sig == last and (sig != before_sig or took >= _lim("apps.unchanged_wait", UNCHANGED_WAIT)):
             break
-        if took >= SETTLE_CAP:
+        if took >= _lim("apps.settle_cap", SETTLE_CAP):
             break
         last = sig
-        _sleep(POLL)
+        _sleep(_lim("apps.poll", POLL))
     if state is None:
         return None
     _fill_values(win, state)
@@ -704,9 +708,10 @@ def _new_controls(before: dict, after: dict, scrolled: bool = False) -> list[str
     if not new:
         return []
     out = ["NOW SHOWN" if scrolled else "NEW CONTROLS"]
-    out += [render.line(c) for c in new[:render.NEW_SHOWN]]
-    if len(new) > render.NEW_SHOWN:
-        out.append(f"... and {len(new) - render.NEW_SHOWN} more: app_read")
+    shown = limits.get(None, "apps.new_shown")
+    out += [render.line(c) for c in new[:shown]]
+    if len(new) > shown:
+        out.append(f"... and {len(new) - shown} more: app_read")
     return out
 
 
@@ -929,7 +934,7 @@ def app_open(args: dict, ctx: Context) -> ToolResult:
         seen = (f" A window {quote(DESKTOP.title(others[0]), 60)} came up, but it is not {spec['name']}'s, "
                 "so it was not taken.") if others else ""
         return ToolResult(f"{spec['name']} was started, but no new window of it came up in "
-                          f"{int(OPEN_WAIT)} seconds: it may have opened in a window that was already "
+                          f"{int(_lim('apps.open_wait', OPEN_WAIT))} seconds: it may have opened in a window that was already "
                           f"open (app_list), or failed to start.{seen}", ok=False, changed=bool(others))
     return _opened(ctx, spec, found, front, launched)
 
@@ -937,7 +942,7 @@ def app_open(args: dict, ctx: Context) -> ToolResult:
 def _wait_window(spec: dict, before: set) -> tuple[int, list]:
     """(the launched app's new window, other new windows); found -1 when a UAC prompt came up."""
     start, found, others = time.monotonic(), 0, []
-    while time.monotonic() - start < OPEN_WAIT:
+    while time.monotonic() - start < _lim("apps.open_wait", OPEN_WAIT):
         _sleep(0.2)
         if DESKTOP.uac():
             return -1, []
@@ -998,7 +1003,7 @@ def app_read(args: dict, ctx: Context) -> ToolResult:
         text = "\n".join(render.header(state, DESKTOP.app_of(hwnd), _others(ctx, hwnd))
                          + [f"READ {state['read_id']}: changes since read {since}"] + lines)
         return ToolResult(text, signature=state["fingerprint"], data={"hwnd": hwnd, "read": state["read_id"]})
-    text = _full(ctx, hwnd, state, mode, limit=FULL_CAP if full else None)
+    text = _full(ctx, hwnd, state, mode, limit=(limits.get(None, "apps.full_controls") or 10 ** 9) if full else None)
     gone = f" (read {since} is no longer kept: the whole window follows)" if since else ""
     text += (f"\nREAD {state['read_id']}{gone}: app_read(since={state['read_id']}) later lists only "
              "what changed")
@@ -1061,8 +1066,8 @@ def _same(now, text) -> bool:
 
 
 def _wait_value(el, text: str) -> str:
-    """The field's value, read back until it holds `text` or VALUE_WAIT has passed."""
-    end = time.monotonic() + VALUE_WAIT
+    """The field's value, read back until it holds `text` or the wait (apps.value_wait) has passed."""
+    end = time.monotonic() + _lim("apps.value_wait", VALUE_WAIT)
     while True:
         try:
             now = _read_field(el)
@@ -1356,7 +1361,7 @@ def app_close(args: dict, ctx: Context) -> ToolResult:
     pid = DESKTOP.pid(hwnd)
     before_windows = set(DESKTOP.windows_of(pid))
     DESKTOP.post_close(hwnd)
-    end = time.monotonic() + CLOSE_WAIT
+    end = time.monotonic() + _lim("apps.close_wait", CLOSE_WAIT)
     while DESKTOP.exists(hwnd) and time.monotonic() < end:
         _sleep(0.1)
     if not DESKTOP.exists(hwnd):

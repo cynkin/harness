@@ -24,7 +24,7 @@ import re
 import time
 from dataclasses import dataclass, field
 
-from . import prompts
+from . import limits, prompts
 from .types import ToolCall, ToolResult
 
 STEP_TOOLS = ("do_steps", "replay", "run_plan", "run_code")
@@ -174,7 +174,7 @@ class Steps:
             n += 1
             result, _ = self.inner(outer, f"{outer}.{n}", name, a)
             if len(lines) < 40:
-                lines.append(f"{n}. {name}: {'ok' if result.ok else 'failed'}: {' '.join(result.text.split())[:LINE]}")
+                lines.append(f"{n}. {name}: {'ok' if result.ok else 'failed'}: {' '.join(result.text.split())[:limits.get(None, "steps.line_chars")]}")
             return result
 
         offered = [t for t in run.offered if t in run.tools
@@ -241,13 +241,13 @@ class Steps:
 
     def _add(self, entry: dict) -> None:
         self.history.append(entry)
-        del self.history[:-4 * MAX_STEPS]
+        del self.history[:-4 * limits.get(None, "steps.max_steps")]
 
     def _check_list(self, steps) -> str:
         if not isinstance(steps, list) or not steps:
             return "steps must be a list of at least one {tool, args, expect}."
-        if len(steps) > MAX_STEPS:
-            return f"At most {MAX_STEPS} steps in one list."
+        if len(steps) > limits.get(None, "steps.max_steps"):
+            return f"At most {limits.get(None, 'steps.max_steps')} steps in one list."
         tools = self.run.tools
         for n, s in enumerate(steps, 1):
             if not isinstance(s, dict) or not isinstance(s.get("tool"), str) or not isinstance(s.get("args", {}), dict):
@@ -287,7 +287,7 @@ class Steps:
                 prep = run.prepare(call, "")
                 if not hasattr(prep, "run"):            # a ToolResult: refused, unknown, bad arguments
                     self._log(outer, call, prep, 0.0, ran=False)
-                    lines.append(f"{n}. {call.name}: not run: {prep.text[:LINE]}")
+                    lines.append(f"{n}. {call.name}: not run: {prep.text[:limits.get(None, "steps.line_chars")]}")
                     last_text = prep.text
                     stop = f"step {n} ({call.name}) was not run"
                     break
@@ -301,7 +301,7 @@ class Steps:
                 changed = changed or bool(result.changed)
                 text = result.text if prep.toolset == "core" else prompts.wrap(result.text)
                 last_text = f"{note}\n{text}" if note else text
-                first = " ".join(result.text.split())[:LINE]
+                first = " ".join(result.text.split())[:limits.get(None, "steps.line_chars")]
                 lines.append(f"{n}. {call.name}: {'ok' if result.ok else 'failed'}: {first}")
                 if prep.effect == "read" and n < len(steps) and not read_after:
                     lines.append(text)                  # a read in the middle is kept whole
@@ -348,7 +348,7 @@ class Steps:
         prep = run.prepare(call, "")
         if not hasattr(prep, "run"):
             self._log(outer, call, prep, 0.0, ran=False)
-            return f"(the read at the end was not run: {prep.text[:LINE]})"
+            return f"(the read at the end was not run: {prep.text[:limits.get(None, "steps.line_chars")]})"
         result, seconds = run.call_tool(prep, call.args, call.id)
         self._log(outer, call, result, seconds, ran=True)
         return prompts.wrap(result.text)
@@ -411,7 +411,7 @@ class Steps:
         if "replay" not in self.run.tools:
             return
         h = self.history
-        for k in range(2, min(MAX_STEPS, len(h) // 2) + 1):
+        for k in range(2, min(limits.get(None, "steps.max_steps"), len(h) // 2) + 1):
             a, b = h[-2 * k:-k], h[-k:]
             macro = learn(f"m{len(self.macros) + 1}", {"steps": a, "facts": [x["facts"] for x in a]},
                           {"steps": b, "facts": [x["facts"] for x in b]})
@@ -444,8 +444,8 @@ class Steps:
         rows = args.get("rows")
         if not isinstance(rows, list) or not rows:
             return ToolResult("rows must be a list of at least one {p1: value, ...}.", ok=False)
-        if len(rows) > MAX_ROWS:
-            return ToolResult(f"At most {MAX_ROWS} rows in one replay.", ok=False)
+        if len(rows) > limits.get(None, "steps.max_rows"):
+            return ToolResult(f"At most {limits.get(None, 'steps.max_rows')} rows in one replay.", ok=False)
         for r, row in enumerate(rows, 1):
             if not isinstance(row, dict) or set(row) != set(macro.params):
                 return ToolResult(f"row {r} must give exactly {', '.join(macro.params)}.", ok=False)

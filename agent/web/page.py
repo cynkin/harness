@@ -15,10 +15,16 @@ from pathlib import Path
 from .. import timing
 from .cdp import CDPError, DialogOpen
 
-# A cross-origin frame (an advert) that takes longer than this is left out of
-# the page, not waited on: bing.com's froze a live run for 15 s, then crashed it.
-FRAME_TIMEOUT = 3
 
+def _limit(key: str):
+    """The limit `key` (Settings > Limits), read when used; None means no limit. Imported
+    here, not at the top: cuse imports agent, and this must not make a cycle."""
+    from cuse import limits
+    return limits.get(None, key)
+
+
+# A cross-origin frame (an advert) that takes longer than browser.frame_timeout is left out
+# of the page, not waited on: bing.com's froze a live run for 15 s, then crashed it.
 OBSERVE = Path(__file__).with_name("observe.js").read_text(encoding="utf-8")
 
 # The mutation counter settle() watches, installed on a document observe.js has
@@ -200,7 +206,7 @@ AIM = """(a => { const c = window.__cuse, e = c && c.nodes.get(a.id);
 POINTER = Path(__file__).with_name("pointer.js").read_text(encoding="utf-8")
 POINTER_WORLD = "cuse-pointer"
 POINTER_GLIDE = {"on": 0.25, "fast": 0.08}      # seconds the pointer glides before the input
-POINTER_CAP = 0.3                               # never more than this added to one action
+
 
 KEYS = {"Enter": ("Enter", 13, "\r"), "Escape": ("Escape", 27, None)}
 
@@ -575,12 +581,12 @@ class Page(Dom):
     def _frame_session(self, frame):
         if frame not in self.frames:
             self.frames[frame] = self.cdp.call("Target.attachToTarget", targetId=frame, flatten=True,
-                                               timeout=FRAME_TIMEOUT)["sessionId"]
+                                               timeout=_limit("browser.frame_timeout"))["sessionId"]
         return self.frames[frame]
 
     def _frame_run(self, frame, fn, arg=None):
         """SCRIPTS[fn](arg) in a cross-origin frame's own document."""
-        r = self.cdp.call("Runtime.evaluate", session=self._frame_session(frame), timeout=FRAME_TIMEOUT,
+        r = self.cdp.call("Runtime.evaluate", session=self._frame_session(frame), timeout=_limit("browser.frame_timeout"),
                           expression=f"({SCRIPTS[fn]})({json.dumps(arg)})", returnByValue=True)
         if r.get("exceptionDetails"):
             raise PageChanged("the frame threw")
@@ -931,7 +937,7 @@ class Page(Dom):
             return
         try:
             self.cdp.call("Page.addScriptToEvaluateOnNewDocument", session=self.session,
-                          source=POINTER, worldName=POINTER_WORLD, timeout=POINTER_CAP)
+                          source=POINTER, worldName=POINTER_WORLD, timeout=_limit("browser.pointer_cap"))
         except Exception:
             pass
 
@@ -949,7 +955,7 @@ class Page(Dom):
 
     def _pointer(self, kind, x=None, y=None, wait=False, **more):
         """Show one move of the pointer; with `wait`, until its glide ends (at most
-        POINTER_CAP in all, the call included). Returns nothing: nothing is read back."""
+        browser.pointer_cap in all, the call included). Returns nothing: nothing is read back."""
         if not self.pointer or not getattr(self, "session", None) or self.dialog():
             return
         start = time.monotonic()
@@ -958,11 +964,11 @@ class Page(Dom):
         if x is not None and y is not None:
             a.update(x=x, y=y)
         try:
-            self._pointer_eval(f"globalThis.__cusePointer.show({json.dumps(a)})", POINTER_CAP)
+            self._pointer_eval(f"globalThis.__cusePointer.show({json.dumps(a)})", _limit("browser.pointer_cap"))
         except Exception:
             return
         if wait:
-            pause = min(glide, POINTER_CAP) - (time.monotonic() - start)
+            pause = min(glide, _limit("browser.pointer_cap")) - (time.monotonic() - start)
             if pause > 0:
                 time.sleep(pause)
 
@@ -983,7 +989,7 @@ class Page(Dom):
         hid = False
         if self.pointer and getattr(self, "session", None) and not self.dialog():
             try:
-                self._pointer_eval("globalThis.__cusePointer.hide()", POINTER_CAP, await_promise=True)
+                self._pointer_eval("globalThis.__cusePointer.hide()", _limit("browser.pointer_cap"), await_promise=True)
                 hid = True
             except Exception:
                 pass
@@ -992,7 +998,7 @@ class Page(Dom):
         finally:
             if hid:
                 try:
-                    self._pointer_eval("globalThis.__cusePointer.unhide()", POINTER_CAP)
+                    self._pointer_eval("globalThis.__cusePointer.unhide()", _limit("browser.pointer_cap"))
                 except Exception:
                     pass
 

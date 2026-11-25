@@ -19,6 +19,7 @@ import json
 import re
 from pathlib import Path
 
+from . import limits
 from .tools.core import render_plan
 from .types import Context
 
@@ -28,14 +29,8 @@ except Exception:                       # cuse.llm not there (yet): a stand-in w
     class ProviderError(Exception):
         """Every model in a chain failed."""
 
-SURFACE_CHARS = 4000
-QUESTION_CHARS = 6000                   # the whole question: facts plus QUESTION
 CAPS = {"goal": 600, "background": 300, "answer": 1500, "evidence": 1200, "plan": 500, "notes": 500, "earlier": 300}
 FILE_HEAD, FILE_TAIL = 600, 300         # of one file the goal names
-FILES = 2
-RESULT_CHARS = 500                      # one tool result, or the snippets taken from it
-RESULTS = 4
-SNIPPET = 80                            # characters either side of a value found in a result
 QUESTION = ("Do the answer and the evidence satisfy what the goal asked, given the facts? Say yes "
             "unless something the goal asked for is concretely missing from the answer, or a value "
             "in it is contradicted by the tool results, files or surface shown. The evidence is the "
@@ -44,8 +39,18 @@ RECHECK = ("An earlier check refused this answer for the reason under 'Earlier r
            "answer and the evidence now satisfy what the goal asked, given the facts? Say no only "
            "if something concrete is still missing, or contradicted by the tool results, files or "
            "surface shown, and name it.")
-JEV_NO = 0.2                            # Jev p(yes) under this is a confident no: tests/harness/test_verify_cases.py
 UNVERIFIED = "unverified"
+
+_KEYS = {"SURFACE_CHARS": "verify.surface_chars", "QUESTION_CHARS": "verify.question_chars", "FILES": "verify.files",
+         "RESULT_CHARS": "verify.result_chars", "RESULTS": "verify.results", "SNIPPET": "verify.snippet",
+         "JEV_NO": "verify.jev_no"}
+
+
+def __getattr__(name):
+    """The caps are limits (Settings > Limits); `verify.JEV_NO` and the others give the value now."""
+    if name in _KEYS:
+        return limits.get(None, _KEYS[name])
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 NO_REASON = ("the checker is sure the goal is not met but gave no reason: compare the answer with "
              "every part of the goal")
 # A name like report.csv; web addresses (example.com) are not files.
@@ -90,7 +95,7 @@ def _named_files(goal: str, answer: str, ctx: Context) -> list[str]:
     names = _file_names(goal) + [p.name for p in seen if p.name and p.name.lower() in low]
     out, done = [], set()
     for name in names:
-        if len(out) >= FILES or name.lower() in done:
+        if len(out) >= limits.get(ctx.config, 'verify.files') or name.lower() in done:
             continue
         done.add(name.lower())
         places = [p for p in seen if p.name.lower() == name.lower()] + [Path(ctx.workdir) / name]
@@ -122,7 +127,7 @@ def _snippets(text: str, values: set[str]) -> str:
     spans = []
     for v in values:
         if m := re.search(r"(?<![\w.])" + re.escape(v) + r"(?!\w|\.\d)", text):
-            spans.append((max(m.start() - SNIPPET, 0), min(m.end() + SNIPPET, len(text))))
+            spans.append((max(m.start() - limits.get(None, 'verify.snippet'), 0), min(m.end() + limits.get(None, 'verify.snippet'), len(text))))
     spans.sort()
     merged = []
     for a, b in spans:
@@ -152,13 +157,13 @@ def _results(goal: str, answer: str, ctx: Context) -> list[str]:
         if found:
             hits.append((len(found), n, found))
     if hits:
-        best = sorted(sorted(hits, key=lambda h: (-h[0], -h[1]))[:RESULTS], key=lambda h: h[1])
-        chosen = [(tools[n], texts[n] if len(texts[n]) <= RESULT_CHARS else _snippets(texts[n], found))
+        best = sorted(sorted(hits, key=lambda h: (-h[0], -h[1]))[:limits.get(ctx.config, 'verify.results')], key=lambda h: h[1])
+        chosen = [(tools[n], texts[n] if len(texts[n]) <= limits.get(ctx.config, 'verify.result_chars') else _snippets(texts[n], found))
                   for _, n, found in best]
     else:
-        chosen = [(e, text) for e, text in zip(tools[-RESULTS:], texts[-RESULTS:])]
+        chosen = [(e, text) for e, text in zip(tools[-limits.get(ctx.config, 'verify.results'):], texts[-limits.get(ctx.config, 'verify.results'):])]
     out = [f"{e.get('name')}({_cap(json.dumps(e.get('args') or {}, ensure_ascii=False), 120)}) -> "
-           f"{'ok' if e.get('ok', True) else 'failed'}: {_cap(text, RESULT_CHARS)}" for e, text in chosen]
+           f"{'ok' if e.get('ok', True) else 'failed'}: {_cap(text, limits.get(ctx.config, 'verify.result_chars'))}" for e, text in chosen]
     seen = "\n".join(texts + [goal] + list(ctx.state.get("notes") or []))
     # Numbers only: a capitalised run of words is as often a sentence's start as a name.
     if tools and (unseen := sorted(v for v in values if v[0].isdigit() and not _has(v, seen))):
@@ -190,15 +195,15 @@ def facts(goal: str, answer: str, evidence: str, ctx: Context, earlier: str = ""
     elif results := _results(goal, answer, ctx):
         parts.append("Tool results of this run (the parts that hold the answer's values):\n" + "\n".join(results))
     read = ctx.state.get("surface_read")
-    budget = QUESTION_CHARS - len(QUESTION) - len("\n\n".join(parts)) - 40
+    budget = limits.get(ctx.config, 'verify.question_chars') - len(QUESTION) - len("\n\n".join(parts)) - 40
     if read and budget > 200:
         try:
             surface = str(read() or "")
         except Exception as e:          # a closed tab, a gone window: say so, do not fail the check
             surface = f"(could not be read: {type(e).__name__}: {e})"
-        parts.append("Surface now:\n" + _cap(surface, min(SURFACE_CHARS, budget)))
+        parts.append("Surface now:\n" + _cap(surface, min(limits.get(ctx.config, 'verify.surface_chars'), budget)))
     text = "\n\n".join(parts)
-    return _cap(text, QUESTION_CHARS - len(QUESTION) - 10)
+    return _cap(text, limits.get(ctx.config, 'verify.question_chars') - len(QUESTION) - 10)
 
 
 def decide(jev: float | None, chat: tuple | None, recheck: bool = False) -> tuple[bool, str]:
@@ -208,10 +213,10 @@ def decide(jev: float | None, chat: tuple | None, recheck: bool = False) -> tupl
     if chat is None:
         if jev is None:
             return True, UNVERIFIED
-        if jev >= JEV_NO:
+        if jev >= limits.get(None, 'verify.jev_no'):
             return True, "the checker agrees the goal is met"
         return False, NO_REASON
-    if jev is not None and jev >= JEV_NO and not recheck:
+    if jev is not None and jev >= limits.get(None, 'verify.jev_no') and not recheck:
         return True, "the checker agrees the goal is met"
     yes, _confidence, reason = chat
     if yes or (recheck and not reason):
@@ -243,7 +248,7 @@ def check(goal: str, answer: str, evidence: str, ctx: Context, checker, earlier:
         chat = checker.second_opinion(question, text)
     if chat is None:
         jev = checker.jev_p(question, text)
-        if jev is None or jev < JEV_NO:
+        if jev is None or jev < limits.get(ctx.config, 'verify.jev_no'):
             chat = checker.second_opinion(question, text)
     ctx.state["last_check"] = {"jev": jev, "chat": list(chat) if chat else None}
     return decide(jev, chat, recheck=bool(earlier and chat))

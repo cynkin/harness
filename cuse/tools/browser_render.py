@@ -9,13 +9,20 @@ from __future__ import annotations
 
 from agent.loop import strip_addressed
 
-MAX_CONTROLS = 150      # more are cut by distance from the view
+from .. import limits
+
 LABEL = 80              # a label longer than this is cut
-VALUE = 80
-OPTIONS = 15            # a dropdown's options shown, the rest counted
-NEW_SHOWN = 25          # new controls named after an action
-TEXT_BOTH = 3000
-TEXT_ONLY = 8000
+
+# The caps below are read from the limits catalogue each time they are used (Settings > Limits);
+# `render.TEXT_ONLY` and the others still work for callers, as the value now.
+_KEYS = {"MAX_CONTROLS": "browser.max_controls", "VALUE": "browser.value_chars", "OPTIONS": "browser.options",
+         "NEW_SHOWN": "browser.new_shown", "TEXT_BOTH": "browser.text_both", "TEXT_ONLY": "browser.text_only"}
+
+
+def __getattr__(name):
+    if name in _KEYS:
+        return limits.get(None, _KEYS[name])
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def clean(text: str) -> str:
@@ -55,11 +62,13 @@ def usable(state: dict) -> list[dict]:
     return sorted(rows, key=lambda c: rank.get(c.get("where"), 1))
 
 
-def kept(controls: list[dict], limit=MAX_CONTROLS) -> tuple[list[dict], dict]:
+def kept(controls: list[dict], limit=None) -> tuple[list[dict], dict]:
     """At most `limit` controls: those in a layer over the page, the page's fields
     and dropdowns, those in view, then the nearest the view, below and above
     taken in turn. Returns (kept in page order, {where: how many left out})."""
-    if len(controls) <= limit:
+    if limit is None:
+        limit = limits.get(None, "browser.max_controls")
+    if limit is None or len(controls) <= limit:
         return controls, {}
     below = [c for c in controls if c.get("where") == "below"]
     above = [c for c in controls if c.get("where") == "above"][::-1]        # nearest first
@@ -95,16 +104,18 @@ def line(c: dict, one_cover: bool = False) -> str:
     if c.get("role") == "radio" and c.get("group") and c["group"] != label:
         label = f"{c['group']}: {label}"
     out = f"[{c['id']}] {kind_word(c)} {quote(label)}"
+    value_chars = limits.get(None, "browser.value_chars")
     if c["kind"] == "fill" and c.get("value"):
-        out += f" = {quote(c['value'], VALUE)}"
+        out += f" = {quote(c['value'], value_chars)}"
     elif c["kind"] == "select" and c.get("value"):
-        out += f" = {quote(c['value'], VALUE)}"
+        out += f" = {quote(c['value'], value_chars)}"
     if "checked" in c and c["kind"] != "fill":
         out += " = on" if c["checked"] else " = off"
     if c["kind"] == "select" and c.get("options"):
         names = [short(clean(o["label"]), 40) for o in c["options"]]
-        more = f" | +{len(names) - OPTIONS} more" if len(names) > OPTIONS else ""
-        out += " {" + " | ".join(names[:OPTIONS]) + more + "}"
+        options = limits.get(None, "browser.options")
+        more = f" | +{len(names) - options} more" if len(names) > options else ""
+        out += " {" + " | ".join(names[:options]) + more + "}"
     flags = [k for k in ("selected", "expanded", "pressed") if c.get(k)]
     flags += [k for k in ("required", "invalid") if c.get(k)]
     if c.get("format"):
@@ -124,7 +135,7 @@ def line(c: dict, one_cover: bool = False) -> str:
     return out
 
 
-def control_lines(state: dict, limit=MAX_CONTROLS) -> list[str]:
+def control_lines(state: dict, limit=None) -> list[str]:
     """The controls part of a read: open layers and their controls first, then the page."""
     if state.get("controls") and all(c.get("dialog") for c in state["controls"]):
         return []                       # the page's own JS dialog: said in the header instead
@@ -203,7 +214,7 @@ def compact(state: dict, mode: str = "both", text: str | None = None, total: int
         out += control_lines(state)
     if mode in ("text", "both"):
         if mode == "text":
-            body = capped(clean(text or ""), TEXT_ONLY, total,
+            body = capped(clean(text or ""), limits.get(None, "browser.text_only"), total,
                           "browser_scroll down, then browser_read text, reads on from there")
         else:
             body = clean(text) if text is not None else view_text(state)
@@ -212,7 +223,7 @@ def compact(state: dict, mode: str = "both", text: str | None = None, total: int
             # its price is what the price belongs to.
             labels = {c.get("label") for c in usable(state) if c.get("role") != "link"}
             body = "\n".join(l for l in body.split("\n") if l.strip() and l.strip() not in labels)
-            body = capped(body, TEXT_BOTH, None,
+            body = capped(body, limits.get(None, "browser.text_both"), None,
                           "browser_read text gives up to 8,000 from the top of the view")
         out += ["TEXT", body or "(no other text in view)"]
     return "\n".join(out)

@@ -39,19 +39,41 @@ from urllib.parse import urlsplit
 
 import requests
 
-from ..devices import LEVELS, log
+from ..devices import LEVELS, _limit, log
 from ..remote import TEXT_CAP, _org_allows, needs_password, phone_request, start_goal
+
+def _text_cap() -> int:
+    """remote.text_chars: the longest reply or note taken from Telegram, as from the phone."""
+    return int(_limit("remote.text_chars", TEXT_CAP) or TEXT_CAP)
+
 
 FILE = "channels.dat"
 DEFAULT_API = "https://api.telegram.org"
 DEFAULT_LEVEL = "answer"
 LEVEL_RANK = {"watch": 0, "answer": 1, "start": 2}
-ANSWER_CAP = 3500               # a run's answer, as sent
-MESSAGE_CAP = 4000              # Telegram takes 4096 characters
+ANSWER_CAP = None               # a run's answer, as sent: None sends it whole, in parts (telegram.answer_chars)
+MESSAGE_CAP = 4000              # one message; Telegram takes 4096 characters (telegram.message_chars, at most 4096)
 POLL_SECONDS = 25.0             # getUpdates' long poll
 SEND_SECONDS = 20.0
 KEEP = 500                      # sent messages remembered (for replies), newest kept
 OPTION_BUTTONS = 8
+BUTTON_CHARS = 190              # the note after a button press; Telegram takes 200
+# The constants above are the defaults of Settings › Limits (telegram.*, cuse/limits.py), read at
+# use time; Telegram's own limits (4096 a message, 200 a button note) stay ceilings.
+
+
+def _message_cap() -> int:
+    return max(1, min(4096, int(_limit("telegram.message_chars", MESSAGE_CAP))))
+
+
+def _answer_cap() -> int | None:
+    """Characters of a run's answer sent; None (the default, telegram.answer_chars = 0): all of it."""
+    cap = _limit("telegram.answer_chars", ANSWER_CAP)
+    return int(cap) if cap else None
+
+
+def _send_seconds() -> float:
+    return float(_limit("telegram.send_seconds", SEND_SECONDS))
 PC_ONLY = "answer at the PC or in the phone app"
 TOKEN = re.compile(r"^\d{3,20}:[A-Za-z0-9_-]{20,100}$")
 COMMAND = re.compile(r"^/([A-Za-z_]+)(?:@\w+)?(?:\s+(.*))?$", re.S)
@@ -192,12 +214,12 @@ class Telegram:
     """The Telegram channel of one app. start() and stop() may be called again at any time."""
 
     def __init__(self, app, store: Store | None = None, api: str = DEFAULT_API,
-                 poll_seconds: float = POLL_SECONDS, http=None):
+                 poll_seconds: float | None = None, http=None):
         self.app = app
         self.root = Path(app.config().root)
         self.store = store or Store(self.root)
         self.api = check_api(api)
-        self.poll_seconds = poll_seconds
+        self.poll_seconds = poll_seconds    # None: telegram.poll_seconds at each poll
         self.http = http or requests.Session()
         self.lock = threading.RLock()
         self.gen = 0                    # a newer start makes an older poller's results void
@@ -285,7 +307,9 @@ class Telegram:
 
     # ---- the Bot API
 
-    def _call(self, method: str, payload: dict, timeout: float = SEND_SECONDS):
+    def _call(self, method: str, payload: dict, timeout: float | None = None):
+        if timeout is None:
+            timeout = _send_seconds()
         token = self.store.token()
         if not token:
             raise ChannelError("No bot token is set.")
@@ -306,7 +330,7 @@ class Telegram:
         """A plain-text message to the owner (no parse mode); the last part's message id. A text
         longer than Telegram takes is split into parts, never cut (limits.md); the first part
         replies to `reply_to`, the last carries the buttons."""
-        parts = split_message(text or "(empty)", MESSAGE_CAP)
+        parts = split_message(text or "(empty)", _message_cap())
         mid = None
         for i, part in enumerate(parts):
             payload = {"chat_id": self.store.settings()["owner"], "text": part, "disable_web_page_preview": True}
@@ -331,7 +355,7 @@ class Telegram:
             return
         with self.lock:
             self.sent[message_id] = info
-            while len(self.sent) > KEEP:
+            while len(self.sent) > max(1, int(_limit("telegram.keep", KEEP))):
                 self.sent.popitem(last=False)
 
     def test(self) -> None:
@@ -408,7 +432,7 @@ class Telegram:
             else:
                 options = [o for o in (shown.get("options") or []) if isinstance(o, str) and o.strip()]
                 if options and not shown.get("multi"):
-                    choices = [(_short(o, 40), {"text": o[:TEXT_CAP]}) for o in options[:OPTION_BUTTONS]]
+                    choices = [(_short(o, 40), {"text": o[:_text_cap()]}) for o in options[:max(1, int(_limit("telegram.option_buttons", OPTION_BUTTONS)))]]
                 lines.append("Reply to this message to answer.")
         else:
             lines.append(f"Something waits for you: {PC_ONLY}.")
@@ -447,8 +471,9 @@ class Telegram:
 
     def _end(self, sid: str, event: dict) -> None:
         answer = str(event.get("answer") or "")
-        cut = len(answer) > ANSWER_CAP
-        text = f"Run {event.get('status') or 'ended'}: {self._goal(sid)}\n\n{answer[:ANSWER_CAP]}"
+        cap = _answer_cap()
+        cut = cap is not None and len(answer) > cap
+        text = f"Run {event.get('status') or 'ended'}: {self._goal(sid)}\n\n{answer[:cap] if cut else answer}"
         if cut:
             text += "\n\n(cut here; the whole answer is at the PC)"
         mid = self.send(text)
@@ -462,15 +487,17 @@ class Telegram:
         while not stop.is_set() and gen == self.gen:
             try:
                 if first:                   # forget what waited while the channel was off
-                    got = self._call("getUpdates", {"offset": -1, "timeout": 0}, timeout=SEND_SECONDS)
+                    got = self._call("getUpdates", {"offset": -1, "timeout": 0}, timeout=_send_seconds())
                     if got:
                         self.offset = max(_int(u.get("update_id")) or 0 for u in got) + 1
                         self._log("skipped messages sent while off")
                     first = False
                     continue
-                updates = self._call("getUpdates", {"offset": self.offset, "timeout": int(self.poll_seconds),
+                poll = float(_limit("telegram.poll_seconds", POLL_SECONDS) if self.poll_seconds is None
+                             else self.poll_seconds)
+                updates = self._call("getUpdates", {"offset": self.offset, "timeout": int(poll),
                                                     "allowed_updates": ["message", "callback_query"]},
-                                     timeout=self.poll_seconds + 15)
+                                     timeout=poll + 15)
                 if stop.is_set() or gen != self.gen:
                     return
                 for u in updates or []:
@@ -552,10 +579,10 @@ class Telegram:
         rid = target.get("request")
         if rid and target.get("kind") == "question":
             body = runs.requests.body(rid)
-            if body is None or body.get("kind") != "question" or not runs.requests.answer(rid, {"text": text[:TEXT_CAP]}):
+            if body is None or body.get("kind") != "question" or not runs.requests.answer(rid, {"text": text[:_text_cap()]}):
                 self.send("That question is no longer open.", reply_to=mid)
                 return
-            self._log("answered a question", session=target.get("session"), request=rid, chars=len(text[:TEXT_CAP]))
+            self._log("answered a question", session=target.get("session"), request=rid, chars=len(text[:_text_cap()]))
             self.send("Answered.", reply_to=mid)
             return
         if rid:
@@ -567,11 +594,11 @@ class Telegram:
             return
         from ..runs import Refused
         try:
-            runs.message(sid, text[:TEXT_CAP], from_phone=True)
+            runs.message(sid, text[:_text_cap()], from_phone=True)
         except Refused as e:
             self.send(str(e), reply_to=mid)
             return
-        self._log("note", session=sid, chars=len(text[:TEXT_CAP]))
+        self._log("note", session=sid, chars=len(text[:_text_cap()]))
         self.send("Note sent to the run.", reply_to=mid)
 
     def _stop_run(self, target: dict, level: int, mid) -> None:
@@ -601,13 +628,14 @@ class Telegram:
         except (Refused, ValueError) as e:
             self.send(str(e), reply_to=mid)
             return
-        self._log("goal (from telegram, ask mode)", session=sid, from_phone=True, chars=len(goal[:TEXT_CAP]))
+        self._log("goal (from telegram, ask mode)", session=sid, from_phone=True, chars=len(goal[:_text_cap()]))
         sent = self.send(f"Started in ask mode: {self._goal(sid)}", reply_to=mid)
         self._remember(sent, {"session": sid})
 
     def _ack(self, qid, text: str) -> None:
         if isinstance(qid, str):
-            self._quiet("answerCallbackQuery", {"callback_query_id": qid, "text": text[:190]})
+            self._quiet("answerCallbackQuery", {"callback_query_id": qid,
+                                                 "text": text[:max(1, min(200, int(_limit("telegram.button_chars", BUTTON_CHARS))))]})
 
     def _callback(self, q: dict) -> None:
         qid, data = q.get("id"), q.get("data")

@@ -7,6 +7,7 @@ verifier (this module only checks finish's arguments).
 """
 from __future__ import annotations
 
+from .. import limits
 from ..types import Context, Tool, ToolResult
 from .registry import params, register
 
@@ -78,8 +79,9 @@ def ask_user(args: dict, ctx: Context) -> ToolResult:
     if not question:
         return ToolResult("Ask a question.", ok=False)
     options = [str(o).strip()[:200] for o in args.get("options") or [] if str(o).strip()]
-    if len(options) > MAX_OPTIONS or len(options) == 1:
-        return ToolResult(f"Give 2 to {MAX_OPTIONS} options, or none for an open question.", ok=False)
+    most = limits.get(getattr(ctx, "config", None), "run.ask_options")
+    if len(options) > most or len(options) == 1:
+        return ToolResult(f"Give 2 to {most} options, or none for an open question.", ok=False)
     multi = bool(args.get("multi")) and bool(options)
     ask = ctx.state.get("ask_user")
     if ask is None:

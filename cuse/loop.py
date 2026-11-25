@@ -33,6 +33,7 @@ from typing import Iterable
 from agent import timing
 
 from . import acceptance, awake, context, hooks, prompts, review, verify
+from . import limits as catalogue
 from .config import Config, load as load_config
 from .session import Session
 from .steps import STEP_TOOLS, Steps
@@ -406,6 +407,12 @@ def compact_now(session: Session, config: Config, keep: str = "", helper=None) -
             "stage": event["stage"] if event else 0}
 
 
+def _lim(run, key: str):
+    """A catalogue limit for this run's config (None: off). A run without a config reads the
+    current one, else the default."""
+    return catalogue.get(getattr(getattr(run, "ctx", None), "config", None), key)
+
+
 class Run:
     """One run's moving parts. Everything the model sees goes through self.session first."""
 
@@ -453,7 +460,7 @@ class Run:
         # only adds names to `offered` and puts the parameters in the result (cache-forks.md B3).
         # Off: use_tools and tool_search are not offered and the list is today's.
         full = [t for t in tools.values() if t.name not in registry.LOADERS]
-        self.lazy = registry.lazy_wanted(full, self.profile, ctx.config.tool_loading())
+        self.lazy = registry.lazy_wanted(full, self.profile, ctx.config.tool_loading(), ctx.config)
         if not self.lazy:
             self.tools = tools = {n: t for n, t in tools.items() if n not in registry.LOADERS}
         first = list(tools.values()) if not self.lazy else [t for t in tools.values() if t.toolset == "core"]
@@ -575,7 +582,7 @@ class Run:
                     return self.end("stopped")
                 if not reply.tool_calls:
                     self.silent += 1
-                    if self.silent >= MAX_SILENT:
+                    if self.silent >= _lim(self, "run.max_silent"):
                         return self.end("gave_up", reply.content)
                     self.remind("no_tool", self.no_call_reminder(reply))
                     continue
@@ -834,7 +841,8 @@ class Run:
                 extra["calls"] = self.calls_mode
         self.think_next = False
         shrunk = False
-        for attempt in range(RETRIES + 1):
+        retries = _lim(self, "run.retries")
+        for attempt in range(retries + 1):
             try:
                 self.control["in_call"] = True
                 reply = _wait(lambda: self.driver.chat(messages, self.schemas if tools else None,
@@ -851,10 +859,10 @@ class Run:
                     self.session.append("overflow", tokens=size, after=context.estimate(messages),
                                         error=str(e)[:300])
                     continue
-                if attempt == RETRIES or getattr(e, "lasting", False):
+                if attempt == retries or getattr(e, "lasting", False):
                     raise
                 self.session.append("retry", attempt=attempt + 1, error=str(e)[:300])
-                if self.ctx.cancel.wait(RETRY_WAIT):
+                if self.ctx.cancel.wait(self._retry_wait()):
                     return None
             finally:
                 self.control["in_call"] = False
@@ -1309,6 +1317,13 @@ class Run:
 
     # ---- finishing ----------------------------------------------------------------------------
 
+    def _retry_wait(self):
+        """[limits] run.retry_wait; the module constant stands when nothing is set (a test
+        shortens it)."""
+        if "run.retry_wait" in (getattr(self.ctx.config, "limits", None) or {}):
+            return _lim(self, "run.retry_wait")
+        return RETRY_WAIT
+
     def finish(self, call: ToolCall) -> Outcome | ToolResult:
         """finish is checked (verification.md); "cannot" is taken at its word. With an acceptance
         list for this request: the code checks first (no model), then, when the run wrote or ran
@@ -1358,7 +1373,7 @@ class Run:
         self.verified_hook(*self._last_verify())
         if ok:
             return self.accepted(call, answer, "unverified" if reason == verify.UNVERIFIED else "yes")
-        if self.refusals >= MAX_REFUSALS:
+        if self.refusals >= _lim(self, "run.max_refusals"):
             self.verified = f"doubted: {reason}"
             self.record(call, ToolResult(prompts.FINISH_DOUBTED))
             return self.end("doubted", answer)
@@ -1388,7 +1403,7 @@ class Run:
         """The driver gets exactly the failing lines and goes on; the second time the run ends
         `doubted` and the person is told which lines (verification.md, 4)."""
         self.rounds += 1
-        if self.rounds >= MAX_ROUNDS:
+        if self.rounds >= _lim(self, "run.max_rounds"):
             self.verified = f"doubted: {lines}"
             self.record(call, ToolResult(prompts.FINISH_DOUBTED))
             return self.end("doubted", answer)
@@ -1460,7 +1475,7 @@ class Run:
             same = (call.name, json.dumps(call.args, sort_keys=True))
             n = self.core_same[1] + 1 if same == self.core_same[0] else 1
             self.core_same = (same, n)
-            if n >= SAME_CORE:
+            if n >= _lim(self, "run.same_core"):
                 self.stall = f"you sent the same {call.name} call {n} times in a row."
                 self.core_same = (None, 0)
             return
@@ -1478,7 +1493,7 @@ class Run:
             same = (call.name, json.dumps(call.args, sort_keys=True))
             n = self.failed[1] + 1 if same == self.failed[0] else 1
             self.failed = (same, n) if not result.ok else (None, 0)
-            if not result.ok and n >= UNCHANGED:
+            if not result.ok and n >= _lim(self, "run.unchanged"):
                 self.stall = f"you sent the same failing {call.name} call {n} times in a row."
                 self.failed = (None, 0)
         if result.signature is not None:
@@ -1486,12 +1501,14 @@ class Run:
             if waited and tool.effect == "read":
                 return                  # the same view after a wait: the page was still loading
             self.views.append(result.signature)
-            if self.views.count(result.signature) >= SAME_VIEW:
-                self.stall = f"the surface has looked the same for the last {SAME_VIEW} reads or actions."
+            same_view = _lim(self, "run.same_view")
+            if self.views.count(result.signature) >= same_view:
+                self.stall = f"the surface has looked the same for the last {same_view} reads or actions."
         if tool.effect != "read" and result.changed is not None:
             self.unchanged = self.unchanged + 1 if result.changed is False else 0
-            if self.unchanged >= UNCHANGED:
-                self.stall = f"your last {UNCHANGED} actions changed nothing."
+            unchanged = _lim(self, "run.unchanged")
+            if self.unchanged >= unchanged:
+                self.stall = f"your last {unchanged} actions changed nothing."
 
     def review(self) -> None:
         """A stall gets a reminder with the plan (and, the second time, a stronger model's
@@ -1523,7 +1540,8 @@ class Run:
             if self.replan and self.ctx.state.get("plan"):
                 self.remind("plan", prompts.PLAN_NOW.format(plan=plan))
         self.replan = False
-        if self.steps and self.steps % DRIFT_EVERY == 0:
+        drift_every = _lim(self, "run.drift_every")        # None: off
+        if self.steps and drift_every and self.steps % drift_every == 0:
             self.drift(plan)
 
     def drift(self, plan: str) -> None:
@@ -1559,7 +1577,7 @@ class Run:
         except ProviderError:
             return
         self.count(reply.usage, reply.model)
-        advice =" ".join(reply.content.split()[:ADVICE_WORDS])
+        advice =" ".join(reply.content.split()[:_lim(self, "model.advice_words")])
         if advice:
             self.remind("advice", prompts.ADVICE.format(advice=advice))
 

@@ -30,10 +30,16 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
-IDLE = 600                          # seconds without a call before the daemon ends
+IDLE = 600                          # seconds without a call before the daemon ends ([limits] device.idle)
 TOOLSETS = ("app", "screen")
 EXTRA = ("look",)
-START_WAIT = 20.0
+START_WAIT = 20.0                   # [limits] device.start_wait
+
+
+def _limit(key: str):
+    """[limits] `key` through the catalogue, read at use time (the current config, else the default)."""
+    from . import limits
+    return limits.get(None, key)
 
 
 def pipe_name() -> str:
@@ -73,13 +79,13 @@ def _plain(value):
 # ---------------------------------------------------------------- the daemon
 
 class Daemon:
-    def __init__(self, idle: float = IDLE):
+    def __init__(self, idle: float | None = None):
         from .tools import registry
         registry.load()
         self.tools = {t.name: t for t in registry._tools.values() if is_device_tool(t)}
         self.contexts: dict[str, object] = {}
         self.last = time.monotonic()
-        self.idle = idle
+        self.idle = _limit("device.idle") if idle is None else idle
         self.lock = threading.Lock()        # one device call at a time: one pointer, one keyboard
 
     def context(self, sid: str, settings: dict):
@@ -187,7 +193,7 @@ class Client:
         if not start:
             return None
         ensure(self.pipe)
-        end = time.monotonic() + START_WAIT
+        end = time.monotonic() + _limit("device.start_wait")
         while time.monotonic() < end:
             try:
                 return PipeClient(address=self.pipe, family="AF_PIPE", authkey=_key(create=False))
@@ -223,6 +229,7 @@ def ensure(pipe: str | None = None) -> None:
             else [sys.executable, "-m", "cuse.device_daemon"])
     if pipe:
         args += ["--pipe", pipe]
+    args += ["--idle", str(_limit("device.idle"))]       # the starting run's setting
     flags = 0x00000008 | 0x00000200 | 0x08000000      # DETACHED, NEW_PROCESS_GROUP, NO_WINDOW
     subprocess.Popen(args, creationflags=flags, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, cwd=str(Path(__file__).resolve().parents[1]))
@@ -266,7 +273,7 @@ def main(argv=None) -> int:
     import argparse
     ap = argparse.ArgumentParser(prog="python -m cuse.device_daemon")
     ap.add_argument("--pipe", default="")
-    ap.add_argument("--idle", type=float, default=IDLE)
+    ap.add_argument("--idle", type=float, default=None)
     a = ap.parse_args(argv)
     key = _key(create=True)
     return Daemon(a.idle).serve(a.pipe or pipe_name(), key)

@@ -554,3 +554,33 @@ Its "As built" section lists the files.
   - The page is served with a strict CSP and nosniff, and shown in an `<iframe sandbox="allow-scripts">`
     with `srcdoc`.
   - Tests: `test_artifacts.py`. Untested in the app: the viewer.
+
+## 25 Nov 2026: rebuilt on D:, and limits step 2
+
+- **Rebuilt:** the E: drive was lost, so cuse was re-cloned to D:\PROJECTS\cuse at c92802a with a fresh
+  `.venv`. `numpy` was used but never declared; it is now in `pyproject.toml` (2373c5e).
+- **Limits step 2** (`docs/designs/limits.md`): every catalogue limit is read through `cuse/limits.py`,
+  in the loop and core, tools, sight and the device layer, the safety files, the app, the phone and
+  Telegram.
+  - **Safety:**
+    - gate caps move only stricter;
+    - `code.processes` is fixed at 1, because more processes would bypass the gate;
+    - the admin helper fixes its limits at start, through the key file;
+    - phone counters are never below 1, and lockouts never 0;
+    - stored phone verifiers keep their iteration count.
+  - **Telegram:** answers are sent whole, in parts of at most 4096 characters. Replies use
+    `remote.text_chars`.
+  - **Attachments:** no size cap of their own. The body cap holds.
+  - **Settings:** one Limits page.
+  - **Removed:** `model.lazy_tokens`, which was never read.
+  - **Tests:** `test_limits_wiring_{core,tools,safety,app}.py`.
+- **Suite:** 2,632 pass, plus the four fixed after the run.
+  - `test_own_desktop::test_survey_and_a_real_save_dialog_off_screen` fails here because Notepad's
+    last folder was on the lost E: drive.
+  - `test_10a_clipboard` fails intermittently.
+- **Lost with E: and not rebuilt:**
+  - `agent/advisor.py` and `scripts/bench.py`, which were untracked;
+  - `workspaces.json`;
+  - `runs/`;
+  - `.env` keys. A template has been recreated;
+  - the `.dat` stores.

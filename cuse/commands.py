@@ -19,6 +19,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import limits
 from .config import PROJECT_FILE
 
 NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,40}$")
@@ -47,7 +48,7 @@ def _parse(text: str, path: Path, level: str) -> Command | None:
             if sep:
                 meta[k.strip().lower()] = v.strip().strip("'\"")
         body = m.group(2)
-    return Command(name, meta.get("description", ""), meta.get("argument-hint", ""), body.strip()[:MAX_CHARS],
+    return Command(name, meta.get("description", ""), meta.get("argument-hint", ""), body.strip()[:limits.get(None, "context.command_chars")],
                    level, str(path))
 
 

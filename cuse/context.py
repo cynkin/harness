@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 from typing import Callable
 
-from . import prompts
+from . import limits, prompts
 from .session import Session
 from .types import Usage
 from .verify import ProviderError
@@ -56,7 +56,10 @@ def stubs(session: Session) -> dict[int, str]:
     head-and-tail trim for every result over TRIM_OVER characters outside the newest messages."""
     entries = session.entries()
     events = {e["seq"]: e for e in session.events()}
-    recent = {seq for seq, _ in entries[-KEEP:]}
+    keep = limits.get(None, "context.keep")
+    trim_over = limits.get(None, "context.trim_over")      # None: never trimmed
+    short_enough = limits.get(None, "context.short_enough")
+    recent = {seq for seq, _ in entries[-keep:]}
     tools = [(seq, m) for seq, m in entries
              if m["role"] == "tool" and events.get(seq, {}).get("type") == "tool"]
     done = {int(k) for e in events.values() if e["type"] == "compaction" for k in e.get("stubs") or {}}
@@ -70,12 +73,12 @@ def stubs(session: Session) -> dict[int, str]:
         text = event.get("content") or m["content"]     # the full original, not a cut version
         if seq in done:
             continue
-        if event.get("signature") and latest[_surface(event)] != seq and len(text) > SHORT_ENOUGH:
+        if event.get("signature") and latest[_surface(event)] != seq and len(text) > short_enough:
             path = event.get("saved") or session.save_output(text)
             out[seq] = prompts.STUB.format(name=event["name"], chars=len(text), path=path)
-        elif len(text) > TRIM_OVER and seq not in recent:
+        elif trim_over and len(text) > trim_over and seq not in recent:
             path = event.get("saved") or session.save_output(text)
-            head, tail = text[:TRIM_HEAD], text[-TRIM_TAIL:]
+            head, tail = text[:limits.get(None, "context.trim_head")], text[-limits.get(None, "context.trim_tail"):]
             out[seq] = head + prompts.TRIMMED.format(cut=len(text) - len(head) - len(tail), path=path) + tail
     return out
 
@@ -115,10 +118,11 @@ def drop(session: Session, seq: int) -> dict:
 
 def _transcript(messages: list[dict]) -> str:
     lines = []
+    message_chars = limits.get(None, "context.message_chars")
     for m in messages:
         text = (m.get("content") or "").strip()
-        if len(text) > MESSAGE_CHARS:
-            text = text[:MESSAGE_CHARS] + " ...(cut)"
+        if len(text) > message_chars:
+            text = text[:message_chars] + " ...(cut)"
         calls = "; ".join(f"{c['function']['name']}({c['function'].get('arguments', '')})"
                           for c in m.get("tool_calls") or [])
         lines.append(f"{m['role']}: {text}" + (f"\n  calls: {calls}" if calls else ""))
@@ -149,7 +153,7 @@ def compact(session: Session, *, limit: int, helper=None, tokens_now: int | None
     # Stage 2: summarise everything between the goal message and the newest KEEP messages.
     entries = session.entries()
     first = next((i + 1 for i, (_, m) in enumerate(entries) if m["role"] == "user"), len(entries))
-    cut = max(len(entries) - KEEP, 0)  # a short history (a few huge messages) has nothing to fold
+    cut = max(len(entries) - limits.get(None, "context.keep"), 0)  # a short history (a few huge messages) has nothing to fold
     while first < cut < len(entries) and entries[cut][1]["role"] == "tool":
         cut -= 1                        # keep a call and its results on the same side
     covered = entries[first:cut]

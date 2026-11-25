@@ -13,7 +13,7 @@ not hold (a pattern's value, a parent, an action) goes to the live element
 underneath. The walk runs over it unchanged.
 
 It is an addition. When the cache request fails, or takes longer than
-`BULK_WAIT`, `cached` returns None and the caller walks the live tree as
+`apps.bulk_wait`, `cached` returns None and the caller walks the live tree as
 before. `last` says what happened: "bulk", "fallback:<why>" or "timeout".
 """
 import threading
@@ -37,7 +37,15 @@ PATTERNS = {
     auto.PatternId.LegacyIAccessiblePattern: P.IsLegacyIAccessiblePatternAvailableProperty,
 }
 TREE_SCOPE_SUBTREE = 7          # element, children, descendants
-BULK_WAIT = 4.0                 # seconds; past it the live walk reads the window
+
+
+def _limit(key: str):
+    """The limit `key` (Settings > Limits), read when used; None means no limit. Imported
+    here, not at the top: cuse imports agent, and this must not make a cycle."""
+    from cuse import limits
+    return limits.get(None, key)
+
+
 ENABLED = True                  # [desktop] bulk_reads; tests switch it
 
 last = {"how": "", "seconds": 0.0, "elements": 0}
@@ -217,7 +225,7 @@ def cached(control, cap=5000, wait=None):
     if not ENABLED:
         last.update(how="off", seconds=0.0, elements=0)
         return None
-    wait = BULK_WAIT if wait is None else wait
+    wait = _limit("apps.bulk_wait") if wait is None else wait
     out = {}
     start = time.perf_counter()
 

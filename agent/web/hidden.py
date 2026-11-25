@@ -30,7 +30,13 @@ class NotStarted(RuntimeError):
 
 
 PREFIX = "cuse-hidden-"
-STALE = 15 * 60         # a hidden browser this old is a leftover: no read takes so long
+
+
+def _limit(key: str):
+    """The limit `key` (Settings > Limits), read when used; None means no limit. Imported
+    here, not at the top: cuse imports agent, and this must not make a cycle."""
+    from cuse import limits
+    return limits.get(None, key)
 
 
 def _ours(folder):
@@ -69,19 +75,19 @@ def _stop(processes):
 def sweep():
     """Stop hidden browsers left by a run that ended without stopping them, and
     remove their profiles: only cuse's own (a cuse-hidden- profile) and only
-    older than STALE, so another run's browser in the middle of a read is left."""
+    older than browser.stale_seconds, so another run's browser in the middle of a read is left."""
     import psutil
     now, old = time.time(), []
     for p in psutil.process_iter(["cmdline", "create_time"]):
         try:
-            if _profile(p) and now - p.info["create_time"] > STALE:
+            if _profile(p) and now - p.info["create_time"] > _limit("browser.stale_seconds"):
                 old.append(p)
         except (psutil.Error, TypeError):
             pass
     _stop(old)
     for folder in Path(tempfile.gettempdir()).glob(PREFIX + "*"):
         try:
-            if now - folder.stat().st_mtime > STALE:
+            if now - folder.stat().st_mtime > _limit("browser.stale_seconds"):
                 shutil.rmtree(folder, ignore_errors=True)
         except OSError:
             pass

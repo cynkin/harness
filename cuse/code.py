@@ -36,8 +36,9 @@ from . import awake, prompts
 from .types import ToolResult
 
 FRAME = b"\x1e"
+# The numbers below are the defaults of [limits] code.* (cuse/limits.py), read at use time.
 MEMORY = 512 * 1024 ** 2
-PROCESSES = 1
+PROCESSES = 1                    # a wall, not a size: fixed at 1 by the catalogue
 LINES = 20                       # call lines in the result
 LINE = 160                       # characters of each
 STDERR = 2000                    # characters of stderr shown when the program fails
@@ -229,21 +230,25 @@ def close(ctx) -> None:
             pass
 
 
-SCAN_MAX = 300_000               # entries of the working folder checked for credential files
+SCAN_MAX = 300_000               # entries of the working folder checked for credential files ([limits] gate.scan_entries)
 
 
-def secret_in(workdir) -> str:
+def secret_in(workdir, most: int | None | bool = False) -> str:
     """A credential file or folder inside the working folder (what the gate refuses to read
     anywhere: key folders, saved logins, password databases), or "". A program could open it
-    directly under its read grant, so run_code does not run while one is there."""
+    directly under its read grant, so run_code does not run while one is there. `most`: entries
+    checked before it gives up (refusing); left out, [limits] gate.scan_entries; None checks all."""
     from .gate import CRED_NAME_CODE, cred_path
+    if most is False:
+        from . import limits
+        most = limits.get(None, "gate.scan_entries")
     root = str(workdir)
     n = 0
     for here, dirs, files in os.walk(root, followlinks=False):
         for name in dirs + files:
             n += 1
-            if n > SCAN_MAX:
-                return f"more than {SCAN_MAX} entries (too many to check for credential files)"
+            if most is not None and n > most:
+                return f"more than {most} entries (too many to check for credential files)"
             full = os.path.join(here, name)
             if cred_path(full) or CRED_NAME_CODE.search(full):
                 return os.path.relpath(full, root)
@@ -294,10 +299,11 @@ class _PcLock:
 # ---------------------------------------------------------------- the program's output
 
 class _Output:
-    """stdout split into the program's text and its requests. Bounded: the first KEEP bytes
-    and a TAIL are kept, the rest only counted."""
+    """stdout split into the program's text and its requests. Bounded: the first `keep` bytes
+    and a `tail` are kept, the rest only counted ([limits] code.keep_bytes, code.tail_bytes)."""
 
-    def __init__(self):
+    def __init__(self, keep: int = KEEP, tail: int = TAIL):
+        self.keep, self.tail_max = keep, tail
         self.head = bytearray()
         self.tail = bytearray()
         self.dropped = 0
@@ -307,14 +313,14 @@ class _Output:
         if not b:
             return
         self.total += len(b)
-        room = KEEP - len(self.head)
+        room = self.keep - len(self.head)
         if room > 0:
             self.head += b[:room]
             b = b[room:]
         if b:
             self.tail += b
-            if len(self.tail) > TAIL:
-                cut = len(self.tail) - TAIL
+            if len(self.tail) > self.tail_max:
+                cut = len(self.tail) - self.tail_max
                 self.dropped += cut
                 del self.tail[:cut]
 
@@ -364,14 +370,14 @@ def _reader(stream, q: "queue.Queue", out: _Output) -> None:
         q.put(("eof", None))
 
 
-def _drain(stream, keep: list) -> None:
+def _drain(stream, keep: list, chars: int = STDERR) -> None:
     """stderr: only its last part is kept (a traceback ends there)."""
     buf = bytearray()
     try:
         for chunk in iter(lambda: stream.read1(65536), b""):
             buf += chunk
-            if len(buf) > 16 * STDERR:
-                del buf[:len(buf) - 8 * STDERR]
+            if len(buf) > 16 * chars:
+                del buf[:len(buf) - 8 * chars]
     except (OSError, ValueError):
         pass
     keep.append(bytes(buf))
@@ -395,6 +401,9 @@ def run(run_, args: dict, outer: str) -> ToolResult:
     from . import limits as catalogue
     max_calls = max(1, int(catalogue.value(ctx.config, "code_calls") or 200))
     max_seconds = max(1, int(catalogue.value(ctx.config, "code_seconds") or 300))
+    cap = {k: catalogue.get(ctx.config, f"code.{k}") for k in
+           ("memory_bytes", "processes", "lines", "line_chars", "stderr_chars", "keep_bytes", "tail_bytes",
+            "reply_chars")}
     from .loop import PARENT_ONLY
     # The run_plan filter, less what only the agent itself may do: start other agents (the agents
     # set, like delegate) and write the person's long-term memory and skills (PARENT_ONLY).
@@ -402,7 +411,7 @@ def run(run_, args: dict, outer: str) -> ToolResult:
                  and (run_.tools[t].toolset != "core" or t in IN_A_PROGRAM) and t not in NOT_CALLABLE
                  and t not in PARENT_ONLY and run_.tools[t].toolset != "agents"}
 
-    held = secret_in(ctx.workdir)
+    held = secret_in(ctx.workdir, catalogue.get(ctx.config, "gate.scan_entries"))
     if held:
         return ToolResult(f"run_code does not run here: the working folder holds {held}, which a program could "
                           "read; use the other tools for this work.", ok=False)
@@ -411,7 +420,7 @@ def run(run_, args: dict, outer: str) -> ToolResult:
     counts = {"calls": 0, "refused": 0, "failed": 0}
     stop_reason = ""            # a limit or the person; "" when the program ended by itself
     stopped_by_program = ""
-    out = _Output()
+    out = _Output(cap["keep_bytes"], cap["tail_bytes"])
     errs: list[bytes] = []
     began = awake.clock()
     waited = [0.0, None]        # seconds not counted (the gate and the person, a pause); since when
@@ -435,10 +444,10 @@ def run(run_, args: dict, outer: str) -> ToolResult:
                 env = box.sb.env(tmp)
                 line = subprocess_line([python(), "-I", "-S", "-X", "utf8", "-B", str(client), str(tmp / "program.py")])
                 proc = box.sb.start(line, str(ctx.workdir), env=env, network=False, live=True,
-                                    keep_stderr=True, processes=PROCESSES, memory=MEMORY)
+                                    keep_stderr=True, processes=cap["processes"], memory=cap["memory_bytes"])
                 q: queue.Queue = queue.Queue(maxsize=4)   # a program that floods requests waits on its pipe
                 threading.Thread(target=_reader, args=(proc.stdout, q, out), daemon=True).start()
-                drain = threading.Thread(target=_drain, args=(proc.stderr, errs), daemon=True)
+                drain = threading.Thread(target=_drain, args=(proc.stderr, errs, cap["stderr_chars"]), daemon=True)
                 drain.start()
 
                 def watchdog():
@@ -511,15 +520,15 @@ def run(run_, args: dict, outer: str) -> ToolResult:
                                 taint[s] = _where(w)
                         _mark_written(run_, name, a, taint)
                         ctx.state["code_taint"] = dict(taint)
-                    if len(lines) < LINES:
+                    if len(lines) < cap["lines"]:
                         lines.append(f"{n}. {name}: {'refused' if refused else 'ok' if result.ok else 'failed'}: "
-                                     f"{' '.join(result.text.split())[:LINE]}")
+                                     f"{' '.join(result.text.split())[:cap["line_chars"]]}")
                     data = result.data
                     try:
                         json.dumps(data)
                     except (TypeError, ValueError):
                         data = json.loads(json.dumps(data, default=str))
-                    _reply(proc, {"ok": result.ok, "text": result.text[:REPLY_MAX], "data": data})
+                    _reply(proc, {"ok": result.ok, "text": result.text[:cap["reply_chars"]], "data": data})
                 try:
                     proc.wait(10)
                 except Exception:
@@ -561,10 +570,10 @@ def run(run_, args: dict, outer: str) -> ToolResult:
     body = [head]
     if lines:
         more = counts["calls"] - len(lines)
-        body += ["Calls" + (f" (first {LINES} of {counts['calls']}):" if more > 0 else ":"), *lines]
+        body += ["Calls" + (f" (first {cap['lines']} of {counts['calls']}):" if more > 0 else ":"), *lines]
     if failed_program and stderr.strip():
         err = stderr.strip()
-        body += ["", "Its errors (stderr):", err[-STDERR:] if len(err) > STDERR else err]
+        body += ["", "Its errors (stderr):", err[len(err) - cap["stderr_chars"]:] if len(err) > cap["stderr_chars"] else err]
     printed = out.text()
     room = max(2000, run_.result_chars - sum(len(b) + 1 for b in body) - 400)
     saved = None

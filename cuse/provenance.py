@@ -14,8 +14,16 @@ import re
 from collections import OrderedDict
 
 SOURCES = ("person", "own", "outside", "private")
-CAP = 50_000                                        # tokens kept per source, oldest dropped
-MIN = 8                                             # shorter pieces are ordinary words or noise
+CAP = 50_000                                        # tokens kept per source, oldest dropped ([limits] gate.provenance_tokens)
+MIN = 8                                             # shorter pieces are ordinary words or noise ([limits] gate.provenance_min)
+# The catalogue lets a setting move both only stricter: CAP up (0 keeps all), MIN down. MIN as a
+# constant is also gate.py's person-words floor for run_code taint; that use stays at 8, since a
+# lower floor there would let a program type a secret a few letters at a time.
+
+
+def _limit(key: str):
+    from . import limits
+    return limits.get(None, key)
 
 # A distinctive piece of text: an address, an e-mail, a path, a long number, a key-like run.
 URLISH = re.compile(r"\b[a-z][\w+.-]*://[^\s'\"<>)\]]+", re.I)
@@ -35,10 +43,11 @@ def _norm(piece: str) -> str:
 def pieces(text: str) -> list[tuple[str, str]]:
     """The distinctive pieces of `text` as (kind, normalised piece), longest kinds first."""
     out, seen = [], set()
+    least = _limit("gate.provenance_min")
     for kind, pattern in KINDS:
         for m in pattern.finditer(str(text or "")):
             p = _norm(m.group(0))
-            if len(p) >= MIN and p not in seen:
+            if len(p) >= least and p not in seen:
                 seen.add(p)
                 out.append((kind, p))
     return out
@@ -58,7 +67,8 @@ class Store:
         for kind, p in pieces(text):
             if p not in bag:
                 bag[p] = (kind, step, where)
-        while len(bag) > CAP:
+        cap = _limit("gate.provenance_tokens")      # None: every piece is kept
+        while cap is not None and len(bag) > cap:
             bag.popitem(last=False)
 
     def origin(self, piece: str) -> tuple[str, str, int | None, str] | None:

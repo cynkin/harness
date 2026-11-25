@@ -28,8 +28,15 @@ from dataclasses import dataclass, field
 from PIL import Image, ImageDraw
 
 GA_ROOT = 2
-PASSWORD_WAIT = 2.0         # seconds the password search may take before the shot counts as unchecked
-MAX_MARKS = 60              # numbers drawn on one shot: more and a small model cannot read them
+
+
+def _limit(key: str):
+    """The limit `key` (Settings > Limits), read when used; None means no limit. Imported
+    here, not at the top: cuse imports agent, and this must not make a cycle."""
+    from cuse import limits
+    return limits.get(None, key)
+
+
 EDGE_CELL = 8               # the edge finder's grid, in pixels
 EDGE_LEVEL = 40             # a cell is "busy" when its strongest edge is at least this (0..255)
 DIFF_LEVEL = 24             # a pixel changed when its grey value moved by more than this
@@ -132,9 +139,11 @@ def foreground() -> int:
 
 # ------------------------------------------------------------------ passwords
 
-def password_boxes(hwnd, wait: float = PASSWORD_WAIT) -> list[tuple] | None:
+def password_boxes(hwnd, wait: float | None = None) -> list[tuple] | None:
     """Screen boxes of the fields in window `hwnd` that UI Automation marks as passwords, or
-    None when the search failed or took too long (then nothing captured may leave the PC)."""
+    None when the search failed or took too long (then nothing captured may leave the PC).
+    `wait` is sight.password_wait."""
+    wait = _limit("sight.password_wait") if wait is None else wait
     if sys.platform != "win32":
         return []
     import threading
@@ -334,10 +343,12 @@ def _mostly_in(small, big, share: float = 0.6) -> bool:
     return area > 0 and max(0, x1 - x0) * max(0, y1 - y0) >= share * area
 
 
-def candidates(ocr=(), uia=(), edges=(), limit: int = MAX_MARKS) -> list[Region]:
+def candidates(ocr=(), uia=(), edges=(), limit: int | None = None) -> list[Region]:
     """The regions worth a number, merged: accessibility boxes first (they have a name and a
     kind), then OCR boxes that do not repeat one, then edge regions that hold no OCR text and
-    repeat nothing. Numbered from 1 in reading order (top to bottom, then left to right)."""
+    repeat nothing. Numbered from 1 in reading order (top to bottom, then left to right).
+    At most `limit` (sight.max_marks)."""
+    limit = _limit("sight.max_marks") if limit is None else limit
     picked: list[Region] = []
 
     def clashes(box, against) -> bool:

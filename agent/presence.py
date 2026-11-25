@@ -20,8 +20,13 @@ import threading
 import time
 
 WINDOWS = sys.platform == "win32"
-QUIET = 1.5                 # seconds without the person's input before the agent may act
-OWN = 0.35                  # input this soon after our own is ours
+
+
+def _limit(key: str):
+    """The limit `key` (Settings > Limits), read when used; None means no limit. Imported
+    here, not at the top: cuse imports agent, and this must not make a cycle."""
+    from cuse import limits
+    return limits.get(None, key)
 MOD = {"alt": 0x1, "ctrl": 0x2, "shift": 0x4, "win": 0x8}
 KEYS = {**{c: ord(c.upper()) for c in "abcdefghijklmnopqrstuvwxyz0123456789"}, "pause": 0x13, "scrolllock": 0x91, "f9": 0x78, "f10": 0x79, "f11": 0x7A, "f12": 0x7B, "esc": 0x1B}
 _last_sent = 0.0
@@ -49,15 +54,16 @@ def idle_seconds() -> float:
     return ((ctypes.windll.kernel32.GetTickCount() - info.dwTime) & 0xFFFFFFFF) / 1000.0
 
 
-def hands(quiet: float = QUIET) -> bool:
+def hands(quiet: float | None = None) -> bool:
     """True when the person used the mouse or keyboard within `quiet` seconds and that input was
     not the agent's own."""
+    quiet = _limit("apps.handover_quiet") if quiet is None else quiet
     idle = idle_seconds()
     if idle >= quiet:
         return False
     with _lock:
         since_ours = time.monotonic() - _last_sent
-    return not (since_ours - idle <= OWN and since_ours >= idle - 0.05)   # the last input was ours
+    return not (since_ours - idle <= _limit("apps.own_input") and since_ours >= idle - 0.05)   # the last input was ours
 
 
 def parse_key(text: str) -> tuple[int, int]:

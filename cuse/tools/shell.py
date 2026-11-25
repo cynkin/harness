@@ -23,9 +23,9 @@ from ..types import Context, Tool, ToolResult
 from .files import safe
 from .registry import params, register
 
-DEFAULT_TIMEOUT = 60
-MAX_TIMEOUT = 600
-OUTPUT_CHARS = 40_000           # kept from one call; the loop files anything past its own cap
+DEFAULT_TIMEOUT = 60            # [limits] shell.default_timeout
+MAX_TIMEOUT = 600               # [limits] shell.max_timeout
+OUTPUT_CHARS = 40_000           # kept from one call; the loop files anything past its own cap ([limits] shell.output_chars)
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07]*(?:\x07|\x1b\\)|\x1b[@-_]")
 WINDOWS = sys.platform == "win32"
 SHELL_TOOLS = ("shell_run", "bash_run")
@@ -39,8 +39,16 @@ def clean(text: str) -> str:
                      for line in text.split("\n")).strip()
 
 
-def cut(text: str, n: int = OUTPUT_CHARS) -> str:
-    if len(text) <= n:
+def _limit(ctx, key: str):
+    """[limits] `key` through the catalogue, read at use time; none set: the constants above."""
+    from .. import limits
+    return limits.get(getattr(ctx, "config", None), key)
+
+
+def cut(text: str, ctx=None) -> str:
+    """`text` cut to [limits] shell.output_chars (0: not cut), its head and tail kept."""
+    n = _limit(ctx, "shell.output_chars")
+    if n is None or len(text) <= n:
         return text
     head, tail = text[:n * 2 // 3], text[-n // 3:]
     return f"{head}\n[... {len(text) - len(head) - len(tail)} characters cut ...]\n{tail}"
@@ -166,11 +174,11 @@ def _admin_run(command: str, ctx: Context, timeout: int) -> ToolResult:
         locks = {"admin_helper": False}
     helper = ctx.state.get("admin_helper")
     if helper is None:
-        helper = ctx.state["admin_helper"] = elevated.Helper(ctx.session.dir)
+        helper = ctx.state["admin_helper"] = elevated.Helper(ctx.session.dir, getattr(ctx, "config", None))
     why = helper.start(ctx.state, ctx.depth, locks)
     if why:
         return ToolResult(f"Not run as administrator: {why}.", ok=False)
-    got = helper.run(command, str(ctx.workdir), timeout or elevated.TIMEOUT)
+    got = helper.run(command, str(ctx.workdir), timeout or _limit(ctx, "elevated.timeout"))
     text = str(got.get("text") or got.get("output") or "")
     code = got.get("exit")
     return ToolResult((f"exit {code} (as administrator)\n" if code is not None else "") + (text or "(printed nothing)"),
@@ -188,7 +196,7 @@ def _run(args: dict, ctx: Context, forced: str = "") -> ToolResult:
         return ToolResult(f"shell is {shell!r}: use {' or '.join(SHELLS)}.", ok=False)
     if not command:
         return ToolResult("command is empty.", ok=False)
-    timeout = min(int(args.get("timeout") or 0) or DEFAULT_TIMEOUT, MAX_TIMEOUT)
+    timeout = min(int(args.get("timeout") or 0) or _limit(ctx, "shell.default_timeout"), _limit(ctx, "shell.max_timeout"))
     outside = _sandboxed(ctx) and _approved_outside(ctx)
     if _sandboxed(ctx) and not outside:
         why = _sandbox_refusal(shell, ctx)
@@ -211,7 +219,7 @@ def _run(args: dict, ctx: Context, forced: str = "") -> ToolResult:
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **_detached())
     code, out, stopped = _follow(proc, ctx, command, timeout, lambda: _kill_tree(proc.pid), stdin=stdin)
     seconds = time.perf_counter() - started
-    output = cut(clean(_clean(out.decode("utf-8", errors="replace")))) or "(printed nothing)"
+    output = cut(clean(_clean(out.decode("utf-8", errors="replace"))), ctx) or "(printed nothing)"
     data = {"exit": code, "seconds": round(seconds, 1), **({"sandboxed": False} if outside else {})}
     if stopped:
         return _stopped(output, data)
@@ -314,7 +322,7 @@ def _run_sandboxed(command: str, shell: str, ctx: Context, timeout: int) -> Tool
     # proc.kill() ends the whole job: the command and all it started.
     code, out, stopped = _follow(proc, ctx, command, timeout, proc.kill, sandboxed=True)
     seconds = time.perf_counter() - started
-    output = cut(clean(_clean(out.decode("utf-8", errors="replace")))) or "(printed nothing)"
+    output = cut(clean(_clean(out.decode("utf-8", errors="replace"))), ctx) or "(printed nothing)"
     data = {"exit": code, "seconds": round(seconds, 1), "sandboxed": True}
     if stopped:
         return _stopped(output, data)
@@ -428,7 +436,7 @@ def _start(command: str, shell: str, ctx: Context, outside: bool = False) -> Too
     first = clean(job.new_output())
     state = "still running" if job.proc.poll() is None else f"already ended, exit {job.proc.returncode}"
     return ToolResult(f"started in the background as {id} ({state}). Read its output with "
-                      f"shell_output(\"{id}\")." + (f"\nFirst output:\n{cut(first)}" if first else ""),
+                      f"shell_output(\"{id}\")." + (f"\nFirst output:\n{cut(first, ctx)}" if first else ""),
                       data={"id": id, "pid": job.proc.pid, **({"sandboxed": True} if sandboxed else
                                                               {"sandboxed": False} if outside else {})})
 
@@ -444,7 +452,7 @@ def shell_output(args: dict, ctx: Context) -> ToolResult:
     if code is not None:
         job.proc.wait()
         time.sleep(0.1)         # let the reader thread take the last bytes
-    new = cut(clean(job.new_output())) or "(nothing new)"
+    new = cut(clean(job.new_output()), ctx) or "(nothing new)"
     state = ("still running" if code is None else f"{STOPPED}, exit {code}" if getattr(job, "stopped", False)
              else f"ended, exit {code}")
     return ToolResult(f"{id} {state}. New output:\n{new}", ok=code in (None, 0), data={"exit": code})

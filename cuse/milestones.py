@@ -19,6 +19,8 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from . import limits
+
 FILE = "progress.json"
 # What to try when a milestone is stuck, once each, in this order.
 LADDER = ("again", "another_way", "advice", "replan", "person")
@@ -164,9 +166,9 @@ class Progress:
         if not open_:
             return
         left = max(0, self.total - sum(m.spent for m in self.items))
-        each = max(MIN_SHARE, left // len(open_))
+        each = max(limits.get(None, "milestones.min_share"), left // len(open_))
         for m in open_:
-            m.budget = max(m.spent + MIN_SHARE, m.spent + each) if m.state == "doing" else each
+            m.budget = max(m.spent + limits.get(None, "milestones.min_share"), m.spent + each) if m.state == "doing" else each
 
     # -- the run tells it what happens
 
@@ -191,7 +193,7 @@ class Progress:
         self.save()
         if m.spent >= m.budget:
             said = self.stuck(f"its {m.budget} steps are used up")
-            m.budget = max(m.budget, m.spent + MIN_SHARE)   # one rung per spent share, not one per step
+            m.budget = max(m.budget, m.spent + limits.get(None, "milestones.min_share"))   # one rung per spent share, not one per step
             self.save()
             return said
         if m.spent == m.budget - 2:
@@ -232,7 +234,7 @@ class Progress:
         rung = LADDER[min(m.rung, len(LADDER) - 1)]
         m.rung += 1
         if rung in ("another_way", "replan"):       # a new approach gets a little room to work
-            m.budget = max(m.budget, m.spent + MIN_SHARE)
+            m.budget = max(m.budget, m.spent + limits.get(None, "milestones.min_share"))
         self.log.append({"t": round(time.time(), 1), "milestone": m.id, "why": why, "rung": rung})
         self.save()
         return f"Milestone {m.id} is stuck ({why}). {SAID[rung]}"

@@ -45,6 +45,27 @@ from .. import clipboard, commands, config, marks, ollama, primitives, timing, v
 from ..web.page import PageChanged
 from . import bulk, msaa, ocr
 
+
+def _limit(key: str):
+    """The limit `key` (Settings > Limits), read when used; None means no limit. Imported
+    here, not at the top: cuse imports agent, and this must not make a cycle."""
+    from cuse import limits
+    return limits.get(None, key)
+
+
+_LIMIT_NAMES = {"TERMINAL_LINES": "apps.terminal_lines", "MAX_DEPTH": "apps.max_depth",
+                "PAGE_DEPTH": "apps.page_depth", "MAX_CONTROLS": "apps.max_controls",
+                "FULL_CONTROLS": "apps.full_controls", "OFFSCREEN_CAP": "apps.offscreen_cap",
+                "OFFSCREEN_PER_REGION": "apps.offscreen_per_region", "SNAPSHOTS_KEPT": "apps.snapshots_kept",
+                "PATTERN_WAIT": "apps.pattern_wait"}
+
+
+def __getattr__(name):
+    """`window.SNAPSHOTS_KEPT` and the other old names answer with the limit's value now."""
+    if name in _LIMIT_NAMES:
+        return _limit(_LIMIT_NAMES[name])
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 user32 = ctypes.windll.user32
 user32.WindowFromPoint.argtypes = [wintypes.POINT]
 user32.WindowFromPoint.restype = wintypes.HWND
@@ -89,29 +110,22 @@ ROLES = {
     # into. Read as "TermControl" (its class), a command line (agent/commands.py).
     "TermControl": ("fill", "terminal"),
 }
-TERMINAL_LINES = 40         # a terminal's last lines, as its value: what the last command did
 # Window chrome and scrolling: never the task's.
 SKIP = {"TitleBarControl", "ScrollBarControl", "ThumbControl"}
 # A row's cells are part of the row. Offering one as a field renamed a file in
 # a Save As list (open issue 18).
 LEAVES = {"ListItemControl", "DataItemControl", "ComboBoxControl", "HyperlinkControl",
           "ButtonControl", "CheckBoxControl", "RadioButtonControl"}
-MAX_DEPTH = 14
 # A web page's tree runs deeper than an app's: ChatGPT's prompt box is 14 levels
 # below its page, and 22 below Chrome's window, so a live run never saw it.
 # Inside a document the walk goes this far below the document instead.
-PAGE_DEPTH = 30
-MAX_CONTROLS = 400          # computer-use-next.md section 2 (200 until 24 Nov)
-FULL_CONTROLS = 5000        # a full read (app_read full=true)
 # typesafe's press_offscreen: a control UI Automation knows but that is off the
 # screen (a row parked below a list's fold, a button scrolled out of a pane)
 # is offered as such, at most this many a read, never one already in view.
-OFFSCREEN_CAP = 20
 # What opens to show what it holds: a menu, a split button, a tree node. A menu
 # item off the screen is in a closed menu: reached by opening the menu, never
 # offered on its own (pressed shut, its Invoke waits on what it opens).
 OPENS = {"MenuItemControl", "SplitButtonControl", "TreeItemControl", "MenuBarControl"}
-OFFSCREEN_PER_REGION = 10     # so one long list does not take every place
 # agent-desktop's skeleton traversal: over MAX_CONTROLS, an app is read as an
 # outline. A region is the nearest named container of these types; one of at
 # most SMALL_REGION controls (a toolbar, a menu, a dialog) is listed whole, a
@@ -126,7 +140,6 @@ SMALL_REGION = 20
 # agent-desktop's snapshot-stamped refs: each control carries the read it came
 # from ("snap"), and an input on it finds the element that read saw, never what
 # holds its number in a later one. The last few reads are kept for that.
-SNAPSHOTS_KEPT = 3
 WM_LBUTTONDBLCLK = 0x203
 VK_RIGHT = 0x27
 SW_SHOWNOACTIVATE = 4
@@ -135,7 +148,6 @@ DROPS_DOWN = {"ComboBoxControl", "SplitButtonControl", "MenuItemControl", "Butto
 # A pattern that has not returned by then is waiting on what it opened (a
 # WinForms Invoke on "Settings..." waits until the dialog closes): it is left
 # to finish on its own thread, and the run reads what it opened.
-PATTERN_WAIT = 3.0
 
 # Controls that hold items. Shown on screen with nothing usable or readable in
 # the tree, they are a gap only the vision model can fill. An empty list that
@@ -201,9 +213,9 @@ def _clean(name):
 
 
 def terminal_tail(element):
-    """A terminal's last TERMINAL_LINES lines that hold anything."""
+    """A terminal's last apps.terminal_lines lines that hold anything."""
     lines = (_text_of(element) or "").rstrip().splitlines()
-    return "\n".join(line.rstrip() for line in lines[-TERMINAL_LINES:])
+    return "\n".join(line.rstrip() for line in lines[-_limit("apps.terminal_lines"):])
 
 
 def _await_value(combo, label, cap=0.2):
@@ -266,7 +278,7 @@ def _page_blocks(document, limit=30):
     blocks = []
 
     def text_of(e, depth):
-        if depth > PAGE_DEPTH:
+        if depth > _limit("apps.page_depth"):
             return ""
         try:
             if e.ControlTypeName in _NOT_TEXT or e.IsOffscreen:
@@ -344,12 +356,15 @@ def _middle(box):
     return (left + right) // 2, (top + bottom) // 2
 
 
-def outline(controls, opened=(), cap=MAX_CONTROLS, small=SMALL_REGION):
+def outline(controls, opened=(), cap=..., small=SMALL_REGION):
     """`controls` under `cap`, as an outline: each region (control["region"])
     whole when it is small or `opened`, else one row standing for it, which
     opens it when clicked. Room left under the cap goes to the closed regions
-    that fit, in the page's order. Unchanged when all of them fit."""
-    if len(controls) <= cap:
+    that fit, in the page's order. Unchanged when all of them fit (or no cap is set:
+    apps.max_controls is off)."""
+    if cap is ...:
+        cap = _limit("apps.max_controls")
+    if cap is None or len(controls) <= cap:
         return controls
     regions = {}
     for c in controls:
@@ -586,7 +601,7 @@ class Window:
         return bool(host) and user32.GetAncestor(host, GA_ROOT) in self._no_posts
 
     @staticmethod
-    def _in_time(call, seconds=PATTERN_WAIT):
+    def _in_time(call, seconds=None):
         """`call()` on a thread of its own, waited for `seconds`. True when it
         returned, False when it raised; None when it is still waiting (on a
         dialog it opened): it carries on there."""
@@ -603,7 +618,7 @@ class Window:
                 auto.UninitializeUIAutomationInCurrentThread()
         worker = threading.Thread(target=run, name="uia-pattern", daemon=True)
         worker.start()
-        worker.join(seconds)
+        worker.join(_limit("apps.pattern_wait") if seconds is None else seconds)
         return out.get("ok") if not worker.is_alive() else None
 
     # ---------------------------------------------------------------- reading
@@ -754,7 +769,7 @@ class Window:
                 self._scrolls[f"s{len(self._scrolls) + 1}"] = (
                     (r.left, r.top, r.right, r.bottom), _clean(gap[0].Name) or "the list read from the screen")
         controls += self._off_screen(controls)
-        cap = FULL_CONTROLS if getattr(self, "full", False) else MAX_CONTROLS
+        cap = _limit("apps.full_controls") if getattr(self, "full", False) else _limit("apps.max_controls")
         outlined = outline(controls, self.opened, cap=cap)
         self._fold = self._to_fold(outlined)
         controls = outlined
@@ -802,7 +817,7 @@ class Window:
             c["snap"] = self.snapshot
         kept = getattr(self, "_snapshots", {})
         kept[self.snapshot] = (self.elements, self._read_as)
-        for old in [n for n in kept if n <= self.snapshot - SNAPSHOTS_KEPT]:
+        for old in [n for n in kept if n <= self.snapshot - _limit("apps.snapshots_kept")]:
             del kept[old]
         self._snapshots = kept
 
@@ -915,8 +930,8 @@ class Window:
                 off = ct in ROLES and (c.IsOffscreen or self._outside((r.left, r.top, r.right, r.bottom)))
                 if ct in ROLES and ROLES[ct][0] == "click" and ct != "MenuItemControl" and name and off \
                         and not again and not self._closed \
-                        and len(self._hidden) < OFFSCREEN_CAP and c.IsEnabled and not _browser_pane(c, ct) \
-                        and sum(h[4] == region for h in self._hidden) < OFFSCREEN_PER_REGION:
+                        and len(self._hidden) < _limit("apps.offscreen_cap") and c.IsEnabled and not _browser_pane(c, ct) \
+                        and sum(h[4] == region for h in self._hidden) < _limit("apps.offscreen_per_region"):
                     self._hidden.append((c, ct, name, window, region))
                 if ct in ROLES and c.IsEnabled and not off and not again \
                         and not _browser_pane(c, ct):
@@ -942,8 +957,8 @@ class Window:
                                 c, name or f"{REGIONS.get(ct, 'panel')} in {window}")
                     except Exception:
                         pass
-                if ct not in LEAVES and depth < MAX_DEPTH:
-                    deeper = MAX_DEPTH - PAGE_DEPTH if ct == "DocumentControl" else depth + 1
+                if ct not in LEAVES and depth < _limit("apps.max_depth"):
+                    deeper = _limit("apps.max_depth") - _limit("apps.page_depth") if ct == "DocumentControl" else depth + 1
                     within = f"{name} {REGIONS[ct]}" if ct in REGIONS and name else region
                     if within != region:
                         self._outer.add(region)
@@ -1206,7 +1221,7 @@ class Window:
                                             "role": item["role"],
                                             "point": ((box[0] + box[2]) // 2, (box[1] + box[3]) // 2)}
             rows.append(control)
-            if len(rows) >= MAX_CONTROLS:
+            if (cap := _limit("apps.max_controls")) is not None and len(rows) >= cap:
                 break
         return rows
 
@@ -1409,7 +1424,7 @@ class Window:
         end = time.time() + 8
         while time.time() < end:
             time.sleep(0.4)
-            for c, _ in auto.WalkControl(top, maxDepth=MAX_DEPTH):
+            for c, _ in auto.WalkControl(top, maxDepth=_limit("apps.max_depth")):
                 if c.ControlTypeName == "TextControl" and c.ClassName == "TermControl" \
                         and not c.IsOffscreen and tuple(c.GetRuntimeId()) != old_id \
                         and commands.at_prompt(terminal_tail(c)):

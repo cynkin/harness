@@ -44,6 +44,7 @@ from urllib.parse import unquote, urlsplit
 from . import devices as devices_module
 from . import seal
 from .devices import RISKY, Devices, b64, fingerprint, log, unb64
+from .devices import _limit
 
 MOBILE = Path(__file__).resolve().parents[2] / "mobile"
 if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):            # the frozen server
@@ -61,6 +62,14 @@ SKEW_MS = 120_000               # a sealed message older or newer than this is d
 TEXT_CAP = 10_000
 STRING_CAP = 20_000             # one string in an event, as the phone gets it
 TAILNET = ipaddress.ip_network("100.64.0.0/10")
+# The constants above are the defaults of Settings › Limits (remote.*, cuse/limits.py), read at use
+# time through devices._limit: a setting passes the catalogue's floor and ceiling, so the body
+# caps, connections and nonce memory are never unlimited (0 is the built-in maximum) and the
+# replay window may only narrow. The connection count is read when the listener starts.
+
+
+def _text_cap() -> int:
+    return int(_limit("remote.text_chars", TEXT_CAP))
 LEVEL_RANK = {"watch": 0, "answer": 1, "start": 2}
 OPS = {"hello": "watch", "sessions": "watch", "events": "watch", "wait": "watch",
        "answer": "answer", "message": "answer", "pause": "answer", "stop": "answer",
@@ -197,7 +206,8 @@ def _clean(value, screenshots: bool):
     if isinstance(value, str):
         if not screenshots and (value.startswith("data:image/") or (len(value) > 1000 and _BLOB.fullmatch(value))):
             return "[image]"
-        return value if len(value) <= STRING_CAP else value[:STRING_CAP] + "…"
+        cap = int(_limit("remote.string_chars", STRING_CAP))
+        return value if len(value) <= cap else value[:cap] + "…"
     return value
 
 
@@ -263,7 +273,7 @@ def start_goal(app, goal, folder=None, folder_name=None, toolsets=None) -> str:
             raise ValueError(f"Not among this PC's tool sets: {', '.join(sorted(set(wrong)))[:200]}.")
         options["toolsets"] = list(dict.fromkeys(toolsets))
     _start_allowed(app)
-    return app.runs.start(goal.strip()[:TEXT_CAP], options, phone=True)
+    return app.runs.start(goal.strip()[:_text_cap()], options, phone=True)
 
 
 # ---------------------------------------------------------------- the feed
@@ -318,8 +328,8 @@ class _Server(ThreadingHTTPServer):
     allow_reuse_address = False         # on Windows that would let another program share the port
     daemon_threads = True
 
-    def __init__(self, *args, **kwargs):
-        self.slots = threading.BoundedSemaphore(CONNECTIONS)
+    def __init__(self, *args, connections: int = CONNECTIONS, **kwargs):
+        self.slots = threading.BoundedSemaphore(max(1, int(connections)))
         super().__init__(*args, **kwargs)
 
     def process_request(self, request, client_address):
@@ -348,10 +358,10 @@ class _Server(ThreadingHTTPServer):
 class Remote:
     """The remote listener of one app. start() and stop() may be called again at any time."""
 
-    def __init__(self, app, devices: Devices, mobile: Path = MOBILE, wait_seconds: float = WAIT_SECONDS):
+    def __init__(self, app, devices: Devices, mobile: Path = MOBILE, wait_seconds: float | None = None):
         self.app, self.devices = app, devices
         self.mobile = Path(mobile).resolve()
-        self.wait_seconds = wait_seconds
+        self.wait_seconds = wait_seconds    # None: remote.wait_seconds at each wait
         self.server: _Server | None = None
         self.feed: Feed | None = None
         self.error = ""
@@ -392,7 +402,8 @@ class Remote:
                     raise ValueError("The port is a number from 1024 to 65535.")
                 handler = type("RemoteHandler", (Handler,), {"remote": self})
                 try:
-                    server = _Server((bind, s["port"]), handler)
+                    server = _Server((bind, s["port"]), handler,      # remote.connections: read at start
+                                     connections=_limit("remote.connections", CONNECTIONS))
                 except OSError as e:
                     raise ValueError(f"Could not listen on {bind}:{s['port']} ({e.strerror or type(e).__name__}).") from None
             except ValueError as e:
@@ -423,8 +434,9 @@ class Remote:
 
     def fresh(self, did: str, nonce: bytes, t) -> bool:
         """A message is taken once, and only near now (a finite time within SKEW_MS)."""
+        skew = min(float(SKEW_MS), float(_limit("remote.skew_ms", SKEW_MS)))     # may only narrow
         if not isinstance(t, (int, float)) or isinstance(t, bool) or not math.isfinite(t) \
-                or abs(time.time() * 1000 - t) > SKEW_MS:
+                or abs(time.time() * 1000 - t) > skew:
             return False
         now = time.monotonic()
         with self.seen_lock:
@@ -437,9 +449,9 @@ class Remote:
             seen = self.seen.get(did, {})
             if nonce in seen:
                 return False
-            if sum(len(v) for v in self.seen.values()) >= SEEN_CAP:
+            if sum(len(v) for v in self.seen.values()) >= max(1, int(_limit("remote.seen_cap", SEEN_CAP))):
                 return False                # flooded: refuse rather than forget (the time check still holds)
-            self.seen.setdefault(did, {})[nonce] = now + 2 * SKEW_MS / 1000
+            self.seen.setdefault(did, {})[nonce] = now + 2 * skew / 1000
             return True
 
     def turn(self, did: str) -> int:
@@ -574,7 +586,9 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- sealed requests
 
-    def _read(self, cap: int = BODY_CAP) -> bytes:
+    def _read(self, cap: int | None = None) -> bytes:
+        if cap is None:
+            cap = int(_limit("remote.body_cap", BODY_CAP))
         try:
             length = int(self.headers.get("Content-Length") or "")
         except ValueError:
@@ -596,7 +610,7 @@ class Handler(BaseHTTPRequestHandler):
     def _pair(self) -> None:
         """A phone claims a pairing code: X-Cuse-Key is its public key; the box holds the code."""
         devices = self.remote.devices
-        box = self._read(PAIR_CAP)
+        box = self._read(int(_limit("remote.pair_cap", PAIR_CAP)))
         try:
             public = unb64(self.headers.get("X-Cuse-Key") or "")
             key = devices.box_key(public)
@@ -704,12 +718,15 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(cursor, int) or isinstance(cursor, bool):
             raise Said("cursor is a number.")
         feed = self.remote.feed
-        end = time.monotonic() + max(0.0, min(float(self.remote.wait_seconds), WAIT_SECONDS))
+        most = float(_limit("remote.wait_seconds", WAIT_SECONDS))
+        asked = self.remote.wait_seconds
+        end = time.monotonic() + max(0.0, min(most if asked is None else float(asked), most))
+        every = max(0.05, float(_limit("remote.check_every", CHECK_EVERY)))   # never a busy loop
         mine = self.remote.current_turn(did)
         while True:
             if not self.remote.devices.active(did) or feed is None or self.remote.feed is not feed or feed.closed:
                 return None                     # removed or locked at the PC, or the listener stopped
-            n, messages, reset = feed.since(cursor, min(CHECK_EVERY, max(0.0, end - time.monotonic())))
+            n, messages, reset = feed.since(cursor, min(every, max(0.0, end - time.monotonic())))
             if messages or reset or cursor < 0 or time.monotonic() >= end:
                 break
             if self.remote.current_turn(did) != mine:
@@ -737,7 +754,7 @@ class Handler(BaseHTTPRequestHandler):
             text = args.get("text")
             if not isinstance(text, str):
                 raise Said("Answer a question with text.")
-            reply = {"text": text[:TEXT_CAP]}
+            reply = {"text": text[:_text_cap()]}
             what = "answered a question"
         elif kind == "approval":
             answer = args.get("answer")
@@ -788,8 +805,8 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(text, str):
             raise Said("Write a note.")
         runs.dir(sid)
-        runs.message(sid, text[:TEXT_CAP], from_phone=True)
-        self._log(did, rec, "note", session=sid, chars=len(text[:TEXT_CAP]))
+        runs.message(sid, text[:_text_cap()], from_phone=True)
+        self._log(did, rec, "note", session=sid, chars=len(text[:_text_cap()]))
         return {"sent": True}
 
     def _op_pause(self, did, rec, args):
@@ -825,7 +842,7 @@ class Handler(BaseHTTPRequestHandler):
         self._log(did, rec, "goal (from phone, ask mode)", session=sid, from_phone=True,
                   folder=args.get("folder") if isinstance(args.get("folder"), int) else None,
                   toolsets=args.get("toolsets") if isinstance(args.get("toolsets"), list) else None,
-                  chars=len(str(args.get("goal") or "")[:TEXT_CAP]))
+                  chars=len(str(args.get("goal") or "")[:_text_cap()]))
         return {"session": sid}
 
     def _op_resume(self, did, rec, args):
@@ -845,7 +862,7 @@ class Handler(BaseHTTPRequestHandler):
             raise Said("Write the next request.")
         runs.dir(sid)
         _start_allowed(self.remote.app)
-        runs.follow_up(sid, text[:TEXT_CAP], phone=True)
+        runs.follow_up(sid, text[:_text_cap()], phone=True)
         self._log(did, rec, "follow up (from phone, ask mode)", session=sid, from_phone=True,
-                  chars=len(text[:TEXT_CAP]))
+                  chars=len(text[:_text_cap()]))
         return {"session": sid}

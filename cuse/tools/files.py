@@ -17,16 +17,25 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from .. import limits
 from ..types import Context, Tool, ToolResult
 from .registry import params, register
 
-READ_LINES = 400                # lines read_file gives when no limit is asked
-LINE_CHARS = 2000               # one very long line (minified code) is cut
-LIST_ENTRIES = 300
-FIND_RESULTS = 200
-SEARCH_MATCHES = 100
-SEARCH_FILE_BYTES = 5_000_000   # bigger files are skipped by search_text
-SECONDS = 30                    # find_files and search_text stop walking after this
+
+def _cap(ctx, key: str):
+    """The limit `key` for this run (None: no limit), read when used."""
+    return limits.get(getattr(ctx, "config", None), key)
+
+
+def _room(n: int, cap) -> bool:
+    """True while `n` is under `cap` (None: always)."""
+    return cap is None or n < cap
+
+
+def _over(n: int, cap) -> bool:
+    return cap is not None and n > cap
+
+
 SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", ".mypy_cache", ".pytest_cache"}
 
 
@@ -195,7 +204,7 @@ def read_file(args: dict, ctx: Context) -> ToolResult:
     if p.is_dir():
         return ToolResult(f"{p} is a folder. Use list_dir to see what is in it.", ok=False)
     offset = max(int(args.get("offset") or 0), 1)
-    limit = int(args.get("limit") or 0) or READ_LINES
+    limit = int(args.get("limit") or 0) or _cap(ctx, "files.read_lines") or 10 ** 9
     suffix = p.suffix.lower()
     if suffix in IMAGES:
         got = _read_image(p, ctx, str(args.get("question") or ""))
@@ -204,11 +213,12 @@ def read_file(args: dict, ctx: Context) -> ToolResult:
     if suffix in (".pdf", ".docx"):
         from agent import files as documents
         text = documents.read(p)
+        doc_cap = documents.max_chars()
         if text is None:
             return ToolResult(f"{p} ({_size(p.stat().st_size)}) gave no text: a scanned {suffix} or an "
                               f"unreadable one. Try look on it opened, or shell_run with another reader.",
                               ok=False)
-        note = f" (its text as read; the first {documents.MAX_CHARS} characters at most)"
+        note = f" (its text as read; the first {doc_cap} characters at most)" if doc_cap else " (its text as read)"
     else:
         data = p.read_bytes()
         if _binary(data[:8192]):
@@ -227,7 +237,8 @@ def read_file(args: dict, ctx: Context) -> ToolResult:
     if offset > total:
         return ToolResult(f"{p} has {total} lines; offset {offset} is past the end.", ok=False)
     end = min(offset - 1 + limit, total)
-    body = "\n".join(f"{n:>5}| {line if len(line) <= LINE_CHARS else line[:LINE_CHARS] + ' [line cut]'}"
+    line_cap = _cap(ctx, "files.line_chars")
+    body = "\n".join(f"{n:>5}| {line if not _over(len(line), line_cap) else line[:line_cap] + ' [line cut]'}"
                      for n, line in enumerate(lines[offset - 1:end], offset))
     head = f"{p}: {total} lines{note}; lines {offset}-{end}."
     more = (f"\n[{total - end} more lines: read_file with offset {end + 1}]" if end < total else "")
@@ -347,13 +358,18 @@ def list_dir(args: dict, ctx: Context) -> ToolResult:
             continue
         entries.append((not is_dir, e.name.lower(), e.name, is_dir, st.st_size, st.st_mtime))
     entries.sort()
+    shown = _cap(ctx, "files.list_entries")
     lines = [f"{name}/" if is_dir else f"{name}  ({_size(size)}, {datetime.fromtimestamp(mtime):%Y-%m-%d %H:%M})"
-             for _, _, name, is_dir, size, mtime in entries[:LIST_ENTRIES]]
+             for _, _, name, is_dir, size, mtime in entries[:shown]]
     dirs = sum(1 for e in entries if e[3])
     head = f"{p}: {dirs} folders, {len(entries) - dirs} files"
-    if len(entries) > LIST_ENTRIES:
-        head += f" (first {LIST_ENTRIES} shown; use find_files to narrow)"
+    if _over(len(entries), shown):
+        head += f" (first {shown} shown; use find_files to narrow)"
     return ToolResult(head + ("\n" + "\n".join(lines) if lines else "\n(empty)"))
+
+
+def _deadline(seconds) -> float:
+    return time.monotonic() + seconds if seconds else float("inf")
 
 
 def _walk(root: Path, deadline: float):
@@ -374,7 +390,8 @@ def find_files(args: dict, ctx: Context) -> ToolResult:
         return ToolResult(f"{root} is not a folder.", ok=False)
     if not pattern:
         return ToolResult("pattern is empty: give a glob such as **/*.pdf.", ok=False)
-    deadline = time.monotonic() + SECONDS
+    seconds = _cap(ctx, "files.seconds")
+    deadline = _deadline(seconds)
     recursive = "/" in pattern or "**" in pattern
     if recursive:
         regex = re.compile(_glob_regex(pattern), re.I)
@@ -390,12 +407,13 @@ def find_files(args: dict, ctx: Context) -> ToolResult:
         except OSError:
             continue
     stamped.sort(reverse=True)
-    lines = [f"{_shown(f, ctx)}  ({datetime.fromtimestamp(m):%Y-%m-%d %H:%M})" for m, f in stamped[:FIND_RESULTS]]
+    shown = _cap(ctx, "files.find_results")
+    lines = [f"{_shown(f, ctx)}  ({datetime.fromtimestamp(m):%Y-%m-%d %H:%M})" for m, f in stamped[:shown]]
     head = f"{len(stamped)} files match {pattern} under {root}, newest first"
-    if len(stamped) > FIND_RESULTS:
-        head += f" (first {FIND_RESULTS} shown; narrow the pattern or the folder)"
+    if _over(len(stamped), shown):
+        head += f" (first {shown} shown; narrow the pattern or the folder)"
     if timed_out:
-        head += f" (stopped after {SECONDS} s: the folder is large, search a smaller one)"
+        head += f" (stopped after {seconds} s: the folder is large, search a smaller one)"
     if not stamped:
         head += "" if recursive else ". Only this folder was searched: use **/" + pattern + " for subfolders"
     return ToolResult(head + ("\n" + "\n".join(lines) if lines else ""))
@@ -419,8 +437,6 @@ def _glob_regex(pattern: str) -> str:
 
 
 SEARCH_MODES = ("lines", "files", "counts")
-SPAN_LINES = 10                 # a multiline match shows at most this many of its lines
-CONTEXT_MAX = 20
 
 
 def _flag(value) -> bool:
@@ -462,18 +478,25 @@ def _glob_filter(glob: str):
     return ok
 
 
+def _scan_caps(opts: dict) -> tuple:
+    """(biggest file searched, matches kept per file) from the search's options."""
+    return (opts["file_bytes"] if "file_bytes" in opts else limits.get(None, "files.search_file_bytes"),
+            opts["matches"] if "matches" in opts else limits.get(None, "files.search_matches"))
+
+
 def _scan_python(root: Path, regex, opts: dict, deadline: float, keys: set):
     """The walk: ({file: [matches, [(first line, last line), ...]]}, text files searched)."""
     found: dict = {}
     searched = 0
     accept = _glob_filter(opts["glob"]) if opts["glob"] else None
+    file_bytes, matches = _scan_caps(opts)
     for f in ([root] if root.is_file() else _walk(root, deadline)):
         if accept and root.is_dir() and not accept(f.relative_to(root).as_posix()):
             continue
         if _never_read(f, keys):
             continue
         try:
-            if f.stat().st_size > SEARCH_FILE_BYTES:
+            if _over(f.stat().st_size, file_bytes):
                 continue
             data = f.read_bytes()
         except OSError:
@@ -489,7 +512,7 @@ def _scan_python(root: Path, regex, opts: dict, deadline: float, keys: set):
         else:
             spans = [(n, n) for n, line in enumerate(_decode(data).splitlines(), 1) if regex.search(line)]
         if spans:
-            found[f] = [len(spans), spans[:SEARCH_MATCHES]]
+            found[f] = [len(spans), spans[:matches]]
     return found, searched
 
 
@@ -499,8 +522,10 @@ def _scan_ripgrep(rg: str, root: Path, pattern: str, opts: dict, deadline: float
     import json
     import subprocess
     import threading
-    cmd = [rg, "--json", "--no-config", "--hidden", "--no-ignore", "--crlf",
-           "--max-filesize", str(SEARCH_FILE_BYTES)]
+    file_bytes, matches = _scan_caps(opts)
+    cmd = [rg, "--json", "--no-config", "--hidden", "--no-ignore", "--crlf"]
+    if file_bytes:
+        cmd += ["--max-filesize", str(file_bytes)]
     if opts["ignore_case"]:
         cmd.append("-i")
     if opts["multiline"]:
@@ -515,8 +540,9 @@ def _scan_ripgrep(rg: str, root: Path, pattern: str, opts: dict, deadline: float
                                 encoding="utf-8", errors="replace")
     except OSError:
         return None
-    timer = threading.Timer(max(0.1, deadline - time.monotonic()), proc.kill)
-    timer.start()
+    timer = threading.Timer(max(0.1, deadline - time.monotonic()), proc.kill) if deadline != float("inf") else None
+    if timer:
+        timer.start()
     found: dict = {}
     searched, summary, refused = 0, False, {}
     try:
@@ -542,11 +568,12 @@ def _scan_ripgrep(rg: str, root: Path, pattern: str, opts: dict, deadline: float
                 body = data.get("lines", {}).get("text") or ""
                 entry = found.setdefault(f, [0, []])
                 entry[0] += 1
-                if len(entry[1]) < SEARCH_MATCHES:
+                if _room(len(entry[1]), matches):
                     entry[1].append((first, first + body.rstrip("\r\n").count("\n")))
         proc.wait()
     finally:
-        timer.cancel()
+        if timer:
+            timer.cancel()
         if proc.poll() is None:
             proc.kill()
     if not summary and time.monotonic() <= deadline:
@@ -562,9 +589,11 @@ def _match_lines(f: Path, spans: list, context: int, ctx: Context, cache: dict) 
         except OSError:
             cache[f] = []
     lines, name = cache[f], _shown(f, ctx)
+    span_cap = _cap(ctx, "files.span_lines")
     mark: dict[int, str] = {}
     for first, last in spans:
-        last = min(last, first + SPAN_LINES - 1)
+        if span_cap:
+            last = min(last, first + span_cap - 1)
         for n in range(max(1, first - context), min(len(lines), last + context) + 1):
             if first <= n <= last:
                 mark[n] = ":"
@@ -587,7 +616,9 @@ def search_text(args: dict, ctx: Context) -> ToolResult:
     if mode not in SEARCH_MODES:
         return ToolResult(f"mode {mode!r} is not one of {', '.join(SEARCH_MODES)}.", ok=False)
     try:
-        context = max(0, min(CONTEXT_MAX, int(args.get("context") or 0)))
+        context = max(0, int(args.get("context") or 0))
+        if (context_cap := _cap(ctx, "files.context_max")) is not None:
+            context = min(context_cap, context)
     except (TypeError, ValueError):
         context = 0
     opts = {"glob": str(args.get("glob") or "").strip(), "ignore_case": _flag(args.get("ignore_case")),
@@ -601,7 +632,11 @@ def search_text(args: dict, ctx: Context) -> ToolResult:
         return ToolResult("pattern is empty.", ok=False)
     if not root.exists():
         return ToolResult(f"{root} does not exist.", ok=False)
-    deadline = time.monotonic() + SECONDS
+    seconds = _cap(ctx, "files.seconds")
+    deadline = _deadline(seconds)
+    matches = _cap(ctx, "files.search_matches")
+    opts["matches"] = matches
+    opts["file_bytes"] = _cap(ctx, "files.search_file_bytes")
     keys = _harness_keys(ctx)
     scanned = None
     rg = shutil.which("rg") if root.is_dir() else None     # a single file is quicker read here
@@ -618,22 +653,23 @@ def search_text(args: dict, ctx: Context) -> ToolResult:
     else:
         head = f"{total} matches in {len(found)} files ({searched} text files searched) under {root}"
         size = len(found)
-    if size > SEARCH_MATCHES:
-        head += f" (first {SEARCH_MATCHES} shown; narrow the pattern or the folder)"
+    if _over(size, matches):
+        head += f" (first {matches} shown; narrow the pattern or the folder)"
     if time.monotonic() > deadline:
-        head += f" (stopped after {SECONDS} s: search a smaller folder)"
+        head += f" (stopped after {seconds} s: search a smaller folder)"
     out: list[str] = []
     if mode == "files":
-        out = [_shown(f, ctx) for f in list(found)[:SEARCH_MATCHES]]
+        out = [_shown(f, ctx) for f in list(found)[:matches]]
     elif mode == "counts":
-        out = [f"{_shown(f, ctx)}: {c}" for f, (c, _) in list(found.items())[:SEARCH_MATCHES]]
+        out = [f"{_shown(f, ctx)}: {c}" for f, (c, _) in list(found.items())[:matches]]
     else:
-        budget, cache = SEARCH_MATCHES, {}
+        budget, cache = matches, {}
         for f, (_, spans) in found.items():
-            if budget <= 0:
+            if budget is not None and budget <= 0:
                 break
             spans = spans[:budget]
-            budget -= len(spans)
+            if budget is not None:
+                budget -= len(spans)
             out += _match_lines(f, spans, context, ctx, cache)
             if context:
                 out.append("--")

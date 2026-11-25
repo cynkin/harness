@@ -11,13 +11,11 @@ import tempfile
 import time
 from pathlib import Path
 
+from .. import limits
 from ..types import Context, Tool, ToolResult
 from .files import safe
 from .registry import params, register
 
-CLIPBOARD_CHARS = 20_000
-ANSWER_TOKENS = 200
-RECHECK = 60                    # seconds before a vision host that did not answer is asked again
 
 
 # ------------------------------------------------------------------ clipboard
@@ -28,8 +26,9 @@ def clipboard_read(args: dict, ctx: Context) -> ToolResult:
     text = clipboard.read()
     if text is None:
         return ToolResult("the clipboard holds no text (it may be empty or hold an image or files).")
-    cut = text if len(text) <= CLIPBOARD_CHARS else text[:CLIPBOARD_CHARS] + \
-        f"\n[... {len(text) - CLIPBOARD_CHARS} more characters]"
+    cap = limits.get(ctx.config, "apps.clipboard_chars")
+    cut = text if not cap or len(text) <= cap else text[:cap] + \
+        f"\n[... {len(text) - cap} more characters]"
     return ToolResult(f"the clipboard holds {len(text)} characters:\n{cut}")
 
 
@@ -111,7 +110,7 @@ _ready = {"at": -1e9, "ok": False}
 def available() -> bool:
     """A vision model is configured and its host answers; a failure is checked again later."""
     now = time.monotonic()
-    if _ready["ok"] or now - _ready["at"] < RECHECK:
+    if _ready["ok"] or now - _ready["at"] < limits.get(None, "sight.recheck"):
         return _ready["ok"]
     _ready["at"] = now
     try:
@@ -125,7 +124,7 @@ def available() -> bool:
 
 def _ask(model: str, image, question: str) -> str:
     from agent import ollama
-    return ollama.generate(model, image=image, num_predict=ANSWER_TOKENS, label="vision: look", prompt=(
+    return ollama.generate(model, image=image, num_predict=limits.get(None, "sight.look_tokens"), label="vision: look", prompt=(
         f"Answer this question about the screenshot factually and briefly: {question}\n"
         f"Describe only what is actually visible. If you cannot see the thing asked about, say so "
         f"plainly rather than guessing what a screen like this usually shows."))

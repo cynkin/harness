@@ -15,7 +15,16 @@ import zipfile
 from pathlib import Path
 
 TEXT = {".txt", ".md", ".csv", ".tsv", ".json", ".xml", ".html", ".htm", ".log", ".yaml", ".yml"}
-MAX_CHARS = 6000                # a resume or a row of data, not a book
+MAX_CHARS = 6000                # a resume or a row of data, not a book (the default of files.document_chars)
+
+
+def max_chars():
+    """Characters read of a document: the limit files.document_chars (None: all of it)."""
+    try:
+        from cuse import limits         # read lazily: agent/ is imported before cuse in places
+        return limits.get(None, "files.document_chars")
+    except ImportError:
+        return MAX_CHARS
 
 
 def read(path):
@@ -34,7 +43,7 @@ def read(path):
     except (OSError, ValueError, zipfile.BadZipFile):
         return None
     text = (text or "").strip()
-    return text[:MAX_CHARS] if text else None
+    return text[:max_chars()] if text else None
 
 
 def _pdf(path):

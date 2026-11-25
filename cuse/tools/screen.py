@@ -26,15 +26,22 @@ import re
 import sys
 import time
 
+from .. import limits
 from ..types import Context, Tool, ToolResult
 from .registry import params, register
 
-MODEL_WIDTH = 1280          # the picture a vision model is sent is at most this wide
-SETTLE = 0.45               # seconds after an action before the window is looked at again
-LIST_MAX = 40               # numbered regions listed in a reply
-NEAR_WORDS = 12             # OCR words "next to the target" given to the gate
-ANSWER_TOKENS = 400         # computer-use-next.md 2: room for a purposeful description (64 until 24 Nov)
-PICK_TOKENS = 64            # a mark pick or a point is a few numbers: the old cap, kept for them
+# The caps are limits (Settings > Limits), read where used. `screen.ANSWER_TOKENS` and the others
+# still answer, as the value now. SETTLE is the default of sight.settle: setting it here overrides.
+_KEYS = {"MODEL_WIDTH": "sight.model_width", "LIST_MAX": "sight.list_max", "NEAR_WORDS": "gate.near_words",
+         "ANSWER_TOKENS": "sight.answer_tokens", "PICK_TOKENS": "sight.pick_tokens", "UNSURE": "sight.unsure",
+         "WATCH_MAX": "sight.watch_max", "WATCH_MIN_MS": "sight.watch_min_ms"}
+SETTLE = limits.get_default("sight.settle")
+
+
+def __getattr__(name):
+    if name in _KEYS:
+        return limits.get(None, _KEYS[name])
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 STOP = {"the", "a", "an", "button", "link", "tab", "icon", "field", "box", "on", "at", "in", "click", "press",
         "label", "labelled", "labeled", "named", "called", "text", "word", "words", "that", "says", "with",
         "of", "to", "item", "area", "region", "district", "menu", "option", "card", "control"}
@@ -202,10 +209,12 @@ def _data_uri(image) -> str:
     return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
 
 
-def ask_vision(ctx: Context, image, prompt: str, json_reply: bool = False, max_tokens: int = ANSWER_TOKENS) -> str:
+def ask_vision(ctx: Context, image, prompt: str, json_reply: bool = False, max_tokens: int | None = None) -> str:
     """One question about one picture to the `vision` role's chain, read on its own (an empty
     role never falls back to the driver, which cannot see). Any provider of the chain."""
     from .. import llm
+    if max_tokens is None:
+        max_tokens = limits.get(ctx.config, "sight.answer_tokens")
     specs = list((getattr(ctx.config, "models", None) or {}).get("vision") or [])
     chain = llm.Chain([llm.Model(s, ctx.config) for s in specs], "vision")
     reply = chain.chat([{"role": "user", "content": [
@@ -216,14 +225,14 @@ def ask_vision(ctx: Context, image, prompt: str, json_reply: bool = False, max_t
 
 
 def _small(image):
-    """The picture at most MODEL_WIDTH wide, and the factor from it back to the window."""
-    if image.width <= MODEL_WIDTH:
+    """The picture at most sight.model_width wide, and the factor from it back to the window."""
+    width = limits.get(None, "sight.model_width")
+    if image.width <= width:
         return image, 1.0
-    k = image.width / MODEL_WIDTH
-    return image.resize((MODEL_WIDTH, round(image.height / k))), k
+    k = image.width / width
+    return image.resize((width, round(image.height / k))), k
 
 
-UNSURE = 60                 # a mark chosen with less than this, and a rival named, is not acted on
 
 
 def _pick_mark(ctx: Context, shot, regions, target: str):
@@ -236,7 +245,7 @@ def _pick_mark(ctx: Context, shot, regions, target: str):
         "Each numbered box marks a region of this window.\n" + sight.listing(regions)[:3000] +
         f"\n\nWhich number is: {target}?\nAnswer 0 unless one box is clearly it. "
         'Reply with only this JSON: {"index": <number>, "sure": <0 to 100>, "second": <the next most likely '
-        'number, or 0>}.'), json_reply=True, max_tokens=PICK_TOKENS)
+        'number, or 0>}.'), json_reply=True, max_tokens=limits.get(ctx.config, "sight.pick_tokens"))
     m = re.search(r'"index"\s*:\s*(\d+)', raw) or re.search(r"\d+", raw)
     n = int(m.group(1) if m and m.groups() else m.group(0)) if m else 0
     picked = next((r for r in regions if r.n == n), None) if n else None
@@ -247,7 +256,7 @@ def _pick_mark(ctx: Context, shot, regions, target: str):
     second = re.search(r'"second"\s*:\s*(\d+)', raw)
     rival = next((r for r in regions if second and r.n == int(second.group(1)) and r.n != n), None)
     _st(ctx)["last_pick"] = {"sure": int(sure.group(1)) if sure else None, "second": rival.n if rival else 0}
-    if picked is not None and rival is not None and sure and int(sure.group(1)) < UNSURE:
+    if picked is not None and rival is not None and sure and int(sure.group(1)) < limits.get(ctx.config, "sight.unsure"):
         return picked, rival
     return picked, None
 
@@ -259,7 +268,7 @@ def _ground(ctx: Context, shot, target: str):
     raw = ask_vision(ctx, small, (
         f"This picture is {small.width} by {small.height} pixels. Where is: {target}? "
         'Reply with only {"x": <int>, "y": <int>} for its centre, or {"x": -1, "y": -1} if it is not there.'),
-        max_tokens=PICK_TOKENS)
+        max_tokens=limits.get(ctx.config, "sight.pick_tokens"))
     try:
         from agent.vision import _extract_xy
         x, y = _extract_xy(raw)
@@ -403,7 +412,9 @@ HOW = ("a mark number is a target for screen_click, screen_drag and screen_scrol
        "is a drawn shape next to the text X")
 
 
-def _listing(regions, limit: int = LIST_MAX) -> str:
+def _listing(regions, limit: int | None = None) -> str:
+    if limit is None:
+        limit = limits.get(None, "sight.list_max")
     from agent.native import sight
     named = [r for r in regions if r.text]
     shown = sorted((named + [r for r in regions if not r.text])[:limit], key=lambda r: r.n)
@@ -498,7 +509,7 @@ def _front(hwnd: int) -> bool:
 def _after(ctx: Context, before, box=None) -> tuple[object, bool, bool]:
     """Look, act, look: (the new shot, did the region change, did the window change)."""
     from agent.native import sight
-    time.sleep(SETTLE)
+    time.sleep(SETTLE if SETTLE != limits.get_default("sight.settle") else limits.get(ctx.config, "sight.settle"))
     after = _capture(ctx, before.hwnd)
     if after is None:
         return None, True, True
@@ -602,7 +613,7 @@ def _near(ocr, box, rows: float = 1.5) -> str:
             if not (l >= box[0] and r <= box[2] and t >= box[1] and b <= box[3]):
                 near.append((abs((l + r) / 2 - cx) + abs((t + b) / 2 - cy), text))
     words = " ".join(t for _, t in sorted(near)).split()
-    return " ".join(words[:NEAR_WORDS])
+    return " ".join(words[:limits.get(None, "gate.near_words")])
 
 
 OWN_REAL_INPUT = ("on cuse's own desktop only clicks by sight work (UI Automation or a posted click); keys, "
@@ -871,8 +882,6 @@ def screen_move(args: dict, ctx: Context) -> ToolResult:
                       changed=whole, data={"input": "relative"})
 
 
-WATCH_MAX = 120.0                   # seconds a watch may last
-WATCH_MIN_MS = 100
 
 
 def _watch_box(ctx: Context, shot, region: str):
@@ -919,8 +928,8 @@ def screen_watch(args: dict, ctx: Context) -> ToolResult:
     if shot is None:
         return _refuse("no window has been looked at: screen_find first.")
     until = str(args.get("until") or "change").strip()
-    every = max(WATCH_MIN_MS, int(args.get("every_ms") or 500)) / 1000
-    limit = min(WATCH_MAX, max(0.5, float(args.get("max_seconds") or 10)))
+    every = max(limits.get(ctx.config, "sight.watch_min_ms"), int(args.get("every_ms") or 500)) / 1000
+    limit = min(limits.get(ctx.config, "sight.watch_max"), max(0.5, float(args.get("max_seconds") or 10)))
     try:
         box = _watch_box(ctx, shot, str(args.get("region") or ""))
     except ValueError as e:
@@ -931,7 +940,7 @@ def screen_watch(args: dict, ctx: Context) -> ToolResult:
         def ask(frame):
             small, _ = _small(frame)
             raw = ask_vision(ctx, small, f"Has this happened in the picture: {until}? Answer only yes or no.",
-                             max_tokens=PICK_TOKENS)
+                             max_tokens=limits.get(ctx.config, "sight.pick_tokens"))
             return raw.strip().lower().startswith("yes")
     elif words:
         until = "text:" + until             # no model may see it: its words must show
@@ -1122,7 +1131,7 @@ def describe_prompt(ctx: Context, question: str, regions=()) -> str:
                  if s.get("status") == "in_progress"), "")
     last = _st(ctx).get("last_description") or ""
     regions = list(regions)
-    marks = sight.listing(regions[:LIST_MAX], regions)[:2500] if regions else ""
+    marks = sight.listing(regions[:limits.get(ctx.config, "sight.list_max")], regions)[:2500] if regions else ""
     return (f"Answer about this window: {question}\n"
             + (f"The task's current step: {step}\n" if step else "")
             + (f"Last time it looked like this: {last}\nSay first what changed since then.\n" if last else "")

@@ -20,11 +20,23 @@ from .runs import Refused
 FPS = 8
 MAX_SIDE = 1280
 QUALITY = 60
-WHEEL_CAP = 2000
+WHEEL_CAP = 2000                # these four: the defaults of pane.* in Settings › Limits
 KEYS = {"Enter": 13, "Tab": 9, "Backspace": 8, "Escape": 27, "Delete": 46, "Home": 36, "End": 35,
         "PageUp": 33, "PageDown": 34, "ArrowLeft": 37, "ArrowUp": 38, "ArrowRight": 39, "ArrowDown": 40,
         " ": 32}
 BUTTONS = ("left", "middle", "right")
+
+
+def _limit(key: str, default):
+    """[limits] `key` (cuse/limits.py, floor and ceiling applied) when cuse.toml sets it, else
+    `default`, the module constant: no setting behaves as before."""
+    from .. import limits
+    cfg = limits.current()
+    table = getattr(cfg, "limits", None)
+    if isinstance(table, dict) and key in table:
+        got = limits.get(cfg, key)
+        return default if got is None else got
+    return default
 
 
 def enabled(cfg) -> bool:
@@ -72,8 +84,9 @@ class Cast:
     (at most FPS a second); follows the run's tab when it switches; ends when the page leaves
     the box or the connection fails."""
 
-    def __init__(self, box: dict, wire=Wire, fps: float = FPS, clock=time.monotonic):
-        self.box, self.make_wire, self.fps, self.clock = box, wire, fps, clock
+    def __init__(self, box: dict, wire=Wire, fps: float | None = None, clock=time.monotonic):
+        fps = _limit("pane.fps", FPS) if fps is None else fps
+        self.box, self.make_wire, self.fps, self.clock = box, wire, max(1, fps), clock
         self.wire = None
         self.session = None             # the pane's CDP session on the target
         self.target = None
@@ -118,8 +131,9 @@ class Cast:
                 pass
         self.target = page.target
         self.session = self._ask("Target.attachToTarget", targetId=self.target, flatten=True)["sessionId"]
-        self._ask("Page.startScreencast", self.session, format="jpeg", quality=QUALITY,
-                  maxWidth=MAX_SIDE, maxHeight=MAX_SIDE, everyNthFrame=1)
+        side = max(1, int(_limit("pane.max_side", MAX_SIDE)))
+        self._ask("Page.startScreencast", self.session, format="jpeg", quality=int(_limit("pane.quality", QUALITY)),
+                  maxWidth=side, maxHeight=side, everyNthFrame=1)
 
     def _on(self, msg: dict) -> None:
         if msg.get("method") != "Page.screencastFrame" or msg.get("sessionId") != self.session:
@@ -217,8 +231,9 @@ def to_cdp(event: dict, meta: dict) -> list[tuple[str, dict]]:
         x = _number(event.get("x"), 0, 1, "x") * width
         y = _number(event.get("y"), 0, 1, "y") * height + float(meta.get("offsetTop") or 0)
         if kind == "wheel":
-            dx = _number(event.get("dx", 0), -WHEEL_CAP, WHEEL_CAP, "dx")
-            dy = _number(event.get("dy", 0), -WHEEL_CAP, WHEEL_CAP, "dy")
+            wheel = _limit("pane.wheel_cap", WHEEL_CAP)
+            dx = _number(event.get("dx", 0), -wheel, wheel, "dx")
+            dy = _number(event.get("dy", 0), -wheel, wheel, "dy")
             return [("Input.dispatchMouseEvent", {"type": "mouseWheel", "x": x, "y": y, "deltaX": dx,
                                                   "deltaY": dy, "modifiers": mods})]
         button = event.get("button", "left")
@@ -255,7 +270,7 @@ class Panes:
     """The browser panes of the app's runs: one Cast per session, shared by every window that
     watches, and who has taken over."""
 
-    def __init__(self, runs, wire=Wire, fps: float = FPS):
+    def __init__(self, runs, wire=Wire, fps: float | None = None):     # None: pane.fps when a cast starts
         self.runs, self.wire, self.fps = runs, wire, fps
         self.casts: dict[str, Cast] = {}
         self.taken: dict[str, bool] = {}        # sid -> the take-over paused the run itself
