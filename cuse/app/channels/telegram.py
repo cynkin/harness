@@ -161,6 +161,23 @@ class Store:
 
 # ---------------------------------------------------------------- the channel
 
+def split_message(text: str, cap: int) -> list[str]:
+    """`text` in parts of at most `cap` characters (Telegram takes 4096), broken at a line end or
+    a space where one is near the end of a part, else mid-word."""
+    cap = max(1, min(int(cap), 4096))
+    parts = []
+    while len(text) > cap:
+        cut = text.rfind("\n", cap // 2, cap)
+        if cut <= 0:
+            cut = text.rfind(" ", cap // 2, cap)
+        if cut <= 0:
+            cut = cap
+        parts.append(text[:cut])
+        text = text[cut:].lstrip("\n") if text[cut:cut + 1] == "\n" else text[cut:]
+    parts.append(text)
+    return [p for p in parts if p] or [""]
+
+
 def _short(value, n: int) -> str:
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
     text = " ".join(str(text).split())
@@ -286,17 +303,22 @@ class Telegram:
         return data.get("result")
 
     def send(self, text: str, buttons=None, reply_to: int | None = None) -> int | None:
-        """A plain-text message to the owner (no parse mode); its message id."""
-        payload = {"chat_id": self.store.settings()["owner"], "text": text[:MESSAGE_CAP] or "(empty)",
-                   "disable_web_page_preview": True}
-        if buttons:
-            payload["reply_markup"] = {"inline_keyboard": [[{"text": label, "callback_data": token}]
-                                                           for label, token in buttons]}
-        if reply_to:
-            payload["reply_to_message_id"] = reply_to
-            payload["allow_sending_without_reply"] = True
-        got = self._call("sendMessage", payload)
-        return _int((got or {}).get("message_id")) if isinstance(got, dict) else None
+        """A plain-text message to the owner (no parse mode); the last part's message id. A text
+        longer than Telegram takes is split into parts, never cut (limits.md); the first part
+        replies to `reply_to`, the last carries the buttons."""
+        parts = split_message(text or "(empty)", MESSAGE_CAP)
+        mid = None
+        for i, part in enumerate(parts):
+            payload = {"chat_id": self.store.settings()["owner"], "text": part, "disable_web_page_preview": True}
+            if buttons and i == len(parts) - 1:
+                payload["reply_markup"] = {"inline_keyboard": [[{"text": label, "callback_data": token}]
+                                                               for label, token in buttons]}
+            if reply_to and i == 0:
+                payload["reply_to_message_id"] = reply_to
+                payload["allow_sending_without_reply"] = True
+            got = self._call("sendMessage", payload)
+            mid = _int((got or {}).get("message_id")) if isinstance(got, dict) else None
+        return mid
 
     def _quiet(self, method: str, payload: dict) -> None:
         try:

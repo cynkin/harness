@@ -916,6 +916,23 @@ def put_settings(app, body, **_):
     return store.settings(app.config())
 
 
+# Settings › Limits (docs/designs/limits.md): the whole catalogue with what cuse.toml says.
+@route("GET", "/api/limits")
+def get_limits(app, **_):
+    from .. import limits
+    return limits.catalog_json(app.config())
+
+
+@route("PUT", "/api/limits")
+def put_limits(app, body, **_):
+    """{key: value, ...}: validated against the catalogue; null resets a key to its default."""
+    from .. import limits
+    store.save_limits(body, app.config())
+    cfg = app.config()
+    limits.set_current(cfg)                 # app-server limits take effect at once
+    return limits.catalog_json(cfg)
+
+
 def _sign_ins_locked() -> bool:
     """True when the organization's policy locks security_auto off (or cannot be read)."""
     return org_locks().get("security_auto") is False
@@ -1521,6 +1538,11 @@ def serve(app: App, port: int = 0) -> ThreadingHTTPServer:
     server = ThreadingHTTPServer(("127.0.0.1", port), handler)
     server.daemon_threads = True
     app.port = server.server_port
+    try:
+        from .. import limits
+        limits.set_current(app.config())        # app-server limits read from the person's cuse.toml
+    except Exception:  # noqa: BLE001  (a config that cannot be read now is read again per request)
+        pass
     threading.Thread(target=server.serve_forever, daemon=True, name="cuse-app-server").start()
     return server
 

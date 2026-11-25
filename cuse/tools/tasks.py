@@ -141,7 +141,8 @@ def task_start(args: dict, ctx: Context) -> ToolResult:
     if ctx.depth != 0:
         return ToolResult("A sub-agent cannot start tasks; use report to tell your starter.", ok=False)
     b = board(ctx)
-    cap = min(MAX_TASKS, int(ctx.config.limits.get("tasks", MAX_TASKS) or MAX_TASKS))
+    from .. import limits as catalogue
+    cap = min(MAX_TASKS, int(catalogue.value(ctx.config, "tasks") or MAX_TASKS))
     if len(b.tasks) >= cap:
         return ToolResult(f"This session has started its {cap} tasks; wait for results instead.", ok=False)
     claims = [str(c) for c in args.get("claims") or [] if str(c).strip()]

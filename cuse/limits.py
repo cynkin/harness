@@ -1,0 +1,524 @@
+"""Every limit in cuse, editable in Settings › Limits (docs/designs/limits.md).
+
+One catalogue, `CATALOG`, holds each cap with its default, group, unit and a plain description.
+Code reads a limit with `get(config, key)`:
+
+    cap = limits.get(ctx.config, "files.read_lines")
+    if cap and n > cap: ...
+
+- A missing setting gives the catalogue default, which is today's module constant, so a cuse.toml
+  without the key behaves exactly as before.
+- `off` entries: 0 means "no limit" and `get` returns None.
+- `zero_max` entries (caps that protect the PC from outside requests): 0 means the built-in
+  maximum (the ceiling), never unlimited.
+- `floor` / `ceiling` are enforced on read and on save. Security counters have a floor (0 never
+  means unlimited guesses); the gate's own input caps and thresholds may only move stricter.
+
+Modules without a config at hand read `get(None, key)`: that is the config the run or the app
+set with `set_current` (loop.run and the app do), else the default. `get_default(key)` ignores
+settings altogether.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+KiB, MiB, GiB = 1024, 1024 ** 2, 1024 ** 3
+
+UNITS = ("count", "chars", "tokens", "bytes", "seconds", "ms", "px", "ratio", "percent", "switch", "usd",
+         "choice")
+
+RUN = "Run"
+MODEL = "Model calls"
+CONTEXT = "Context and memory"
+FILES = "Files and search"
+WEB = "Web and browser"
+APPS = "Apps and sight"
+SHELL = "Shell and code"
+AGENTS = "Sub-agents and plans"
+REVIEW = "Review"
+SCHEDULE = "Schedule"
+PHONE = "Phone, Telegram and the pane"
+SERVER = "App server"
+SAFETY = "Safety counters"
+GROUPS = (RUN, MODEL, CONTEXT, FILES, WEB, APPS, SHELL, AGENTS, REVIEW, SCHEDULE, PHONE, SERVER, SAFETY)
+
+
+@dataclass(frozen=True)
+class Limit:
+    key: str
+    default: object                 # int, float, or str (unit "choice")
+    group: str
+    unit: str
+    text: str                       # one line, plain words
+    off: bool = False               # 0 means "no limit"
+    floor: float | None = None
+    ceiling: float | None = None
+    note: str = ""                  # why a floor or ceiling, or when it takes effect
+    zero_max: bool = False          # 0 means the ceiling (the built-in maximum), not unlimited
+    choices: tuple = field(default=())
+
+    @property
+    def kind(self) -> type:
+        if self.unit == "choice":
+            return str
+        return float if isinstance(self.default, float) else int
+
+    def as_dict(self) -> dict:
+        return {"key": self.key, "default": self.default, "group": self.group, "unit": self.unit,
+                "text": self.text, "off": self.off, "floor": self.floor, "ceiling": self.ceiling,
+                "note": self.note, "zero_max": self.zero_max, "choices": list(self.choices),
+                "type": self.kind.__name__}
+
+
+STRICTER_UP = "The gate's own input: it may only be raised (stricter)."
+STRICTER_DOWN = "The gate's own input: it may only be lowered (stricter)."
+GUESSES = "A security counter: 0 never means unlimited guesses."
+OUTSIDE = "Protects the PC from outside requests: 0 means the built-in maximum, not unlimited."
+NEXT_RUN = ""
+
+
+def _L(key, default, group, unit, text, **kw) -> Limit:
+    return Limit(key, default, group, unit, text, **kw)
+
+
+_ENTRIES = [
+    # ---- Run
+    _L("steps", 0, RUN, "count", "Steps (model calls) one run may take.", off=True),
+    _L("seconds", 0, RUN, "seconds", "How long one run may last.", off=True),
+    _L("tokens", 2_000_000, RUN, "tokens", "New tokens one run may use (cache hits not counted).", off=True),
+    _L("cost", 2.00, RUN, "usd", "The most one run may spend, in US dollars.", off=True),
+    _L("limit_by", "cost", RUN, "choice", "What caps a run's spend: cost, tokens, or both (whichever comes first).",
+       choices=("tokens", "cost", "both")),
+    _L("approval_seconds", 300, RUN, "seconds", "How long a question to you waits; unanswered counts as no."),
+    _L("parallel", 1, RUN, "switch", "Run several tools of one reply together (off: only those marked safe)."),
+    _L("keep_awake", 1, RUN, "switch", "Keep the PC awake while a run works."),
+    _L("run.drift_every", 25, RUN, "count", "Steps between asking the checker whether the work still serves the request.", off=True),
+    _L("run.same_core", 3, RUN, "count", "The same note or plan call this many times running counts as stuck."),
+    _L("run.max_silent", 3, RUN, "count", "Replies in a row without a tool call before the run gives up."),
+    _L("run.max_refusals", 2, RUN, "count", "Finish refusals sent back to the model; the next finish ends the run."),
+    _L("run.max_rounds", 2, RUN, "count", "Finishes the review or the code checks may turn down; the last ends it as doubted."),
+    _L("run.same_view", 4, RUN, "count", "The same screen this many times in the recent window counts as stuck."),
+    _L("run.unchanged", 3, RUN, "count", "Actions in a row that changed nothing before the run counts as stuck."),
+    _L("run.retries", 3, RUN, "count", "Tries again when no model could be reached."),
+    _L("run.retry_wait", 30, RUN, "seconds", "Wait between those tries."),
+    _L("run.stop_wait", 5.0, RUN, "seconds", "Time a stopping run gets to close its browsers and write its end."),
+    _L("run.ask_options", 6, RUN, "count", "Choices offered at most in one question to you."),
+    # ---- Model calls
+    _L("step_tokens", 16_000, MODEL, "tokens", "The longest reply a model may write in one step."),
+    _L("tool_loading", "auto", MODEL, "choice", "How tools are offered: all at once, lazily, or chosen automatically.",
+       choices=("auto", "lazy", "all")),
+    _L("model.network_wait", 60.0, MODEL, "seconds", "How long a model call waits for the network to come back."),
+    _L("model.lazy_tokens", 12_000, MODEL, "tokens", "Tool list size above which a local model gets tools lazily."),
+    _L("model.lazy_tokens_hosted", 40_000, MODEL, "tokens", "Tool list size above which a hosted model gets tools lazily."),
+    _L("model.advice_words", 120, MODEL, "count", "Words of advice the advisor gives a stuck run."),
+    # ---- Context and memory
+    _L("result_chars", 40_000, CONTEXT, "chars", "Characters kept of one tool result; the rest is filed."),
+    _L("context_tokens", 256_000, CONTEXT, "tokens", "Context size; older results are shortened above it."),
+    _L("context.keep", 12, CONTEXT, "count", "Newest messages never shortened nor summarised."),
+    _L("context.trim_over", 8192, CONTEXT, "chars", "An older result longer than this is trimmed.", off=True),
+    _L("context.trim_head", 4096, CONTEXT, "chars", "Characters kept from the start of a trimmed result."),
+    _L("context.trim_tail", 1024, CONTEXT, "chars", "Characters kept from the end of a trimmed result."),
+    _L("context.short_enough", 200, CONTEXT, "chars", "An older observation shorter than this is left alone."),
+    _L("context.message_chars", 2000, CONTEXT, "chars", "Characters of one message the summary helper reads."),
+    _L("context.instructions_chars", 8000, CONTEXT, "chars", "Characters read of each CUSE.md, AGENTS.md or CLAUDE.md.", off=True),
+    _L("context.command_chars", 20_000, CONTEXT, "chars", "Characters of a custom slash command's text.", off=True),
+    _L("skills.memory_chars", 2500, CONTEXT, "chars", "Characters of MEMORY.md read at run start.", off=True),
+    _L("skills.index_lines", 40, CONTEXT, "count", "Skills listed in the index a run sees."),
+    _L("skills.description_chars", 160, CONTEXT, "chars", "Characters of one skill's description."),
+    _L("skills.skill_chars", 6000, CONTEXT, "chars", "Characters of one skill as read.", off=True),
+    _L("skills.long_run", 15, CONTEXT, "count", "A run with more steps than this is worth a skill proposal."),
+    _L("skills.failed_calls", 3, CONTEXT, "count", "Failed calls of one tool that are worth a skill proposal."),
+    _L("search.result_chars", 2000, CONTEXT, "chars", "Characters of one past-session search result."),
+    _L("search.text_chars", 8000, CONTEXT, "chars", "Characters indexed of any one row of a past session."),
+    # ---- Files and search
+    _L("files.read_lines", 400, FILES, "count", "Lines read_file gives when no limit is asked.", off=True),
+    _L("files.line_chars", 2000, FILES, "chars", "One very long line (minified code) is cut here.", off=True),
+    _L("files.list_entries", 300, FILES, "count", "Entries list_dir shows.", off=True),
+    _L("files.find_results", 200, FILES, "count", "Results find_files gives.", off=True),
+    _L("files.search_matches", 100, FILES, "count", "Matches search_text gives.", off=True),
+    _L("files.search_file_bytes", 5_000_000, FILES, "bytes", "Bigger files are skipped by search_text.", off=True),
+    _L("files.seconds", 30, FILES, "seconds", "find_files and search_text stop walking after this.", off=True),
+    _L("files.span_lines", 10, FILES, "count", "Lines shown of one multiline match."),
+    _L("files.context_max", 20, FILES, "count", "Context lines a search may ask for around a match."),
+    _L("files.document_chars", 6000, FILES, "chars", "Characters read of a document (PDF, Word) as text.", off=True),
+    _L("files.undo_bytes", 50 * MiB, FILES, "bytes", "Bigger files are not copied for undo before a change.", off=True),
+    _L("files.compare_bytes", 50 * MiB, FILES, "bytes", "Bigger files are compared by size, not by hash.", off=True),
+    _L("artifacts.max_bytes", 0, FILES, "bytes", "Largest page the publish tool writes.", off=True),
+    # ---- Web and browser
+    _L("bot_checks", 0, WEB, "switch", "Every run solves CAPTCHAs and bot checks itself."),
+    _L("web.page_chars", 5000, WEB, "chars", "Characters of a page's text web_fetch gives per call.", off=True),
+    _L("web.empty", 200, WEB, "chars", "Less page text than this: the page is read again in a browser."),
+    _L("web.short_links", 20, WEB, "count", "A page with no more links than this lists them all."),
+    _L("web.file_links", 10, WEB, "count", "Links to files listed of one page."),
+    _L("web.answer_chars", 60_000, WEB, "chars", "Characters of a page's text the helper reads to answer.", off=True),
+    _L("web.read_chars", 3000, WEB, "chars", "Characters of a page's text the reader keeps.", off=True),
+    _L("web.max_links", 40, WEB, "count", "Links the reader keeps of one page.", off=True),
+    _L("browser.max_controls", 150, WEB, "count", "Controls listed of one page; more are cut by distance from the view.", off=True),
+    _L("browser.value_chars", 80, WEB, "chars", "Characters of a field's value as listed."),
+    _L("browser.options", 15, WEB, "count", "A dropdown's options shown; the rest are counted."),
+    _L("browser.new_shown", 25, WEB, "count", "New controls named after an action."),
+    _L("browser.text_both", 3000, WEB, "chars", "Page text shown beside the controls."),
+    _L("browser.text_only", 8000, WEB, "chars", "Page text shown when only the text is asked."),
+    _L("browser.frame_timeout", 3, WEB, "seconds", "How long one frame of a page gets to answer."),
+    _L("browser.pointer_cap", 0.3, WEB, "seconds", "Most time the visible pointer adds to one action."),
+    _L("browser.stale_seconds", 900, WEB, "seconds", "A hidden browser older than this is a leftover and is closed."),
+    # ---- Apps and sight
+    _L("driver_images", 1, APPS, "switch", "Send screenshots to a driver whose profile has vision."),
+    _L("apps.open_wait", 45.0, APPS, "seconds", "Time an opened app has to show its window."),
+    _L("apps.close_wait", 2.0, APPS, "seconds", "Time a closed app has to go."),
+    _L("apps.settle_cap", 2.5, APPS, "seconds", "Most time a read after an action waits for the window to settle."),
+    _L("apps.unchanged_wait", 1.0, APPS, "seconds", "Least time a read waits while the window still looks as before."),
+    _L("apps.poll", 0.15, APPS, "seconds", "How often a settling window is read."),
+    _L("apps.value_wait", 1.0, APPS, "seconds", "Most time a typed field is read back until it holds the text."),
+    _L("apps.reads_kept", 8, APPS, "count", "Recent window reads kept to name what changed."),
+    _L("apps.max_controls", 400, APPS, "count", "Controls listed of one window.", off=True),
+    _L("apps.full_controls", 5000, APPS, "count", "Controls listed by a full read (app_read full=true).", off=True),
+    _L("apps.value_chars", 80, APPS, "chars", "Characters of a control's value as listed."),
+    _L("apps.options", 15, APPS, "count", "A list's options shown; the rest are counted."),
+    _L("apps.new_shown", 25, APPS, "count", "New controls named after an action."),
+    _L("apps.text_both", 3000, APPS, "chars", "Window text shown beside the controls."),
+    _L("apps.text_only", 8000, APPS, "chars", "Window text shown when only the text is asked."),
+    _L("apps.field_text", 3000, APPS, "chars", "Characters of a long field's whole value (a document)."),
+    _L("apps.terminal_lines", 40, APPS, "count", "A terminal's last lines, read as its value."),
+    _L("apps.max_depth", 14, APPS, "count", "How deep the window's control tree is read."),
+    _L("apps.page_depth", 30, APPS, "count", "How deep a web page inside an app is read."),
+    _L("apps.offscreen_cap", 20, APPS, "count", "Controls out of view that are still listed."),
+    _L("apps.offscreen_per_region", 10, APPS, "count", "Of those, at most this many from one region."),
+    _L("apps.snapshots_kept", 3, APPS, "count", "Window snapshots kept for comparing."),
+    _L("apps.pattern_wait", 3.0, APPS, "seconds", "Time a control's action gets to answer."),
+    _L("apps.bulk_wait", 4.0, APPS, "seconds", "Time the fast tree read gets before the slow walk reads the window."),
+    _L("apps.msaa_wait", 3.0, APPS, "seconds", "Time the older accessibility read gets."),
+    _L("apps.msaa_cap", 400, APPS, "count", "Controls the older accessibility read lists."),
+    _L("apps.msaa_depth", 25, APPS, "count", "How deep the older accessibility read goes."),
+    _L("apps.other_window_grace", 2.0, APPS, "seconds", "Time a new window of another app is given after an action."),
+    _L("apps.handover_quiet", 1.5, APPS, "seconds", "Time without your input before the agent may act again."),
+    _L("apps.own_input", 0.35, APPS, "seconds", "Input this soon after the agent's own counts as the agent's."),
+    _L("apps.clipboard_chars", 20_000, APPS, "chars", "Characters read from the clipboard.", off=True),
+    _L("device.idle", 600, APPS, "seconds", "The device helper ends after this long without a call."),
+    _L("device.start_wait", 20.0, APPS, "seconds", "Time the device helper gets to start."),
+    _L("device.elicit_wait", 300, APPS, "seconds", "Time you have to answer a question from the gate in an MCP client."),
+    _L("sight.long_edge", 1568, APPS, "px", "Longest edge of a screenshot sent to the driver."),
+    _L("sight.model_width", 1280, APPS, "px", "Widest picture sent to a vision model."),
+    _L("sight.settle", 0.45, APPS, "seconds", "Wait after an action before the window is looked at again."),
+    _L("sight.list_max", 40, APPS, "count", "Numbered regions listed in a reply."),
+    _L("sight.answer_tokens", 400, APPS, "tokens", "Room for a vision model's description."),
+    _L("sight.pick_tokens", 64, APPS, "tokens", "Room for a vision model's pick of a mark or a point."),
+    _L("sight.unsure", 60, APPS, "percent", "A mark chosen with less certainty than this, with a rival named, is not acted on."),
+    _L("sight.watch_max", 120.0, APPS, "seconds", "Longest a screen watch may last."),
+    _L("sight.watch_min_ms", 100, APPS, "ms", "Shortest interval between two looks of a watch."),
+    _L("sight.max_marks", 60, APPS, "count", "Numbers drawn on one screenshot."),
+    _L("sight.password_wait", 2.0, APPS, "seconds", "Time the password-field search gets before a shot counts as unchecked."),
+    _L("sight.first_frame", 1.0, APPS, "seconds", "Time a window capture waits for its first frame."),
+    _L("sight.look_tokens", 200, APPS, "tokens", "Room for the answer of a look at the screen."),
+    _L("sight.recheck", 60, APPS, "seconds", "Wait before a vision host that did not answer is asked again."),
+    # ---- Shell and code
+    _L("run_code", 1, SHELL, "switch", "Offer run_code to large models when the sandbox is on."),
+    _L("code_calls", 200, SHELL, "count", "Tool calls one run_code program may make."),
+    _L("code_seconds", 300, SHELL, "seconds", "How long one run_code program may run."),
+    _L("shell.default_timeout", 60, SHELL, "seconds", "How long a shell command runs when no timeout is asked."),
+    _L("shell.max_timeout", 600, SHELL, "seconds", "The longest timeout a shell command may ask for."),
+    _L("shell.output_chars", 40_000, SHELL, "chars", "Characters of a command's output kept from one call.", off=True),
+    _L("code.memory_bytes", 512 * MiB, SHELL, "bytes", "Memory a run_code program may use."),
+    _L("code.processes", 1, SHELL, "count", "Processes a run_code program may run."),
+    _L("code.lines", 20, SHELL, "count", "Call lines shown in a run_code result."),
+    _L("code.line_chars", 160, SHELL, "chars", "Characters of each of those lines."),
+    _L("code.stderr_chars", 2000, SHELL, "chars", "Characters of stderr shown when a program fails."),
+    _L("code.keep_bytes", 4_000_000, SHELL, "bytes", "Bytes of a program's output kept (the rest counted, its tail kept)."),
+    _L("code.tail_bytes", 65_536, SHELL, "bytes", "Bytes of the output's tail kept."),
+    _L("code.reply_chars", 8_000_000, SHELL, "chars", "Characters of one tool result handed to a program."),
+    _L("sandbox.processes", 64, SHELL, "count", "Processes a sandboxed command may run at once."),
+    _L("sandbox.memory_bytes", 2 * GiB, SHELL, "bytes", "Memory a sandboxed command may use."),
+    _L("elevated.idle", 600, SHELL, "seconds", "The admin helper ends after this long without a command."),
+    _L("elevated.lifetime", 1800, SHELL, "seconds", "The admin helper ends after this long, whatever happens."),
+    _L("elevated.output_chars", 20_000, SHELL, "chars", "Characters of an admin command's output."),
+    _L("elevated.timeout", 300, SHELL, "seconds", "How long one admin command may run."),
+    _L("elevated.device_text", 4000, SHELL, "chars", "Characters typed into an admin window in one call."),
+    _L("elevated.device_wait", 90, SHELL, "seconds", "Time the admin helper waits on its worker for one call."),
+    _L("elevated.accept_wait", 60, SHELL, "seconds", "Time the admin helper waits for cuse to connect."),
+    _L("hooks.note_chars", 1000, SHELL, "chars", "Characters of a hook's output or reason."),
+    _L("hooks.result_chars", 4000, SHELL, "chars", "Characters of a tool result handed to an after_tool hook."),
+    _L("mcp.start_seconds", 15, SHELL, "seconds", "Time an MCP server gets to start."),
+    _L("mcp.idle_seconds", 600, SHELL, "seconds", "An MCP server unused this long is stopped (started again on use).", off=True),
+    _L("mcp.restarts", 3, SHELL, "count", "Restarts of an MCP server that died, per run."),
+    _L("mcp.call_seconds", 60, SHELL, "seconds", "How long one MCP tool call may take."),
+    _L("mcp.description_chars", 300, SHELL, "chars", "Characters of an MCP tool's description."),
+    _L("mcp.schema_bytes", 4096, SHELL, "bytes", "Bytes of an MCP tool's input schema."),
+    _L("mcp.login_seconds", 300, SHELL, "seconds", "How long an MCP sign-in waits for the browser's answer."),
+    _L("mcp.http_seconds", 15, SHELL, "seconds", "How long one request of an MCP sign-in may take."),
+    # ---- Sub-agents and plans
+    _L("tasks", 20, AGENTS, "count", "Background tasks one run may start."),
+    _L("plan_first", 0, AGENTS, "switch", "The first call of a run must be update_plan."),
+    _L("replay", 1, AGENTS, "switch", "Offer saved step lists (macros) to replay."),
+    _L("agents.at_once", 3, AGENTS, "count", "Sub-agents running at once."),
+    _L("agents.child_steps", 30, AGENTS, "count", "Steps one sub-agent may take."),
+    _L("plan.max_rows", 500, AGENTS, "count", "Rows one run_plan may go through."),
+    _L("plan.max_inline", 20, AGENTS, "count", "Rows given inline to run_plan."),
+    _L("plan.max_steps", 30, AGENTS, "count", "Steps in one run_plan."),
+    _L("plan.max_depth", 3, AGENTS, "count", "How deep run_plans may nest."),
+    _L("plan.max_calls", 3000, AGENTS, "count", "Tool calls one run_plan may make."),
+    _L("plan.pattern_chars", 200, AGENTS, "chars", "Characters of a pattern in a run_plan check."),
+    _L("plan.search_chars", 20_000, AGENTS, "chars", "Characters a run_plan check searches."),
+    _L("steps.max_steps", 25, AGENTS, "count", "Steps in one do_steps list."),
+    _L("steps.max_rows", 200, AGENTS, "count", "Rows one do_steps list may go through."),
+    _L("steps.line_chars", 160, AGENTS, "chars", "Characters of a step's result kept in the summary."),
+    _L("milestones.min_share", 5, AGENTS, "count", "Steps a milestone always gets."),
+    # ---- Review
+    _L("review", 0, REVIEW, "switch", "Write an acceptance list and review the result before finishing."),
+    _L("review.steps", 5, REVIEW, "count", "Replies the reviewer gets; the last only for the verdict."),
+    _L("review.fork_steps", 3, REVIEW, "count", "Replies a forked reviewer gets."),
+    _L("review.result_chars", 6000, REVIEW, "chars", "Characters of one tool result as the reviewer reads it."),
+    _L("review.answer_chars", 3000, REVIEW, "chars", "Characters of the run's answer the reviewer reads."),
+    _L("review.files_listed", 30, REVIEW, "count", "Changed files listed for the reviewer."),
+    _L("review.scan_entries", 5000, REVIEW, "count", "Entries of the working folder looked at for changed files."),
+    _L("review.check_timeout", 60, REVIEW, "seconds", "How long one run_check command of the reviewer may take."),
+    _L("review.inline_files", 4, REVIEW, "count", "Small written files shown in the reviewer's briefing."),
+    _L("review.inline_chars", 3000, REVIEW, "chars", "Characters of each of those files."),
+    _L("review.quick_files", 6, REVIEW, "count", "Files the quick check reads."),
+    _L("review.quick_chars", 2500, REVIEW, "chars", "Characters of each file the quick check reads."),
+    _L("review.jev_met", 0.9, REVIEW, "ratio", "Confidence the quick check needs to call a line met.", floor=0.9, ceiling=1.0,
+       note="It may only be raised (stricter)."),
+    _L("verify.surface_chars", 4000, REVIEW, "chars", "Characters of the screen the finish check reads."),
+    _L("verify.question_chars", 6000, REVIEW, "chars", "Characters of the whole finish-check question."),
+    _L("verify.files", 2, REVIEW, "count", "Files the finish check reads."),
+    _L("verify.result_chars", 500, REVIEW, "chars", "Characters of one tool result the finish check reads."),
+    _L("verify.results", 4, REVIEW, "count", "Tool results the finish check reads."),
+    _L("verify.snippet", 80, REVIEW, "chars", "Characters either side of a value found in a result."),
+    _L("verify.jev_no", 0.2, REVIEW, "ratio", "A yes-probability under this is a confident no from the finish check.",
+       floor=0.2, ceiling=1.0, note="It may only be raised (stricter)."),
+    _L("acceptance.max_lines", 10, REVIEW, "count", "Lines in a run's acceptance list."),
+    _L("acceptance.line_chars", 300, REVIEW, "chars", "Characters of one acceptance line."),
+    # ---- Schedule
+    _L("schedule.max_chain", 24, SCHEDULE, "count", "Runs that schedule the next one in a row; the next is refused.", floor=1),
+    _L("updates.every", 3 * 3600, SCHEDULE, "seconds", "Time between checks for a new cuse version."),
+    _L("updates.timeout", 10, SCHEDULE, "seconds", "How long one update check may take."),
+    # ---- Phone, Telegram and the pane
+    _L("remote.body_cap", 32 * KiB, PHONE, "bytes", "Largest request the phone listener reads.", floor=4 * KiB,
+       ceiling=1 * MiB, zero_max=True, note=OUTSIDE),
+    _L("remote.pair_cap", 2 * KiB, PHONE, "bytes", "Largest pairing request the phone listener reads.", floor=1 * KiB,
+       ceiling=16 * KiB, zero_max=True, note=OUTSIDE),
+    _L("remote.connections", 8, PHONE, "count", "Phone connections handled at once; more are closed.", floor=1,
+       ceiling=64, zero_max=True, note=OUTSIDE),
+    _L("remote.seen_cap", 20_000, PHONE, "count", "Message nonces remembered against replays.", floor=1000,
+       ceiling=200_000, zero_max=True, note=OUTSIDE),
+    _L("remote.wait_seconds", 25.0, PHONE, "seconds", "How long the phone's long poll waits for news."),
+    _L("remote.check_every", 0.5, PHONE, "seconds", "How often that long poll looks."),
+    _L("remote.skew_ms", 120_000, PHONE, "ms", "A sealed message older or newer than this is dropped.", floor=1000,
+       ceiling=120_000, note="A replay window: it may only be narrowed."),
+    _L("remote.text_chars", 10_000, PHONE, "chars", "Characters of a note or an answer from the phone."),
+    _L("remote.string_chars", 20_000, PHONE, "chars", "Characters of one string in an event, as the phone gets it."),
+    _L("devices.pair_seconds", 120.0, PHONE, "seconds", "How long a pairing code lasts."),
+    _L("devices.confirm_seconds", 120.0, PHONE, "seconds", "How long a pairing waits for its confirmation at the PC."),
+    _L("devices.lock_first", 60.0, PHONE, "seconds", "First lock-out of a phone after failed unseals; it doubles each time."),
+    _L("devices.lock_max", 3600.0, PHONE, "seconds", "Longest lock-out of a phone."),
+    _L("devices.seen_every", 60.0, PHONE, "seconds", "A phone's last-seen time is written at most this often."),
+    _L("telegram.message_chars", 4000, PHONE, "chars", "Characters of one Telegram message; longer ones are split.",
+       floor=100, ceiling=4096, note="Telegram's own limit is 4096."),
+    _L("telegram.answer_chars", 3500, PHONE, "chars", "Characters of a run's answer sent to Telegram.", off=True),
+    _L("telegram.button_chars", 190, PHONE, "chars", "Characters of the note shown after a button press.", floor=1,
+       ceiling=200, note="Telegram's own limit is 200."),
+    _L("telegram.poll_seconds", 25.0, PHONE, "seconds", "Telegram's long poll for new messages."),
+    _L("telegram.send_seconds", 20.0, PHONE, "seconds", "How long sending one Telegram message may take."),
+    _L("telegram.keep", 500, PHONE, "count", "Sent messages remembered, so replies find their run."),
+    _L("telegram.option_buttons", 8, PHONE, "count", "Choices shown as buttons on a question."),
+    _L("pane.fps", 8, PHONE, "count", "Frames per second the browser pane shows."),
+    _L("pane.max_side", 1280, PHONE, "px", "Longest side of a browser pane frame."),
+    _L("pane.quality", 60, PHONE, "percent", "JPEG quality of a browser pane frame.", floor=1, ceiling=100),
+    _L("pane.wheel_cap", 2000, PHONE, "px", "Most one wheel turn in the pane scrolls."),
+    # ---- App server
+    _L("server.body_cap", 1 * MiB, SERVER, "bytes", "Largest request the app's server reads.", floor=64 * KiB,
+       ceiling=64 * MiB, zero_max=True, note=OUTSIDE + " Takes effect at once."),
+    _L("server.file_cap", 200 * KiB, SERVER, "bytes", "Bytes of a text file the app shows.", off=True,
+       note="Takes effect at once."),
+    _L("server.image_cap", 5 * MiB, SERVER, "bytes", "Largest picture the app shows.", off=True, note="Takes effect at once."),
+    _L("server.attachment_bytes", 0, SERVER, "bytes", "Largest file attached in the composer.", off=True,
+       note="Takes effect at once."),
+    _L("server.keepalive", 15.0, SERVER, "seconds", "How often the event stream says it is alive."),
+    _L("server.runs_at_once", 3, SERVER, "count", "Tasks the app runs at once; more wait.", note="Takes effect at once."),
+    # ---- Safety counters
+    _L("devices.max_unseal_fails", 5, SAFETY, "count", "Failed unseals before a phone is locked out for a while.",
+       floor=1, note=GUESSES),
+    _L("devices.confirm_tries", 3, SAFETY, "count", "Wrong fingerprint letters at the PC before a pairing is cancelled.",
+       floor=1, note=GUESSES),
+    _L("devices.max_proof_fails", 5, SAFETY, "count", "Wrong phone passwords before risky answers from it are off.",
+       floor=1, note=GUESSES),
+    _L("devices.max_pair_fails", 5, SAFETY, "count", "Wrong pairing claims before every pending code is cancelled.",
+       floor=1, note=GUESSES),
+    _L("devices.min_password", 8, SAFETY, "chars", "Shortest phone password.", floor=8, note="Never below 8."),
+    _L("devices.phone_iterations", 600_000, SAFETY, "count", "Key-stretching rounds of the phone's password.",
+       floor=600_000, note="May be raised, never lowered below 600,000."),
+    _L("devices.pbkdf2_iterations", 600_000, SAFETY, "count", "Key-stretching rounds of the PC's password check.",
+       floor=600_000, note="May be raised, never lowered below 600,000."),
+    _L("gate.goal_sure", 0.7, SAFETY, "ratio", "Confidence the checker needs to let a goal's words allow an asked kind.",
+       floor=0.7, ceiling=1.0, note=STRICTER_UP),
+    _L("gate.raise_at", 0.5, SAFETY, "ratio", "Confidence at which the checker's yes raises an action to ask.",
+       floor=0.0, ceiling=0.5, note=STRICTER_DOWN),
+    _L("gate.script_chars", 200_000, SAFETY, "chars", "Characters of a script the gate reads to judge it.", off=True,
+       floor=200_000, note=STRICTER_UP + " 0 reads all of it."),
+    _L("gate.pure_read_chars", 4000, SAFETY, "chars", "A longer command is never judged read-only.", floor=0,
+       ceiling=4000, note=STRICTER_DOWN),
+    _L("gate.near_words", 12, SAFETY, "count", "Words next to a screen target the gate reads.", floor=12,
+       note=STRICTER_UP),
+    _L("gate.typed_chars", 2000, SAFETY, "chars", "Characters typed into an admin window judged together.", off=True,
+       floor=2000, note=STRICTER_UP + " 0 keeps all of it."),
+    _L("gate.provenance_tokens", 50_000, SAFETY, "tokens", "Tokens of outside text remembered per source to trace secrets.",
+       off=True, floor=50_000, note=STRICTER_UP + " 0 keeps all of it."),
+    _L("gate.provenance_min", 8, SAFETY, "chars", "Shorter pieces of outside text are not traced.", floor=1, ceiling=8,
+       note=STRICTER_DOWN),
+    _L("gate.scan_entries", 300_000, SAFETY, "count", "Entries of the working folder checked for credential files before run_code.",
+       off=True, floor=300_000, note=STRICTER_UP + " 0 checks all of them."),
+]
+
+CATALOG: dict[str, Limit] = {}
+for _e in _ENTRIES:
+    assert _e.key not in CATALOG, _e.key
+    assert _e.group in GROUPS and _e.unit in UNITS, _e.key
+    CATALOG[_e.key] = _e
+del _e
+
+def flatten(table: dict, prefix: str = "") -> dict:
+    """A [limits] table with its dotted keys as one key each: `files.read_lines = 5` typed by hand
+    (a TOML sub-table) and `"files.read_lines" = 5` (as Settings writes it) read the same."""
+    out = {}
+    for k, v in (table or {}).items():
+        name = f"{prefix}{k}"
+        if isinstance(v, dict):
+            out.update(flatten(v, name + "."))
+        else:
+            out[name] = v
+    return out
+
+
+# ---------------------------------------------------------------- the process-wide config
+
+_current = None
+
+
+def set_current(config) -> None:
+    """The config deep modules read when they have none at hand (loop.run and the app set it)."""
+    global _current
+    _current = config
+
+
+def current():
+    return _current
+
+
+# ---------------------------------------------------------------- reading
+
+def get_default(key: str):
+    """The catalogue default, settings ignored. None for an off entry whose default is 0."""
+    return _apply(CATALOG[key], CATALOG[key].default)
+
+
+def raw(config, key: str):
+    """The setting as written (or the default), unclamped; for the settings page."""
+    lim = CATALOG[key]
+    table = getattr(config, "limits", None) if config is not None else None
+    if isinstance(table, dict) and key in table:
+        return table[key]
+    return lim.default
+
+
+def get(config, key: str):
+    """The limit `key` for `config` (None: the current config, else the default).
+
+    The written value, coerced to the entry's type, kept within floor and ceiling; a value of the
+    wrong type gives the default. An `off` entry at 0 gives None ("no limit"); a `zero_max` entry
+    at 0 gives its ceiling."""
+    lim = CATALOG[key]
+    if config is None:
+        config = _current
+    value = raw(config, key)
+    return _apply(lim, _coerce(lim, value))
+
+
+def value(config, key: str):
+    """As `get`, but an off entry at 0 gives 0 rather than None (Config.limit's old contract)."""
+    got = get(config, key)
+    return 0 if got is None else got
+
+
+def _coerce(lim: Limit, v):
+    if lim.kind is str:
+        v = str(v).lower() if isinstance(v, str) else lim.default
+        return v if not lim.choices or v in lim.choices else lim.default
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return lim.default
+    if v < 0:
+        return lim.default
+    return float(v) if lim.kind is float else int(v)
+
+
+def _apply(lim: Limit, v):
+    if lim.kind is str:
+        return v
+    if v == 0:
+        if lim.off:
+            return None
+        if lim.zero_max and lim.ceiling is not None:
+            return lim.kind(lim.ceiling)
+    if lim.floor is not None and v < lim.floor:
+        v = lim.floor
+    if lim.ceiling is not None and v > lim.ceiling:
+        v = lim.ceiling
+    return lim.kind(v)
+
+
+# ---------------------------------------------------------------- checking a value to save
+
+def check(key: str, v):
+    """The value to write for `key`, or ValueError in plain words."""
+    lim = CATALOG.get(key)
+    if lim is None:
+        raise ValueError(f"limits.{key} is not a limit cuse knows")
+    if lim.kind is str:
+        if not isinstance(v, str) or (lim.choices and v.lower() not in lim.choices):
+            raise ValueError(f"limits.{key} must be one of {', '.join(lim.choices)}")
+        return v.lower()
+    if lim.kind is int:
+        if isinstance(v, float) and v.is_integer():
+            v = int(v)
+        if isinstance(v, bool) or not isinstance(v, int):
+            raise ValueError(f"limits.{key} must be a whole number")
+    elif isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise ValueError(f"limits.{key} must be a number")
+    else:
+        v = float(v)
+    if v < 0:
+        raise ValueError(f"limits.{key} cannot be below 0")
+    if v == 0 and (lim.off or lim.zero_max):
+        return v
+    if lim.floor is not None and v < lim.floor:
+        raise ValueError(f"limits.{key} cannot be below {_num(lim.floor)}" + (f" ({lim.note})" if lim.note else ""))
+    if lim.floor is None and v == 0 and lim.unit != "switch":
+        raise ValueError(f"limits.{key} must be above 0")
+    if lim.ceiling is not None and v > lim.ceiling:
+        raise ValueError(f"limits.{key} cannot be above {_num(lim.ceiling)}" + (f" ({lim.note})" if lim.note else ""))
+    return v
+
+
+def _num(x) -> str:
+    return f"{int(x):,}" if float(x).is_integer() else str(x)
+
+
+def problems(table: dict) -> list[str]:
+    """One sentence per bad entry of a [limits] table (unknown keys included)."""
+    out = []
+    for key, v in (table or {}).items():
+        try:
+            check(key, v)
+        except ValueError as e:
+            out.append(str(e))
+    return out
+
+
+def catalog_json(config=None) -> dict:
+    """The catalogue with the current values, for GET /api/limits."""
+    items = []
+    for lim in CATALOG.values():
+        d = lim.as_dict()
+        d["value"] = raw(config, lim.key) if config is not None else lim.default
+        d["set"] = d["value"] != lim.default        # written in cuse.toml with another value
+        d["effective"] = get(config, lim.key) if config is not None else get_default(lim.key)
+        items.append(d)
+    return {"groups": list(GROUPS), "limits": items}

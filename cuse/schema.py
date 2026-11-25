@@ -8,10 +8,13 @@ from __future__ import annotations
 
 import tomllib
 
+from . import limits as limits_module
 from .config import DEFAULT_LIMITS, KNOWN_TOOLSETS, EFFORTS, MODES
+from .limits import CATALOG
 
-EXTRA_LIMITS = {"tool_loading": str, "review": int}
-LIMIT_CHOICES = {"tool_loading": ("auto", "lazy", "all")}
+# Kept for callers that read them; the catalogue (cuse/limits.py) is what is checked.
+EXTRA_LIMITS = {k: CATALOG[k].kind for k in CATALOG if k not in DEFAULT_LIMITS}
+LIMIT_CHOICES = {k: CATALOG[k].choices for k in CATALOG if CATALOG[k].choices}
 
 # table -> {key: (type or types, choices or None, what it is)}
 TABLES = {
@@ -70,15 +73,16 @@ def check(text: str) -> list[str]:
                 out.append(f"[{table}] `{key}` must be {NAMES[kind]}")
             elif choices and value not in choices:
                 out.append(f"[{table}] `{key}` must be one of {', '.join(choices)}")
-    limits = data.get("limits") if isinstance(data.get("limits"), dict) else {}
+    limits = limits_module.flatten(data.get("limits")) if isinstance(data.get("limits"), dict) else {}
     for key, value in limits.items():
-        kind = int if key in DEFAULT_LIMITS else EXTRA_LIMITS.get(key)
-        if kind is None:
+        lim = CATALOG.get(key)
+        if lim is None:
             out.append(f"[limits] `{key}` is not a limit cuse knows (it is ignored)")
-        elif not _type_ok(value, kind):
-            out.append(f"[limits] `{key}` must be {NAMES[kind]}")
-        elif key in LIMIT_CHOICES and value not in LIMIT_CHOICES[key]:
-            out.append(f"[limits] `{key}` must be one of {', '.join(LIMIT_CHOICES[key])}")
+            continue
+        try:
+            limits_module.check(key, value)
+        except ValueError as e:
+            out.append(f"[limits] `{key}` {str(e).split(' ', 1)[1]}")
     if isinstance(data.get("toolsets"), list):
         for t in data["toolsets"]:
             if t not in KNOWN_TOOLSETS:
@@ -122,8 +126,17 @@ def describe() -> str:
         for k, (kind, choices, what) in keys.items():
             lines.append(f"  {k}: {NAMES[kind]}" + (f" ({' | '.join(choices)})" if choices else "") + f" - {what}")
     lines.append("[limits]")
-    for k in [*DEFAULT_LIMITS, *EXTRA_LIMITS]:
-        kind = int if k in DEFAULT_LIMITS else EXTRA_LIMITS[k]
-        lines.append(f"  {k}: {NAMES[kind]}" + (f" ({' | '.join(LIMIT_CHOICES[k])})" if k in LIMIT_CHOICES else ""))
+    for k, lim in CATALOG.items():
+        kind = "a number" if lim.kind is float else NAMES[lim.kind]
+        bits = [f"{' | '.join(lim.choices)}" if lim.choices else f"default {lim.default}"]
+        if lim.off:
+            bits.append("0 = no limit")
+        if lim.zero_max:
+            bits.append("0 = the built-in maximum")
+        if lim.floor is not None:
+            bits.append(f"at least {lim.floor}")
+        if lim.ceiling is not None:
+            bits.append(f"at most {lim.ceiling}")
+        lines.append(f"  {k}: {kind} ({', '.join(bits)}) - {lim.text}")
     lines.append("[models.<role>]\n  chain: a list of \"provider:model\"\n  effort: " + " | ".join(EFFORTS))
     return "\n".join(lines)

@@ -76,8 +76,8 @@ def offered(config, profile: dict) -> bool:
     """[limits] run_code (1 by default since 24 Nov), a large-tier driver, and the sandbox
     available. Never unsandboxed."""
     try:
-        from .config import DEFAULT_LIMITS
-        on = int(config.limits.get("run_code", DEFAULT_LIMITS["run_code"]) or 0)
+        from . import limits as catalogue
+        on = int(catalogue.value(config, "run_code") or 0)
     except (TypeError, ValueError):
         on = 0
     if not on or (profile or {}).get("tier", "large") != "large":
@@ -392,9 +392,9 @@ def run(run_, args: dict, outer: str) -> ToolResult:
     steps = ctx.state.get("steps")
     if steps is None:
         return ToolResult("run_code is not available in this run.", ok=False)
-    limits = ctx.config
-    max_calls = max(1, int(limits.limits.get("code_calls", 200) or 200))
-    max_seconds = max(1, int(limits.limits.get("code_seconds", 300) or 300))
+    from . import limits as catalogue
+    max_calls = max(1, int(catalogue.value(ctx.config, "code_calls") or 200))
+    max_seconds = max(1, int(catalogue.value(ctx.config, "code_seconds") or 300))
     from .loop import PARENT_ONLY
     # The run_plan filter, less what only the agent itself may do: start other agents (the agents
     # set, like delegate) and write the person's long-term memory and skills (PARENT_ONLY).

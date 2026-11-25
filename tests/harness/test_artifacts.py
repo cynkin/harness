@@ -39,12 +39,15 @@ def test_the_gate_sees_a_write_of_that_path(tmp_path):
     assert Path(facts["path"]).parent == (tmp_path / "work" / "artifacts").resolve()
 
 
-def test_a_page_over_2_mb_is_refused(tmp_path):
+def test_a_page_over_the_size_set_in_limits_is_refused(tmp_path):
+    # limits.md: the size cap guards only space, so it is off by default; Settings › Limits sets it.
     ctx, _ = ctx_for(tmp_path)
-    r = artifacts.publish({"title": "big", "html": "a" * (artifacts.MAX_BYTES + 1)}, ctx)
+    cap = 2 * 1024 * 1024
+    ctx.config.limits["artifacts.max_bytes"] = cap
+    r = artifacts.publish({"title": "big", "html": "a" * (cap + 1)}, ctx)
     assert not r.ok and "2 MB" in r.text
     assert not (tmp_path / "work" / "artifacts").exists()
-    assert artifacts.publish({"title": "ok", "html": "a" * artifacts.MAX_BYTES}, ctx).ok
+    assert artifacts.publish({"title": "ok", "html": "a" * cap}, ctx).ok
 
 
 def test_it_is_not_offered_by_default_and_can_be_turned_on():

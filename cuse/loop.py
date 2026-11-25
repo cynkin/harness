@@ -157,6 +157,9 @@ def run(goal: str, *, config: Config | None = None, approver=None, session: Sess
     its first request extends the parent's last one; PARENT_ONLY calls are refused instead.
     """
     config = config or load_config()
+    if depth == 0:
+        from . import limits as catalogue
+        catalogue.set_current(config)   # deep modules read limits.get(None, key) from this run's config
     if follow_up is not None and session is None:
         raise ValueError("a follow-up continues a session: pass session=")
     session = session or Session.new(goal, root=config.root / "runs" / "sessions", workdir=workdir or Path.cwd())
@@ -204,7 +207,8 @@ def run(goal: str, *, config: Config | None = None, approver=None, session: Sess
              if depth == 0 or t.name not in PARENT_ONLY
              # an agent with its own memory (agentdefs memory = own) keeps notes in its own file
              or (t.name in ("remember", "memory_rewrite") and (state or {}).get("memory_agent"))}
-    if not config.limits.get("replay", 1):
+    from . import limits as catalogue
+    if not catalogue.value(config, "replay"):
         tools.pop("replay", None)       # [limits] replay = 0: lists, but no macros offered
     # MCP servers' tools (docs/designs/mcp.md). A sub-agent cannot name "mcp" in its toolsets,
     # so at depth 1 it gets them when the configured toolsets have them, as the parent does.
@@ -544,7 +548,8 @@ class Run:
     def go(self, extra: str = "") -> Outcome:
         """The run, with the PC kept from idle-sleeping meanwhile (keep-awake.md; [limits]
         keep_awake = 0 turns that off)."""
-        with awake.hold(bool(int(self.ctx.config.limits.get("keep_awake", 1) or 0))):
+        from . import limits as catalogue
+        with awake.hold(bool(int(catalogue.value(self.ctx.config, "keep_awake") or 0))):
             return self._go(extra)
 
     def _go(self, extra: str = "") -> Outcome:
@@ -714,7 +719,7 @@ class Run:
         A cap of 0 is off (looser-limits.md). Tokens are new tokens: cache hits do not count.
         One guard is always on: when cost cannot stop the run (no cap, or nothing is priced),
         the token budget applies, at its default if it was set to 0."""
-        from .config import DEFAULT_LIMITS
+        from . import limits as catalogue
         limit = self.ctx.config.limit
         new_tokens = self.usage.prompt - self.usage.cached + self.usage.completion
         used = {"steps": (self.steps, limit("steps")),
@@ -728,7 +733,7 @@ class Run:
         if by == "cost" and cost_cap > 0 and priced:  # [limits] limit_by = "cost": USD caps, not tokens
             del used["tokens"]
         elif used["tokens"][1] <= 0 and not (cost_cap > 0 and priced):
-            used["tokens"] = (new_tokens, DEFAULT_LIMITS["tokens"])
+            used["tokens"] = (new_tokens, catalogue.get_default("tokens"))
         for name, (n, cap) in used.items():
             if not cap or cap <= 0:
                 continue
@@ -1574,7 +1579,8 @@ class Run:
     def plan_first(self) -> bool:
         """[limits] plan_first = 1: the first call must be update_plan. Off by default
         (looser-limits.md, section 6): a one-step task needs no plan."""
-        return bool(int(self.ctx.config.limits.get("plan_first", 0) or 0))
+        from . import limits as catalogue
+        return bool(int(catalogue.value(self.ctx.config, "plan_first") or 0))
 
     def plan_alone(self, calls: list[ToolCall]) -> None:
         """A reply that only updates the plan wastes a step; the second in a row gets a reminder."""

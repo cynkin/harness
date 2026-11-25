@@ -11,7 +11,7 @@ import { showResult, openDiagnostics } from './sheets.js';
 import { qrMatrix } from '../vendor/qrcode.js';
 
 const SECTIONS = [
-  ['models', 'Models and keys', 'cpu'], ['permissions', 'Permissions', 'shield'], ['signins', 'Sign-ins', 'key'], ['devices', 'Devices', 'globe'], ['channels', 'Channels', 'send'], ['trust', 'Trust', 'shield'], ['limits', 'Limits', 'gauge'],
+  ['models', 'Models and keys', 'cpu'], ['permissions', 'Permissions', 'shield'], ['signins', 'Sign-ins', 'key'], ['devices', 'Devices', 'globe'], ['channels', 'Channels', 'send'], ['trust', 'Trust', 'shield'], ['limits', 'Limits', 'gauge'], ['alllimits', 'All limits', 'gauge'],
   ['workspace', 'Workspace', 'folder'], ['memory', 'Memory', 'bookmark'], ['skills', 'Skills', 'book'], ['connections', 'Connections', 'branch'], ['plugins', 'Plugins', 'layers'],['appearance', 'Appearance', 'sun'], ['about', 'About', 'info'],
 ];
 // Where the agent browses, with what each choice means for the person.
@@ -57,7 +57,7 @@ function render() {
   clear(el.root, nav, h('div', { class: 'set-scroll' }, el.page));
   const title = SECTIONS.find(([k]) => k === state.section)?.[1] || '';
   el.page.append(h('h1', { class: 'set-title' }, title));
-  ({ models, permissions, signins, devices, channels, trust, limits, workspace, memory, skills, connections, plugins, appearance, about })[state.section]?.();
+  ({ models, permissions, signins, devices, channels, trust, limits, alllimits, workspace, memory, skills, connections, plugins, appearance, about })[state.section]?.();
   if (had) (nav.querySelector(`[data-k="${had}"]`) || nav.querySelector('.set-link.on'))?.focus();
 }
 
@@ -272,6 +272,128 @@ function limits() {
     }
     saveSettings({ limits: out }, 'Limits');
   }, { kind: 'primary' }))));
+}
+
+// --- All limits (docs/designs/limits.md): every cap in cuse, grouped, from GET /api/limits ---
+
+const UNIT_WORDS = { count: '', chars: 'characters', tokens: 'tokens', bytes: 'bytes', seconds: 'seconds', ms: 'ms', px: 'px',
+  ratio: '0 to 1', percent: '%', usd: 'US$', switch: '', choice: '' };
+const limitsUi = { open: new Set(), query: '' };      // kept while Settings stays open
+
+const fmtNum = (v) => (typeof v === 'number' ? v.toLocaleString() : String(v));
+function limitNotes(l) {
+  const out = [];
+  if (l.off) out.push('0 = no limit');
+  if (l.zero_max) out.push(`0 = the built-in maximum (${fmtNum(l.ceiling)})`);
+  if (l.floor != null && !(l.floor === 0 && l.ceiling != null)) out.push(`at least ${fmtNum(l.floor)}`);
+  if (l.ceiling != null) out.push(`at most ${fmtNum(l.ceiling)}`);
+  return out.join(' · ');
+}
+
+async function alllimits() {
+  const slot = h('div', null, skeleton(10));
+  el.page.append(slot);
+  let data;
+  try { data = await get('/api/limits'); } catch (e) { clear(slot, errorBox(`Limits could not be loaded. ${e.message}`, render)); return; }
+  const edits = {};                 // key -> new value, or null for "reset to default"
+  const rows = [];
+  const same = (a, b) => String(a) === String(b);
+
+  const valueOf = (l) => (l.key in edits ? (edits[l.key] === null ? l.default : edits[l.key]) : l.value);
+  const control = (l) => {
+    const v = valueOf(l);
+    if (l.unit === 'switch') {
+      return h('input', { type: 'checkbox', role: 'switch', class: 'switch', checked: Number(v) !== 0, 'aria-label': l.text,
+        onchange: (ev) => change(l, ev.target.checked ? 1 : 0) });
+    }
+    if (l.unit === 'choice') {
+      return h('select', { class: 'input', 'aria-label': l.text, onchange: (ev) => change(l, ev.target.value) },
+        l.choices.map((c) => h('option', { value: c, selected: c === v }, c)));
+    }
+    const isFloat = l.type === 'float';
+    return h('input', { class: 'input num', type: 'number', min: '0', step: isFloat ? 'any' : '1', value: String(v), 'aria-label': l.text,
+      onchange: (ev) => {
+        const n = isFloat ? parseFloat(ev.target.value) : parseInt(ev.target.value, 10);
+        if (Number.isNaN(n)) { ev.target.value = String(valueOf(l)); return; }
+        change(l, n);
+      } });
+  };
+
+  function change(l, v) {
+    if (same(v, l.value)) delete edits[l.key];
+    else edits[l.key] = same(v, l.default) && l.set ? null : v;
+    if (same(v, l.default) && !l.set) delete edits[l.key];
+    paint();
+  }
+
+  function row(l) {
+    const reset = button('Reset', () => { if (l.set) edits[l.key] = null; else delete edits[l.key]; paint(); }, { kind: 'quiet' });
+    const unit = UNIT_WORDS[l.unit] || '';
+    const r = h('div', { class: 'limit-row lim-row', dataset: { k: l.key } },
+      h('div', null,
+        h('div', null, l.text),
+        h('div', { class: 'small muted' }, h('code', null, l.key), ` · default ${fmtNum(l.default)}${unit ? ' ' + unit : ''}`,
+          limitNotes(l) ? ` · ${limitNotes(l)}` : ''),
+        l.note ? h('div', { class: 'small muted' }, l.note) : null),
+      h('div', { class: 'lim-ctl' }, h('span', { class: 'lim-input' }), unit ? h('span', { class: 'small muted' }, unit) : null, reset));
+    return { l, r, reset, text: `${l.key} ${l.text} ${l.group} ${l.note}`.toLowerCase() };
+  }
+
+  function paint() {
+    for (const x of rows) {
+      const v = valueOf(x.l);
+      const changed = !same(v, x.l.value);
+      const custom = !same(v, x.l.default);
+      x.r.classList.toggle('changed', changed);
+      x.r.classList.toggle('custom', custom);
+      x.reset.disabled = !custom;
+      const box = x.r.querySelector('.lim-input');
+      const had = box.firstChild;
+      if (!had || !had.matches(':focus')) clear(box, control(x.l));
+      x.r.hidden = !!limitsUi.query && !x.text.includes(limitsUi.query);
+    }
+    for (const g of groups) {
+      const shown = g.rows.filter((x) => !x.r.hidden).length;
+      g.box.hidden = shown === 0;
+      g.count.textContent = `${shown}${g.rows.some((x) => x.r.classList.contains('custom')) ? ' · changed from default' : ''}`;
+      if (limitsUi.query) g.box.open = shown > 0;
+    }
+    const n = Object.keys(edits).length;
+    save.disabled = n === 0;
+    status.textContent = n ? `${n} unsaved change${n === 1 ? '' : 's'}` : '';
+  }
+
+  const groups = data.groups.map((name) => {
+    const gRows = data.limits.filter((l) => l.group === name).map(row);
+    rows.push(...gRows);
+    const count = h('span', { class: 'small muted' });
+    const box = h('details', { class: 'lim-group', open: limitsUi.open.has(name) },
+      h('summary', null, h('span', { class: 'lim-group-name' }, name), count), h('div', { class: 'limits' }, gRows.map((x) => x.r)));
+    box.addEventListener('toggle', () => { if (!limitsUi.query) { if (box.open) limitsUi.open.add(name); else limitsUi.open.delete(name); } });
+    return { name, box, count, rows: gRows };
+  });
+
+  const search = h('input', { class: 'input', type: 'search', placeholder: 'Search limits', value: limitsUi.query, 'aria-label': 'Search limits',
+    oninput: (ev) => { limitsUi.query = ev.target.value.trim().toLowerCase(); paint(); } });
+  const status = h('span', { class: 'small muted' });
+  const save = button('Save', async () => {
+    try {
+      data = await put('/api/limits', edits);
+      for (const l of data.limits) { const x = rows.find((y) => y.l.key === l.key); if (x) x.l = l; }
+      for (const k of Object.keys(edits)) delete edits[k];
+      paint(); await refreshInfo(); toast('Limits saved. They apply from the next run.');
+    } catch (e) { fail(e); }
+  }, { kind: 'primary' });
+  const resetAll = button('Reset all', () => {
+    for (const x of rows) { if (x.l.set) edits[x.l.key] = null; else delete edits[x.l.key]; }
+    paint();
+  }, { kind: 'quiet' });
+
+  clear(slot,
+    h('p', { class: 'small muted' }, 'Every cap in cuse. A changed value applies from the next run, or at once where its note says so. Floors and ceilings that keep you safe are shown and cannot be crossed.'),
+    h('div', { class: 'row lim-bar' }, search, save, resetAll, status),
+    groups.map((g) => g.box));
+  paint();
 }
 
 // --- Workspace ---

@@ -22,6 +22,7 @@ from ctypes import wintypes
 from pathlib import Path
 
 from .. import config as config_module
+from .. import limits as catalogue
 
 _lock = threading.Lock()
 KEYS_FILE = "keys.dat"
@@ -215,12 +216,22 @@ def _sections(lines: list[str]) -> list[tuple[str, int, int]]:
     return out
 
 
+def _key(key: str) -> str:
+    """A TOML key: bare when it can be, else quoted ("files.read_lines" stays one key, not a table)."""
+    return key if re.fullmatch(r"[A-Za-z0-9_-]+", key) else json.dumps(key)
+
+
+def _key_pattern(key: str):
+    """The line that sets `key`, written bare, quoted, or (a dotted key typed by hand) unquoted."""
+    return re.compile(rf"^\s*(?:{re.escape(key)}|{re.escape(json.dumps(key))}|'{re.escape(key)}')\s*=")
+
+
 def set_value(text: str, table: str, key: str, value) -> str:
     """`text` with `key = value` in [table] ("" = the top level). The line's own comment stays;
     a missing key goes after the table's last line; a missing table is added at the end."""
     lines = text.splitlines()
-    new = f"{key} = {_value(value)}"
-    pattern = re.compile(rf"^\s*{re.escape(key)}\s*=")
+    new = f"{_key(key)} = {_value(value)}"
+    pattern = _key_pattern(key)
     for name, lo, hi in _sections(lines):
         if name != table:
             continue
@@ -237,6 +248,20 @@ def set_value(text: str, table: str, key: str, value) -> str:
         lines.insert(at, new)
         return "\n".join(lines) + "\n"
     return text.rstrip("\n") + f"\n\n[{table}]\n{new}\n"
+
+
+def remove_value(text: str, table: str, key: str) -> str:
+    """`text` without `key = ...` in [table]; unchanged when it is not there."""
+    lines = text.splitlines()
+    pattern = _key_pattern(key)
+    for name, lo, hi in _sections(lines):
+        if name != table:
+            continue
+        for i in range(lo, hi):
+            if pattern.match(lines[i]):
+                del lines[i]
+                return "\n".join(lines) + "\n"
+    return text
 
 
 def _save_toml(path: Path, text: str) -> None:
@@ -286,12 +311,14 @@ def _check_settings(body: dict, cfg) -> list[tuple[str, str, object]]:
                 raise ValueError("limits.cost: a number of US dollars above 0")
             edits.append(("limits", name, float(value)))
             continue
-        can_be_off = name in ("steps", "seconds", "tokens", "run_code", "bot_checks", "driver_images", "review", "parallel")   # 0 = off
-        if name not in config_module.DEFAULT_LIMITS or not isinstance(value, int) or isinstance(value, bool) \
-                or value < 0 or (value == 0 and not can_be_off):
-            raise ValueError(f"limits.{name}: a known limit with a whole number above 0"
-                             + (" (0 = no limit)" if can_be_off else ""))
-        edits.append(("limits", name, value))
+        if name in config_module.DEFAULT_LIMITS:     # the run limits: as before (looser-limits.md)
+            can_be_off = name in ("steps", "seconds", "tokens", "run_code", "bot_checks", "driver_images", "review", "parallel")   # 0 = off
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0 or (value == 0 and not can_be_off):
+                raise ValueError(f"limits.{name}: a known limit with a whole number above 0"
+                                 + (" (0 = no limit)" if can_be_off else ""))
+            edits.append(("limits", name, value))
+            continue
+        edits.append(("limits", name, catalogue.check(name, value)))   # every other catalogue key (limits.md)
     for name, value in (body.get("browser") or {}).items():
         if name == "use" and value not in BROWSER_USE:
             raise ValueError(f"browser.use must be one of {', '.join(BROWSER_USE)}")
@@ -350,6 +377,30 @@ def save_settings(body: dict, cfg, path: Path | None = None) -> None:
     edits = _check_settings(body, cfg)
     with _lock:
         text = path.read_text(encoding="utf-8") if path.exists() else ""
+        for table, key, value in edits:
+            text = set_value(text, table, key, value)
+        _save_toml(path, text)
+
+
+def save_limits(body: dict, cfg, path: Path | None = None) -> None:
+    """PUT /api/limits: {key: value} for catalogue keys, validated against the catalogue (floors,
+    ceilings, 0 only where it means off or the built-in maximum); null resets a key to its default
+    (its line leaves [limits]). Nothing is written when any key is wrong."""
+    if not isinstance(body, dict):
+        raise ValueError("limits must be an object of {key: value}")
+    path = Path(path or Path(cfg.root) / "cuse.toml")
+    resets = [k for k, v in body.items() if v is None]
+    for k in resets:
+        if k not in catalogue.CATALOG:
+            raise ValueError(f"limits.{k} is not a limit cuse knows")
+    unknown = [k for k in body if k not in catalogue.CATALOG]
+    if unknown:
+        raise ValueError(f"limits.{unknown[0]} is not a limit cuse knows")
+    edits = _check_settings({"limits": {k: v for k, v in body.items() if v is not None}}, cfg)
+    with _lock:
+        text = path.read_text(encoding="utf-8") if path.exists() else ""
+        for k in resets:
+            text = remove_value(text, "limits", k)
         for table, key, value in edits:
             text = set_value(text, table, key, value)
         _save_toml(path, text)

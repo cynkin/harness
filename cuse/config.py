@@ -109,8 +109,11 @@ class Config:
         """The models of a role, in the order they are tried."""
         return list(self.models.get(role) or self.models.get("driver") or [])
 
-    def limit(self, name: str) -> int:
-        return int(self.limits.get(name, DEFAULT_LIMITS[name]))
+    def limit(self, name: str):
+        """[limits] `name` through the catalogue (cuse/limits.py): floors and ceilings applied,
+        0 for an off limit set to 0. A whole number for whole-number limits."""
+        from . import limits as catalogue
+        return catalogue.value(self, name)
 
     def limit_by(self) -> str:
         """[limits] limit_by: "cost" (default), "tokens" or "both" (whichever is hit first);
@@ -258,7 +261,8 @@ def _load_home(path: Path | None = None) -> Config:
                             "toolsets": []}
     for name, spec in BUILTIN_PROVIDERS.items():      # a cuse.toml written before a provider existed
         cfg.providers.setdefault(name, dict(spec))   # still offers it; the file's own entry wins
-    cfg.limits.update(data.get("limits") or {})
+    from .limits import flatten
+    cfg.limits.update(flatten(data.get("limits")) if isinstance(data.get("limits"), dict) else {})
     for name, table in OLD_LIMIT_DEFAULTS.items():    # old app-written defaults -> new defaults (24 Nov)
         value = cfg.limits.get(name)
         if isinstance(value, int) and not isinstance(value, bool) and value in table:

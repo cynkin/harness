@@ -6,11 +6,11 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from .. import limits as catalogue
 from ..types import Context, Tool, ToolResult
 from .files import safe
 from .registry import params, register
 
-MAX_BYTES = 2 * 1024 * 1024
 FOLDER = "artifacts"
 
 
@@ -39,9 +39,11 @@ def publish(args: dict, ctx: Context) -> ToolResult:
     data = html.encode("utf-8")
     if not html.strip():
         return ToolResult("html is empty: give a whole page.", ok=False)
-    if len(data) > MAX_BYTES:
-        return ToolResult(f"the page is {len(data)} bytes; the limit is {MAX_BYTES} (2 MB). Make it smaller "
-                          f"(inline only what it needs) and call publish again.", ok=False)
+    cap = catalogue.get(ctx.config, "artifacts.max_bytes")     # None: no limit (the default)
+    if cap and len(data) > cap:
+        return ToolResult(f"the page is {len(data)} bytes; the limit is {cap} ({cap / 1024 / 1024:g} MB, "
+                          f"Settings › Limits). Make it smaller (inline only what it needs) and call publish "
+                          f"again.", ok=False)
     p = _target(args, ctx)
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_bytes(data)

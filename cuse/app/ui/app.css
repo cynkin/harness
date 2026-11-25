@@ -242,6 +242,18 @@ code.inline { font-family: var(--mono); font-size: 12px; padding: 0 4px; border-
 .roles, .limits { display: flex; flex-direction: column; }
 .role-row, .limit-row { display: grid; grid-template-columns: 200px 1fr; gap: 16px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); }
 .limit-row { grid-template-columns: 1fr 140px; }
+/* Settings › All limits (limits.md) */
+.lim-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0 12px; }
+.lim-bar input[type=search] { flex: 1 1 220px; }
+.lim-group { border-bottom: 1px solid var(--line); }
+.lim-group > summary { display: flex; gap: 10px; align-items: baseline; padding: 10px 0; cursor: pointer; }
+.lim-group-name { font-weight: 600; }
+.lim-row { grid-template-columns: 1fr auto; }
+.lim-row code { font-family: var(--mono); font-size: 11px; }
+.lim-row.changed { box-shadow: inset 3px 0 0 var(--accent); padding-left: 8px; }
+.lim-row.custom:not(.changed) .lim-input input { border-color: var(--text-3); }
+.lim-ctl { display: flex; gap: 6px; align-items: center; }
+.lim-ctl .input.num { width: 130px; }
 .num { text-align: right; font-variant-numeric: tabular-nums; }
 .radios { display: flex; flex-direction: column; gap: 4px; }
 .radio { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r); cursor: pointer; }
