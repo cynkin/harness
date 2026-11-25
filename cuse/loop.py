@@ -665,7 +665,9 @@ class Run:
             old = [dict(s, status="done") for s in self.ctx.state.get("plan") or []]
             self.session.append("user", content=prompts.follow_up_message(self.follow_up, render_plan(old) if old else ""),
                                 from_person=True, follow_up=True, turn=turn, request=self.follow_up.strip(),
-                                **({"effort": self.effort} if self.effort else {}))
+                                **({"effort": self.effort} if self.effort else {}),
+                                # sent from a paired phone: the person's, but it names no place (gate.person_texts)
+                                **({"from_phone": True} if self.ctx.state.get("follow_up_from_phone") else {}))
             self.planned = False        # a new request gets its own plan
             self.session_hook("session_start", source="follow_up")
             self.hook("run_start")

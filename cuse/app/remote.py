@@ -11,7 +11,10 @@ A second HTTP server, off by default, apart from the desktop one. What it guards
     a stale or replayed message: the connection is closed with no response at all. Five boxes
     from a device that do not open lock it until it is paired again;
   - the operation is inside the sealed body, checked against the device's level
-    (watch < answer < start; start's operations are not in this version);
+    (watch < answer < start); start, resume and follow-up take only their own fields (FIELDS):
+    a goal runs in `ask` mode, marked from_phone, in a folder picked by index from the PC's list
+    with tool sets from the PC's list, never with a tick or plan mode off (start_goal, shared
+    with the Telegram channel);
   - approvals of a risky kind (devices.RISKY, PASSWORD_TOO, and any kind ranked above a risky
     one in gate.SEVERITY, since a decision names only its most severe kind) are answered yes only
     "once" and only with the device's phone password proof; "always" is never accepted; "no" is
@@ -60,7 +63,12 @@ STRING_CAP = 20_000             # one string in an event, as the phone gets it
 TAILNET = ipaddress.ip_network("100.64.0.0/10")
 LEVEL_RANK = {"watch": 0, "answer": 1, "start": 2}
 OPS = {"hello": "watch", "sessions": "watch", "events": "watch", "wait": "watch",
-       "answer": "answer", "message": "answer", "pause": "answer", "stop": "answer"}
+       "answer": "answer", "message": "answer", "pause": "answer", "stop": "answer",
+       "start_options": "start", "start": "start", "resume": "start", "follow_up": "start"}
+# What a phone may send for each Start operation; any other field (a path, a mode, a tick, plan,
+# a profile, a model) refuses the whole request.
+FIELDS = {"start": {"goal", "folder", "folder_name", "toolsets"}, "resume": {"session"},
+          "follow_up": {"session", "text"}}
 FEED_TYPES = {"event", "status", "request", "settled", "task"}
 _BLOB = re.compile(r"[A-Za-z0-9+/=_\-\r\n]+")         # a long run of base64: an image or a file's bytes
 IMAGE_KEYS = {"image", "images", "screenshot", "screenshots", "png", "jpeg", "jpg", "data_url", "thumbnail"}
@@ -191,6 +199,71 @@ def _clean(value, screenshots: bool):
             return "[image]"
         return value if len(value) <= STRING_CAP else value[:STRING_CAP] + "…"
     return value
+
+
+# ---------------------------------------------------------------- starting from a phone (Start level)
+# One set of rules for the phone app and the Telegram channel (docs/designs/mobile.md, Start):
+#   - the goal runs in `ask` mode at the widest (a stricter mode in the settings is kept) and is
+#     marked from_phone in its start event, so gate.person_texts never takes it to name a place;
+#   - the working folder is one of start_folders() by its index (and the name the phone was
+#     shown, so a list that changed in between is refused); the phone never sends a path;
+#   - tool sets only from the PC's own list (its settings' toolsets);
+#   - never a tick (sign-ins, administrator commands, bot checks), plan mode, a profile, a model,
+#     a browser or an effort: Runs.start(phone=True) takes only a folder and tool sets.
+
+def start_folders(app) -> list[dict]:
+    """The folders a phone may start in, by index: the default folder, then the PC's workspaces
+    that still exist. Each {name, folder}; the phone is shown the names only."""
+    from . import workspaces
+    cfg = app.config()
+    default = Path(app.runs.workdir(cfg)).resolve()
+    out = [{"name": "Default folder", "folder": str(default)}]
+    seen = {workspaces.key(default)}
+    for w in workspaces.listing(cfg.root):
+        k = workspaces.key(w["folder"])
+        if k in seen or not Path(w["folder"]).is_dir():
+            continue
+        seen.add(k)
+        out.append({"name": w["name"], "folder": str(Path(w["folder"]).resolve())})
+    return out
+
+
+def start_toolsets(app) -> list[str]:
+    """The tool sets a phone may pick: the PC's settings' own."""
+    return [str(t) for t in app.config().toolsets]
+
+
+def _start_allowed(app) -> None:
+    from .runs import Refused
+    updates = getattr(app, "updates", None)
+    why = updates.blocked() if updates is not None else ""
+    if why:
+        raise Refused(f"{why} Update cuse at the PC to start tasks.", 426)
+
+
+def start_goal(app, goal, folder=None, folder_name=None, toolsets=None) -> str:
+    """Start a goal sent from a phone or Telegram; its session id. ValueError (or runs.Refused)
+    with a sentence the sender may read when it may not start."""
+    if not isinstance(goal, str) or not goal.strip():
+        raise ValueError("Write the goal.")
+    options: dict = {}
+    if folder is not None:
+        folders = start_folders(app)
+        if not isinstance(folder, int) or isinstance(folder, bool) or not 0 <= folder < len(folders):
+            raise ValueError("Pick a folder from the list.")
+        if folder_name != folders[folder]["name"]:
+            raise ValueError("The folder list changed at the PC; pick the folder again.")
+        options["workdir"] = folders[folder]["folder"]
+    if toolsets is not None:
+        allowed = start_toolsets(app)
+        if not isinstance(toolsets, list) or not toolsets or not all(isinstance(t, str) for t in toolsets):
+            raise ValueError("Tool sets are a list of names from the PC's list.")
+        wrong = [t for t in toolsets if t not in allowed]
+        if wrong:
+            raise ValueError(f"Not among this PC's tool sets: {', '.join(sorted(set(wrong)))[:200]}.")
+        options["toolsets"] = list(dict.fromkeys(toolsets))
+    _start_allowed(app)
+    return app.runs.start(goal.strip()[:TEXT_CAP], options, phone=True)
 
 
 # ---------------------------------------------------------------- the feed
@@ -576,7 +649,13 @@ class Handler(BaseHTTPRequestHandler):
                 if need is None:
                     raise Said("That is not something a phone can do in this version.")
                 if LEVEL_RANK[rec["level"]] < LEVEL_RANK[need]:
+                    if need == "start":
+                        self._log(did, rec, "refused: below the start level", op=op)
                     raise Said(f"This phone's level ({rec['level']}) does not allow that; change it at the PC.")
+                extra = sorted(set(args) - FIELDS[op]) if op in FIELDS else []
+                if extra:               # a path, a mode, a tick, plan...: never taken from a phone
+                    self._log(did, rec, "refused: field not allowed from a phone", op=op, fields=[str(f)[:40] for f in extra[:10]])
+                    raise Said(f"A phone cannot set {', '.join(str(f)[:40] for f in extra[:5])}; that is set at the PC.")
                 data = getattr(self, "_op_" + op)(did, rec, args)
                 if data is None:                # the device was removed during a wait
                     raise Nothing()
@@ -732,3 +811,41 @@ class Handler(BaseHTTPRequestHandler):
             raise Said("That run is not going.")
         self._log(did, rec, "stop", session=sid)
         return {"stopped": True}
+
+    # -- the Start level (start_goal's rules; resume and follow-up drop the PC's ticks, ask mode)
+
+    def _op_start_options(self, did, rec, args):
+        app = self.remote.app
+        return {"folders": [{"i": i, "name": f["name"]} for i, f in enumerate(start_folders(app))],
+                "toolsets": start_toolsets(app), "mode": "ask"}
+
+    def _op_start(self, did, rec, args):
+        sid = start_goal(self.remote.app, args.get("goal"), args.get("folder"), args.get("folder_name"),
+                         args.get("toolsets"))
+        self._log(did, rec, "goal (from phone, ask mode)", session=sid, from_phone=True,
+                  folder=args.get("folder") if isinstance(args.get("folder"), int) else None,
+                  toolsets=args.get("toolsets") if isinstance(args.get("toolsets"), list) else None,
+                  chars=len(str(args.get("goal") or "")[:TEXT_CAP]))
+        return {"session": sid}
+
+    def _op_resume(self, did, rec, args):
+        runs = self.remote.app.runs
+        sid = str(args.get("session") or "")
+        runs.dir(sid)
+        _start_allowed(self.remote.app)
+        runs.resume(sid, phone=True)
+        self._log(did, rec, "resume (from phone, ask mode)", session=sid, from_phone=True)
+        return {"session": sid}
+
+    def _op_follow_up(self, did, rec, args):
+        runs = self.remote.app.runs
+        sid = str(args.get("session") or "")
+        text = args.get("text")
+        if not isinstance(text, str) or not text.strip():
+            raise Said("Write the next request.")
+        runs.dir(sid)
+        _start_allowed(self.remote.app)
+        runs.follow_up(sid, text[:TEXT_CAP], phone=True)
+        self._log(did, rec, "follow up (from phone, ask mode)", session=sid, from_phone=True,
+                  chars=len(text[:TEXT_CAP]))
+        return {"session": sid}

@@ -50,3 +50,7 @@ button:disabled { opacity: 0.5; }
 .scan { width: 100%; border-radius: 10px; }
 .toast { position: fixed; left: 16px; right: 16px; bottom: calc(150px + env(safe-area-inset-bottom)); padding: 10px 14px; border-radius: 10px; background: var(--fg); color: var(--bg); z-index: 5; }
 [hidden] { display: none !important; }
+.field { display: flex; flex-direction: column; gap: 4px; margin: 10px 0; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.chip { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--card); }
+.chip input { width: 18px; height: 18px; margin: 0; }

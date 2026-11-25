@@ -348,6 +348,10 @@ def schedule_command(name: str, rest: list[str], root: Path | None = None) -> in
                 print(f"{s['id']}  {schedule.when(s):<28} {s.get('mode', 'ask'):<5} {ran}{flags}  "
                       f"{' '.join(str(s['goal']).split())}")
             return 0
+        if action in ("pause", "resume"):
+            (schedule.pause if action == "pause" else schedule.resume)(root)
+            print("scheduled runs paused: none will start" if action == "pause" else "scheduled runs resumed")
+            return 0
         if action in ("remove", "run", "enable", "disable"):
             if len(rest) != 1:
                 print(f"usage: cuse schedule {action} <id>")
@@ -365,7 +369,7 @@ def schedule_command(name: str, rest: list[str], root: Path | None = None) -> in
     except schedule.ScheduleError as e:
         print(e)
         return 2
-    print("usage: cuse schedule add \"goal\" --every day --at 08:00 | list | remove <id> | run <id> | enable <id> | disable <id>")
+    print("usage: cuse schedule add \"goal\" --every day --at 08:00 | list | remove <id> | run <id> | enable <id> | disable <id> | pause | resume")
     return 2
 
 

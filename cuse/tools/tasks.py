@@ -15,9 +15,11 @@ report(). Every change is an event in <session>/tasks.jsonl, which the app's boa
 """
 from __future__ import annotations
 
+import datetime as dt
 import fnmatch
 import json
 import queue
+import re
 import threading
 import time
 
@@ -276,6 +278,50 @@ def report(args: dict, ctx: Context) -> ToolResult:
     return ToolResult("Sent.")
 
 
+_WHEN = re.compile(r"^\s*in\s+(\d+)\s*(minutes?|mins?|hours?|hrs?|h|m)\s*$", re.I)
+
+
+def parse_when(text: str, now: dt.datetime | None = None) -> dt.datetime:
+    """"in N minutes|hours" or an ISO local time -> the local time to run (to the minute)."""
+    now = now or dt.datetime.now()
+    m = _WHEN.match(str(text or ""))
+    if m:
+        n = int(m.group(1))
+        delta = dt.timedelta(hours=n) if m.group(2).lower().startswith("h") else dt.timedelta(minutes=n)
+        when = now + delta
+    else:
+        try:
+            when = dt.datetime.fromisoformat(str(text or "").strip())
+        except ValueError:
+            raise ValueError('when must be "in N minutes", "in N hours" or a local time like 2026-11-26T09:30') from None
+        if when.tzinfo is not None:
+            when = when.astimezone().replace(tzinfo=None)
+    when = when.replace(second=0, microsecond=0)
+    if when <= now:
+        raise ValueError("when is not in the future")
+    return when
+
+
+def schedule_next(args: dict, ctx: Context) -> ToolResult:
+    """Set this scheduled run's next run: same permissions, never more; once per run."""
+    from .. import schedule
+    sid = ctx.state.get("scheduled")
+    if not sid or ctx.depth != 0:
+        return ToolResult("schedule_next works only in a scheduled run, not here.", ok=False)
+    if ctx.state.get("schedule_next_done"):
+        return ToolResult("schedule_next was already called in this run; one call per run.", ok=False)
+    root = ctx.state.get("schedule_root") or getattr(ctx.config, "root", ".")
+    goal = str(args.get("goal") or "").strip()
+    try:
+        when = parse_when(args.get("when"))
+        new = schedule.add_next(root, sid, goal, when)
+    except (ValueError, schedule.ScheduleError) as e:
+        return ToolResult(f"Not scheduled: {e}", ok=False)
+    ctx.state["schedule_next_done"] = True
+    return ToolResult(f"Next run {new} set for {when.isoformat(sep=' ', timespec='minutes')}, with this run's "
+                      "own permissions.", data={"id": new})
+
+
 def rows(folder) -> list[dict]:
     """The latest row per task from a session's tasks.jsonl (for the app's board)."""
     latest = {}
@@ -328,3 +374,10 @@ register(Tool(name="task_cancel", description="Stop a running task and what it s
 register(Tool(name="report", description=("As a task: send a short progress note or question to the "
                                           "agent that started you. Your finish answer is still the result."),
               parameters=params({"text": {"type": "string"}}), run=report, toolset="memory"))
+register(Tool(name="schedule_next",
+              description=("Scheduled runs only: set your own next run, once. when is \"in N minutes\", "
+                           "\"in N hours\" or a local ISO time; goal is what that run should do. It has "
+                           "your permissions and no more; a chain stops after 24 self-set runs."),
+              parameters=params({"when": {"type": "string"}, "goal": {"type": "string"}}),
+              run=schedule_next, toolset="agents", effect="act",
+              available=lambda: __import__("cuse.schedule", fromlist=["x"]).IN_SCHEDULED_RUN))

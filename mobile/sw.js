@@ -1,6 +1,6 @@
 // The app shell, kept for when the PC cannot be reached. Only these files are cached; the sealed
 // /r/ requests (POST) are never touched.
-const CACHE = 'cuse-remote-1';
+const CACHE = 'cuse-remote-2';
 const SHELL = ['./', 'index.html', 'app.css', 'app.js', 'client.js', 'crypto.js', 'icon.svg', 'manifest.webmanifest',
   'vendor/noble-ciphers/salsa.js', 'vendor/noble-ciphers/_arx.js', 'vendor/noble-ciphers/_poly1305.js',
   'vendor/noble-ciphers/utils.js'];

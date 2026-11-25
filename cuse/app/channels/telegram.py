@@ -10,7 +10,8 @@ What it guards, in order:
     any chat but the owner's private chat with the bot, is dropped unanswered and logged without
     its content;
   - its level (watch < answer < start, default answer) is the phone's: watch only sends; answer
-    adds buttons, replies, notes and /stop; start adds /goal, which always runs in `ask` mode;
+    adds buttons, replies, notes and /stop; start adds /goal, which goes through the phone app's
+    own remote.start_goal: `ask` mode, marked from_phone, the default folder, never a tick;
   - approvals: the buttons are only "Allow once" and "No". "Always" and "session" are never
     offered. A risky kind (remote.needs_password: purchase, credentials, secret, account, system,
     the PASSWORD_TOO kinds, a kind ranked above a risky one, an unknown kind) is never allowed
@@ -39,7 +40,7 @@ from urllib.parse import urlsplit
 import requests
 
 from ..devices import LEVELS, log
-from ..remote import TEXT_CAP, _org_allows, needs_password, phone_request
+from ..remote import TEXT_CAP, _org_allows, needs_password, phone_request, start_goal
 
 FILE = "channels.dat"
 DEFAULT_API = "https://api.telegram.org"
@@ -574,11 +575,11 @@ class Telegram:
             return
         from ..runs import Refused
         try:
-            sid = self.app.runs.start(goal[:TEXT_CAP], {"mode": "ask"})       # never `goal` mode from here
-        except Refused as e:
+            sid = start_goal(self.app, goal)        # the phone's rules: ask mode, from_phone, the default folder
+        except (Refused, ValueError) as e:
             self.send(str(e), reply_to=mid)
             return
-        self._log("goal (from telegram, ask mode)", session=sid, chars=len(goal[:TEXT_CAP]))
+        self._log("goal (from telegram, ask mode)", session=sid, from_phone=True, chars=len(goal[:TEXT_CAP]))
         sent = self.send(f"Started in ask mode: {self._goal(sid)}", reply_to=mid)
         self._remember(sent, {"session": sid})
 

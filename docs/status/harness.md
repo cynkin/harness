@@ -518,7 +518,21 @@ Its "As built" section lists the files.
   - Buttons are "once" and "no" and work one time each. Risky kinds get only "no". `/goal` needs
     the start level and runs in `ask` mode.
   - Tests: `test_telegram.py`, 16. Untested live: the owner's own bot.
+- **Phone remote, Start level** (`mobile.md`, "As built: step 3").
+  - Start a goal, resume, follow up from the phone. Folders are picked by index from the default
+    folder and the PC's workspaces; tool sets from the PC's list; any other field is refused.
+  - Every phone launch runs in `ask` mode (a stricter `plan` is kept) without the PC's ticks; a
+    follow-up to a plan stays a plan.
+  - Phone goals and follow-ups are `from_phone`; `gate.person_texts` leaves them out.
+  - Telegram's `/goal` goes through the same `remote.start_goal`.
+  - Tests: `test_remote_start.py` (13) and one in `test_telegram.py`. Untested live: a real phone.
 - **The gate** protects `devices.dat`, `channels.dat` and the stores' `.tmp` files.
   `.gitignore` covers them.
 - **Suite:** 2,438+ pass with `--timeout 120`. One earlier run hung for 9 h while files were being
   edited mid-run; it did not repeat.
+- **`schedule_next`** (scheduled runs only) sets the run's own next one-time run.
+  - The next run carries the same options, never more, and a chain stops after 24.
+  - `cuse schedule pause|resume` controls a pause file.
+  - The `schtasks /sd` date follows the PC's short-date format, checked live with a throwaway task.
+  - Tests: `test_schedule_next.py`.
+- **SDK:** `cuse/sdk.py` (`run`, `device`) and `docs/sdk.md`. Tests: `test_sdk.py`.

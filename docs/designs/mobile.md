@@ -119,7 +119,7 @@ Tests: `tests/harness/test_remote.py`.
   inside the box with a time (two minutes either way) and is taken once (the box nonce is
   remembered). Anything wrong gets a closed connection with no status line. The reply carries
   the request's nonce. Operations: hello, sessions, events, wait (a 25 s long poll), and at the
-  Answer level answer, message, pause, stop. Start's operations are not built yet.
+  Answer level answer, message, pause, stop. Start's operations are in step 3 below.
 - **Risky approvals.** purchase, credentials, secret, account and system, and any kind ranked
   above one of them in `gate.SEVERITY` (a decision names only its most severe kind, so a delete
   may hide a purchase), are answered yes only with the phone password and only for kinds whose
@@ -146,3 +146,36 @@ Tests: `tests/harness/test_remote.py`.
 - **Log.** `<home>/runs/remote-log.jsonl`: every phone action that changes something (and
   connects, refusals, boxes that did not open, locks) with the device's name, and every change at
   the PC. Reads (sessions, events, waits) are not logged.
+
+## As built: step 3, the Start level (25 Nov 2026)
+
+Files: `cuse/app/remote.py` (operations and `start_goal`), `cuse/app/runs.py` (`phone=True` on
+start, resume and follow-up), one line each in `cuse/loop.py` and `cuse/gate.py`, Settings ›
+Devices, `mobile/app.js`, and `cuse/app/channels/telegram.py` (its `/goal` now calls the same
+`remote.start_goal`). Tests: `tests/harness/test_remote_start.py`, one more in `test_telegram.py`.
+
+- **Operations at the start level:** `start_options` (the folder names by index, the PC's tool
+  sets), `start {goal, folder, folder_name, toolsets}`, `resume {session}`, `follow_up {session,
+  text}`. Any other field in these (a path, `mode`, a tick, `plan`, `profile`, `driver`,
+  `browser`, `effort`) refuses the whole request, and the refusal is logged. Below the start level
+  each is refused and logged.
+- **One start function for the phone and Telegram** (`remote.start_goal`): the folder is an index
+  into `start_folders` (the default folder, then the PC's workspaces that exist) and must come with
+  the name the phone was shown, so a list that changed in between is refused; tool sets must all be
+  in the PC's own `toolsets`; then `Runs.start(..., phone=True)`, which takes only the folder and
+  tool sets. Telegram's `/goal` uses it with the default folder.
+- **Ask mode.** Every launch from a phone (start, resume, follow-up) runs in `ask` mode, or the
+  settings' own mode when that is stricter (`plan`). Resume and follow-up keep the PC's other
+  choices but drop the sign-in, administrator and bot-check ticks for that launch; `app.json` is
+  not changed, so the PC's own resume still has them.
+- **from_phone.** A phone's goal has `from_phone: true` in its start event (and `app.json`, so a
+  retry or fork of it keeps the mark); a phone's follow-up has it in its `user` event. The gate's
+  `person_texts` leaves both out, as it already left out a phone's notes: words from a phone never
+  name a site, place or file. The remote log has `from_phone: true` on start, resume and follow-up.
+- **Plan mode is not switched off from a phone.** A follow-up to a run whose last turn ended in a
+  plan runs in plan mode again (read tools only), so the phone can ask for changes; Approve is at
+  the PC.
+- **Settings › Devices** offers Watch, Answer and Start, at pairing and per device.
+- **PWA:** a New goal screen (text, the folder list, tool set chips, all on by default) from the
+  Runs screen at the start level; on a run that is not going, Follow up and Resume (no Resume on a
+  plan).

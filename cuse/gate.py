@@ -1243,7 +1243,10 @@ def person_texts(ctx) -> list[str]:
     events = getattr(getattr(ctx, "session", None), "events", None)
     if callable(events):
         try:
-            texts += [str(e.get("content") or "") for e in events()      # a phone's note names no place (mobile.md)
+            seen = events()
+            if seen and seen[0].get("type") == "start" and seen[0].get("from_phone"):
+                texts = []          # a goal sent from a phone names no place either (mobile.md, Start)
+            texts += [str(e.get("content") or "") for e in seen      # a phone's note names no place (mobile.md)
                       if e.get("type") == "user" and e.get("from_person") and not e.get("from_phone")]
         except Exception:
             pass

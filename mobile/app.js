@@ -7,6 +7,8 @@ const root = document.getElementById('app');
 let remote = null, me = null, cursor = -1, polling = false, online = true;
 let sessions = [], view = { name: 'runs', session: null }, run = { events: [], pending: [], status: '' };
 let answering = null;          // the request whose card is open
+let newGoal = null;            // the New goal screen while it is open (kept, so a redraw keeps what is typed)
+let followText = '';           // the follow-up being written on a run
 
 // ---------------------------------------------------------------- small helpers
 
@@ -207,6 +209,7 @@ async function loadRun() {
 function render() {
   if (!me) return;
   if (answering) return show(card(answering));
+  if (view.name === 'new') return newGoal ? show(newGoal) : null;
   if (view.name === 'run') return show(runScreen());
   show(runsScreen());
 }
@@ -227,7 +230,8 @@ function runsScreen() {
   }
   return h('div', null, bar(),
     waiting.length ? h('button', { class: 'banner', onclick: () => openRun(waiting[0].id) }, `${waiting.length} waiting for an answer`) : null,
-    h('div', { class: 'row pad' }, h('button', { onclick: async () => { await loadSessions(); render(); } }, 'Refresh')),
+    h('div', { class: 'row pad' }, h('button', { onclick: async () => { await loadSessions(); render(); } }, 'Refresh'),
+      me.level === 'start' ? h('button', { class: 'primary', onclick: () => openNewGoal() }, 'New goal') : null),
     sessions.length ? [...days].map(([d, rows]) => h('section', null, h('h2', { class: 'day' }, d),
       rows.map((s) => h('button', { class: 'runrow', onclick: () => openRun(s.id) },
         h('span', { class: `dot ${s.waiting ? 'waiting' : s.status}` }), h('span', { class: 'goal' }, cut(s.goal, 120)),
@@ -269,7 +273,66 @@ function runScreen() {
       h('div', { class: 'row' },
         h('button', { class: 'primary', onclick: () => act('message', { session: view.session, text: note.value }, 'Note sent') }, 'Send'),
         h('button', { onclick: () => act('pause', { session: view.session, on: run.status !== 'paused' }, run.status === 'paused' ? 'Resumed' : 'Paused') }, run.status === 'paused' ? 'Resume' : 'Pause'),
-        h('button', { class: 'danger', onclick: () => { if (confirm('Stop this run?')) act('stop', { session: view.session }, 'Stopping'); } }, 'Stop'))) : null);
+        h('button', { class: 'danger', onclick: () => { if (confirm('Stop this run?')) act('stop', { session: view.session }, 'Stopping'); } }, 'Stop'))) : null,
+    me.level === 'start' && !going && run.status ? carryOn() : null);
+}
+
+// Start level, on a run that is not going: Resume carries it on; Follow up sends the next request.
+// Both run in ask mode, without the PC's ticks; a follow-up to a plan stays a plan (approve at the PC).
+function carryOn() {
+  const sid = view.session;
+  const text = h('textarea', { class: 'input', rows: 2, placeholder: 'What next (runs in ask mode)', 'aria-label': 'Follow-up request', oninput: (ev) => { followText = ev.target.value; } });
+  text.value = followText;
+  const planned = run.status === 'plan';
+  return h('footer', { class: 'composer' }, text,
+    planned ? h('p', { class: 'muted small' }, 'This is a plan. From the phone you can ask for changes; approve it at the PC.') : null,
+    h('div', { class: 'row' },
+      h('button', { class: 'primary', onclick: async () => {
+        if (!followText.trim()) return toast('Write the next request first.');
+        try { await remote.call('follow_up', { session: sid, text: followText }); followText = ''; toast('Sent: ask mode'); await loadSessions(); await loadRun(); render(); } catch (e) { toast(e.message); }
+      } }, 'Follow up'),
+      planned ? null : h('button', { onclick: async () => {
+        try { await remote.call('resume', { session: sid }); toast('Resumed: ask mode'); await loadSessions(); await loadRun(); render(); } catch (e) { toast(e.message); }
+      } }, 'Resume')));
+}
+
+// ---------------------------------------------------------------- New goal (Start level)
+// The folder is picked from the PC's own list by its number, and tool sets from the PC's list; the
+// phone never sends a path, a mode or a tick. The goal always runs in ask mode.
+async function openNewGoal() {
+  let opts;
+  try { opts = await remote.call('start_options'); } catch (e) { return toast(e.message); }
+  view = { name: 'new', session: null };
+  const err = h('p', { class: 'error', role: 'alert' });
+  const goal = h('textarea', { class: 'input', rows: 4, placeholder: 'What should the PC do?', 'aria-label': 'Goal' });
+  const folder = h('select', { class: 'input', 'aria-label': 'Working folder' },
+    opts.folders.map((f) => h('option', { value: String(f.i) }, f.name)));
+  const chips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Tool sets' },
+    opts.toolsets.map((t) => h('label', { class: 'chip' }, h('input', { type: 'checkbox', value: t, checked: true }), h('span', null, t))));
+  const go = h('button', { class: 'primary', onclick: async () => {
+    err.textContent = '';
+    const text = goal.value.trim();
+    if (!text) { err.textContent = 'Write the goal first.'; return; }
+    const picked = opts.folders[Number(folder.value)];
+    const toolsets = [...chips.querySelectorAll('input:checked')].map((x) => x.value);
+    if (!toolsets.length) { err.textContent = 'Pick at least one tool set.'; return; }
+    go.disabled = true;
+    try {
+      const r = await remote.call('start', { goal: text, folder: picked.i, folder_name: picked.name, toolsets });
+      newGoal = null; toast('Started in ask mode');
+      await loadSessions(); await openRun(r.session);
+    } catch (e) { err.textContent = e.message; go.disabled = false; }
+  } }, 'Start');
+  newGoal = h('div', null, bar(),
+    h('section', { class: 'pad' },
+      h('button', { onclick: () => { newGoal = null; view = { name: 'runs' }; render(); } }, '‹ Runs'),
+      h('h1', null, 'New goal'),
+      h('p', { class: 'muted small' }, 'Runs in ask mode: the PC asks before anything that changes things. Sign-ins, administrator commands and bot checks are set only at the PC.'),
+      goal,
+      h('label', { class: 'field' }, h('span', { class: 'muted small' }, 'Working folder'), folder),
+      h('p', { class: 'muted small' }, 'Tool sets'), chips, err,
+      h('div', { class: 'row' }, go)));
+  render();
 }
 
 async function act(op, args, said) {

@@ -25,7 +25,10 @@ SCHEDULE_MODES = ("plan", "ask", "edits")          # never "goal": nobody is the
 ID = re.compile(r"^[0-9a-f]{6}$")
 HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 FIELDS = ("id", "goal", "every", "at", "mode", "workdir", "toolsets", "active_from", "active_to",
-          "skip_on_battery", "enabled")
+          "skip_on_battery", "enabled", "run_at", "chain", "parent")
+MAX_CHAIN = 24                  # self-set runs (schedule_next) in a row; the 25th is refused
+PAUSE_FILE = "schedules.paused"
+IN_SCHEDULED_RUN = False        # True inside `cuse run-scheduled` (its own process)
 
 
 class ScheduleError(ValueError):
@@ -34,6 +37,22 @@ class ScheduleError(ValueError):
 
 def path(root) -> Path:
     return Path(root) / "schedules.toml"
+
+
+# ---- the global pause switch ------------------------------------------------------------------------
+
+def paused(root) -> bool:
+    """While <home>/schedules.paused exists, no scheduled run starts and none can be self-set."""
+    return (Path(root) / PAUSE_FILE).exists()
+
+
+def pause(root) -> None:
+    Path(root).mkdir(parents=True, exist_ok=True)
+    (Path(root) / PAUSE_FILE).write_text("cuse schedule resume removes this file", encoding="utf-8")
+
+
+def resume(root) -> None:
+    (Path(root) / PAUSE_FILE).unlink(missing_ok=True)
 
 
 # ---- the file -------------------------------------------------------------------------------------
@@ -78,6 +97,8 @@ def _quote(text: str) -> str:
 def _value(v) -> str:
     if isinstance(v, bool):
         return "true" if v else "false"
+    if isinstance(v, int):
+        return str(v)
     if isinstance(v, (list, tuple)):
         return "[" + ", ".join(_quote(str(x)) for x in v) + "]"
     return _quote(str(v))
@@ -117,10 +138,18 @@ def validate(s: dict) -> dict:
     if mode not in SCHEDULE_MODES:
         raise ScheduleError(f"The mode must be one of {', '.join(SCHEDULE_MODES)}.")
     every = s.get("every") or "day"
-    if every not in EVERY:
+    if every not in EVERY + ("once",):
         raise ScheduleError(f"--every must be one of {', '.join(EVERY)}.")
     at = s.get("at")
-    if every == "hour":
+    run_at = None
+    if every == "once":
+        try:
+            run_at = dt.datetime.fromisoformat(str(s.get("run_at"))).replace(second=0, microsecond=0)
+        except ValueError:
+            raise ScheduleError("A one-time schedule needs a local time like 2026-11-26T09:30.") from None
+        at = run_at.strftime("%H:%M")
+        run_at = run_at.isoformat(timespec="minutes")
+    elif every == "hour":
         at = None
     elif not at or not HHMM.match(str(at)):
         raise ScheduleError("--at must be a time like 08:00.")
@@ -134,6 +163,10 @@ def validate(s: dict) -> dict:
            "toolsets": [t for t in (s.get("toolsets") or []) if t] or None,
            "active_from": s.get("active_from") or None, "active_to": s.get("active_to") or None,
            "skip_on_battery": bool(s.get("skip_on_battery")), "enabled": s.get("enabled", True) is not False}
+    if every == "once":
+        out["run_at"] = run_at
+        out["chain"] = int(s.get("chain") or 0)
+        out["parent"] = s.get("parent") or None
     return out
 
 
@@ -144,6 +177,29 @@ def add(root, goal: str, *, every: str = "day", at: str | None = None, mode: str
     s = validate({"goal": goal, "every": every, "at": at, "mode": mode, "workdir": workdir,
                   "toolsets": toolsets, "active_from": active_from, "active_to": active_to,
                   "skip_on_battery": skip_on_battery, "enabled": enabled})
+    existing = load(root)
+    taken = {x.get("id") for x in existing}
+    s["id"] = next(i for i in (secrets.token_hex(3) for _ in range(100)) if i not in taken)
+    if system:
+        install(s)
+    save(root, existing + [s])
+    return s["id"]
+
+
+def add_next(root, parent_id: str, goal: str, run_at: dt.datetime, *, system: bool = True) -> str:
+    """The next run a scheduled run sets for itself: a one-time entry that carries exactly the
+    parent's mode, working folder, tool sets, active hours and battery rule (never more), and the
+    chain count + 1. Refused past MAX_CHAIN self-set runs, or while paused."""
+    if paused(root):
+        raise ScheduleError("Scheduled runs are paused (cuse schedule resume), so no next run is set.")
+    parent = get(root, parent_id)
+    chain = int(parent.get("chain") or 0) + 1
+    if chain > MAX_CHAIN:
+        raise ScheduleError(f"A chain stops after {MAX_CHAIN} self-set runs.")
+    s = validate({"goal": goal, "every": "once", "run_at": run_at.isoformat(), "mode": parent.get("mode"),
+                  "workdir": parent.get("workdir"), "toolsets": parent.get("toolsets"),
+                  "active_from": parent.get("active_from"), "active_to": parent.get("active_to"),
+                  "skip_on_battery": parent.get("skip_on_battery"), "chain": chain, "parent": parent_id})
     existing = load(root)
     taken = {x.get("id") for x in existing}
     s["id"] = next(i for i in (secrets.token_hex(3) for _ in range(100)) if i not in taken)
@@ -174,6 +230,8 @@ def set_enabled(root, sid: str, on: bool) -> None:
 
 
 def when(s: dict) -> str:
+    if s.get("every") == "once":
+        return f"once, {str(s.get('run_at', '')).replace('T', ' ')}"
     text = {"day": "every day", "weekday": "weekdays", "week": "weekly", "hour": "every hour"}[s.get("every", "day")]
     text += f" at {s['at']}" if s.get("at") else ""
     if s.get("active_from"):
@@ -203,9 +261,49 @@ def command(sid: str) -> str:
     return " ".join([f'"{exe}"', *rest, "run-scheduled", sid])
 
 
+def short_date_format() -> str | None:
+    """The user's short-date pattern (e.g. "dd-MM-yyyy") from Windows, or None when it cannot be read."""
+    try:
+        import ctypes
+        buf = ctypes.create_unicode_buffer(80)
+        if ctypes.windll.kernel32.GetLocaleInfoEx(None, 0x1F, buf, 80):   # NULL = user default; 0x1F = LOCALE_SSHORTDATE
+            return buf.value
+    except Exception:
+        pass
+    return None
+
+
+def format_short_date(d: dt.date, pattern: str | None) -> str:
+    """`d` in a Windows short-date pattern (d/dd, M/MM, yy/yyyy and its separators); MM/DD/YYYY if
+    the pattern is missing or has anything else in it."""
+    import re as _re
+    if pattern:
+        parts = _re.findall(r"d+|M+|y+|[^dMy]+", pattern)
+        out = []
+        for p in parts:
+            if p in ("d", "dd"):
+                out.append(f"{d.day:0{len(p)}d}")
+            elif p in ("M", "MM"):
+                out.append(f"{d.month:0{len(p)}d}")
+            elif p in ("yy", "yyyy"):
+                out.append(f"{d.year:04d}"[-len(p):])
+            elif p[0] in "dMy":
+                out = None
+                break
+            else:
+                out.append(p)
+        if out and any(p[0] in "dMy" for p in parts):
+            return "".join(out)
+    return d.strftime("%m/%d/%Y")
+
+
 def windows_create(s: dict, cmd: str) -> list[str]:
     """schtasks /create for this schedule: the current user, only when logged on (no /ru, no /rp,
     no /rl HIGHEST), replacing a task of the same name."""
+    if s["every"] == "once":
+        d = dt.datetime.fromisoformat(s["run_at"])
+        return ["schtasks", "/create", "/tn", f"cuse-{s['id']}", "/sc", "ONCE", "/sd", format_short_date(d.date(), short_date_format()),
+                "/st", s["at"], "/tr", cmd, "/f"]
     sc = {"day": ["/sc", "DAILY"], "weekday": ["/sc", "WEEKLY", "/d", "MON,TUE,WED,THU,FRI"],
           "week": ["/sc", "WEEKLY"], "hour": ["/sc", "HOURLY", "/mo", "1"]}[s["every"]]
     st = ["/st", s["at"]] if s.get("at") else []
@@ -217,6 +315,8 @@ def windows_delete(sid: str) -> list[str]:
 
 
 def on_calendar(s: dict) -> str:
+    if s["every"] == "once":
+        return dt.datetime.fromisoformat(s["run_at"]).strftime("%Y-%m-%d %H:%M:00")
     if s["every"] == "hour":
         return "hourly"
     days = {"day": "", "weekday": "Mon..Fri ", "week": "Mon "}[s["every"]]
@@ -235,7 +335,10 @@ def systemd_units(s: dict, cmd: str) -> dict[str, str]:
 
 
 def cron_line(s: dict, cmd: str) -> str:
-    if s["every"] == "hour":
+    if s["every"] == "once":
+        d = dt.datetime.fromisoformat(s["run_at"])
+        spec = f"{d.minute} {d.hour} {d.day} {d.month} *"
+    elif s["every"] == "hour":
         spec = "0 * * * *"
     else:
         h, m = (int(x) for x in s["at"].split(":"))
@@ -372,6 +475,8 @@ def why_skip(root, s: dict, now: dt.datetime, battery: bool | None = None) -> st
     """The reason this run is skipped, or None."""
     if s.get("enabled") is False:
         return "disabled"
+    if paused(root):
+        return "scheduled runs are paused"
     if not in_active_hours(s, now):
         return f"outside active hours {s['active_from']}-{s['active_to']}"
     if s.get("skip_on_battery") and (on_battery() if battery is None else battery):
@@ -424,10 +529,18 @@ def run_scheduled(root, sid: str, *, now: dt.datetime | None = None, battery: bo
         lock.write_text(f"{me.pid} {me.create_time()}", encoding="utf-8")
     except Exception:
         lock.write_text(f"{os.getpid()} 0", encoding="utf-8")
+    global IN_SCHEDULED_RUN
+    IN_SCHEDULED_RUN = True         # tools.tasks offers schedule_next only while this is set
     try:
         return _run_goal(root, s, runner)
     finally:
+        IN_SCHEDULED_RUN = False
         lock.unlink(missing_ok=True)
+        if s.get("every") == "once":            # a one-time entry and its system task end with the run
+            try:
+                remove(root, sid)
+            except (ScheduleError, OSError):
+                pass
 
 
 def _run_goal(root: Path, s: dict, runner) -> int:
@@ -457,7 +570,8 @@ def _run_goal(root: Path, s: dict, runner) -> int:
             if runner is None:
                 from . import loop
                 outcome = loop.run(s["goal"], config=cfg, approver=DenyApprover(), session=session,
-                                   state={"ask_user": lambda q: ""}, workdir=workdir)
+                                   state={"ask_user": lambda q: "", "scheduled": s["id"], "schedule_root": str(root)},
+                                   workdir=workdir)
             else:
                 outcome = runner(s["goal"], cfg, session, workdir, DenyApprover())
         except Exception as e:

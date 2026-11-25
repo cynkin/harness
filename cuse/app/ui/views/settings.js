@@ -543,6 +543,7 @@ async function signins() {
 // --- Devices (docs/designs/mobile.md, reach.md 1): the phone remote, set only here ---
 
 const LEVEL_WORDS = [['watch', 'Watch'], ['answer', 'Answer'], ['start', 'Start']];
+const LEVEL_HINT = 'Start adds new goals, resume and follow-up from the phone: always in ask mode, in a folder from your workspaces, never with sign-ins, administrator commands or bot checks.';
 let devicePoll = null;
 
 // The QR code as SVG squares, built as elements (no markup strings).
@@ -565,7 +566,7 @@ function qrSvg(text) {
 
 async function devices() {
   clearInterval(devicePoll);
-  el.page.append(h('p', { class: 'muted' }, 'A paired phone can watch runs and, at the Answer level, answer approvals, send a note, pause and stop. ',
+  el.page.append(h('p', { class: 'muted' }, 'A paired phone can watch runs; at the Answer level, answer approvals, send a note, pause and stop; at the Start level, also start goals (in ask mode), resume and follow up. ',
     'Everything between it and this PC is sealed end to end; it never reaches settings, keys, rules, hooks or MCP servers. Use it over Tailscale.'));
   const slot = h('div', null, skeleton(3));
   el.page.append(slot);
@@ -642,7 +643,7 @@ async function devices() {
       return h('div', { class: 'pair-confirm', role: 'group', 'aria-label': `Pair with ${p.name}?` },
         h('p', null, h('b', null, `Pair with ${p.name}?`), ' Type the first four characters of the code the phone shows. If you did not just pair a phone, decline.'),
         field('Code from the phone', check),
-        field('Level', segmented('Level', LEVEL_WORDS.slice(0, 2), level, (v) => { level = v; })),
+        field('Level', segmented('Level', LEVEL_WORDS, level, (v) => { level = v; }), LEVEL_HINT),
         err,
         h('div', { class: 'row' },
           button('Pair', async () => {
@@ -680,8 +681,8 @@ function deviceRow(d, kinds, reload) {
   return h('div', { class: 'device-card' },
     h('div', { class: 'row' }, h('b', null, d.name), d.locked ? h('span', { class: 'strip-badge' }, `Shut out until ${new Date(d.locked_until * 1000).toLocaleTimeString()}: boxes that did not open`) : null,
       h('span', { class: 'small muted' }, `Last seen ${seen}`), h('span', { class: 'small muted mono' }, d.fingerprint)),
-    field('Level', segmented(`Level of ${d.name}`, LEVEL_WORDS.slice(0, 2), d.level === 'start' ? 'answer' : d.level,
-      (v) => act(() => put(`/api/devices/${enc(d.id)}`, { level: v }), 'Level saved')())),
+    field('Level', segmented(`Level of ${d.name}`, LEVEL_WORDS, d.level,
+      (v) => act(() => put(`/api/devices/${enc(d.id)}`, { level: v }), 'Level saved')()), LEVEL_HINT),
     h('div', null,
       h('p', { class: 'small muted' }, d.password.set
         ? (d.password.locked ? 'Phone password: five wrong tries; risky answers from this phone are off.' : 'Phone password set: purchases, sign-in secrets, accounts and system changes can be allowed from this phone with it.')

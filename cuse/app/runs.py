@@ -43,7 +43,20 @@ def untrusted_for_prompt(cfg, workdir) -> list[dict]:
                     "folder": str(workdir)})
     return out
 
-OPTIONS = ("mode", "driver", "workdir", "toolsets", "browser", "effort", "sign_ins", "admin", "bot_checks", "profile", "plan")
+OPTIONS = ("mode", "driver", "workdir", "toolsets", "browser", "effort", "sign_ins", "admin", "bot_checks", "profile", "plan",
+           "from_phone")
+# From a paired phone or the Telegram channel (docs/designs/mobile.md, Start level): a new goal
+# takes only these options; resume and follow-up drop the PC's ticks for that launch, and every
+# launch runs in `ask` mode at the widest (a stricter mode is kept).
+PHONE_START = ("workdir", "toolsets")
+PHONE_DROPS = ("sign_ins", "admin", "bot_checks")
+PHONE_MODE = "ask"
+
+
+def _phone_mode(cfg: Config) -> None:
+    """A launch from a phone: `ask` mode, or the settings' own when it is stricter (plan)."""
+    if cfg.mode not in MODES or MODES.index(cfg.mode) > MODES.index(PHONE_MODE):
+        cfg.mode = PHONE_MODE
 
 
 class Deltas:
@@ -226,13 +239,23 @@ class Runs:
 
     # ---- starting, stopping, resuming
 
-    def start(self, goal: str, options: dict | None = None) -> str:
+    def start(self, goal: str, options: dict | None = None, phone: bool = False) -> str:
+        """A new run. `phone`: sent from a paired phone or the Telegram channel; only PHONE_START
+        options are taken, the run is marked from_phone (its start event, so the gate's
+        person_texts leaves its goal out) and runs in `ask` mode at the widest."""
         goal = str(goal or "").strip()
         if not goal:
             raise Refused("Give a goal.", 400)
+        if phone:
+            options = {k: v for k, v in (options or {}).items() if k in PHONE_START}
         goal = self._command(goal, options)
         options = {k: v for k, v in (options or {}).items() if k in OPTIONS and v not in (None, "")}
+        if options.get("from_phone") is not True:
+            options.pop("from_phone", None)     # kept by a retry of a phone's goal (stricter only)
         cfg = self._configure(self._settings(options), options)          # checks the options first
+        if phone:
+            _phone_mode(cfg)
+            options.update(from_phone=True, mode=cfg.mode)
         with self.lock:
             self._room()
             session = Session.new(goal, root=Path(cfg.root) / "runs" / "sessions")
@@ -241,13 +264,19 @@ class Runs:
             self._launch(session, cfg, options)
         return session.id
 
-    def resume(self, sid: str) -> None:
+    def resume(self, sid: str, phone: bool = False) -> None:
+        """Carry a stopped run on. `phone`: from a paired phone; this launch has none of the PC's
+        ticks and runs in `ask` mode at the widest (app.json is not changed)."""
         with self.lock:
             if self.running(sid):
                 raise Refused("That run is still going.")
             session = self._load(sid)
             options = self._options(sid)
+            if phone:
+                options = {k: v for k, v in options.items() if k not in PHONE_DROPS}
             cfg = self._configure(self._settings(options), options)
+            if phone:
+                _phone_mode(cfg)
             self._room()
             self._launch(session, cfg, options)
 
@@ -369,28 +398,42 @@ class Runs:
         expanded, c = custom.resolve(text, cfg.root, workdir)
         return expanded if c is not None else text
 
-    def follow_up(self, sid: str, text: str, effort: str | None = None, mode: str | None = None) -> None:
+    def follow_up(self, sid: str, text: str, effort: str | None = None, mode: str | None = None,
+                  phone: bool = False) -> None:
         """Carry a finished, stopped or forked run on with the person's next request. `effort`
         sets the driver's effort and `mode` this task's permission mode, for this turn and the
         ones after (kept in app.json). A mode is checked exactly as for a new run (_configure:
-        a known mode, and never wider than a project file allows)."""
+        a known mode, and never wider than a project file allows).
+
+        `phone`: from a paired phone. No effort or mode is taken; this launch has none of the PC's
+        ticks and runs in `ask` mode at the widest; the request is marked from_phone (the gate's
+        person_texts leaves it out); and a run whose last turn ended in a plan stays in plan mode,
+        so a phone can change a plan but never approve it."""
         text = self._command(str(text or "").strip())
         if not text:
             raise Refused("Write the next request.", 400)
+        if phone:
+            effort = mode = None
         with self.lock:
             if self.running(sid):
                 raise Refused("That run is still going; send a note instead.")
             session = self._load(sid)
             options = self._options(sid)
+            if phone:
+                options = {k: v for k, v in options.items() if k not in PHONE_DROPS}
             if effort not in (None, ""):
                 options["effort"] = effort
             if mode not in (None, ""):
                 options["mode"] = mode
             cfg = self._configure(self._settings(options), options)
+            if phone:
+                _phone_mode(cfg)
             if effort not in (None, "") or mode not in (None, ""):
                 (self.dir(sid) / "app.json").write_text(json.dumps(options), encoding="utf-8")
             self._room()
-            self._launch(session, cfg, options, follow_up=text)
+            ends = [e for e in session.events() if e.get("type") == "end"]
+            keep_plan = phone and bool(ends) and ends[-1].get("status") == "plan"
+            self._launch(session, cfg, options, follow_up=text, phone=phone, keep_plan=keep_plan)
 
     # ---- artifacts and export
 
@@ -514,11 +557,14 @@ class Runs:
                  "plan": options.get("plan") is True,
                  "untrusted": untrusted_for_prompt(cfg, workdir),
                  "untrusted_line": config_mod.untrusted_line(cfg)}
+        if options.get("from_phone") is True:   # gate.person_texts: this goal names no place or file
+            start["from_phone"] = True
         line = json.dumps(start, ensure_ascii=False, default=str)
         (session.dir / "events.jsonl").write_text(line + "\n", encoding="utf-8")
         session._events[0] = json.loads(line)
 
-    def _launch(self, session: Session, cfg: Config, options: dict, follow_up: str | None = None) -> None:
+    def _launch(self, session: Session, cfg: Config, options: dict, follow_up: str | None = None,
+                phone: bool = False, keep_plan: bool = False) -> None:
         sid = session.id
         live = Live(session, threading.Event(), queue.Queue(), options=options)
         approver = AppApprover(self.requests, sid, cfg.limit("approval_seconds"))
@@ -543,11 +589,14 @@ class Runs:
                                 "bot_checks_auto": options.get("bot_checks") is True,
                                 "visible": cfg.browser.get("use") != "headless",
                                 "scheduled": bool(options.get("scheduled")),
+                                # A follow-up sent from a phone: its user event is marked from_phone.
+                                "follow_up_from_phone": phone and follow_up is not None,
                                 "board_box": live.boards,
                                 "on_task": lambda row: self.hub.publish({"type": "task", "session": sid, "task": row})},
                          cancel=live.cancel, workdir=workdir, follow_up=follow_up,
                          # Plan mode is the first turn only; a follow-up (Approve, Change) has every tool.
-                         plan=(options.get("plan") is True and follow_up is None), **self.inject())
+                         # A phone's follow-up to a plan stays a plan (approving is for the PC).
+                         plan=(options.get("plan") is True and follow_up is None) or keep_plan, **self.inject())
             except Exception as e:      # the loop's own errors end it; this is the unexpected rest
                 session.append("end", status="error", answer=f"The run failed: {type(e).__name__}: {str(e)[:300]}",
                                steps=0, seconds=0, usage={}, verified="")
