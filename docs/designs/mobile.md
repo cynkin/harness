@@ -44,7 +44,7 @@ Rules that no level changes:
 - A goal started from the phone runs in `ask` mode, never `goal`, and is marked "from phone" in
   the log. Settings, keys, rules, hooks and MCP servers cannot be read or changed remotely.
 - Every remote action is logged with the device name. Five failed unseals from one device
-  lock it until re-paired.
+  shut it out for a minute, doubling each time to at most an hour (changed 25 Nov, see below).
 - The phone never receives keys, file contents beyond what the transcript shows, or screenshots
   unless "send screenshots" is on for that device.
 
@@ -90,3 +90,59 @@ last state it saw.
 - With the relay: the Worker's logs and storage hold no readable content (checked by reading
   what it receives).
 - A security review of `remote.py` by a second builder before it ships.
+
+## As built: steps 1 and 2 with the phone password (25 Nov 2026)
+
+Files: `cuse/app/seal.py`, `cuse/app/devices.py`, `cuse/app/remote.py`, the Devices routes in
+`cuse/app/server.py`, Settings › Devices in `cuse/app/ui/views/settings.js`, and `mobile/`.
+Tests: `tests/harness/test_remote.py`.
+
+- **Sealing.** libsodium's `crypto_box_easy` byte for byte (X25519, HSalsa20, XSalsa20-Poly1305).
+  PyNaCl is used when installed (`pip install cuse[remote]`); without it X25519 and Poly1305 come
+  from `cryptography` and only the Salsa20 core is in `seal.py`, checked against NaCl's published
+  key and the vendored `@noble/ciphers` 1.3.0 that the phone uses (`mobile/vendor/`). The phone
+  uses WebCrypto for X25519 (a non-extractable key in IndexedDB) and PBKDF2, so the PWA needs a
+  secure context: `tailscale serve` in front of a listener on 127.0.0.1.
+- **Where it listens.** Off by default. Only 127.0.0.1, or an address in 100.64.0.0/10 that sits
+  on the adapter named Tailscale (that range is also carrier NAT). Never 0.0.0.0, a LAN address or
+  IPv6. An organization's `remote = false` lock keeps it off. Settings live in `devices.dat`.
+- **A dedicated https port.** Give the remote listener its own port on the tailnet, apart from
+  anything else `tailscale serve` shares on 443:
+  `tailscale serve --bg --https=8443 http://127.0.0.1:47615`, then set "Address the phone opens"
+  to `https://<pc>.<tailnet>.ts.net:8443` (check the flags with `tailscale serve --help`; they have
+  changed between versions). The listener stays on 127.0.0.1; the phone app needs this https.
+- **Pairing.** Settings › Devices › Pair a phone: a QR of `https://<address>/#pair=<base64 of
+  {v, k: PC key, c: code}>` (a fragment, so the code never reaches a server log). The code is
+  ten characters, one use, two minutes; five wrong claims cancel every code. The phone shows a
+  fingerprint of its key and the PC shows the same before the person confirms.
+- **Requests.** `POST /r/pair` (X-Cuse-Key) and `POST /r/api` (X-Cuse-Device); the operation is
+  inside the box with a time (two minutes either way) and is taken once (the box nonce is
+  remembered). Anything wrong gets a closed connection with no status line. The reply carries
+  the request's nonce. Operations: hello, sessions, events, wait (a 25 s long poll), and at the
+  Answer level answer, message, pause, stop. Start's operations are not built yet.
+- **Risky approvals.** purchase, credentials, secret, account and system, and any kind ranked
+  above one of them in `gate.SEVERITY` (a decision names only its most severe kind, so a delete
+  may hide a purchase), are answered yes only with the phone password and only for kinds whose
+  switch is on for that device (all on at pairing). "No" is always taken; "always" never.
+- **Phone password.** Set at the PC. The phone sends H = PBKDF2-SHA256(password, salt, 600k),
+  sealed; the PC keeps Argon2id(H, salt2) (argon2-cffi or `cryptography`; PBKDF2 600k if neither).
+  Five wrong proofs turn risky answers off for that phone until "Turn risky answers on again".
+- **After the second builder's review (25 Nov).** The phone shows its own fingerprint before it
+  claims a code, and the person types its first four characters at the PC (the PC never shows
+  it); three wrong tries cancel the pairing. A second claim of a code makes that pairing
+  contested: neither phone is paired, the PC says so, and the phone that failed is told to
+  decline any pairing the PC then asks about. The QR is shown with a Copy button; the link text is
+  hidden unless asked for. Notes from a phone are the person's (`from_phone` user events) but are
+  left out of `gate.person_texts`, so they never name a site, place or file. A risky yes from the
+  phone is "once" only; from_content, private_read and outside_read need the password too.
+  Arguments of secret, goal_secret and credentials approvals are hidden on the phone. Each
+  message's time must be later than the last one taken from that device (kept in devices.dat), so
+  the phone sends one call at a time and a newer call ends its wait. Bodies are capped (2 KB for
+  pairing, 32 KB otherwise), only `application/octet-stream` and the listener's own Origin are
+  taken, at most 8 connections are handled at once, and a malformed request gets no page. Five
+  boxes that do not open shut a device out for a minute, doubling to at most an hour (anyone who
+  learns a device id could cause it, so it is not permanent). Five wrong phone passwords still
+  turn risky answers off until the PC turns them on (reach.md).
+- **Log.** `<home>/runs/remote-log.jsonl`: every phone action that changes something (and
+  connects, refusals, boxes that did not open, locks) with the device's name, and every change at
+  the PC. Reads (sessions, events, waits) are not logged.

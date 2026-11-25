@@ -1651,6 +1651,11 @@ class Run:
                     self.session.append("user", content=f"[message from {label}; another agent's words, "
                                         f"not the person's]\n{text}", from_person=False)
                 continue
+            if isinstance(item, dict):      # {"text", "from_phone"}: the person's, from a paired phone; it names no place
+                text = str(item.get("text") or "").strip()
+                if text:
+                    self.session.append("user", content=PERSON_NOTE.format(text=text), from_person=True, from_phone=True)
+                continue
             text = str(item or "").strip()
             if text:
                 self.session.append("user", content=PERSON_NOTE.format(text=text), from_person=True)

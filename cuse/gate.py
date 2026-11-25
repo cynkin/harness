@@ -300,8 +300,10 @@ def _cred_hard(what: str, verb: str = "reaches") -> str:
 # The harness's settings, rules, keys, hooks and session index: a run never writes, moves or deletes
 # them, by any tool or command (a run must not rewrite its own permissions or hooks). The settings and
 # rules may be read; the keys may not.
-HARNESS_NAMES = ("cuse.toml", "policy.toml", "keys.dat", ".env", "trust.toml", "schedules.toml", "plugins.lock", "vault.dat", "mcp-pins.json", "mcp-oauth.dat")
-HARNESS_SECRET = {"keys.dat", ".env", "vault.dat", "mcp-oauth.dat"}
+HARNESS_NAMES = ("cuse.toml", "policy.toml", "keys.dat", ".env", "trust.toml", "schedules.toml", "plugins.lock", "vault.dat", "mcp-pins.json", "mcp-oauth.dat", "devices.dat", "channels.dat",
+                 "keys.tmp", "vault.tmp", "mcp-oauth.tmp", "devices.tmp", "channels.tmp")   # .tmp: each store's file while it is rewritten
+HARNESS_SECRET = {"keys.dat", ".env", "vault.dat", "mcp-oauth.dat", "devices.dat", "channels.dat",   # devices.dat: the phone remote's keys
+                  "keys.tmp", "vault.tmp", "mcp-oauth.tmp", "devices.tmp", "channels.tmp"}
 INDEX_NAMES = ("index.db", "index.db-wal", "index.db-shm", "index.db-journal")
 OWN_SETTINGS = "; they are the person's to edit, never a run's"
 
@@ -1241,8 +1243,8 @@ def person_texts(ctx) -> list[str]:
     events = getattr(getattr(ctx, "session", None), "events", None)
     if callable(events):
         try:
-            texts += [str(e.get("content") or "") for e in events()
-                      if e.get("type") == "user" and e.get("from_person")]
+            texts += [str(e.get("content") or "") for e in events()      # a phone's note names no place (mobile.md)
+                      if e.get("type") == "user" and e.get("from_person") and not e.get("from_phone")]
         except Exception:
             pass
     return [t for t in texts if t]

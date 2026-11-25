@@ -14,6 +14,7 @@ datas = [
     (str(ROOT / "policy.toml"), "defaults"),
     (str(ROOT / "skills"), "defaults/skills"),
     (str(ROOT / "plugins" / "defaults"), "plugins/defaults"),   # cuse.plugins.DEFAULTS: the shipped plugins
+    (str(ROOT / "mobile"), "mobile"),                           # the phone app, served by cuse/app/remote.py
 ]
 datas += [(str(p), "agent/web") for p in (ROOT / "agent" / "web").glob("*.js")]
 datas += collect_data_files("uiautomation")        # its UIAutomationCore helper DLLs
@@ -21,7 +22,8 @@ datas += collect_data_files("winocr")
 
 hidden = (collect_submodules("cuse") + collect_submodules("agent")
           + collect_submodules("uiautomation") + collect_submodules("winocr")
-          + collect_submodules("comtypes") + ["winrt"])
+          + collect_submodules("comtypes") + ["winrt"]
+          + ["nacl", "nacl.bindings", "argon2", "argon2.low_level"])   # the phone remote (cuse/app/seal.py, devices.py): imported only when present
 hidden = [m for m in hidden if not m.startswith(("cuse.app.window", "agent.panel.window", "agent.panel.__main__", "tests"))]
 
 excludes = ["webview", "pywebview", "laya", "torch", "langgraph", "pytest", "_pytest",

@@ -500,3 +500,25 @@ Its "As built" section lists the files.
     `pre_compact` are aliases of the existing events.
   - Tests: `test_mcp_http.py` 23, `test_plugins_trust.py` 12, `test_hook_events.py` 18.
   - Untested live: a real OAuth server. The app's MCP page has no sign-in button; sign-in is CLI only.
+
+## 25 Nov 2026: reach, steps 1 and 2 (`docs/designs/reach.md`, `mobile.md`)
+
+- **Phone remote, Watch and Answer levels** (`cuse/app/remote.py`, `devices.py`, `seal.py`, `mobile/`).
+  - It is off by default and binds to Tailscale or 127.0.0.1 only. Every message is sealed with
+    crypto_box (PyNaCl when installed, a checked fallback otherwise).
+  - Pairing is by QR, with a four-character fingerprint check at the PC.
+  - Risky approvals need the phone password and accept "once" only. Phone notes never name a
+    place for the gate (`from_phone`).
+  - A second builder reviewed it: no critical findings, 4 medium and 10 low, all fixed with tests
+    (`test_remote_review.py`).
+  - Untested live: a real phone over Tailscale. The installer builds were not run.
+- **Telegram channel** (`cuse/app/channels/telegram.py`).
+  - It is off by default, uses long polling, and talks to the owner's private chat only. The token
+    is in `channels.dat` (DPAPI).
+  - Buttons are "once" and "no" and work one time each. Risky kinds get only "no". `/goal` needs
+    the start level and runs in `ask` mode.
+  - Tests: `test_telegram.py`, 16. Untested live: the owner's own bot.
+- **The gate** protects `devices.dat`, `channels.dat` and the stores' `.tmp` files.
+  `.gitignore` covers them.
+- **Suite:** 2,438+ pass with `--timeout 120`. One earlier run hung for 9 h while files were being
+  edited mid-run; it did not repeat.

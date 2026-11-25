@@ -41,11 +41,13 @@ if ($Variant -eq "sitepkgs") {
     --python-flag=no_docstrings,no_asserts `
     --no-deployment-flag=excluded-module-usage `
     --include-package=cuse --include-package=agent `
+    --include-package=nacl --include-package=argon2 `
     @opts `
     "--include-data-files=$root\cuse.toml=defaults/cuse.toml" `
     "--include-data-files=$root\policy.toml=defaults/policy.toml" `
     "--include-data-dir=$root\skills=defaults/skills" `
     "--include-data-dir=$root\plugins\defaults=plugins/defaults" `
+    "--include-data-dir=$root\mobile=mobile" `
     "--include-data-files=$root\cuse\app\pick_folder.ps1=cuse/app/pick_folder.ps1" `
     "--include-data-files=$root\agent\web\*.js=agent/web/" `
     "--include-data-files=$root\cuse\sandbox\site\sitecustomize.py=cuse/sandbox/site/sitecustomize.py" `

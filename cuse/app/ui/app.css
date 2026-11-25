@@ -2499,3 +2499,11 @@ h1, h2, h3 { font-family: var(--display); letter-spacing: -.005em; }
 .you-wrap > .msg.you { align-self: auto; }
 .you-wrap > .prompt-actions { margin-top: 2px; }
 .you-wrap:hover .prompt-actions, .you-wrap:focus-within .prompt-actions { opacity: 1; }
+/* Devices (mobile.md): pairing a phone */
+.pair-box { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; margin-top: 10px; }
+.qr { width: 220px; height: 220px; flex: none; border-radius: 6px; }
+.pair-text { flex: 1; min-width: 220px; }
+.pair-confirm { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-top: 10px; }
+.fingerprint { letter-spacing: .08em; font-size: 15px; }
+.device-card { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; }
+.device-log { margin: 0; padding-left: 18px; }

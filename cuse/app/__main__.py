@@ -101,6 +101,10 @@ def main(argv=None) -> int:
     hub = Hub()
     app = App(Runs(hub), hub, dev=args.dev)
     server = serve_sticky(app, args.port, Path(home))
+    from .remote import start_if_on
+    start_if_on(app)                            # the phone's listener, only when turned on in Settings
+    from . import channels
+    channels.start_if_on(app)                   # the Telegram channel, only when turned on in Settings
     url = f"http://127.0.0.1:{app.port}/?token={app.token}"
     stop = threading.Event()
     if args.parent_pid:

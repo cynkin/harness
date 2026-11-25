@@ -41,3 +41,10 @@ desktop/%USERPROFILE%/
 /sandbox-code.json
 /*.json.lock
 /code.lock
+
+devices.dat
+devices.tmp
+mcp-oauth.dat
+mcp-oauth.tmp
+channels.dat
+channels.tmp

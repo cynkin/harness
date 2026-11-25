@@ -23,10 +23,12 @@ dependencies = [
     "mcp>=2.3",                                 # the investigator's live channel (agent/investigate/server.py)
     "rich>=13",                                 # the terminal interface draws (cuse/tui)
     "prompt_toolkit>=3.0.40",                   # the terminal interface reads input (cuse/tui)
+    "cryptography>=44",                         # the phone remote: X25519, Poly1305, Argon2id (cuse/app/seal.py, devices.py)
 ]
 
 [project.optional-dependencies]
 dev = ["pytest"]
+remote = ["pynacl", "argon2-cffi"]              # optional: libsodium and argon2-cffi are used when present
 
 [project.scripts]
 cuse = "cuse.cli:main"

@@ -64,6 +64,9 @@ class App:
         self.updates = Updates(self.version)
         self.port = 0
         self.closing = threading.Event()
+        self.devices = None                         # paired phones and the remote listener (remote.for_app)
+        self.remote = None
+        self.telegram = None                        # the Telegram channel (channels.for_app), off by default
 
     def config(self):
         return self.runs.config()
@@ -156,9 +159,28 @@ class Handler(BaseHTTPRequestHandler):
                    "application/json; charset=utf-8", {"Cache-Control": "no-store"})
 
     def _error(self, status: int, message: str) -> None:
+        self._drain()
         self._json(status, {"error": message})
 
+    def _drain(self) -> None:
+        """Read a small body no route read before an early refusal (401, 403, 404): a socket closed
+        with unread bytes is reset on Windows, and the reset can reach the client before the answer."""
+        if getattr(self, "_read_body", True):
+            return
+        self._read_body = True
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return
+        if 0 < length <= BODY_CAP:
+            try:
+                self.connection.settimeout(2)       # a client that never sends its body does not hold us
+                self.rfile.read(length)
+            except OSError:
+                pass
+
     def _body(self) -> dict:
+        self._read_body = True
         length = int(self.headers.get("Content-Length") or 0)
         if length > BODY_CAP:
             raise ApiError(413, "The request is too large.")
@@ -191,6 +213,7 @@ class Handler(BaseHTTPRequestHandler):
         self._handle("DELETE")
 
     def _handle(self, method: str) -> None:
+        self._read_body = method == "GET"
         try:
             if not self._own_host():
                 return self._error(403, "This server answers only its own window.")
@@ -888,6 +911,224 @@ def remove_sign_in(app, sid, **_):
     return {"ok": True}
 
 
+# Devices (docs/designs/mobile.md, reach.md 1): the remote listener and paired phones, set only
+# here, at the PC. The remote listener itself (cuse/app/remote.py) serves none of these routes.
+
+def _remote(app):
+    from . import remote
+    return remote.for_app(app)
+
+
+def _pc_log(app, action: str, **more) -> None:
+    from .devices import log
+    log(app.devices.root, {"by": "pc", "action": action, **more})
+
+
+def _device_or_404(app, did: str) -> dict:
+    rec = app.devices.get(did)
+    if rec is None:
+        raise ApiError(404, "No such device.")
+    return rec
+
+
+@route("GET", "/api/devices")
+def devices_list(app, **_):
+    from .devices import LEVELS, RISKY
+    r = _remote(app)
+    return {"remote": r.status(), "devices": app.devices.list(), "pending": app.devices.pending(),
+            "levels": list(LEVELS), "kinds": list(RISKY)}
+
+
+@route("GET", "/api/devices/log")
+def devices_log(app, **_):
+    from .devices import read_log
+    _remote(app)
+    return list(reversed(read_log(app.devices.root, 100)))
+
+
+@route("PUT", "/api/devices/remote")
+def devices_remote(app, body, **_):
+    """{on?, bind?, port?, url?}: saved, then the listener is started or stopped to match."""
+    from .remote import check_bind, check_url
+    r = _remote(app)
+    changes = {}
+    if "bind" in body:
+        changes["bind"] = check_bind(body["bind"])
+    if "port" in body:
+        port = body["port"]
+        if not isinstance(port, int) or isinstance(port, bool) or not 1024 <= port <= 65535:
+            raise ApiError(400, "The port is a number from 1024 to 65535.")
+        changes["port"] = port
+    if "url" in body:
+        changes["url"] = check_url(body["url"])
+    if "on" in body:
+        if not isinstance(body["on"], bool):
+            raise ApiError(400, "on is true or false.")
+        changes["on"] = body["on"]
+    settings = app.devices.set_remote(**changes)
+    if settings["on"]:
+        try:
+            r.start()
+        except ValueError as e:
+            app.devices.set_remote(on=False)
+            raise ApiError(409, str(e)) from None
+    else:
+        r.stop()
+    _pc_log(app, "remote settings", **{k: v for k, v in settings.items()})
+    return devices_list(app)
+
+
+@route("POST", "/api/devices/pair")
+def devices_pair(app, **_):
+    """A one-time code for two minutes, and the QR link: the phone's address with, after #, the
+    PC's public key and the code (a fragment never reaches a server or a proxy's log)."""
+    from .devices import b64
+    r = _remote(app)
+    if not r.running:
+        raise ApiError(409, "Turn on remote access first.")
+    p = app.devices.start_pairing()
+    pairing = json.dumps({"v": 1, "k": p["pc"], "c": p["code"]}, separators=(",", ":"))
+    link = f"{r.phone_url()}/#pair={b64(pairing.encode('utf-8'))}"
+    _pc_log(app, "pairing started", pairing=p["id"])
+    return {"id": p["id"], "code": p["code"], "expires_in": p["expires_in"], "link": link, "url": r.phone_url()}
+
+
+@route("POST", "/api/devices/pairing/{pid}/confirm")
+def devices_confirm(app, pid, body, **_):
+    """{level, check}: check is the first four characters of the fingerprint the phone shows."""
+    from .devices import DEFAULT_LEVEL
+    _remote(app)
+    try:
+        rec = app.devices.confirm(pid, body.get("level") or DEFAULT_LEVEL, str(body.get("check") or ""))
+    except KeyError:
+        raise ApiError(404, "No such pairing waiting (it may have run out of time).") from None
+    _pc_log(app, "paired", device=rec["id"], name=rec["name"], level=rec["level"])
+    return rec
+
+
+@route("DELETE", "/api/devices/pairing/{pid}")
+def devices_decline(app, pid, **_):
+    _remote(app)
+    if not app.devices.decline(pid):
+        raise ApiError(404, "No such pairing.")
+    _pc_log(app, "pairing declined", pairing=pid)
+    return {"ok": True}
+
+
+@route("PUT", "/api/devices/{did}")
+def devices_update(app, did, body, **_):
+    """{level?, kinds?, screenshots?}"""
+    _remote(app)
+    rec = _device_or_404(app, did)
+    out = app.devices.update(did, level=body.get("level"), kinds=body.get("kinds"), screenshots=body.get("screenshots"))
+    _pc_log(app, "device changed", device=did, name=rec["name"],
+            **{k: body[k] for k in ("level", "kinds", "screenshots") if k in body})
+    return out
+
+
+@route("DELETE", "/api/devices/{did}")
+def devices_remove(app, did, **_):
+    """Unpair: the device's next request, or its open wait within half a second, gets nothing."""
+    _remote(app)
+    rec = _device_or_404(app, did)
+    app.devices.remove(did)
+    _pc_log(app, "removed", device=did, name=rec["name"])
+    return {"ok": True}
+
+
+@route("PUT", "/api/devices/{did}/password")
+def devices_password(app, did, body, **_):
+    """{password}: the phone password for risky approvals from this device. Never stored or sent in clear."""
+    _remote(app)
+    rec = _device_or_404(app, did)
+    password = body.get("password")
+    if not isinstance(password, str):
+        raise ApiError(400, "Give a password.")
+    app.devices.set_password(did, password)
+    _pc_log(app, "phone password set", device=did, name=rec["name"])
+    return {"ok": True}
+
+
+@route("DELETE", "/api/devices/{did}/password")
+def devices_password_clear(app, did, **_):
+    _remote(app)
+    rec = _device_or_404(app, did)
+    app.devices.clear_password(did)
+    _pc_log(app, "phone password cleared", device=did, name=rec["name"])
+    return {"ok": True}
+
+
+@route("POST", "/api/devices/{did}/password/unlock")
+def devices_password_unlock(app, did, **_):
+    _remote(app)
+    rec = _device_or_404(app, did)
+    app.devices.unlock_password(did)
+    _pc_log(app, "risky answers turned on again", device=did, name=rec["name"])
+    return {"ok": True}
+
+
+# Channels (docs/designs/reach.md, section 2): Telegram, set only here, at the PC. The bot token
+# goes in only: no route returns it, and no error or log line repeats it.
+
+def _telegram(app):
+    from . import channels
+    return channels.for_app(app)
+
+
+@route("GET", "/api/channels")
+def channels_list(app, **_):
+    return {"telegram": _telegram(app).status()}
+
+
+@route("PUT", "/api/channels/telegram")
+def channels_telegram(app, body, **_):
+    """{token?, owner?, level?, on?}: saved, then the channel is started or stopped to match.
+    token is write-only; "" removes it."""
+    from .channels.telegram import LEVELS, check_owner, check_token
+    t = _telegram(app)
+    changes = {}
+    if "owner" in body:
+        changes["owner"] = check_owner(body["owner"])
+    if "level" in body:
+        if body["level"] not in LEVELS:
+            raise ApiError(400, "level is watch, answer or start.")
+        changes["level"] = body["level"]
+    if "on" in body:
+        if not isinstance(body["on"], bool):
+            raise ApiError(400, "on is true or false.")
+        changes["on"] = body["on"]
+    if "token" in body:
+        if not isinstance(body["token"], str):
+            raise ApiError(400, "The token is text.")
+        try:
+            token = check_token(body["token"])
+        except ValueError as e:
+            raise ApiError(400, str(e)) from None      # the message never repeats what was typed
+        t.store.set_token(token)
+        t.log_pc("telegram token set" if token else "telegram token removed")
+    settings = t.store.update(**changes)
+    if settings["on"]:
+        try:
+            t.start()
+        except ValueError as e:
+            t.store.update(on=False)
+            raise ApiError(409, str(e)) from None
+    else:
+        t.stop()
+    t.log_pc("telegram settings", **settings)
+    return channels_list(app)
+
+
+@route("POST", "/api/channels/telegram/test")
+def channels_telegram_test(app, **_):
+    from .channels.telegram import ChannelError
+    try:
+        _telegram(app).test()
+    except ChannelError as e:
+        raise ApiError(502, str(e)) from None
+    return {"ok": True}
+
+
 # Trust (docs/designs/platform.md, W16): a project's hooks and MCP servers run only once the
 # person has trusted exactly that content. Granted only here, on the person's own click in the
 # app; never from a tool, a hook, --yes, a scheduled or a remote run.
@@ -1245,6 +1486,10 @@ def serve(app: App, port: int = 0) -> ThreadingHTTPServer:
 
 def shutdown(app: App, server: ThreadingHTTPServer, wait: float = 5.0) -> None:
     """Stop the runs (each closes what it opened), end the streams, close the socket."""
+    if app.remote is not None:
+        app.remote.stop()
+    if app.telegram is not None:
+        app.telegram.stop()
     app.runs.stop_all(wait)
     app.closing.set()
     app.hub.close()

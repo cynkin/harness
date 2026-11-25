@@ -1,0 +1,11 @@
+{
+  "name": "cuse remote",
+  "short_name": "cuse",
+  "description": "Watch and answer cuse runs on your PC.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#111827",
+  "theme_color": "#1f2937",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}

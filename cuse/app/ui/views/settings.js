@@ -1,16 +1,17 @@
 // Settings: a page with sections. Models and keys, Permissions, Limits, Memory, Skills, About.
 import { createSelect } from '../ui/select.js';
 import { segmented } from '../ui/segmented.js';
-import { h, clear, button, iconButton } from '../dom.js';
+import { h, clear, button, iconButton, copyText } from '../dom.js';
 import { icon } from '../icons.js';
 import { state, set, on, MODES } from '../store.js';
 import { get, put, post, del, enc } from '../api.js';
 import { toast, refreshInfo, closeSettings, setTheme, setReduceMotion } from '../app.js';
 import { skeleton, errorBox } from './run.js';
 import { showResult, openDiagnostics } from './sheets.js';
+import { qrMatrix } from '../vendor/qrcode.js';
 
 const SECTIONS = [
-  ['models', 'Models and keys', 'cpu'], ['permissions', 'Permissions', 'shield'], ['signins', 'Sign-ins', 'key'], ['trust', 'Trust', 'shield'], ['limits', 'Limits', 'gauge'],
+  ['models', 'Models and keys', 'cpu'], ['permissions', 'Permissions', 'shield'], ['signins', 'Sign-ins', 'key'], ['devices', 'Devices', 'globe'], ['channels', 'Channels', 'send'], ['trust', 'Trust', 'shield'], ['limits', 'Limits', 'gauge'],
   ['workspace', 'Workspace', 'folder'], ['memory', 'Memory', 'bookmark'], ['skills', 'Skills', 'book'], ['connections', 'Connections', 'branch'], ['plugins', 'Plugins', 'layers'],['appearance', 'Appearance', 'sun'], ['about', 'About', 'info'],
 ];
 // Where the agent browses, with what each choice means for the person.
@@ -56,7 +57,7 @@ function render() {
   clear(el.root, nav, h('div', { class: 'set-scroll' }, el.page));
   const title = SECTIONS.find(([k]) => k === state.section)?.[1] || '';
   el.page.append(h('h1', { class: 'set-title' }, title));
-  ({ models, permissions, signins, trust, limits, workspace, memory, skills, connections, plugins, appearance, about })[state.section]?.();
+  ({ models, permissions, signins, devices, channels, trust, limits, workspace, memory, skills, connections, plugins, appearance, about })[state.section]?.();
   if (had) (nav.querySelector(`[data-k="${had}"]`) || nav.querySelector('.set-link.on'))?.focus();
 }
 
@@ -537,6 +538,203 @@ async function signins() {
   clear(slot, section('Saved', list),
     section('Add a sign-in', h('div', { class: 'signin-form' }, site, user, pass, code,
       h('label', { class: 'check' }, subs, h('span', null, 'Also its subdomains')), err, h('div', { class: 'row' }, save))));
+}
+
+// --- Devices (docs/designs/mobile.md, reach.md 1): the phone remote, set only here ---
+
+const LEVEL_WORDS = [['watch', 'Watch'], ['answer', 'Answer'], ['start', 'Start']];
+let devicePoll = null;
+
+// The QR code as SVG squares, built as elements (no markup strings).
+function qrSvg(text) {
+  const m = qrMatrix(text), n = m.length, q = 4, ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', `0 0 ${n + 2 * q} ${n + 2 * q}`);
+  svg.setAttribute('class', 'qr');
+  svg.setAttribute('role', 'img');
+  svg.setAttribute('aria-label', 'Pairing code to scan with the phone');
+  const bg = document.createElementNS(ns, 'rect');
+  bg.setAttribute('width', n + 2 * q); bg.setAttribute('height', n + 2 * q); bg.setAttribute('fill', '#fff');
+  const path = document.createElementNS(ns, 'path');
+  let d = '';
+  m.forEach((row, r) => row.forEach((dark, c) => { if (dark) d += `M${c + q} ${r + q}h1v1h-1z`; }));
+  path.setAttribute('d', d); path.setAttribute('fill', '#000');
+  svg.append(bg, path);
+  return svg;
+}
+
+async function devices() {
+  clearInterval(devicePoll);
+  el.page.append(h('p', { class: 'muted' }, 'A paired phone can watch runs and, at the Answer level, answer approvals, send a note, pause and stop. ',
+    'Everything between it and this PC is sealed end to end; it never reaches settings, keys, rules, hooks or MCP servers. Use it over Tailscale.'));
+  const slot = h('div', null, skeleton(3));
+  el.page.append(slot);
+  let data;
+  try { data = await get('/api/devices'); } catch (e) { clear(slot, errorBox(e)); return; }
+  const r = data.remote;
+  const reload = () => { if (state.view === 'settings' && state.section === 'devices') render(); };
+
+  // Remote access: off by default; only 127.0.0.1 (with tailscale serve) or the Tailscale address.
+  const on = h('input', { type: 'checkbox', checked: r.on, disabled: !r.allowed });
+  const bind = h('input', { class: 'input mono', type: 'text', value: r.bind, spellcheck: 'false', 'aria-label': 'Listen on' });
+  const port = h('input', { class: 'input mono', type: 'number', min: '1024', max: '65535', value: String(r.port), 'aria-label': 'Port' });
+  const url = h('input', { class: 'input mono', type: 'text', value: r.url, spellcheck: 'false', placeholder: 'https://your-pc.your-tailnet.ts.net', 'aria-label': 'Address the phone opens' });
+  const err = h('p', { class: 'error-text', role: 'alert', hidden: true });
+  const save = button('Save', async () => {
+    save.disabled = true; err.hidden = true;
+    try { await put('/api/devices/remote', { on: on.checked, bind: bind.value.trim(), port: Number(port.value), url: url.value.trim() }); toast('Remote access saved'); reload(); }
+    catch (x) { err.textContent = x.message; err.hidden = false; save.disabled = false; }
+  }, { kind: 'primary' });
+  const status = r.running ? `Listening at ${r.address}.` : (r.error ? `Off: ${r.error}` : 'Off.');
+  const remoteBlock = section('Remote access',
+    r.allowed ? null : orgNote(),
+    h('label', { class: 'check' }, on, h('span', null, 'Let paired phones reach this PC')),
+    h('div', { class: 'signin-form' },
+      field('Listen on', bind, '127.0.0.1 when tailscale serve gives the https address (needed for the phone app), or this PC’s Tailscale address 100.x.y.z. Never all addresses or the local network.'),
+      field('Port', port),
+      field('Address the phone opens', url, 'Leave empty to use http://address:port. The phone app needs https.'),
+      err, h('div', { class: 'row' }, save)),
+    h('p', { class: r.running ? 'small muted' : 'small warn-text' }, status));
+
+  // Pairing: a one-time link for two minutes, as a QR code; then the person confirms the phone here.
+  const CONFIRM_GRACE = 130;           // seconds after the code ran out that a claim may still be confirmed
+  const pairSlot = h('div');
+  const pendingSlot = h('div');
+  const startPair = button('Pair a phone', async () => {
+    try {
+      const p = await post('/api/devices/pair');
+      let left = p.expires_in;
+      const count = h('span', { class: 'small muted' });
+      const tick = () => { count.textContent = left > 0 ? `This code works for ${left} s more, once.` : 'This code has run out. Make a new one.'; left -= 1; };
+      tick();
+      // The link holds the one-time code: hidden unless asked for, so a glance or a screen share does not give it away.
+      const linkText = h('p', { class: 'mono small wrap', hidden: true }, p.link);
+      const showLink = button('Show link', () => { linkText.hidden = !linkText.hidden; showLink.querySelector('span').textContent = linkText.hidden ? 'Show link' : 'Hide link'; }, { kind: 'quiet small' });
+      clear(pairSlot, h('div', { class: 'pair-box' }, qrSvg(p.link),
+        h('div', { class: 'pair-text' },
+          h('p', null, 'Scan this with the phone’s camera, or copy the link to the phone. The phone then shows a code; type its first four characters here to pair.'),
+          h('div', { class: 'row' }, button('Copy link', async () => { await copyText(p.link); toast('Link copied'); }, { kind: 'quiet small' }), showLink),
+          linkText, count)));
+      clearInterval(devicePoll);
+      devicePoll = setInterval(async () => {
+        if (!document.contains(pendingSlot)) { clearInterval(devicePoll); return; }
+        tick();
+        try { const d = await get('/api/devices'); drawPending(d.pending); if (left < -CONFIRM_GRACE) clearInterval(devicePoll); } catch { /* keep trying */ }
+      }, 1000);
+    } catch (x) { fail(x); }
+  }, { kind: 'primary', disabled: !r.running });
+  // A claim waiting for the person. The PC never shows the phone's fingerprint: the person types its
+  // first four characters from the phone, so a phone that is not theirs cannot be confirmed by a glance.
+  let drawn = '';
+  const drawPending = (rows) => {
+    const shown = rows.filter((p) => p.claimed || p.contested);
+    const key = shown.map((p) => `${p.id}:${p.claimed}:${p.contested}`).join('|');
+    if (key === drawn) return;                     // redrawn only on a change: what is typed stays
+    drawn = key;
+    clear(pendingSlot, shown.map((p) => {
+      if (p.contested) {
+        return h('div', { class: 'pair-confirm', role: 'alert' },
+          h('p', { class: 'warn-text' }, 'Two phones used this code, so neither is paired. If you did not open it twice, someone else saw it. Make a new code.'));
+      }
+      let level = 'answer';
+      const check = h('input', { class: 'input mono', type: 'text', maxlength: '4', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'First four characters of the phone’s code', placeholder: 'ABCD' });
+      const err = h('p', { class: 'error-text', role: 'alert', hidden: true });
+      return h('div', { class: 'pair-confirm', role: 'group', 'aria-label': `Pair with ${p.name}?` },
+        h('p', null, h('b', null, `Pair with ${p.name}?`), ' Type the first four characters of the code the phone shows. If you did not just pair a phone, decline.'),
+        field('Code from the phone', check),
+        field('Level', segmented('Level', LEVEL_WORDS.slice(0, 2), level, (v) => { level = v; })),
+        err,
+        h('div', { class: 'row' },
+          button('Pair', async () => {
+            err.hidden = true;
+            try { await post(`/api/devices/pairing/${enc(p.id)}/confirm`, { level, check: check.value }); toast(`${p.name} paired`); clear(pairSlot); reload(); }
+            catch (x) { err.textContent = x.message; err.hidden = false; drawn = ''; }
+          }, { kind: 'primary' }),
+          button('Decline', async () => { try { await del(`/api/devices/pairing/${enc(p.id)}`); toast('Declined'); clear(pairSlot); reload(); } catch (x) { fail(x); } }, { kind: 'quiet' })));
+    }));
+  };
+  drawPending(data.pending);
+
+  // The paired phones.
+  const list = data.devices.length ? h('div', { class: 'signin-list' }, data.devices.map((d) => deviceRow(d, data.kinds, reload)))
+    : h('p', { class: 'small muted' }, 'No phone paired.');
+
+  let logSlot = h('div');
+  get('/api/devices/log').then((rows) => clear(logSlot, rows.length ? h('ul', { class: 'device-log small' }, rows.slice(0, 30).map((e) =>
+    h('li', null, h('span', { class: 'muted' }, new Date(e.t * 1000).toLocaleString()), ' ', e.name ? `${e.name}: ` : (e.by === 'pc' ? 'PC: ' : e.by === 'telegram' ? 'Telegram: ' : ''), e.action,
+      e.session ? ` (${e.session})` : ''))) : h('p', { class: 'small muted' }, 'Nothing yet.'))).catch(() => {});
+
+  clear(slot, remoteBlock,
+    section('Pair a phone', h('div', { class: 'row' }, startPair), pairSlot, pendingSlot),
+    section('Paired phones', list),
+    section('What phones did', logSlot));
+}
+
+function deviceRow(d, kinds, reload) {
+  const act = (fn, said) => async () => { try { await fn(); if (said) toast(said); reload(); } catch (x) { fail(x); } };
+  const pw = h('input', { class: 'input', type: 'password', autocomplete: 'new-password', placeholder: 'New phone password (8 or more)', 'aria-label': `Phone password for ${d.name}` });
+  const kindBoxes = kinds.map((k) => h('label', { class: 'check small' },
+    h('input', { type: 'checkbox', checked: d.kinds[k] !== false, onchange: (ev) => act(() => put(`/api/devices/${enc(d.id)}`, { kinds: { [k]: ev.target.checked } }), 'Saved')() }),
+    h('span', null, k)));
+  const seen = d.last_seen ? new Date(d.last_seen * 1000).toLocaleString() : 'never';
+  return h('div', { class: 'device-card' },
+    h('div', { class: 'row' }, h('b', null, d.name), d.locked ? h('span', { class: 'strip-badge' }, `Shut out until ${new Date(d.locked_until * 1000).toLocaleTimeString()}: boxes that did not open`) : null,
+      h('span', { class: 'small muted' }, `Last seen ${seen}`), h('span', { class: 'small muted mono' }, d.fingerprint)),
+    field('Level', segmented(`Level of ${d.name}`, LEVEL_WORDS.slice(0, 2), d.level === 'start' ? 'answer' : d.level,
+      (v) => act(() => put(`/api/devices/${enc(d.id)}`, { level: v }), 'Level saved')())),
+    h('div', null,
+      h('p', { class: 'small muted' }, d.password.set
+        ? (d.password.locked ? 'Phone password: five wrong tries; risky answers from this phone are off.' : 'Phone password set: purchases, sign-in secrets, accounts and system changes can be allowed from this phone with it.')
+        : 'No phone password: purchases, sign-in secrets, accounts and system changes are answered yes only at this PC.'),
+      h('div', { class: 'row' }, pw,
+        button(d.password.set ? 'Change password' : 'Set password', act(async () => { await put(`/api/devices/${enc(d.id)}/password`, { password: pw.value }); pw.value = ''; }, 'Phone password saved'), { kind: 'quiet small' }),
+        d.password.set ? button('Clear', act(() => del(`/api/devices/${enc(d.id)}/password`), 'Phone password cleared'), { kind: 'quiet small' }) : null,
+        d.password.locked ? button('Turn risky answers on again', act(() => post(`/api/devices/${enc(d.id)}/password/unlock`), 'Turned on'), { kind: 'quiet small' }) : null)),
+    h('div', null, h('p', { class: 'small muted' }, 'Kinds this phone may allow with its password:'), h('div', { class: 'row' }, kindBoxes)),
+    h('div', { class: 'row' }, button('Remove', act(async () => { if (confirm(`Remove ${d.name}? It is cut off at once.`)) await del(`/api/devices/${enc(d.id)}`); }, ''), { kind: 'quiet small danger' })));
+}
+
+// --- Channels (docs/designs/reach.md 2): Telegram, set only here. The token goes in only. ---
+
+async function channels() {
+  el.page.append(h('p', { class: 'muted' }, 'A Telegram bot you made with BotFather tells you when a run ends and asks you its questions and approvals. ',
+    'It talks only to your Telegram user id. Telegram is not sealed end to end, so purchases, sign-in secrets, accounts and system changes are never allowed there: answer those at the PC or in the phone app.'));
+  const slot = h('div', null, skeleton(2));
+  el.page.append(slot);
+  let data;
+  try { data = await get('/api/channels'); } catch (e) { clear(slot, errorBox(e)); return; }
+  const t = data.telegram;
+  const reload = () => { if (state.view === 'settings' && state.section === 'channels') render(); };
+  const on = h('input', { type: 'checkbox', checked: t.on, disabled: !t.allowed });
+  const owner = h('input', { class: 'input mono', type: 'text', inputmode: 'numeric', value: t.owner ? String(t.owner) : '', spellcheck: 'false', placeholder: '123456789', 'aria-label': 'Your Telegram user id' });
+  const token = h('input', { class: 'input mono', type: 'password', autocomplete: 'new-password', spellcheck: 'false', placeholder: t.token_set ? 'A token is set; type a new one to replace it' : '123456789:AA…', 'aria-label': 'Bot token' });
+  let level = t.level;
+  const err = h('p', { class: 'error-text', role: 'alert', hidden: true });
+  const save = button('Save', async () => {
+    save.disabled = true; err.hidden = true;
+    const body = { on: on.checked, level };
+    if (owner.value.trim()) body.owner = owner.value.trim();
+    if (token.value.trim()) body.token = token.value.trim();
+    try { await put('/api/channels/telegram', body); token.value = ''; toast('Telegram saved'); reload(); }
+    catch (x) { err.textContent = x.message; err.hidden = false; save.disabled = false; }
+  }, { kind: 'primary' });
+  const removeToken = t.token_set ? button('Remove token', async () => {
+    try { await put('/api/channels/telegram', { token: '', on: false }); toast('Token removed'); reload(); } catch (x) { fail(x); }
+  }, { kind: 'quiet small danger' }) : null;
+  const testBtn = button('Send test message', async () => {
+    try { await post('/api/channels/telegram/test'); toast('Test message sent'); } catch (x) { fail(x); }
+  }, { kind: 'quiet', disabled: !t.token_set || !t.owner || !t.allowed });
+  const status = t.running ? (t.error ? `On, but: ${t.error}` : 'On: listening for your messages.') : (t.error ? `Off: ${t.error}` : 'Off.');
+  clear(slot, section('Telegram',
+    t.allowed ? null : orgNote(),
+    h('label', { class: 'check' }, on, h('span', null, 'Use the Telegram channel')),
+    h('div', { class: 'signin-form' },
+      field('Bot token', token, t.token_set ? 'Set. It is kept encrypted on this PC and never shown again.' : 'From BotFather. Kept encrypted on this PC; never shown again.'),
+      field('Your Telegram user id', owner, 'Messages from anyone else are dropped unanswered.'),
+      field('Level', segmented('Telegram level', LEVEL_WORDS, level, (v) => { level = v; }),
+        'Watch only sends. Answer adds buttons, replies, notes and /stop. Start adds /goal, which runs in ask mode.'),
+      err, h('div', { class: 'row' }, save, testBtn, removeToken)),
+    h('p', { class: t.running && !t.error ? 'small muted' : 'small warn-text' }, status)));
 }
 
 // Plugins (W22): shown only. A capability is on when trusted; enabling stays in the terminal,

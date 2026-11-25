@@ -282,14 +282,16 @@ class Runs:
             raise Refused("That command is not running.")
         stop()
 
-    def message(self, sid: str, text: str) -> None:
+    def message(self, sid: str, text: str, from_phone: bool = False) -> None:
+        """A note to a going run. From a paired phone it is marked so (loop.read_inbox): the
+        person's words, but never the ones the gate takes to name a place or a file."""
         text = str(text or "").strip()
         if not text:
             raise Refused("Write a note.", 400)
         live = self.live.get(sid)
         if live is None:
             raise Refused("That run is not going; resume it first.")
-        live.inbox.put(text)
+        live.inbox.put({"text": text, "from_phone": True} if from_phone else text)
 
     # ---- pause, checkpoint, rewind, follow-up (docs/designs/app-controls.md)
 

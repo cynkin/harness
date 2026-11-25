@@ -66,6 +66,13 @@ class Requests:
         for r in requests:
             r.done.set()
 
+    def body(self, rid: str) -> dict | None:
+        """What an open request asks (as the gate described it), or None. The remote listener
+        decides from this, never from what a phone says about the request."""
+        with self.lock:
+            request = self.open.get(rid)
+            return dict(request.body) if request is not None and not request.done.is_set() else None
+
     def pending(self, session: str | None = None) -> list[dict]:
         with self.lock:
             return [r.body for r in self.open.values() if session is None or r.session == session]
