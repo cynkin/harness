@@ -13,7 +13,7 @@ import { loadWorkspaces } from './nav.js';
 
 const select_ = (...a) => select(...a);
 
-const TOOLSETS = { core: 'Core', browser: 'Browser', app: 'Apps', shell: 'Shell', files: 'Files', web: 'Web', system: 'System', agents: 'Sub-agents', memory: 'Memory' };
+const TOOLSETS = { core: 'Core', browser: 'Browser', app: 'Apps', shell: 'Shell', files: 'Files', web: 'Web', system: 'System', agents: 'Sub-agents', memory: 'Memory', artifacts: 'Pages' };
 const IDEAS = [
   ['globe', 'Research something', 'Research a topic on the web and write the key findings to a file in my working folder.'],
   ['file', 'Organise files', 'Look through my working folder, organise the files into sensible groups, and write an index of what you changed.'],

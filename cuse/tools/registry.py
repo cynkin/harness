@@ -10,7 +10,7 @@ from typing import Iterable
 
 from ..types import Tool
 
-MODULES = ("core", "browser", "browser_sight", "app", "shell", "files", "web", "system", "agents", "tasks", "memory", "screen")
+MODULES = ("core", "browser", "browser_sight", "app", "shell", "files", "web", "system", "agents", "tasks", "memory", "screen", "artifacts")
 _tools: dict[str, Tool] = {}
 _loaded = False
 failed: dict[str, str] = {}   # module -> why it could not load (cuse doctor prints it)
@@ -72,6 +72,7 @@ SET_LINES = {
     "memory": "notes and skills",
     "mcp": "tools from connected servers",
     "screen": "work a window by looking at it",
+    "artifacts": "publish a page the person opens in the app",
 }
 LOADERS = ("use_tools", "tool_search")     # offered only while loading is lazy
 LAZY_TOKENS_HOSTED = 40000   # a profile without max_tools: a big list is cheap at the cache-hit price, one fixed list never breaks the cache

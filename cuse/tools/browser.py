@@ -134,6 +134,7 @@ def _open_link(ctx: Context, url: str) -> Page:
         ctx.state["browser_stop"] = stack.close
         atexit.register(stack.close)                # never a headless Chrome left behind
         page = Page(cdp, url, visible=False)
+        _register_pane(ctx, page)                   # browser-pane.md: a hidden tab may be shown in the app
     elif use == "everyday":
         from agent.web import everyday
         page = _everyday_page(ctx, url, front)
@@ -245,11 +246,23 @@ def _point_step(name: str, args: dict, ctx: Context) -> None:
             page.point_step(_step_words(name, args, ctx))
 
 
+def _register_pane(ctx: Context, page) -> None:
+    """Hand a hidden or isolated tab to the app's browser pane (docs/designs/browser-pane.md).
+    Only these two: a visible or everyday browser has its own window and is never shown there.
+    A sub-agent's tab is not registered: the pane shows the run's own."""
+    box = ctx.state.get("pane_box")
+    if isinstance(box, dict) and getattr(ctx, "depth", 0) == 0:
+        box["page"] = page
+
+
 def close(ctx: Context) -> None:
     """End of a run: close the tabs the run opened, and a headless Chrome. Page.close closes
     only the tabs it opened or followed, never the person's own; nothing else is closed."""
     page = ctx.state.pop("browser", None)
     ctx.state.pop("browser_seen", None)
+    box = ctx.state.get("pane_box")
+    if isinstance(box, dict) and box.get("page") is page:
+        box.pop("page", None)                       # the browser pane stops showing it
     if page is not None:
         with contextlib.suppress(Exception):
             page.close()
@@ -523,6 +536,7 @@ def _open_isolated(ctx: Context, url: str) -> Page:
     ctx.state["browser_stop"] = stack.close
     atexit.register(stack.close)
     page = Page(cdp, url, visible=False)
+    _register_pane(ctx, page)
     ctx.state["browser"] = page
     ctx.state["browser_isolated"] = True
     ctx.state["browser_opened"] = getattr(page, "opened", [])

@@ -536,3 +536,21 @@ Its "As built" section lists the files.
   - The `schtasks /sd` date follows the PC's short-date format, checked live with a throwaway task.
   - Tests: `test_schedule_next.py`.
 - **SDK:** `cuse/sdk.py` (`run`, `device`) and `docs/sdk.md`. Tests: `test_sdk.py`.
+
+## 25 Nov 2026: the browser pane (`docs/designs/browser-pane.md`)
+
+- **Built:** the run's hidden or isolated tab shown in the app as a CDP screencast (JPEG, at most
+  1280 px, at most 8 a second) over its own websocket (`cuse/app/pane.py`), relayed on
+  `GET /api/sessions/<sid>/pane/frames` (token in the header only). Take over pauses the run
+  (`Runs.pause`); input (click, double click, right click, wheel, keys) goes to the tab only while
+  taken; Hand back resumes only a run the take-over paused. Nothing typed is stored or published.
+  `[browser] pane = false` (Settings > Workspace > Browser pane) turns it off. UI:
+  `ui/views/pane.js`, a Browser button in the title bar while a live run has a hidden tab.
+- **Tests:** `tests/harness/test_browser_pane.py` (9) with a fake CDP connection.
+- **Untested live:** a real isolated Chrome's screencast in the app window, and take-over typing
+  into a real page.
+- **Artifacts** (an option, off by default; the "artifacts" tool set or the "Pages" chip).
+  - `publish(title, html)` writes the page to `<workdir>/artifacts`.
+  - The page is served with a strict CSP and nosniff, and shown in an `<iframe sandbox="allow-scripts">`
+    with `srcdoc`.
+  - Tests: `test_artifacts.py`. Untested in the app: the viewer.

@@ -36,6 +36,9 @@ export const put = (p, b) => api('PUT', p, b);
 export const del = (p) => api('DELETE', p);
 export const enc = encodeURIComponent;
 
+/** A GET whose body is read as a stream, with the token in the header (the browser pane's frames). */
+export const fetchStream = (path, signal) => fetch(path, { headers: { 'X-Cuse-Token': TOKEN }, signal, cache: 'no-store' });
+
 /**
  * Opens /api/stream and keeps it open. onMessage(obj) for each message; onState('open'|'lost')
  * when the connection changes. A dropped stream is retried with a growing delay.

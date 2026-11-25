@@ -172,6 +172,7 @@ class Live:
     running: dict = field(default_factory=dict)     # call id -> stop, for the commands going now (live-view.md A)
     secrets: list = field(default_factory=list)     # the goal secrets the loop typed: masked in live output
     boards: dict = field(default_factory=dict)      # "board": the run's task board, once a task starts
+    pane: dict = field(default_factory=dict)        # "page": a hidden/isolated tab the browser pane may show
 
 
 class Runs:
@@ -592,6 +593,7 @@ class Runs:
                                 # A follow-up sent from a phone: its user event is marked from_phone.
                                 "follow_up_from_phone": phone and follow_up is not None,
                                 "board_box": live.boards,
+                                "pane_box": live.pane,     # browser-pane.md: the hidden/isolated tab
                                 "on_task": lambda row: self.hub.publish({"type": "task", "session": sid, "task": row})},
                          cancel=live.cancel, workdir=workdir, follow_up=follow_up,
                          # Plan mode is the first turn only; a follow-up (Approve, Change) has every tool.

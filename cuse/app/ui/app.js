@@ -5,6 +5,7 @@ import { state, set, on, touch, save, load, run as runOf, currentSession, memo, 
 import { get, post, enc, hasToken, openStream } from './api.js';
 import { applyChunk, stripUnsafe } from './term.js';
 import { mountTask, showHome, focusComposer } from './views/task.js';
+import { mountBrowserPane } from './views/pane.js';
 import { stopCurrent, errorBox } from './views/run.js';
 import { mountNav, loadWorkspaces } from './views/nav.js';
 import { watchUpdates, checkUpdate } from './ui/update.js';
@@ -489,6 +490,7 @@ function onKey(ev) {
 async function boot() {
   mountNav($('places'), $('tb-end'), $('left'));
   mountTask($('run-view'));
+  mountBrowserPane();               // the hidden browser, shown while a run uses it (browser-pane.md)
   mountSettings();
   mountHarness($('main'));
   on(['panels', 'current', 'view', 'sessions'], renderChrome);

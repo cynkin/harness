@@ -23,6 +23,7 @@ import { stepRow } from './activity.js';
 import { createTechnical, detailsParts } from './technical.js';
 import { drawFiles, hasFiles } from './files.js';
 import { renderHome } from './home.js';
+import { artifactCard } from './artifacts.js';
 
 // The side panes, and the tab names the rest of the app uses for them (state.tab, Alt+digits).
 const PANES = [
@@ -490,13 +491,14 @@ function renderThread() {
     items.push(stepsGroup(group, last && live));
     group = [];
   };
-  const isStep = (e) => !['start', 'end'].includes(e.type) && !(e.type === 'user' && (e.follow_up || e.from_person)) && (e.type !== 'tool' || e.name !== 'finish');
+  const isStep = (e) => !['start', 'end', 'artifact'].includes(e.type) && !(e.type === 'user' && (e.follow_up || e.from_person)) && (e.type !== 'tool' || e.name !== 'finish');
   for (const e of r.events) {
     if (isStep(e)) { if (e.type !== 'user') group.push(e); continue; }
     flush(false);
     if (e.type === 'start') items.push(you(e.goal || s?.goal || '', null, e));
     else if (e.type === 'user' && e.follow_up) items.push(you(e.request || e.content || '', null, e));
     else if (e.type === 'user' && e.from_person) items.push(you(String(e.content || '').replace(PERSON_NOTE, ''), 'note', e));
+    else if (e.type === 'artifact') items.push(artifactCard(shown, e));
     else if (e.type === 'end') items.push(e === lastEndEv && !live ? outcome(r, s, v, e, onPath) : answerOf(e, onPath));
   }
   flush(true);

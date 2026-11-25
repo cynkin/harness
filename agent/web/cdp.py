@@ -31,6 +31,7 @@ def browser_url(port):
 class CDP:
     def __init__(self, ws_url, open_timeout=10):
         self.ws = connect(ws_url, max_size=None, open_timeout=open_timeout)
+        self.url = ws_url           # the browser pane opens its own connection here (browser-pane.md)
         self.ids = itertools.count(1)
         self.dialogs = {}           # session -> Page.javascriptDialogOpening's params
 

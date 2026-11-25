@@ -76,6 +76,8 @@ propose = true
 use = "own"
 # The agent's pointer drawn over a visible browser (display only; never in headless): on, fast, off.
 # pointer = "on"
+# The browser pane: the hidden or isolated browser shown in the app, with Take over (browser-pane.md).
+# pane = true
 
 # The shell sandbox (docs/designs/sandbox.md): shell_run's PowerShell commands run in a Windows
 # AppContainer in a job, able to write only the working folder and a temp folder, no network.

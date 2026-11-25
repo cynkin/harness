@@ -228,12 +228,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self._error(401, "Missing or wrong token.")
             if stream:
                 return self._stream()
+            if method == "GET" and PANE_FRAMES.match(url.path):     # browser-pane.md: header token only
+                return pane_frames(self, PANE_FRAMES.match(url.path)["sid"])
             route = ROUTES.match(method, url.path)
             if route is None:
                 return self._error(404, f"No such route: {method} {url.path}")
             fn, params = route
             body = self._body() if method in ("POST", "PUT") else {}
             result = fn(self.app, body=body, query=query, **params)
+            if isinstance(result, Raw):
+                return self._send(200, result.body, result.kind, result.headers)
             status, data = result if isinstance(result, tuple) else (200, result)
             self._json(status, data)
         except ApiError as e:
@@ -328,6 +332,13 @@ class Routes:
 
 ROUTES = Routes()
 route = ROUTES
+
+
+class Raw:
+    """A route's answer that is not JSON: bytes, a content type and extra headers."""
+
+    def __init__(self, body: bytes, kind: str, headers: dict | None = None):
+        self.body, self.kind, self.headers = body, kind, headers or {}
 
 
 def _providers(cfg) -> list[dict]:
@@ -622,7 +633,37 @@ def follow_up(app, sid, body, **_):
 @route("GET", "/api/sessions/{sid}/artifacts")
 def artifacts(app, sid, **_):
     app.runs.dir(sid)
-    return app.runs.artifacts(sid)
+    out = app.runs.artifacts(sid)
+    seen = {a["path"] for a in out}
+    for p in _pages(app, sid):      # pages the run published (tools/artifacts.py)
+        if str(p) not in seen:
+            out.append({"path": str(p), "name": p.name, "how": "publish", "exists": True,
+                        "size": p.stat().st_size, "image": False, "page": True})
+    return out
+
+
+PAGE_CSP = ("default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'unsafe-inline'; "
+            "sandbox allow-scripts")
+
+
+def _pages(app, sid) -> list[Path]:
+    """The pages a session published: <its working folder>/artifacts/*.html."""
+    folder = (app.runs.folders(sid)[1] / "artifacts").resolve()
+    if not folder.is_dir():
+        return []
+    return sorted(p for p in folder.glob("*.html") if p.is_file() and p.resolve().parent == folder)
+
+
+@route("GET", "/api/artifacts/{sid}/{name}")
+def artifact_page(app, sid, name, **_):
+    app.runs.dir(sid)
+    if "/" in name or "\\" in name or chr(0) in name or name.startswith(".") or not name.endswith(".html"):
+        raise ApiError(404, "No such page.")
+    for p in _pages(app, sid):
+        if p.name == name:
+            return Raw(p.read_bytes(), "text/html; charset=utf-8",
+                       {"Content-Security-Policy": PAGE_CSP, "Cache-Control": "no-store"})
+    raise ApiError(404, "No such page.")
 
 
 @route("GET", "/api/sessions/{sid}/export")
@@ -1495,3 +1536,74 @@ def shutdown(app: App, server: ThreadingHTTPServer, wait: float = 5.0) -> None:
     app.hub.close()
     server.shutdown()
     server.server_close()
+
+
+# ---------------------------------------------------------------- the browser pane
+# docs/designs/browser-pane.md: the run's hidden or isolated tab as a screencast, and the person's
+# input while they have taken over. Kept in one block: only the frame stream needs the handler.
+
+PANE_FRAMES = re.compile(r"^/api/sessions/(?P<sid>[^/]+)/pane/frames$")
+
+
+def _panes(app):
+    """The app's Panes, made on first use."""
+    from .pane import Panes
+    panes = getattr(app, "panes", None)
+    if panes is None:
+        panes = app.panes = Panes(app.runs)
+    return panes
+
+
+def pane_frames(handler, sid: str) -> None:
+    """The frame stream: server-sent events of {seq, w, h, jpeg}, newest only, then {end: true}.
+    The token came in the header (_token_ok without the stream's ?token=)."""
+    app = handler.app
+    sid = unquote(sid)
+    app.runs.dir(sid)
+    frames = _panes(app).frames(sid, closing=app.closing, keepalive=app.keepalive)
+    try:
+        handler.send_response(200)
+        handler.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        handler.send_header("Cache-Control", "no-store")
+        handler.send_header("X-Accel-Buffering", "no")
+        handler.end_headers()
+        handler.wfile.write(b": pane\n\n")
+        handler.wfile.flush()
+        for frame in frames:
+            if frame is None:
+                handler.wfile.write(b": keep-alive\n\n")
+            else:
+                handler._event(frame)
+            handler.wfile.flush()
+        handler._event({"end": True})
+        handler.wfile.flush()
+    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+        pass                                # the window went away
+    finally:
+        frames.close()
+        handler.close_connection = True
+
+
+@route("GET", "/api/sessions/{sid}/pane")
+def pane_info(app, sid, **_):
+    app.runs.dir(sid)
+    return _panes(app).info(sid)
+
+
+@route("POST", "/api/sessions/{sid}/pane/take")
+def pane_take(app, sid, **_):
+    app.runs.dir(sid)
+    return _panes(app).take(sid)
+
+
+@route("POST", "/api/sessions/{sid}/pane/give")
+def pane_give(app, sid, **_):
+    app.runs.dir(sid)
+    return _panes(app).give(sid)
+
+
+@route("POST", "/api/sessions/{sid}/pane/input")
+def pane_input(app, sid, body, **_):
+    """One click, wheel or key of the person's, to the tab. Never logged, stored or published."""
+    app.runs.dir(sid)
+    return _panes(app).input(sid, body)

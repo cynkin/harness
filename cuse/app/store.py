@@ -271,10 +271,10 @@ def _check_settings(body: dict, cfg) -> list[tuple[str, str, object]]:
         edits.append(("", "memory", body["memory"]))
     if "toolsets" in body:
         sets = body["toolsets"]
-        known = set(config_module.DEFAULT_TOOLSETS)
+        known = set(config_module.KNOWN_TOOLSETS)
         if not isinstance(sets, list) or not all(isinstance(s, str) and s in known for s in sets):
             raise ValueError(f"toolsets must be a list drawn from {', '.join(sorted(known))}")
-        edits.append(("", "toolsets", sorted(set(sets) | {"core"}, key=config_module.DEFAULT_TOOLSETS.index)))
+        edits.append(("", "toolsets", sorted(set(sets) | {"core"}, key=config_module.KNOWN_TOOLSETS.index)))
     for name, value in (body.get("limits") or {}).items():
         if name == "limit_by":
             if value not in config_module.LIMIT_BY:

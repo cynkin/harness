@@ -56,6 +56,8 @@ OLD_LIMIT_DEFAULTS = {"steps": {60: 0}, "seconds": {900: 0}, "result_chars": {60
 LIMIT_BY = ("tokens", "cost", "both")           # [limits] limit_by: what caps a run's spend; both = first hit
 DEFAULT_TOOLSETS = ["core", "browser", "app", "shell", "files", "web", "system", "agents", "memory", "mcp",
                     "screen"]
+OPTIONAL_TOOLSETS = ["artifacts"]               # known, but off until a person turns them on
+KNOWN_TOOLSETS = DEFAULT_TOOLSETS + OPTIONAL_TOOLSETS
 # The permission modes, strictest first: a project file may only move a run to the left.
 MODES = ("plan", "ask", "edits", "goal")
 EFFORTS = ("off", "low", "medium", "high")      # how hard a role's model thinks (conversation.md 3)

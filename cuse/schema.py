@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import tomllib
 
-from .config import DEFAULT_LIMITS, DEFAULT_TOOLSETS, EFFORTS, MODES
+from .config import DEFAULT_LIMITS, KNOWN_TOOLSETS, EFFORTS, MODES
 
 EXTRA_LIMITS = {"tool_loading": str, "review": int}
 LIMIT_CHOICES = {"tool_loading": ("auto", "lazy", "all")}
@@ -81,8 +81,8 @@ def check(text: str) -> list[str]:
             out.append(f"[limits] `{key}` must be one of {', '.join(LIMIT_CHOICES[key])}")
     if isinstance(data.get("toolsets"), list):
         for t in data["toolsets"]:
-            if t not in DEFAULT_TOOLSETS:
-                out.append(f"toolsets: `{t}` is not a tool set (they are {', '.join(DEFAULT_TOOLSETS)})")
+            if t not in KNOWN_TOOLSETS:
+                out.append(f"toolsets: `{t}` is not a tool set (they are {', '.join(KNOWN_TOOLSETS)})")
     providers = data.get("providers") if isinstance(data.get("providers"), dict) else {}
     for role, spec in (data.get("models") or {}).items() if isinstance(data.get("models"), dict) else ():
         if not isinstance(spec, dict):

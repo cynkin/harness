@@ -307,6 +307,17 @@ function botChecksSection(cfg) {
       : 'Every kind, in the hidden browser and in sub-agents too. You are asked only for one-time codes, e-mail checks, payments and sign-ins not saved in Settings › Sign-ins. Sites use these checks to keep automation out: solving them may break their terms or get your account blocked.'));
 }
 
+// The browser pane (docs/designs/browser-pane.md): on unless [browser] pane is false.
+function browserPaneSection(cfg) {
+  const v = cfg.browser?.pane;
+  const isOn = !(v === false || v === 0 || ['off', 'false', 'no', '0'].includes(String(v ?? '').toLowerCase()));
+  const sw = h('input', { type: 'checkbox', role: 'switch', class: 'switch', checked: isOn,
+    onchange: (ev) => saveSettings({ browser: { pane: ev.target.checked } }, 'Browser pane') });
+  return section('Browser pane',
+    h('label', { class: 'check' }, sw, h('span', null, 'Show the hidden browser in the app')),
+    h('p', { class: 'small muted' }, 'When a task works in the hidden or isolated browser, a Browser button shows its tab live, and Take over lets you click and type in it while the task waits. Your own browser is never shown there.'));
+}
+
 function workspace() {
   const cfg = state.info?.config || {};
   const use = createSelect('Default browser context', BROWSERS, cfg.browser?.use || 'own');
@@ -320,6 +331,7 @@ function workspace() {
     ),
     desktopSection(cfg),
     botChecksSection(cfg),
+    browserPaneSection(cfg),
     section('Diagnostics', h('p', { class: 'small muted' }, 'The checks of cuse doctor: keys, each role’s model, the browser, Ollama, the home folder and the versions. Nothing is changed.'),
       h('div', { class: 'row' }, button('Run diagnostics', () => openDiagnostics(), { kind: 'quiet', icon: 'spark' }))));
 }
