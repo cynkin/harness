@@ -274,6 +274,7 @@ class Model(Provider):
         if p is None or not self.model:
             raise ProviderError(f"{spec!r}: no provider {self.provider_name!r} in cuse.toml", lasting=True)
         self.settings = dict(p)
+        self.config = config
         url = str(p.get("url", "")).rstrip("/")
         self.kind = p.get("kind", "openai")
         if self.kind == "openai" and ":11434" in url:
@@ -382,6 +383,8 @@ class Model(Provider):
             data = self._fetch(path, dict(body, think=True), stream, on_delta, cancel)
         reply = parse(data)
         reply.seconds = time.perf_counter() - started
+        if data.get("_repeated"):
+            reply.repeated = True       # cut by the repetition guard: the loop treats it as a failed reply
         _count(self.spec, reply.usage, reply.seconds)
         return reply
 
@@ -434,8 +437,10 @@ class Model(Provider):
 
     def _read_sse(self, r, on_delta, cancel) -> dict:
         content, reasoning, saw_reasoning, calls, usage, role = [], [], False, {}, None, "assistant"
-        done = False
+        done, guard = False, _Repeat(self.config)
         for line in self._lines(r, cancel):
+            if guard.cut:
+                break
             if not line.startswith("data:"):
                 continue
             payload = line[5:].strip()
@@ -458,6 +463,7 @@ class Model(Provider):
                 if delta.get("content"):
                     content.append(delta["content"])
                     _tell(on_delta, "text", delta["content"])
+                    guard.feed(delta["content"])
                 for c in delta.get("tool_calls") or []:
                     slot = calls.setdefault(c.get("index", len(calls)),
                                             {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
@@ -469,6 +475,11 @@ class Model(Provider):
                     if fn.get("arguments"):
                         slot["function"]["arguments"] += fn["arguments"]
                     _tell(on_delta, "tool", fn.get("arguments") or "", slot["function"]["name"])
+        if guard.cut:                   # looping: the stream is closed here, the reply ends with a note
+            msg = {"role": role, "content": "".join(content) + REPEAT_NOTE}
+            if saw_reasoning:
+                msg["reasoning_content"] = "".join(reasoning)
+            return {"choices": [{"message": msg}], "usage": usage or {}, "_repeated": True}
         if not done or usage is None:   # cut off, or no usage to record: ask once without streaming
             raise _Broken("stream ended early" if not done else "no usage in the stream")
         msg = {"role": role, "content": "".join(content)}
@@ -480,7 +491,10 @@ class Model(Provider):
 
     def _read_ndjson(self, r, on_delta, cancel) -> dict:
         content, thinking, calls, last = [], [], [], None
+        guard = _Repeat(self.config)
         for line in self._lines(r, cancel):
+            if guard.cut:
+                break
             chunk = json.loads(line)
             if chunk.get("error"):
                 raise _Broken(str(chunk["error"])[:200])
@@ -491,6 +505,7 @@ class Model(Provider):
             if msg.get("content"):
                 content.append(msg["content"])
                 _tell(on_delta, "text", msg["content"])
+                guard.feed(msg["content"])
             for c in msg.get("tool_calls") or []:
                 calls.append(c)
                 fn = c.get("function") or {}
@@ -499,6 +514,11 @@ class Model(Provider):
             if chunk.get("done"):
                 last = chunk
                 break
+        if guard.cut:
+            message = {"role": "assistant", "content": "".join(content) + REPEAT_NOTE}
+            if thinking:
+                message["thinking"] = "".join(thinking)
+            return {"message": message, "_repeated": True}
         if last is None:
             raise _Broken("stream ended early")
         data = {k: v for k, v in last.items() if k != "message"}
@@ -529,6 +549,8 @@ class Model(Provider):
             body["reasoning_effort"] = level    # "off" has no switch here: nothing is sent
         if json_mode:
             body["response_format"] = {"type": "json_object"}
+        if self.kind == "openai" and self.settings.get("cache") == "anthropic":
+            _breakpoints(body)
         return body
 
     def _reply_openai(self, data: dict) -> Reply:
@@ -654,6 +676,55 @@ class Model(Provider):
         reply.seconds = time.perf_counter() - started
         _count(self.spec, usage, reply.seconds)
         return reply
+
+
+REPEAT_NOTE = "\n\n[harness: this reply was cut because it was repeating itself]"
+_CACHE = {"type": "ephemeral"}
+
+
+class _Repeat:
+    """The repetition guard of a streamed reply (docs/designs/next-batch.md, section 3): `cut`
+    turns true when the last model.repeat_window characters of the text have repeated
+    model.repeat_times times in a row. model.repeat_times at 0 turns it off."""
+
+    def __init__(self, config=None):
+        self.window = int(catalogue.get(config, "model.repeat_window") or 0)
+        self.times = int(catalogue.get(config, "model.repeat_times") or 0)
+        self.tail, self.cut = "", False
+
+    def feed(self, text: str) -> None:
+        if self.cut or self.times < 2 or self.window < 1:
+            return
+        need = self.window * self.times
+        self.tail = (self.tail + text)[-need:]
+        if len(self.tail) == need and self.tail[:-self.window] == self.tail[self.window:]:
+            self.cut = True
+
+
+def _breakpoints(body: dict) -> None:
+    """Anthropic-style prompt-cache breakpoints (`cache = "anthropic"` on the provider): on the
+    system prompt, the last tool and the last message that has text. Edits `body` in place,
+    copying whatever it changes so the caller's messages and tools stay as they were. Never
+    called for any other provider: their request shape (and cache) is left alone."""
+    def blocks(m: dict) -> dict:
+        c = m.get("content")
+        if isinstance(c, str) and c:
+            return dict(m, content=[{"type": "text", "text": c, "cache_control": dict(_CACHE)}])
+        if isinstance(c, list) and c and isinstance(c[-1], dict):
+            return dict(m, content=[*c[:-1], dict(c[-1], cache_control=dict(_CACHE))])
+        return m
+    msgs = list(body.get("messages") or [])
+    if msgs and msgs[0].get("role") == "system":
+        msgs[0] = blocks(msgs[0])
+    for i in range(len(msgs) - 1, 0, -1):
+        if msgs[i].get("content"):
+            msgs[i] = blocks(msgs[i])
+            break
+    body["messages"] = msgs
+    if body.get("tools"):
+        tools = list(body["tools"])
+        tools[-1] = dict(tools[-1], cache_control=dict(_CACHE))
+        body["tools"] = tools
 
 
 def _tool_line(fn: dict) -> str:

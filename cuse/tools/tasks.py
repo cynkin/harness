@@ -152,7 +152,7 @@ def task_start(args: dict, ctx: Context) -> ToolResult:
             return ToolResult(f"Refused: {label(other)} is running and writes the same files ({hit}). "
                               "Wait for it, or give this task other paths.", ok=False)
     family = ctx.state.get("family") or {}
-    from .agents import _slots, budget, prepare
+    from .agents import _slots, budget, prepare, stagger_start
     held = {k: sum(int((t.get("budget") or {}).get(k, 0)) for t in b.running()) for k in ("tokens", "seconds")}
     give = budget(ctx, args.get("budget") or {}, held)
     if isinstance(give, ToolResult):
@@ -193,13 +193,16 @@ def task_start(args: dict, ctx: Context) -> ToolResult:
                 b.log(task, state="cancelled", result="cancelled before it started")
                 return
         threading.Thread(target=link, daemon=True, name=f"cuse-task-{tid}-link").start()
+        release = (lambda: None)
         try:
             b.log(task, state="running")
+            release = stagger_start(ctx, child, stop)
             out = loop.run(child["task"], cancel=stop, **child["kwargs"])
         except Exception as e:  # noqa: BLE001
             b.log(task, state="failed", result=f"the task broke: {e}")
             return
         finally:
+            release()
             slots.release()
         if family.get("add"):
             family["add"](out.usage)

@@ -27,6 +27,7 @@ FILE = "trust.toml"
 KINDS = ("project-hooks", "project-mcp")            # and "plugin:<name>@<version>:<capability>"
 CAPABILITIES = ("hooks", "mcp", "tools", "folder")  # folder: a plugin dropped into <home>/plugins, whole
 REMOTE = "mcp-remote:"                              # "mcp-remote:<server>": an MCP server reached by URL
+SKILL = "skill:"                                    # "skill:<name>": a skill from outside the guard held (skills.py)
 _SERVER = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")
 TEXT_CHARS = 20000                                  # the content kept so a change can be shown
 _lock = threading.Lock()
@@ -37,6 +38,8 @@ def valid_kind(kind: str) -> bool:
         return True
     if str(kind).startswith(REMOTE):
         return bool(_SERVER.match(str(kind)[len(REMOTE):]))
+    if str(kind).startswith(SKILL):
+        return bool(_SERVER.match(str(kind)[len(SKILL):]))
     head, _, cap = str(kind).rpartition(":")
     return head.startswith("plugin:") and "@" in head and cap in CAPABILITIES
 

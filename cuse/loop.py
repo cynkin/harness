@@ -869,6 +869,15 @@ class Run:
         if reply is None:
             return None
         self.count(reply.usage, reply.model)
+        if getattr(reply, "repeated", False) and not getattr(self, "repeat_retried", False):
+            # The repetition guard cut the stream (next-batch.md, 3): a failed reply, dropped
+            # from the log, asked once more with a nudge.
+            self.repeat_retried = True
+            self.session.append("repeat_cut", model=reply.model, tokens=reply.usage.completion)
+            self.remind("repeat", "[harness] Your last reply was cut off because it repeated "
+                                  "itself. Do not repeat; take the next step with a tool call.")
+            return self.ask(tools)
+        self.repeat_retried = False
         if tools:                       # the closing summary call is not a step
             self.steps += 1
             if cap and reply.usage.completion >= cap and any(c.error for c in reply.tool_calls):
@@ -892,6 +901,17 @@ class Run:
             if self.empty_native >= 2 and self.profile.get("calls") != "constrained":
                 self.calls_mode = "constrained"
                 self.session.append("calls_switched", to="constrained", after_empty=self.empty_native)
+        if tools and not reply.tool_calls and not (reply.content or "").strip():
+            # Cost-aware empty retry (next-batch.md, 3): an empty reply that used many tokens is
+            # tried again once, not run.max_silent times.
+            big = _lim(self, "model.empty_expensive_tokens")
+            if big and reply.usage.completion >= big:
+                self.expensive_empty = getattr(self, "expensive_empty", 0) + 1
+                if self.expensive_empty >= 2:
+                    self.session.append("empty_expensive", tokens=reply.usage.completion)
+                    self.silent = max(self.silent, _lim(self, "run.max_silent"))   # the next count gives up
+        else:
+            self.expensive_empty = 0
         return reply
 
     def no_call_reminder(self, reply) -> str:
@@ -1792,8 +1812,11 @@ class Run:
         if pause is not None and pause.is_set():    # ended while paused: close the pause first
             pause.clear()
             self.session.append("pause", on=False)
+        from . import learn         # next-batch.md, 1: after a done run, one forked call may save a memory or skill
+        learned = learn.after_run(self, status, answer)
         self.session.append("end", status=status, answer=answer, steps=self.steps, seconds=seconds,
-                            usage=usage, verified=self.verified, **({"slept": slept} if slept > 5 else {}))
+                            usage=usage, verified=self.verified, **({"slept": slept} if slept > 5 else {}),
+                            **({"learned": learned} if learned else {}))
         if self.ctx.depth == 0 and getattr(self.ctx.config, "skills_propose", False):
             # A proposed skill (next-features.md, 4): off the run's path, its tokens not the run's.
             try:

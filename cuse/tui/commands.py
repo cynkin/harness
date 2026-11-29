@@ -438,6 +438,34 @@ def c_undo(conv, arg):
         conv.say(Text.assemble((f"{conv.theme.marks['done']} ", "ok"), ("put back ", ""), (p, "muted")))
 
 
+def c_rewind(conv, arg):
+    """/rewind: list the checkpoints (oldest is 1); /rewind n puts back the files changed after
+    checkpoint n and carries on in a copy of the session cut at it (the app's rewind)."""
+    from .. import undo
+    if not conv.session:
+        conv.say("No session yet.", "warn")
+        return
+    marks = undo.checkpoints(conv.session)
+    word = arg.strip()
+    if not word:
+        if not marks:
+            conv.say("No checkpoints yet: one is made at the start of every follow-up.")
+            return
+        for i, m in enumerate(marks, 1):
+            conv.say(Text.assemble((f"{i}  ", "accent"), (str(m.get("label") or "Checkpoint"), "")))
+        conv.say("/rewind n goes back to that point.")
+        return
+    if not word.isdigit() or not 1 <= int(word) <= len(marks):
+        conv.say(f"No checkpoint {word!r}: /rewind lists them.", "warn")
+        return
+    fork, restored = undo.rewind(conv.session, marks[int(word) - 1]["seq"])
+    conv.session = fork
+    for p in restored:
+        conv.say(Text.assemble((f"{conv.theme.marks['done']} ", "ok"), ("put back ", ""), (p, "muted")))
+    conv.say(Text.assemble(("Rewound to ", "muted"), (str(marks[int(word) - 1].get("label")), "accent"),
+                           (f" in {fork.id}: your next message continues the copy. Clicks and commands already run are not undone.", "muted")))
+
+
 def c_commands(conv, arg):
     """The custom commands (parity F2): the person's, the project's and the plugins'."""
     from .. import commands as custom
@@ -732,6 +760,7 @@ COMMANDS = {
     "tools": ("[+set|-set]", "tool sets on and off", c_tools),
     "plan": ("", "the current plan", c_plan),
     "undo": ("[n]", "undo the last change, or change n", c_undo),
+    "rewind": ("[n]", "list checkpoints, or go back to checkpoint n (files and conversation)", c_rewind),
     "changes": ("", "the files this session changed", c_changes),
     "tasks": ("", "the background tasks and their state", c_tasks),
     "commands": ("", "the custom commands", c_commands),

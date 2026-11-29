@@ -96,6 +96,17 @@ motion", stored as `cuse.reduce-motion`, applied before first paint by `theme.js
 status colours on every surface. The development window went back to the normal Windows frame
 (pywebview 6.2 cannot resize a frameless WinForms window from its edges).
 
+## Terminal (checkpoints and rewind)
+
+- `undo.checkpoint`, `undo.rewind` and `undo.auto_checkpoint` are the one path; the app's routes and
+  the terminal both call them.
+- At the start of every follow-up turn (app `follow_up`, terminal next message) a checkpoint
+  "Before: <request>" is made unless `run.auto_checkpoint` is off. A new goal makes none.
+- `/rewind` lists the checkpoints (oldest is 1); `/rewind n` puts back the files changed after it and
+  switches the conversation to a fork cut at it; the old session is kept. Like the app it needs
+  the run stopped (the terminal refuses it while a run goes). Clicks and commands already run are
+  not undone.
+
 ## Files
 
 - Server: `cuse/app/server.py` (routes), `cuse/app/runs.py` (pause, checkpoint, rewind),

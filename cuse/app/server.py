@@ -1587,6 +1587,8 @@ def serve(app: App, port: int = 0) -> ThreadingHTTPServer:
     try:
         from .. import limits
         limits.set_current(app.config())        # app-server limits read from the person's cuse.toml
+        from .. import skills
+        skills.idle_pass_async(app.config().root)       # the daily skill tidy (next-batch.md, 2)
     except Exception:  # noqa: BLE001  (a config that cannot be read now is read again per request)
         pass
     threading.Thread(target=server.serve_forever, daemon=True, name="cuse-app-server").start()

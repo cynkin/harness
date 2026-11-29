@@ -979,14 +979,18 @@ def _opened(ctx: Context, spec: dict, found: int, front: int, launched: float) -
 
 def app_read(args: dict, ctx: Context) -> ToolResult:
     mode = args.get("mode") or "both"
-    if mode not in ("controls", "text", "both"):
-        return _refuse(f"mode must be controls, text or both, not {mode!r}")
+    if mode not in ("controls", "text", "both", "look"):
+        return _refuse(f"mode must be controls, text, both or look, not {mode!r}")
     hwnd, r = _window_arg(ctx, args.get("window", 0))
     if r:
         return r
     if (r := _guard(ctx, hwnd)):
         return r
     if app_elevated.routes(ctx, hwnd):
+        if mode == "look":              # no picture of an elevated window: its controls only
+            r = app_elevated.read(ctx, hwnd, {**args, "mode": "controls"})
+            r.text += "\n(look: no picture of a window run as administrator; the controls are all there is)"
+            return r
         return app_elevated.read(ctx, hwnd, args)
     since = int(args.get("since") or 0)
     full = bool(args.get("full"))
@@ -998,6 +1002,9 @@ def app_read(args: dict, ctx: Context) -> ToolResult:
         win.full = False
     _touch(ctx, hwnd)
     reads = _st(ctx).get("app_reads", {}).get(hwnd, {"kept": {}})
+    looking = mode == "look"
+    if looking:
+        mode, since = "controls", 0     # the whole list: the marks on the picture are its numbers
     if since and since in reads["kept"] and since != state["read_id"]:
         lines = diff_lines(reads["kept"][since], reads["kept"][state["read_id"]])
         text = "\n".join(render.header(state, DESKTOP.app_of(hwnd), _others(ctx, hwnd))
@@ -1007,6 +1014,10 @@ def app_read(args: dict, ctx: Context) -> ToolResult:
     gone = f" (read {since} is no longer kept: the whole window follows)" if since else ""
     text += (f"\nREAD {state['read_id']}{gone}: app_read(since={state['read_id']}) later lists only "
              "what changed")
+    data = {"hwnd": hwnd, "read": state["read_id"]}
+    if looking:
+        text += _look(ctx, hwnd, state, data,
+                      limit=(limits.get(None, "apps.full_controls") or 10 ** 9) if full else None)
     if _drawn(hwnd, state):
         # Its controls say almost nothing (docs/designs/vision-click.md): what it shows is drawn.
         # Worked by sight from here, so a bare app_click_at is refused for screen_click, which
@@ -1015,10 +1026,69 @@ def app_read(args: dict, ctx: Context) -> ToolResult:
         text += ("\nThis window names almost no controls: what it shows is drawn. Work it by sight: "
                  "screen_click(target=\"<the words or shape you want>\") finds and clicks it, and says "
                  "what changed; do not guess pixel points.")
-    return ToolResult(text, signature=state["fingerprint"], data={"hwnd": hwnd, "read": state["read_id"]})
+    return ToolResult(text, signature=state["fingerprint"], data=data)
 
 
-FRAME = {"system", "minimize", "maximize", "restore", "close"}
+def _screen_box(el):
+    """A control's box on the screen (left, top, right, bottom), or None: a UI Automation element
+    says it by its bounding rectangle, a row only OCR or MSAA saw by its own box."""
+    if isinstance(el, dict):
+        box = el.get("box")
+        return tuple(box) if box and len(box) == 4 else None
+    try:
+        r = el.BoundingRectangle
+        return (r.left, r.top, r.right, r.bottom)
+    except Exception:
+        return None
+
+
+def _look(ctx: Context, hwnd: int, state: dict, data: dict, limit: int | None = None) -> str:
+    """app_read mode "look" (next-batch.md 6): the picture of the window with a numbered mark on
+    each listed control that has a box on screen, the number being the control's id for app_click.
+    A driver that sees gets the picture (data["image_path"]); one that does not gets the OCR text
+    of each mark instead, and never an image. Returns the lines to add to the read."""
+    from . import screen
+    shot = screen._capture(ctx, hwnd)
+    if shot is None:
+        return ("\nlook: no picture (the window is minimised, hidden or too small to look at): the "
+                "controls above are all there is.")
+    from agent import marks as marks_mod
+    controls = {c["sid"]: c for c in state.get("controls") or ()}
+    shown, _ = render.kept(list(controls.values()), limit)
+    win = _st(ctx)["app_surfaces"].get(hwnd)
+    boxes: list[tuple] = []
+    for c in shown:
+        if not render.markable(c):
+            continue
+        el = win.elements.get(c["id"]) if win is not None else None
+        box = render.mark_box(_screen_box(el), shot.rect[:2], shot.image.size)
+        if box:
+            boxes.append((c["sid"], box))
+    marked_image = marks_mod.annotate(shot.image, [marks_mod.Element(s, "", "", b) for s, b in boxes])
+    sids = [s for s, _ in boxes]
+    sees = screen.driver_may_see(ctx, shot)
+    saved = False
+    if sees:
+        import dataclasses
+        screen.offer_image(ctx, dataclasses.replace(shot, image=marked_image), data)
+        saved = bool(data.get("image_path"))
+    ocr_text = loose = None
+    if saved:
+        picture = (f"look: the picture is attached with {len(sids)} numbered marks; each number is the "
+                   "control's id above (app_click(id)), not a screen_* mark.")
+    else:
+        why = ("" if not sees else " (it could not be saved)") if shot.checked else \
+            " (its password fields could not be ruled out, so no image or OCR text is sent)"
+        picture = (f"look: no picture goes to this driver{why}; {len(sids)} controls have a mark box. "
+                   "Numbers are the control ids above (app_click(id)).")
+        if shot.checked:
+            from agent.native import sight
+            ocr_text, loose = render.ocr_in_marks(boxes, sight.ocr_regions(shot.image))
+    data["marks"] = sids
+    return "\n" + "\n".join(render.look_text({c["sid"]: c for c in shown}, sids, ocr_text, loose, picture))
+
+
+FRAME ={"system", "minimize", "maximize", "restore", "close"}
 
 
 def _drawn(hwnd: int, state: dict) -> bool:
@@ -1554,9 +1624,13 @@ TOOLS = [
      "with its default app. Returns the new window's read.",
      {"target": {"type": "string"}}, app_open, "act", open_facts),
     ("app_read", "Read an app window without touching it: 'controls' lists usable controls with ids, "
-     "'text' gives its text and what its fields hold, 'both' both. since=<READ number> lists only the "
+     "'text' gives its text and what its fields hold, 'both' both. 'look' lists the controls AND shows a "
+     "picture of the window with each control's id drawn on it, in one call: use it when the control "
+     "list is thin or does not say where things are (a window mixing controls with drawn content, an "
+     "unlabelled toolbar); click by the number with app_click. Without a picture to show you, it gives "
+     "each mark's on-screen text instead. since=<READ number> lists only the "
      "controls added, changed or removed since that read; full=true lists up to 5000 controls.",
-     {"window": WINDOW, "mode": {"type": "string", "enum": ["controls", "text", "both"]},
+     {"window": WINDOW, "mode": {"type": "string", "enum": ["controls", "text", "both", "look"]},
       "since": {"type": "integer", "description": "a READ number from an earlier app_read, or 0"},
       "full": {"type": "boolean", "description": "list every control, up to 5000"}},
      app_read, "read", None, ("since", "full")),

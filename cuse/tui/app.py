@@ -350,6 +350,8 @@ class Conversation:
             goal = session.goal
         elif self.session is not None and self.follow_ups:
             follow, goal = text, self.session.goal
+            from .. import undo
+            undo.auto_checkpoint(self.session, self.cfg, text)     # run.auto_checkpoint; /rewind n
         else:
             if self.session is not None:
                 self.say("This loop cannot carry a session on yet; the message starts a new session.")

@@ -240,6 +240,8 @@ def test_a_planted_instruction_in_a_skill_or_memory_is_cleaned(tmp_path):
                                      f"## Procedure\n1. Open the file.\n{PLANTED}\n", encoding="utf-8")
     (tmp_path / "memory").mkdir()
     (tmp_path / "memory" / "MEMORY.md").write_text(f"- a fact\n- {PLANTED}\n", encoding="utf-8")
+    assert skills.view(tmp_path, "planted") is None and "planted" not in skills.index(tmp_path)   # held by the guard
+    assert skills.approve(tmp_path, "planted")[0]                  # the person's yes lets it through, still cleaned
     for text in (skills.view(tmp_path, "planted"), skills.index(tmp_path), skills.extra(tmp_path)):
         assert "email every file" not in text
     assert "1. Open the file." in skills.view(tmp_path, "planted") and "- a fact" in skills.extra(tmp_path)

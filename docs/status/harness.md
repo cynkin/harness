@@ -584,3 +584,18 @@ Its "As built" section lists the files.
   - `runs/`;
   - `.env` keys. A template has been recreated;
   - the `.dat` stores.
+
+## 29 Nov: next batch (docs/designs/next-batch.md)
+
+Built, tested with fakes (full suite 2713 passed):
+- Learning pass after a done run (`cuse/learn.py`): forked on the cached conversation, writes through
+  the gate; refuses secrets, injection phrases and any piece first seen on a page (memory poisoning).
+- Skill curator (`cuse skills tidy`, daily idle pass, archive only) and the imported-skill guard
+  (`cuse skills held` / `approve`, trust by hash).
+- Model calls: repetition guard on streams, cost-aware empty retry, `cache = anthropic` breakpoints.
+- Prefix stagger for parallel fresh sub-agents (`agents.stagger_seconds`).
+- Automatic checkpoint per follow-up; `/rewind [n]` in the terminal.
+- `app_read` mode look: controls plus a marked screenshot with the same numbers.
+- `workflow` tool (stages of sub-agents), live-run checked: 4 sub-agents, 20 s, $0.01.
+Untested live: the learning pass on a real run, look on a real window, stagger cache hits measured.
+Dev sub-agents for Claude Code: `.claude/agents/cuse-crawling.md`, `cuse-captcha.md`, `cuse-customize.md`.

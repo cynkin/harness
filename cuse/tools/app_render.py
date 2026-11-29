@@ -157,6 +157,82 @@ def field_texts(state: dict, cap: int) -> list[str]:
     return out
 
 
+# ------------------------------------------------------------------ look (marks on a picture)
+
+def mark_box(box, origin, size, cap: float = 0.9):
+    """A control's screen box as a window-relative box clipped to the picture, or None when it has
+    none worth a mark: no box, off the picture, under 4 px, or (a container) over `cap` of it."""
+    if not box or len(box) != 4:
+        return None
+    try:
+        left, top, right, bottom = (int(v) for v in box)
+    except (TypeError, ValueError):
+        return None
+    left, right = left - origin[0], right - origin[0]
+    top, bottom = top - origin[1], bottom - origin[1]
+    left, top = max(left, 0), max(top, 0)
+    right, bottom = min(right, size[0]), min(bottom, size[1])
+    if right - left < 4 or bottom - top < 4:
+        return None
+    if (right - left) * (bottom - top) > cap * size[0] * size[1]:
+        return None
+    return (left, top, right, bottom)
+
+
+def markable(c: dict) -> bool:
+    """May this control carry a mark? Not a part-row, an off-screen or a covered control."""
+    return not (c.get("opens") or c.get("where") == "off screen" or c.get("covered_by"))
+
+
+def _words(text: str) -> str:
+    return " ".join(re.findall(r"[\w']+", (text or "").lower()))
+
+
+def ocr_in_marks(marks: list[tuple], ocr: list[tuple]) -> tuple[dict, list[str]]:
+    """OCR text by mark: ({sid: its words}, the words inside no mark). `marks` is [(sid, box)],
+    `ocr` is [(text, box)], all window-relative. A piece of text belongs to the first mark whose
+    box holds its centre."""
+    inside: dict[int, list[str]] = {}
+    loose: list[str] = []
+    for text, (l, t, r, b) in ocr:
+        cx, cy = (l + r) / 2, (t + b) / 2
+        home = next((sid for sid, (L, T, R, B) in marks if L <= cx <= R and T <= cy <= B), None)
+        if home is None:
+            loose.append(text)
+        else:
+            inside.setdefault(home, []).append(text)
+    return {sid: " ".join(v) for sid, v in inside.items()}, loose
+
+
+def look_text(controls: dict, marked: list[int], ocr_text: dict | None, loose: list[str] | None,
+              picture: str) -> list[str]:
+    """The lines after the controls of a look: what the picture is, and for a driver with no
+    picture the OCR text of each mark and the words outside every mark."""
+    lines = [picture]
+    gap = [s for s in controls if s not in marked]
+    if gap and len(gap) <= 12:
+        lines.append("No mark (no box on screen, off screen or covered): " +
+                     ", ".join(f"[{s}]" for s in gap))
+    elif gap:
+        lines.append(f"No mark on {len(gap)} controls (no box on screen, off screen or covered).")
+    if ocr_text is not None:
+        cap = limits.get(None, "apps.text_both")
+        rows = []
+        for sid in marked:
+            said = ocr_text.get(sid)
+            label = (controls[sid].get("label") or "")
+            if said and _words(said) != _words(label):
+                rows.append(f"[{sid}] {quote(said, 80)}")
+        lines.append("MARK TEXT (OCR of what each numbered control shows)" + (":" if rows else ": none beyond the labels"))
+        lines += rows[:60]
+        if loose:
+            body = clean(" | ".join(loose))
+            if cap and len(body) > cap:
+                body = body[:cap].rstrip() + f" [cut at {cap:,}]"
+            lines += ["SEEN OUTSIDE ANY MARK (OCR): " + body]
+    return lines
+
+
 def compact(state: dict, mode: str = "both", app: str = "", others: int = 0,
             limit: int | None = None) -> str:
     out = header(state, app, others)

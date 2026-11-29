@@ -55,6 +55,64 @@ def _slots(ctx: Context) -> threading.Semaphore:
         return ctx.state.setdefault("delegate_slots", threading.Semaphore(catalogue.get(ctx.config, "agents.at_once")))
 
 
+class _Lead:
+    """The first fresh child of a model in a burst: `begun` is set when its first reply starts
+    (or it ends or fails), which frees the siblings waiting behind it."""
+    def __init__(self, key):
+        self.key, self.begun = key, threading.Event()
+
+
+def stagger_start(ctx: Context, child: dict, cancel: threading.Event | None = None):
+    """Prefix stagger (docs/designs/next-batch.md, section 4). Call just before loop.run for a
+    fresh child, with the dict prepare() returned; returns release(), to call when the run is over
+    (it is safe to call twice). The first child of a model starts at once and hooks its first
+    reply; a sibling with the same model that starts while that is pending waits for it, at most
+    `agents.stagger_seconds` (0 = off), and stops waiting when `cancel` is set. Forks are not
+    staggered: they already share the parent's cache."""
+    nothing = (lambda: None)
+    kw = child["kwargs"]
+    if kw.get("fork_of") is not None or not isinstance(kw.get("state"), dict):
+        return nothing
+    cap = float(catalogue.get(ctx.config, "agents.stagger_seconds") or 0)
+    if cap <= 0:
+        return nothing
+    key = (child.get("role"), repr((kw.get("config") or ctx.config).models.get("driver")),
+           child.get("agent") is not None)
+    with _lock:
+        lead = ctx.state.get("stagger_lead")
+        waits = lead if lead is not None and lead.key == key and not lead.begun.is_set() else None
+        if waits is None:
+            lead = ctx.state["stagger_lead"] = _Lead(key)
+    if waits is not None:
+        cancel = cancel or ctx.cancel
+        import time
+        end = time.monotonic() + cap
+        while not waits.begun.is_set() and not cancel.is_set():
+            waits.begun.wait(min(0.1, max(0.0, end - time.monotonic())))
+            if time.monotonic() >= end:
+                break
+        return nothing
+    done = lead.begun.set
+    state, session = kw["state"], kw.get("session")
+    inner = state.get("on_delta")
+
+    def delta(d):
+        done()
+        if inner:
+            inner(d)
+    state["on_delta"] = delta               # a streaming driver: the first piece of its reply
+    if session is not None:                 # a driver that does not stream: the reply's log event
+        before = session.listener
+
+        def heard(event):
+            if event.get("type") == "assistant":
+                done()
+            if before:
+                before(event)
+        session.listener = heard
+    return done
+
+
 def _child_session(ctx: Context, task: str, kind: str, agent: str):
     """The child's own session, next to its parent's (docs/designs/child-sessions.md): the app
     lists it under the same workspace. n counts children from 1 within the run. The parent's log
@@ -324,7 +382,11 @@ def delegate(args: dict, ctx: Context) -> ToolResult:
         if isinstance(child, ToolResult):
             return child
         from .. import loop
-        out = loop.run(child["task"], cancel=ctx.cancel, **child["kwargs"])
+        release = stagger_start(ctx, child, ctx.cancel) if not fork else (lambda: None)
+        try:
+            out = loop.run(child["task"], cancel=ctx.cancel, **child["kwargs"])
+        finally:
+            release()               # a child that failed before its first reply frees the others
     finally:
         slots.release()
     family = ctx.state.get("family") or {}

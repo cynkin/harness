@@ -111,6 +111,37 @@ def restore_after(session_dir, n: int) -> list[str]:
     return restored
 
 
+def checkpoint(session, label: str = "") -> dict:
+    """A named point in `session`'s log with the file backups made so far. Shared by the app's
+    checkpoint button, the automatic checkpoint of a follow-up and the terminal."""
+    label = " ".join(str(label or "").split())[:80] or "Checkpoint"
+    return session.append("checkpoint", label=label, backup=mark(session.dir))
+
+
+def checkpoints(session) -> list[dict]:
+    """The checkpoint events of `session`, oldest first."""
+    return [e for e in session.events() if e.get("type") == "checkpoint"]
+
+
+def rewind(session, seq: int):
+    """Put back every file backup made after checkpoint `seq`, then fork `session` up to it (the
+    old one is kept). Returns (fork, restored paths). ValueError when `seq` is no checkpoint.
+    The caller makes sure the run is stopped."""
+    found = next((e for e in session.events() if e["seq"] == seq and e["type"] == "checkpoint"), None)
+    if found is None:
+        raise ValueError("No such checkpoint in this run.")
+    restored = restore_after(session.dir, int(found.get("backup") or 0))
+    return session.fork(seq), restored
+
+
+def auto_checkpoint(session, config, text: str = "") -> dict | None:
+    """The checkpoint at the start of a follow-up turn, unless run.auto_checkpoint is off."""
+    from . import limits
+    if not limits.get(config, "run.auto_checkpoint"):
+        return None
+    return checkpoint(session, "Before: " + " ".join(str(text or "").split())[:60])
+
+
 def _session_dir(name: str) -> Path:
     p = Path(name)
     if p.is_dir():

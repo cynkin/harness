@@ -76,7 +76,7 @@ def ask_user(question: str, options: list[str] | None = None, multi: bool = Fals
         return ""
 
 
-SUBCOMMANDS = ("sessions", "search", "doctor", "schedule", "run-scheduled", "stats", "policy", "trust", "config", "profiles", "mcp", "plugin", "hooks")
+SUBCOMMANDS = ("sessions", "search", "doctor", "schedule", "run-scheduled", "stats", "policy", "trust", "config", "profiles", "mcp", "plugin", "hooks", "skills")
 
 
 def main(argv=None) -> int:
@@ -238,6 +238,8 @@ def subcommand(name: str, rest: list[str]) -> int:
         return policy_command(rest)
     if name == "trust":
         return trust_command(rest)
+    if name == "skills":
+        return skills_command(rest)
     if name == "config":
         return config_command(rest)
     if name == "mcp":
@@ -421,6 +423,50 @@ def trust_command(rest: list[str]) -> int:
         print(f"Removed {n} trusted entr{'y' if n == 1 else 'ies'}.")
         return 0
     print("usage: cuse trust list | cuse trust remove <folder> [kind]")
+    return 2
+
+
+def skills_command(rest: list[str]) -> int:
+    """`cuse skills tidy [--dry-run]`: archive skills unused for [limits] curator.unused_days (moved to
+    skills/_archive/, never deleted) and list near-duplicate pairs to merge by hand.
+    `cuse skills held` lists skills the guard holds; `cuse skills approve <name>` approves one by
+    the hash of its text, on a yes typed here (never from a run)."""
+    from . import skills
+    cfg = config_module.load()
+    if rest[:1] == ["tidy"]:
+        r = skills.tidy(cfg.root, dry=rest[1:] == ["--dry-run"])
+        verb = "would archive" if rest[1:] == ["--dry-run"] else "archived"
+        if r["days"] is None:
+            print("Archiving is off ([limits] curator.unused_days = 0).")
+        for n in r["archived"]:
+            print(f"{verb}: {n} (unused for {r['days']} days)")
+        for a, b, score in r["duplicates"]:
+            print(f"similar: {a} and {b} ({score:.0%} alike): merge them by hand")
+        for n in r["held"]:
+            print(f"held: {n} (cuse skills approve {n})")
+        if not (r["archived"] or r["duplicates"] or r["held"]):
+            print("Nothing to tidy.")
+        return 0
+    if rest[:1] == ["held"]:
+        found = skills.held(cfg.root)
+        for h in found:
+            print(f"{h['name']}: {', '.join(h['findings'])}")
+        if not found:
+            print("No skill is held.")
+        return 0
+    if rest[:1] == ["approve"] and len(rest) == 2:
+        h = next((x for x in skills.held(cfg.root) if x["name"] == rest[1]), None)
+        if h is None:
+            print(f"No held skill {rest[1]!r}.")
+            return 1
+        print(h["text"])
+        print(f"\nHeld for: {', '.join(h['findings'])}")
+        if not sys.stdin.isatty() or input("Offer this skill to runs, exactly as shown? [yes/no] ").strip().lower() != "yes":
+            print("Not approved.")
+            return 1
+        print(skills.approve(cfg.root, rest[1])[1])
+        return 0
+    print("usage: cuse skills tidy [--dry-run] | held | approve <name>")
     return 2
 
 

@@ -360,10 +360,9 @@ class Runs:
 
     def checkpoint(self, sid: str, label: str = "") -> dict:
         """A named point in the run, with the file backups made so far (undo.mark)."""
-        label = " ".join(str(label or "").split())[:80] or "Checkpoint"
         live = self.live.get(sid)
         session = live.session if live else self._load(sid)
-        return session.append("checkpoint", label=label, backup=undo.mark(self.dir(sid)))
+        return undo.checkpoint(session, label)
 
     def rewind(self, sid: str, seq: int) -> dict:
         """Put back every file backup made after checkpoint `seq`, then fork the session up to
@@ -371,11 +370,10 @@ class Runs:
         if sid in self.live:
             raise Refused("Stop the run before rewinding it.")
         session = self._load(sid)
-        mark = next((e for e in session.events() if e["seq"] == seq and e["type"] == "checkpoint"), None)
-        if mark is None:
-            raise Refused("No such checkpoint in this run.", 404)
-        restored = undo.restore_after(self.dir(sid), int(mark.get("backup") or 0))
-        fork = session.fork(seq)
+        try:
+            fork, restored = undo.rewind(session, seq)
+        except ValueError as e:
+            raise Refused(str(e), 404)
         (fork.dir / "app.json").write_text(json.dumps(self._options(sid)), encoding="utf-8")
         return {"id": fork.id, "restored": restored}
 
@@ -454,6 +452,7 @@ class Runs:
             if effort not in (None, "") or mode not in (None, ""):
                 (self.dir(sid) / "app.json").write_text(json.dumps(options), encoding="utf-8")
             self._room()
+            undo.auto_checkpoint(session, cfg, text)         # run.auto_checkpoint: rewind can come back here
             ends = [e for e in session.events() if e.get("type") == "end"]
             keep_plan = phone and bool(ends) and ends[-1].get("status") == "plan"
             self._launch(session, cfg, options, follow_up=text, phone=phone, keep_plan=keep_plan)

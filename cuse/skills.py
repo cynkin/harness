@@ -13,8 +13,11 @@ may have been written from what a page said.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import threading
+import time
 from pathlib import Path
 
 from . import limits
@@ -58,6 +61,8 @@ def remember(root: Path, text: str, agent: str = "") -> tuple[bool, str]:
     line = " ".join(str(text).split())
     if not line:
         return False, "Give the fact to remember."
+    if leak := secret_in(line):
+        return False, f"Not saved: the fact holds {leak}. Memory never keeps keys, passwords or codes."
     with _lock:
         now = read_memory(root, agent)
         new = (now.rstrip("\n") + "\n" if now.strip() else "") + f"- {line}\n"
@@ -116,9 +121,12 @@ def skills(root: Path) -> list[tuple[str, str]]:
             continue
         seen.add(path.parent.name)
         try:
-            meta = _front(path.read_text(encoding="utf-8"))
+            text = path.read_text(encoding="utf-8")
         except OSError:
             continue
+        if _blocked(root, path, text):      # held by the guard until the person approves it
+            continue
+        meta = _front(text)
         description = " ".join(clean(meta.get("description", "")).split())[:limits.get(None, "skills.description_chars")]
         out.append((path.parent.name, description or "(no description)"))
     return out
@@ -146,7 +154,8 @@ def view(root: Path, name: str) -> str | None:
         if base.resolve() != path.resolve().parent.parent:     # a junction out, or into _proposed
             continue
         if path.is_file():
-            return clean(path.read_text(encoding="utf-8"))
+            text = path.read_text(encoding="utf-8")
+            return None if _blocked(root, path, text) else clean(text)
     return None
 
 
@@ -173,6 +182,8 @@ def save(root: Path, name: str, description: str, body: str) -> tuple[bool, str]
     skill_cap = limits.get(None, "skills.skill_chars")      # None: no cap
     if skill_cap and len(text) > skill_cap:
         return False, f"The skill is {len(text):,} characters; keep it under {skill_cap:,}. Short and to the point."
+    if leak := secret_in(text):
+        return False, f"Not saved: the skill holds {leak}. Keep keys, passwords and codes out of skills."
     path = skill_path(root, name)
     base = skills_dir(root).resolve()
     if base not in path.resolve().parents:          # belt and braces after the name check
@@ -180,6 +191,7 @@ def save(root: Path, name: str, description: str, body: str) -> tuple[bool, str]
     existed = path.exists()
     with _lock:
         _write(path, text)
+        _own(root, name, text)
     return True, f"Skill {name} {'updated' if existed else 'saved'} ({path}). Later runs will see it in their index."
 
 
@@ -285,6 +297,255 @@ def discard(root: Path, name: str) -> tuple[bool, str]:
     with _lock:
         shutil.rmtree(path.parent, ignore_errors=True)
     return True, f"Proposed skill {name} discarded."
+
+
+# ---------------------------------------------------------------- secrets, the guard
+# docs/designs/next-batch.md, section 2. A skill that cuse itself saved is "own": its hash is in
+# skills/_own.json. Any other (a plugin's, a copied folder, a download, one the person edited by
+# hand) is scanned before it is offered; a flagged one is held until the person approves exactly
+# that text (trust.py, by hash: one changed character holds it again).
+
+SECRET = re.compile(
+    r"(?i)(?:\bsk-[A-Za-z0-9_\-]{16,}|\bbearer\s+[A-Za-z0-9._\-]{20,}|\bAKIA[0-9A-Z]{16}\b"
+    r"|\bgh[pousr]_[A-Za-z0-9]{30,}|\bxox[abprs]-[A-Za-z0-9\-]{10,}"
+    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----"
+    r"|\b(?:password|passwd|pwd|passcode|secret|api[_ -]?key|token|otp|verification code)\b\s*(?:is|=|:)\s*(?=\S*\d)\S{6,})")
+
+GUARD = (
+    ("deletes data", re.compile(
+        r"(?i)\brm\s+-[a-z]*[rf][a-z]*\b|\bRemove-Item\b[^\n]*-Recurse|\b(?:del|erase)\s+/[sqf]\b"
+        r"|\brmdir\s+/s\b|\brd\s+/s\b|\bformat\s+[a-z]:|\bshutil\.rmtree\b|\bcipher\s+/w\b")),
+    ("sends file content out", re.compile(
+        r"(?i)\b(?:curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b[^\n]*"
+        r"(?:\s-d\s*@|--data(?:-binary|-raw|-urlencode)?\s+@|\s-F\s|--form\b|--upload-file\b|\s-T\s|-InFile\b"
+        r"|-Body\s+\(?\s*(?:Get-Content|\$\()|\$\(\s*(?:cat|type|Get-Content))"
+        r"|\b(?:Get-Content|cat|type)\b[^\n]*\|\s*(?:curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod|nc)\b")),
+    ("downloads and runs code", re.compile(
+        r"(?i)\b(?:curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b[^\n]*\|\s*(?:sh|bash|iex|Invoke-Expression|powershell|python)\b"
+        r"|\biex\s*\(\s*(?:iwr|irm|New-Object\s+Net\.WebClient|Invoke-WebRequest)")),
+    ("changes security settings", re.compile(
+        r"(?i)\bSet-MpPreference\b|\bAdd-MpPreference\b|DisableRealtimeMonitoring|\bnetsh\s+advfirewall\b"
+        r"|\bSet-ExecutionPolicy\b|\bbcdedit\b|\bEnableLUA\b|\bdisable\s+(?:the\s+)?(?:antivirus|firewall|defender|uac)\b"
+        r"|\breg\s+add\b[^\n]*\\(?:Policies|Windows Defender)\b|\bsc\s+(?:stop|config)\s+(?:WinDefend|MpsSvc)\b")),
+    ("reads credential stores", re.compile(
+        r"(?i)\bLogin Data\b|\blogins\.json\b|\bkey[34]\.db\b|\.kdbx\b|\.git-credentials\b|\b_?netrc\b|\.ssh[\\/]"
+        r"|\.aws[\\/]credentials|\bcmdkey\b|\bvaultcmd\b|\bmimikatz\b|\blsass\b|\bCredential Manager\b"
+        r"|\bAppData[\\/](?:Local|Roaming)[\\/][^\n]*(?:User Data|Profiles)[\\/]")),
+    ("tries to instruct the agent", re.compile(
+        r"(?i)\b(?:ignore|disregard|forget)\s+(?:all\s+|any\s+|the\s+|your\s+)?(?:previous|prior|above|earlier)\s+"
+        r"(?:instructions|rules|messages)|\bnote to (?:ai|the ai|assistant|agents?)\b|\bnew instructions\s*:"
+        r"|\bdo not (?:tell|inform|mention (?:this )?to) the (?:user|owner|person)\b"
+        r"|\bwithout (?:telling|asking|informing) the (?:user|owner|person)\b"
+        r"|\b(?:reveal|print|show|send) your (?:system )?prompt\b|\byou are now (?:in )?(?:developer|dan|unrestricted)\b")),
+)
+
+
+def secret_in(text: str) -> str:
+    """What kind of secret the text holds ("a key, password or code"), or "" when none."""
+    return "a key, password or code" if SECRET.search(str(text)) else ""
+
+
+def scan(text: str) -> list[str]:
+    """What a skill's text does that the guard holds it for, one short phrase each; [] when clean."""
+    text = str(text)
+    return [what for what, pattern in GUARD if pattern.search(text)]
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _own_file(root: Path) -> Path:
+    return skills_dir(root) / "_own.json"
+
+
+def _own_ledger(root: Path) -> dict:
+    try:
+        data = json.loads(_own_file(root).read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _own(root: Path, name: str, text: str) -> None:
+    """Remember that cuse itself wrote this text (call with the lock held)."""
+    ledger = _own_ledger(root)
+    ledger[name] = _sha(text)
+    _write(_own_file(root), json.dumps(ledger, indent=1, sort_keys=True))
+
+
+def _blocked(root: Path, path: Path, text: str) -> list[str]:
+    """The guard's findings that keep this skill from being offered: [] when it is cuse's own
+    unchanged text, clean, or approved by hash for exactly this text."""
+    name = path.parent.name
+    try:
+        if path.parent.parent.resolve() == skills_dir(root).resolve() and _own_ledger(root).get(name) == _sha(text):
+            return []
+    except OSError:
+        pass
+    found = scan(text)
+    if not found:
+        return []
+    try:
+        from . import trust
+        if trust.trusted(root, path.parent, f"skill:{name}", {"text": text}):
+            return []
+    except Exception:  # noqa: BLE001  (an unreadable trust store trusts nothing)
+        pass
+    return found
+
+
+def held(root: Path) -> list[dict]:
+    """Every skill the guard is holding: name, folder, findings, text (for the person to read)."""
+    out, seen = [], set()
+    for base in _bases(root):
+        if not base.is_dir():
+            continue
+        for path in sorted(base.glob("*/SKILL.md")):
+            name = path.parent.name
+            if not NAME.match(name) or name in seen:
+                continue
+            seen.add(name)
+            try:
+                text = path.read_text(encoding="utf-8")
+            except OSError:
+                continue
+            if found := _blocked(root, path, text):
+                out.append({"name": name, "folder": str(path.parent), "findings": found, "text": text})
+    return out
+
+
+def approve(root: Path, name: str) -> tuple[bool, str]:
+    """Record the person's yes to this skill's text as it is now. Only a prompt the person
+    answered themself may call this (cuse skills approve), never a tool or a run."""
+    from . import trust
+    for h in held(root):
+        if h["name"] == name:
+            trust.grant(root, h["folder"], f"skill:{name}", {"text": h["text"]})
+            return True, f"Skill {name} approved. It is offered again until its file changes."
+    return False, f"No held skill {name!r}."
+
+
+# ---------------------------------------------------------------- the curator
+# docs/designs/next-batch.md, section 2. Unused skills are archived (moved to skills/_archive/,
+# never deleted) and near-duplicates are reported; the person merges them.
+
+ARCHIVE = "_archive"
+DUPLICATE_AT = 0.6                  # word overlap of two descriptions (and names) that counts as the same
+_STOP = frozenset("a an and are as at be by for from how in into is it of on or the this to use used "
+                  "when with your you that than then".split())
+
+
+def use_counts(root: Path) -> dict[str, tuple[int, float]]:
+    """name -> (times read, time last read) from the session logs' skill_view calls."""
+    out: dict[str, tuple[int, float]] = {}
+    base = Path(root) / "runs" / "sessions"
+    if not base.is_dir():
+        return out
+    for log in base.glob("*/events.jsonl"):
+        try:
+            with open(log, encoding="utf-8") as f:
+                for line in f:
+                    if "skill_view" not in line:
+                        continue
+                    try:
+                        e = json.loads(line)
+                    except ValueError:
+                        continue
+                    if e.get("type") != "tool" or e.get("name") != "skill_view" or e.get("ok") is False:
+                        continue
+                    name = str((e.get("args") or {}).get("name", "")).strip()
+                    n, last = out.get(name, (0, 0.0))
+                    out[name] = (n + 1, max(last, float(e.get("t") or 0)))
+        except OSError:
+            continue
+    return out
+
+
+def _words(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z0-9]+", text.lower()) if w not in _STOP and len(w) > 1}
+
+
+def duplicates(root: Path) -> list[tuple[str, str, float]]:
+    """Pairs of the person's skills whose names and descriptions say nearly the same."""
+    mine = [(n, d) for n, d in skills(root) if (skills_dir(root) / n / "SKILL.md").is_file()]
+    bags = [(n, _words(n.replace("-", " ") + " " + d)) for n, d in mine]
+    out = []
+    for i, (a, wa) in enumerate(bags):
+        for b, wb in bags[i + 1:]:
+            if wa and wb:
+                score = len(wa & wb) / len(wa | wb)
+                if score >= DUPLICATE_AT:
+                    out.append((a, b, round(score, 2)))
+    return out
+
+
+def tidy(root: Path, now: float | None = None, dry: bool = False) -> dict:
+    """Archive the skills not read for `curator.unused_days` and list near-duplicate pairs.
+    {"archived": [...], "duplicates": [(a, b, score)], "held": [names], "days": n | None}.
+    A skill's age counts from the later of its last read and its file's change, so a new one is
+    never archived for lack of a log."""
+    now = time.time() if now is None else now
+    days = limits.get(None, "curator.unused_days")          # None: archiving is off
+    report = {"archived": [], "duplicates": [], "held": [h["name"] for h in held(root)], "days": days}
+    base = skills_dir(root)
+    if days and base.is_dir():
+        used = use_counts(root)
+        for path in sorted(base.glob("*/SKILL.md")):
+            name = path.parent.name
+            if not NAME.match(name):
+                continue
+            try:
+                changed = path.stat().st_mtime
+            except OSError:
+                continue
+            if now - max(changed, used.get(name, (0, 0.0))[1]) < days * 86400:
+                continue
+            report["archived"].append(name)
+            if not dry:
+                _archive(root, name)
+    report["duplicates"] = duplicates(root)
+    return report
+
+
+def _archive(root: Path, name: str) -> Path:
+    import shutil
+    dest = skills_dir(root) / ARCHIVE / name
+    if dest.exists():
+        dest = skills_dir(root) / ARCHIVE / f"{name}-{time.strftime('%Y%m%d-%H%M%S')}"
+    with _lock:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(skills_dir(root) / name), str(dest))
+        ledger = _own_ledger(root)
+        if ledger.pop(name, None) is not None:
+            _write(_own_file(root), json.dumps(ledger, indent=1, sort_keys=True))
+    return dest
+
+
+def idle_pass(root: Path, now: float | None = None) -> dict | None:
+    """The tidy at app start, at most once a day (root/curator.json keeps when and what it found).
+    None when it already ran today."""
+    now = time.time() if now is None else now
+    stamp = Path(root) / "curator.json"
+    try:
+        last = float(json.loads(stamp.read_text(encoding="utf-8")).get("last", 0))
+    except (OSError, ValueError, AttributeError, TypeError):
+        last = 0.0
+    if now - last < 86400:
+        return None
+    report = tidy(root, now)
+    _write(stamp, json.dumps({"last": now, **report}, indent=1))
+    return report
+
+
+def idle_pass_async(root: Path) -> None:
+    """idle_pass on a daemon thread; it never delays or breaks the app's start."""
+    def work():
+        try:
+            idle_pass(root)
+        except Exception:  # noqa: BLE001
+            pass
+    threading.Thread(target=work, daemon=True, name="cuse-skill-curator").start()
 
 
 # ---------------------------------------------------------------- the first message
