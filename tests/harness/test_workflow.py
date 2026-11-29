@@ -84,6 +84,12 @@ def test_a_failed_task_without_stop_carries_on(tmp_path, monkeypatch):
     assert "failed: [1]" in r.text and not r.data["complete"]
 
 
+def test_a_for_each_task_may_be_the_text_alone(tmp_path, monkeypatch):
+    seen, _ = fake(monkeypatch)
+    r = wf.workflow({"stages": [{"name": "a", "for_each": ["x", "y"], "task": "read {item}"}]}, ctx(tmp_path))
+    assert r.ok and [s["task"] for s in seen] == ["read x", "read y"]
+
+
 def test_it_is_registered_in_the_agents_set():
     from cuse.tools import registry
     t = registry.get("workflow")

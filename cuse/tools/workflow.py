@@ -44,6 +44,8 @@ def _check(args: dict, ctx: Context):
             return f"Stage {i}: the name {name} is used twice."
         if "for_each" in s:
             items, tmpl = s.get("for_each"), s.get("task")
+            if isinstance(tmpl, str):           # the task text alone is a template too
+                tmpl = {"task": tmpl}
             if not isinstance(items, list) or not items or not isinstance(tmpl, dict):
                 return f"Stage {name}: for_each is a non-empty list and task an object with its task text."
             if "{item}" not in str(tmpl.get("task") or ""):
