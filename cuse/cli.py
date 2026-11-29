@@ -99,6 +99,12 @@ def main(argv=None) -> int:
     parser.add_argument("--yes", action="store_true", help="answer every approval with yes")
     parser.add_argument("--bot-checks", action="store_true",
                         help="solve CAPTCHAs and bot checks in this run (the new-task tick; captcha.md)")
+    parser.add_argument("--sign-ins", action="store_true",
+                        help="handle saved sign-ins and codes in this run, in a visible browser (the new-task tick)")
+    parser.add_argument("--admin", action="store_true",
+                        help="allow administrator commands in this run (the new-task tick; Windows still asks)")
+    parser.add_argument("--effort", choices=config_module.EFFORTS + ("default",),
+                        help="how hard the driver model thinks in this run")
     parser.add_argument("--driver", metavar="PROVIDER:MODEL")
     parser.add_argument("--browser", choices=("own", "everyday", "headless"))
     parser.add_argument("--workdir", type=Path)
@@ -112,6 +118,8 @@ def main(argv=None) -> int:
     parser.add_argument("--theme", choices=("amber", "ink", "red", "purple", "neon-red", "neon-purple", "neon-green", "mono"))
     parser.add_argument("--verbose", action="store_true", help="show tool arguments, results and reasoning")
     args = parser.parse_args(argv)
+    if args.yes and (args.sign_ins or args.admin):
+        parser.error("--yes is for sandboxes: it cannot go with --sign-ins or --admin")
 
     workdir = (args.workdir or Path.cwd()).resolve()
     cfg = config_module.load(workdir=workdir)       # the home file, then the project's (narrows only)
@@ -131,6 +139,10 @@ def main(argv=None) -> int:
         cfg.memory = False
     if args.steps:
         cfg.limits["steps"] = args.steps
+    if args.effort == "default":
+        cfg.effort.pop("driver", None)
+    elif args.effort:
+        cfg.effort["driver"] = args.effort
     if args.toolsets:
         cfg.toolsets = [s.strip() for s in args.toolsets.split(",") if s.strip()]
 
@@ -166,7 +178,7 @@ def main(argv=None) -> int:
     approver = AutoApprover("once") if args.yes else TerminalApprover(cfg)
     # loop.run puts memory (unless cfg.memory is off), then the skills index, in the first message.
     outcome = loop.run(goal, config=cfg, approver=approver, session=session,
-                       state=run_state(args), workdir=workdir, follow_up=follow_up,
+                       state=run_state(args, cfg), workdir=workdir, follow_up=follow_up,
                        plan=True if args.plan and follow_up is None else None)
 
     if args.json:
@@ -182,12 +194,26 @@ def main(argv=None) -> int:
     return 0 if outcome.status in ("done", "plan") else 1
 
 
-def run_state(args) -> dict:
-    """The run's starting state: the terminal question, and the task's bot-checks tick."""
-    state = {"ask_user": ask_user}
+def ticks(args, cfg) -> dict:
+    """The new-task ticks this run was started with, as the app's run sets them in the loop state
+    (app/runs.py): sign-ins (A), administrator commands (B), bot checks (D). Each is off unless
+    its flag is given; vault.may_use and elevated.may_start still check the rest (the
+    organization's locks, a visible browser, the main agent only)."""
+    out = {}
+    if getattr(args, "sign_ins", False):
+        out["security_auto"] = True
+    if getattr(args, "admin", False):
+        out["admin_auto"] = True
     if getattr(args, "bot_checks", False):
-        state["bot_checks_auto"] = True             # the same per-run option the app's tick sets
-    return state
+        out["bot_checks_auto"] = True
+    if out:
+        out["visible"] = (cfg.browser or {}).get("use") != "headless"
+    return out
+
+
+def run_state(args, cfg=None) -> dict:
+    """The run's starting state: the terminal question, and the task's ticks."""
+    return {"ask_user": ask_user, **ticks(args, cfg if cfg is not None else config_module.Config())}
 
 
 def drawn(args) -> bool:
@@ -223,7 +249,7 @@ def terminal(args, cfg, carried: Session | None = None) -> int:
     from .tui.app import Conversation
     conv = Conversation(cfg, workdir=args.workdir or Path.cwd(), theme=args.theme,
                         verbose=args.verbose, show_banner=False if args.no_banner else None,
-                        yes=args.yes)
+                        yes=args.yes, ticks=ticks(args, cfg))
     if carried is not None:
         goal = " ".join(args.goal).strip()
         if not carried.ended() and not goal:

@@ -101,9 +101,10 @@ class Conversation:
     def __init__(self, cfg, *, workdir: Path | None = None, console: Console | None = None,
                  theme: str | None = None, verbose: bool = False, show_banner: bool | None = None,
                  pt_input=None, pt_output=None, run: Callable | None = None, patch: bool = True,
-                 folder: Path | None = None, yes: bool = False):
+                 folder: Path | None = None, yes: bool = False, ticks: dict | None = None):
         self.cfg = cfg
         self.yes = yes                            # --yes: every approval is "once" (sandboxes)
+        self.ticks = dict(ticks or {})            # --sign-ins / --admin / --bot-checks (cli.ticks)
         self.root = Path(cfg.root) / "runs" / "sessions"
         self.folder = folder if folder is not None else Path(cfg.root) / "runs" / "terminal"
         self.settings = Settings(self.folder)
@@ -375,7 +376,8 @@ class Conversation:
         control: dict = {}                       # loop.Run.control: /compact puts its ask here
         kwargs = dict(config=self.cfg, approver=approver, session=sess,
                       state={"ask_user": approver.ask_user, "inbox": inbox, "on_delta": self._delta,
-                             "on_output": output, "secrets": secrets, "control": control},
+                             "on_output": output, "secrets": secrets, "control": control,
+                             **getattr(self, "ticks", {})},
                       cancel=cancel, workdir=self.workdir)
         if follow is not None:
             kwargs["follow_up"] = follow
