@@ -599,3 +599,18 @@ Built, tested with fakes (full suite 2713 passed):
 - `workflow` tool (stages of sub-agents), live-run checked: 4 sub-agents, 20 s, $0.01.
 Untested live: the learning pass on a real run, look on a real window, stagger cache hits measured.
 Dev sub-agents for Claude Code: `.claude/agents/cuse-crawling.md`, `cuse-captcha.md`, `cuse-customize.md`.
+## 29-30 Nov: live tries
+
+Tried for real and working: plan mode and Approve in the app; the artifacts viewer; the browser
+pane (live view, Take over pauses the run, scrolling while held, Hand back); app_read look on
+Notepad; the learning pass (skills it proposes go to skills/_proposed when the gate would ask);
+compaction over ~500k prompt tokens with a 24k context (10 compactions, answer correct, $0.09);
+the local CAPTCHA pages (grid, slider, text) with the tick on, BadPasswordAttempts 0 -> 0.
+Bugs found and fixed: the new-task route dropped every tick (plan, sign-ins, admin, bot checks,
+profile); a finished plan showed Failed; browser_look/point refused a hosted vision model;
+hidden Chrome screenshots timed out (renderer throttling); a timed-out drag left the button held;
+escaped artifact titles.
+Still not tried: uninstall (needs the owner's UAC click), a real MCP OAuth server, real shopping
+or mail sites (the owner's call), the phone and Telegram (deferred).
+Open: the first held drag after a page load can cost ~1 s per move (budgeted, not solved); the
+slider run said done with Solved as its last title, not Saved.

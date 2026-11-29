@@ -48,3 +48,5 @@ mcp-oauth.dat
 mcp-oauth.tmp
 channels.dat
 channels.tmp
+# the daily skill tidy's stamp (cuse/skills.py idle_pass)
+curator.json
