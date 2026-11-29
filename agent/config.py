@@ -13,8 +13,24 @@ load_dotenv(PROJECT_ROOT / ".env")
 # Nothing else: a search upward from the working folder made an installed copy pick up the key
 # (or a proxy setting) of whatever project it happened to be started in.
 
-RUNS_DIR = PROJECT_ROOT / "runs"   # debug artifacts land here, not in your cwd
-RUNS_DIR.mkdir(exist_ok=True)
+def _runs_dir() -> Path:
+    """Debug artifacts land in <project>/runs, not your cwd. An installed copy (frozen, under
+    Program Files) cannot write beside itself, so it uses %LOCALAPPDATA%\\cuse\\runs instead."""
+    if os.environ.get("CUSE_RUNS_DIR"):
+        return Path(os.environ["CUSE_RUNS_DIR"])
+    import sys
+    if getattr(sys, "frozen", False) or "__compiled__" in globals():
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home())
+        return Path(base) / "cuse" / "runs"
+    return PROJECT_ROOT / "runs"
+
+
+RUNS_DIR = _runs_dir()
+try:
+    RUNS_DIR.mkdir(parents=True, exist_ok=True)
+except OSError:   # read-only install folder that was not detected as frozen
+    RUNS_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "cuse" / "runs"
+    RUNS_DIR.mkdir(parents=True, exist_ok=True)
 
 # Your own details — name, email and so on — for goals like "fill in this form
 # with my details". Never committed; see agent/profile.py and profile.example.json.
