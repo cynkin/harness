@@ -281,7 +281,10 @@ function runBudget() {
 const RUN_GROUP = 'Run';
 const UNIT_WORDS = { count: '', chars: 'characters', tokens: 'tokens', bytes: 'bytes', seconds: 'seconds', ms: 'ms', px: 'px',
   ratio: '0 to 1', percent: '%', usd: 'US$', switch: '', choice: '' };
-const limitsUi = { open: new Set([RUN_GROUP]), query: '', dirty: false };      // kept while Settings stays open
+const limitsUi = { open: new Set(), query: '', dirty: false, all: false, changedOnly: false };      // kept while Settings stays open
+// The few limits most people change, shown first; the other ~230 wait under "All limits".
+const EVERYDAY = ['approval_seconds', 'review', 'bot_checks', 'parallel', 'keep_awake', 'agents.at_once',
+  'agents.child_steps', 'tasks', 'context_tokens', 'step_tokens', 'run.retries'];
 
 const fmtNum = (v) => (typeof v === 'number' ? v.toLocaleString() : String(v));
 function limitNotes(l) {
@@ -330,13 +333,13 @@ async function limits() {
     paint();
   }
 
-  function row(l) {
+  function row(l, plain = false) {
     const reset = button('Reset', () => { if (l.set) edits[l.key] = null; else delete edits[l.key]; paint(); }, { kind: 'quiet' });
     const unit = UNIT_WORDS[l.unit] || '';
     const r = h('div', { class: 'limit-row lim-row', dataset: { k: l.key } },
       h('div', null,
         h('div', null, l.text),
-        h('div', { class: 'small muted' }, h('code', null, l.key), ` · default ${fmtNum(l.default)}${unit ? ' ' + unit : ''}`,
+        h('div', { class: 'small muted' }, plain ? null : h('code', null, l.key), `${plain ? '' : ' · '}default ${l.unit === 'switch' ? (Number(l.default) ? 'on' : 'off') : fmtNum(l.default)}${unit ? ' ' + unit : ''}`,
           limitNotes(l) ? ` · ${limitNotes(l)}` : ''),
         l.note ? h('div', { class: 'small muted' }, l.note) : null),
       h('div', { class: 'lim-ctl' }, h('span', { class: 'lim-input' }), unit ? h('span', { class: 'small muted' }, unit) : null, reset));
@@ -354,33 +357,45 @@ async function limits() {
       const box = x.r.querySelector('.lim-input');
       const had = box.firstChild;
       if (!had || !had.matches(':focus')) clear(box, control(x.l));
-      x.r.hidden = !!limitsUi.query && !x.text.includes(limitsUi.query);
+      x.r.hidden = !x.everyday && ((!!limitsUi.query && !x.text.includes(limitsUi.query)) || (limitsUi.changedOnly && !custom));
     }
+    const filtering = !!limitsUi.query || limitsUi.changedOnly;
     for (const g of groups) {
       const shown = g.rows.filter((x) => !x.r.hidden).length;
-      g.box.hidden = shown === 0 && !(g.name === RUN_GROUP && !limitsUi.query);
+      g.box.hidden = shown === 0;
       g.count.textContent = `${shown}${g.rows.some((x) => x.r.classList.contains('custom')) ? ' · changed from default' : ''}`;
-      if (limitsUi.query) g.box.open = shown > 0;
+      if (filtering) g.box.open = shown > 0;
     }
+    const customCount = rows.filter((x) => x.r.classList.contains('custom')).length;
+    changedLabel.textContent = `Changed only (${customCount})`;
+    allArea.hidden = !(limitsUi.all || filtering);
+    allToggle.querySelector('span').textContent = allArea.hidden ? `Show all limits (${rows.length - everyRows.length})` : 'Hide all limits';
     const n = Object.keys(edits).length;
     limitsUi.dirty = n > 0;
     save.disabled = n === 0;
     status.textContent = n ? `${n} unsaved change${n === 1 ? '' : 's'}` : '';
   }
 
+  const every = new Set(EVERYDAY);
+  const everyRows = EVERYDAY.map((k) => data.limits.find((l) => l.key === k)).filter(Boolean)
+    .map((l) => Object.assign(row(l, true), { everyday: true }));
+  rows.push(...everyRows);
   const groups = data.groups.map((name) => {
-    const gRows = data.limits.filter((l) => l.group === name && !BUDGET_KEYS.has(l.key)).map(row);
+    const gRows = data.limits.filter((l) => l.group === name && !BUDGET_KEYS.has(l.key) && !every.has(l.key)).map((l) => row(l));
     rows.push(...gRows);
     const count = h('span', { class: 'small muted' });
-    const budget = name === RUN_GROUP ? runBudget() : null;
     const box = h('details', { class: 'lim-group', open: limitsUi.open.has(name) },
-      h('summary', null, h('span', { class: 'lim-group-name' }, name), count), budget, h('div', { class: 'limits' }, gRows.map((x) => x.r)));
-    box.addEventListener('toggle', () => { if (!limitsUi.query) { if (box.open) limitsUi.open.add(name); else limitsUi.open.delete(name); } });
+      h('summary', null, h('span', { class: 'lim-group-name' }, name), count), h('div', { class: 'limits' }, gRows.map((x) => x.r)));
+    box.addEventListener('toggle', () => { if (!limitsUi.query && !limitsUi.changedOnly) { if (box.open) limitsUi.open.add(name); else limitsUi.open.delete(name); } });
     return { name, box, count, rows: gRows };
   });
 
-  const search = h('input', { class: 'input', type: 'search', placeholder: 'Search limits', value: limitsUi.query, 'aria-label': 'Search limits',
+  const search = h('input', { class: 'input', type: 'search', placeholder: 'Search all limits', value: limitsUi.query, 'aria-label': 'Search all limits',
     oninput: (ev) => { limitsUi.query = ev.target.value.trim().toLowerCase(); paint(); } });
+  const changedBox = h('input', { type: 'checkbox', checked: limitsUi.changedOnly, onchange: (ev) => { limitsUi.changedOnly = ev.target.checked; paint(); } });
+  const changedLabel = h('span');
+  const allArea = h('div', { class: 'lim-all' }, groups.map((g) => g.box));
+  const allToggle = button('Show all limits', () => { limitsUi.all = allArea.hidden; paint(); }, { kind: 'quiet' });
   const status = h('span', { class: 'small muted' });
   const save = button('Save', async () => {
     try {
@@ -396,9 +411,14 @@ async function limits() {
   }, { kind: 'quiet' });
 
   clear(slot,
-    h('p', { class: 'small muted' }, 'Every cap in cuse. A changed value applies from the next run, or at once where its note says so. Floors and ceilings that keep you safe are shown and cannot be crossed.'),
-    h('div', { class: 'row lim-bar' }, search, save, resetAll, status),
-    groups.map((g) => g.box));
+    h('p', { class: 'small muted' }, 'The defaults suit most tasks; you rarely need to change anything here. A change applies from the next run.'),
+    section('Run budget', runBudget()),
+    section('Everyday', h('div', { class: 'limits' }, everyRows.map((x) => x.r))),
+    h('div', { class: 'row lim-bar' }, save, status),
+    section('All limits',
+      h('p', { class: 'small muted' }, 'Every other cap in cuse, by area. Floors and ceilings that keep you safe are shown and cannot be crossed.'),
+      h('div', { class: 'row lim-bar' }, search, h('label', { class: 'check' }, changedBox, changedLabel), allToggle, resetAll),
+      allArea));
   paint();
 }
 

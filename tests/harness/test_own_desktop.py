@@ -88,7 +88,14 @@ def test_survey_and_a_real_save_dialog_off_screen():
         assert "File [Alt+f]: Save As..., Exit" in app.app_survey({"window": 1}, ctx).text
         r = app.app_read({"window": 1, "mode": "controls"}, ctx)
         sid = int(re.search(r'\[(\d+)\] button "Save as"', r.text).group(1))
-        assert "Save As" in app.app_click({"id": sid}, ctx).text
+        clicked = app.app_click({"id": sid}, ctx).text
+        # Under a loaded full suite the dialog can open after the click's own wait: poll for it.
+        for _ in range(40):
+            if "Save As" in clicked:
+                break
+            time.sleep(0.25)
+            clicked = app.app_list({}, ctx).text
+        assert "Save As" in clicked
         time.sleep(1)
         assert app.app_file_dialog({"path": str(target)}, ctx).ok
         time.sleep(1.5)

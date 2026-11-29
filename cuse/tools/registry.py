@@ -10,7 +10,7 @@ from typing import Iterable
 
 from ..types import Tool
 
-MODULES = ("core", "browser", "browser_sight", "app", "shell", "files", "web", "system", "agents", "tasks", "memory", "screen", "artifacts")
+MODULES = ("core", "browser", "browser_sight", "app", "shell", "files", "web", "system", "agents", "workflow", "tasks", "memory", "screen", "artifacts")
 _tools: dict[str, Tool] = {}
 _loaded = False
 failed: dict[str, str] = {}   # module -> why it could not load (cuse doctor prints it)

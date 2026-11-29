@@ -103,8 +103,17 @@ bench task.
 - **`background=true`:** the child runs as a task (`task_start`), and the parent is told with a
   reminder when it ends.
 - **Several delegate calls in one reply** start together (item 4).
-- **`workflow(script)`:** a short Python script that calls `delegate` and `task_result` in a
-  pattern (fan out, join), run through `run_code` so it carries provenance.
+- **`workflow(stages)`** (built 29 Nov 2026, `cuse/tools/workflow.py`). Changed from "a script
+  through run_code": a run_code program may not start agents (code.py), and that wall stays. So a
+  workflow is data:
+  - stages run in order; the tasks of one stage run at the same time;
+  - a stage is `{name, tasks: [...]}` or `{name, for_each: [...], task: {task: "...{item}..."}}`;
+  - `{name}` / `{name[i]}` in a later task puts in earlier answers (cut at
+    `workflow.answer_chars`); `stop_on_failure` per stage;
+  - each task is an ordinary `delegate` call: budget share, `agents.at_once` slots, the gate;
+  - caps: `workflow.max_stages` (8), `workflow.max_tasks` (24).
+  Done when: fan-out runs together, a join sees the earlier answers, the caps and bad references
+  are refused, a stop ends it between stages.
 - Files: `cuse/tools/agents.py`, `cuse/tools/tasks.py`, `cuse/code.py`.
 - Tests: the types' tool sets, the background notice, the workflow join.
 

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Uninstall: delete the run records (%LOCALAPPDATA%\cuse\runs), as the NSIS hook does.
+     Not on an upgrade (UPGRADINGPRODUCTCODE set). Settings in %APPDATA%\cuse are kept.
+     The empty component group is only there so tauri.conf.json can reference this fragment. -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <ComponentGroup Id="CuseUninstallCleanup" />
+    <CustomAction Id="CuseDeleteRuns" Directory="TARGETDIR" Execute="immediate" Impersonate="yes" Return="ignore"
+                  ExeCommand="&quot;[SystemFolder]cmd.exe&quot; /c if exist &quot;[LocalAppDataFolder]cuse\runs&quot; rmdir /s /q &quot;[LocalAppDataFolder]cuse\runs&quot;" />
+    <InstallExecuteSequence>
+      <Custom Action="CuseDeleteRuns" After="InstallFinalize">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+    </InstallExecuteSequence>
+  </Fragment>
+</Wix>
