@@ -707,7 +707,7 @@ function qrSvg(text) {
 async function devices() {
   clearInterval(devicePoll);
   el.page.append(h('p', { class: 'muted' }, 'A paired phone can watch runs; at the Answer level, answer approvals, send a note, pause and stop; at the Start level, also start goals (in ask mode), resume and follow up. ',
-    'Everything between it and this PC is sealed end to end; it never reaches settings, keys, rules, hooks or MCP servers. Use it over Tailscale.'));
+    'Everything between it and this PC is sealed end to end; it never reaches settings, keys, rules, hooks or MCP servers. It reaches this PC over Tailscale or a Cloudflare tunnel.'));
   const slot = h('div', null, skeleton(3));
   el.page.append(slot);
   let data;
@@ -720,22 +720,42 @@ async function devices() {
   const bind = h('input', { class: 'input mono', type: 'text', value: r.bind, spellcheck: 'false', 'aria-label': 'Listen on' });
   const port = h('input', { class: 'input mono', type: 'number', min: '1024', max: '65535', value: String(r.port), 'aria-label': 'Port' });
   const url = h('input', { class: 'input mono', type: 'text', value: r.url, spellcheck: 'false', placeholder: 'https://your-pc.your-tailnet.ts.net', 'aria-label': 'Address the phone opens' });
+  // How the phone reaches the listener (reach.md 1b): Tailscale, or a Cloudflare tunnel to 127.0.0.1.
+  let via = r.via || 'tailscale';
+  const host = h('input', { class: 'input mono', type: 'text', value: r.tunnel_host || '', spellcheck: 'false', placeholder: 'cuse.example.com', 'aria-label': 'Tunnel hostname' });
+  const token = h('input', { class: 'input mono', type: 'password', autocomplete: 'new-password', spellcheck: 'false', placeholder: r.has_token ? 'A token is saved (type to replace)' : 'Tunnel token', 'aria-label': 'Tunnel token' });
+  const tsFields = h('div', { class: 'signin-form' },
+    field('Listen on', bind, '127.0.0.1 when tailscale serve gives the https address (needed for the phone app), or this PC’s Tailscale address 100.x.y.z. Never all addresses or the local network.'),
+    field('Address the phone opens', url, 'Leave empty to use http://address:port. The phone app needs https.'));
+  const quickNote = h('p', { class: 'small muted' }, 'No account needed. cuse starts cloudflared and the phone opens a random https://….trycloudflare.com address. The address is new each time remote access starts, so pair the phone again after a restart.');
+  const namedFields = h('div', { class: 'signin-form' },
+    h('p', { class: 'small muted' }, `A stable address on your own domain. In Cloudflare: Zero Trust › Networks › Tunnels › Create, add a public hostname pointing to http://127.0.0.1:${r.port}, and copy the token from the install command.`),
+    field('Hostname', host), field('Token', token, 'Kept encrypted on this PC; never shown again.'));
+  const cfNote = h('div', null,
+    r.cloudflared ? null : h('p', { class: 'nt-hint warn' }, icon('alert'), `cloudflared is not installed. In a terminal: ${r.install}`),
+    h('p', { class: 'small muted' }, 'Cloudflare ends the https connection, so it sees the phone app’s page as served, but never your runs: every message is sealed end to end.'));
+  const viaSlot = h('div');
+  const drawVia = () => clear(viaSlot, via === 'tailscale' ? tsFields : h('div', null, via === 'quick' ? quickNote : namedFields, cfNote));
+  drawVia();
   const err = h('p', { class: 'error-text', role: 'alert', hidden: true });
   const save = button('Save', async () => {
     save.disabled = true; err.hidden = true;
-    try { await put('/api/devices/remote', { on: on.checked, bind: bind.value.trim(), port: Number(port.value), url: url.value.trim() }); toast('Remote access saved'); reload(); }
+    const body = { on: on.checked, via, port: Number(port.value) };
+    if (via === 'tailscale') Object.assign(body, { bind: bind.value.trim(), url: url.value.trim() });
+    if (via === 'named') Object.assign(body, { tunnel_host: host.value.trim(), tunnel_token: token.value.trim() });
+    if (on.checked && via !== 'tailscale') toast('Starting the tunnel…');
+    try { await put('/api/devices/remote', body); token.value = ''; toast('Remote access saved'); reload(); }
     catch (x) { err.textContent = x.message; err.hidden = false; save.disabled = false; }
   }, { kind: 'primary' });
-  const status = r.running ? `Listening at ${r.address}.` : (r.error ? `Off: ${r.error}` : 'Off.');
+  const status = r.running ? (r.phone_url && r.phone_url !== r.address ? `On. The phone opens ${r.phone_url}.` : `Listening at ${r.address}.`)
+    + (r.error ? ` ${r.error}` : '') : (r.error ? `Off: ${r.error}` : 'Off.');
   const remoteBlock = section('Remote access',
     r.allowed ? null : orgNote(),
     h('label', { class: 'check' }, on, h('span', null, 'Let paired phones reach this PC')),
-    h('div', { class: 'signin-form' },
-      field('Listen on', bind, '127.0.0.1 when tailscale serve gives the https address (needed for the phone app), or this PC’s Tailscale address 100.x.y.z. Never all addresses or the local network.'),
-      field('Port', port),
-      field('Address the phone opens', url, 'Leave empty to use http://address:port. The phone app needs https.'),
-      err, h('div', { class: 'row' }, save)),
-    h('p', { class: r.running ? 'small muted' : 'small warn-text' }, status));
+    field('Reach the phone through', segmented('Reach the phone through', [['tailscale', 'Tailscale'], ['quick', 'Quick tunnel'], ['named', 'Named tunnel']], via, (v) => { via = v; drawVia(); })),
+    viaSlot,
+    h('div', { class: 'signin-form' }, field('Port', port), err, h('div', { class: 'row' }, save)),
+    h('p', { class: r.running && !r.error ? 'small muted' : 'small warn-text' }, status));
 
   // Pairing: a one-time link for two minutes, as a QR code; then the person confirms the phone here.
   const CONFIRM_GRACE = 130;           // seconds after the code ran out that a claim may still be confirmed

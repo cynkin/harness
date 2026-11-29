@@ -26,6 +26,42 @@ Everything here is off by default and set at the PC.
     the lead reviews every diff;
   - `mobile.md`'s "Done when" includes a second builder's security review.
 
+## 1b. Reaching the phone without Tailscale: a Cloudflare tunnel (29 Nov 2026)
+
+The owner wants the phone to work from anywhere without Tailscale. The listener still binds only to
+127.0.0.1; `cloudflared`, started by cuse as its own child process, carries
+`https://<name>` to it. Nothing else changes: every `/r/` body is still a crypto_box, pairing still
+needs the PC's key from the QR fragment and the four-character check typed at the PC, risky answers
+still need the phone password.
+
+Settings › Devices › "Reach the phone through": **Tailscale** (as before) or **Cloudflare tunnel**,
+which has two kinds:
+- **Quick** (no account): `cloudflared tunnel --no-autoupdate --url http://127.0.0.1:<port>`; the
+  `https://*.trycloudflare.com` address is read from its output (30 s at most) and becomes the
+  phone address. The address is new at each start, and the phone app's keys belong to its address,
+  so a phone must be **paired again after each restart**. The page says so.
+- **Named** (the owner's Cloudflare account and domain, stable address): the tunnel token and the
+  hostname set in Cloudflare (`cuse.example.com`). The token goes to cloudflared in its environment
+  (`TUNNEL_TOKEN`), never on the command line; it is kept in `devices.dat` (DPAPI) and never
+  returned to the UI (only "a token is saved").
+
+Rules:
+- Tunnel on forces bind 127.0.0.1; the phone address is the tunnel's, and the listener's Origin
+  check takes it.
+- cuse finds `cloudflared.exe` on PATH or in WinGet's links folder; it never downloads it. Missing:
+  the page shows `winget install Cloudflare.cloudflared`.
+- cuse stops only the cloudflared it started (by its process object), when remote access goes off,
+  the tunnel setting changes, or the app exits. If cloudflared exits on its own, the error shows on
+  the page and the listener stays on 127.0.0.1.
+- Honest limit, written on the page: Cloudflare ends the TLS, so it sees the phone app's page and
+  script as served (never the sealed messages). With a quick tunnel the address is public and random;
+  with either, the guards above are what keep others out.
+
+Done when: quick and named tunnels start and stop with remote access; the phone address in the QR
+is the tunnel's; the token never leaves devices.dat except into cloudflared's environment; a sealed
+`/r/api` round trip works through a real quick tunnel; tests cover parse, start failure, stop by
+process, settings validation and Origin.
+
 ## 2. One messaging channel: Telegram
 
 - **The channel:** a bot the owner creates (BotFather). Its token is in the vault, and it talks

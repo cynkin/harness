@@ -43,6 +43,7 @@ from urllib.parse import unquote, urlsplit
 
 from . import devices as devices_module
 from . import seal
+from . import tunnel as tunnel_module
 from .devices import RISKY, Devices, b64, fingerprint, log, unb64
 from .devices import _limit
 
@@ -369,6 +370,7 @@ class Remote:
         self.seen: dict[str, dict[bytes, float]] = {}       # device id -> box nonce -> drop after
         self.seen_lock = threading.Lock()
         self.turns: dict[str, int] = {}     # device id -> count of its requests: a newer one ends its wait
+        self.tunnel = tunnel_module.Tunnel()    # a Cloudflare tunnel to 127.0.0.1 (reach.md 1b)
 
     @property
     def running(self) -> bool:
@@ -381,13 +383,18 @@ class Remote:
         return f"http://{host}:{port}"
 
     def phone_url(self) -> str:
+        if self.tunnel.url:
+            return self.tunnel.url
         s = self.devices.remote_settings()
-        return s["url"] or self.address()
+        return "" if s["via"] != "tailscale" else (s["url"] or self.address())
 
     def status(self) -> dict:
+        tunnel_error = self.tunnel.error if self.running and not self.tunnel.running \
+            and self.devices.remote_settings()["via"] != "tailscale" else ""
         return {**self.devices.remote_settings(), "running": self.running, "address": self.address(),
-                "phone_url": self.phone_url() if self.running else "", "error": self.error,
-                "allowed": _org_allows()}
+                "phone_url": self.phone_url() if self.running else "", "error": self.error or tunnel_error,
+                "tunnel_running": self.tunnel.running, "cloudflared": bool(tunnel_module.find()),
+                "install": tunnel_module.INSTALL, "allowed": _org_allows()}
 
     def start(self) -> None:
         """Listen as the settings say. ValueError (and `error` set) when it may not or cannot."""
@@ -397,7 +404,7 @@ class Remote:
             try:
                 if not _org_allows():
                     raise ValueError("Your organization does not allow remote access.")
-                bind = check_bind(s["bind"])
+                bind = check_bind("127.0.0.1" if s["via"] != "tailscale" else s["bind"])   # a tunnel: loopback only
                 if not (1024 <= s["port"] <= 65535):
                     raise ValueError("The port is a number from 1024 to 65535.")
                 handler = type("RemoteHandler", (Handler,), {"remote": self})
@@ -415,12 +422,24 @@ class Remote:
             threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.25}, daemon=True,
                              name="cuse-remote").start()
             log(self.devices.root, {"by": "pc", "action": "remote on", "address": self.address()})
+            if s["via"] != "tailscale":
+                try:
+                    url = self.tunnel.start(s["via"], server.server_address[1], s["tunnel_host"],
+                                            self.devices.tunnel_token())
+                except ValueError as e:
+                    self._stop()
+                    self.error = str(e)
+                    raise ValueError(self.error) from None
+                log(self.devices.root, {"by": "pc", "action": "tunnel on", "kind": s["via"], "address": url})
 
     def stop(self) -> None:
         with self.lock:
             self._stop()
 
     def _stop(self) -> None:
+        if self.tunnel.proc is not None:
+            self.tunnel.stop()
+            log(self.devices.root, {"by": "pc", "action": "tunnel off"})
         if self.server is not None:
             server, self.server = self.server, None
             server.shutdown()
@@ -507,10 +526,10 @@ class Handler(BaseHTTPRequestHandler):
             return True
         own = {f"http://{self.headers.get('Host', '')}", f"https://{self.headers.get('Host', '')}",
                self.remote.address()}
-        url = self.remote.devices.remote_settings().get("url") or ""
-        if url:
-            parts = urlsplit(url)
-            own.add(f"{parts.scheme}://{parts.netloc}")
+        for url in (self.remote.devices.remote_settings().get("url") or "", self.remote.tunnel.url):
+            if url:
+                parts = urlsplit(url)
+                own.add(f"{parts.scheme}://{parts.netloc}")
         return origin.lower().rstrip("/") in {o.lower().rstrip("/") for o in own if o}
 
     # -- dispatch

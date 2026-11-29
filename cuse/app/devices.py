@@ -51,6 +51,7 @@ PBKDF2_ITERATIONS = 600_000     # the PC's verifier when no Argon2id is at hand
 ARGON2 = {"time_cost": 3, "memory_cost": 65536, "parallelism": 4}     # memory in KiB
 MIN_PASSWORD = 8
 DEFAULT_PORT = 47615
+VIAS = ("tailscale", "quick", "named")      # how the phone reaches the listener (reach.md 1b)
 CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"                   # no 0/O, 1/I
 CODE_LENGTH = 10
 _NAME_BAD = re.compile(r"[\x00-\x1f\x7f<>]")
@@ -206,16 +207,32 @@ class Devices:
 
     def remote_settings(self) -> dict:
         r = self.data.get("remote") or {}
+        via = r.get("via") if r.get("via") in VIAS else "tailscale"
         return {"on": bool(r.get("on")), "bind": str(r.get("bind") or "127.0.0.1"),
-                "port": int(r.get("port") or DEFAULT_PORT), "url": str(r.get("url") or "")}
+                "port": int(r.get("port") or DEFAULT_PORT), "url": str(r.get("url") or ""),
+                "via": via, "tunnel_host": str(r.get("tunnel_host") or ""),
+                "has_token": bool(self.data.get("tunnel_token"))}
 
     def set_remote(self, **changes) -> dict:
         with self.lock:
             r = self.remote_settings()
+            r.pop("has_token")
             r.update({k: v for k, v in changes.items() if k in r})
             self.data["remote"] = r
             self._save()
-            return r
+            return self.remote_settings()
+
+    def set_tunnel_token(self, token: str) -> None:
+        """The named tunnel's token: kept here (DPAPI) only, never returned (reach.md 1b)."""
+        with self.lock:
+            if token:
+                self.data["tunnel_token"] = token
+            else:
+                self.data.pop("tunnel_token", None)
+            self._save()
+
+    def tunnel_token(self) -> str:
+        return str(self.data.get("tunnel_token") or "")
 
     # ---- devices
 

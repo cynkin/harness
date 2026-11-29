@@ -1048,6 +1048,22 @@ def devices_remote(app, body, **_):
         changes["port"] = port
     if "url" in body:
         changes["url"] = check_url(body["url"])
+    # The Cloudflare tunnel (reach.md 1b). The token is write-only: saved, never sent back.
+    from .devices import VIAS
+    from .tunnel import TunnelError, check_host, check_token
+    if "via" in body:
+        if body["via"] not in VIAS:
+            raise ApiError(400, "via is tailscale, quick or named.")
+        changes["via"] = body["via"]
+    try:
+        if body.get("tunnel_host"):
+            changes["tunnel_host"] = check_host(body["tunnel_host"])
+        if body.get("tunnel_token"):
+            app.devices.set_tunnel_token(check_token(body["tunnel_token"]))
+    except TunnelError as e:
+        raise ApiError(400, str(e)) from None
+    if body.get("forget_token") is True:
+        app.devices.set_tunnel_token("")
     if "on" in body:
         if not isinstance(body["on"], bool):
             raise ApiError(400, "on is true or false.")
