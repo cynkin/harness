@@ -195,7 +195,12 @@ def browser(program, start_timeout=20, require_seed=False):
                          "failed Windows sign-in: the isolated browser is not started")
     process = subprocess.Popen(
         [program, "--headless=new", "--remote-debugging-port=0", f"--user-data-dir={folder}",
-         "--no-first-run", "--no-default-browser-check", "--disable-gpu", "about:blank"],
+         "--no-first-run", "--no-default-browser-check", "--disable-gpu",
+         # A headless window has no visible frame: without these, Chrome may throttle its renderer,
+         # so screenshots and input stall (15 s timeouts in the live CAPTCHA check, 29 Nov).
+         "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows",
+         "--disable-background-timer-throttling", "--disable-features=CalculateNativeWinOcclusion",
+         "about:blank"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
     try:
         deadline = time.time() + start_timeout

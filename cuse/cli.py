@@ -97,6 +97,8 @@ def main(argv=None) -> int:
     parser.add_argument("--plan", action="store_true",
                         help="plan mode: only read tools until the plan is finished (status plan)")
     parser.add_argument("--yes", action="store_true", help="answer every approval with yes")
+    parser.add_argument("--bot-checks", action="store_true",
+                        help="solve CAPTCHAs and bot checks in this run (the new-task tick; captcha.md)")
     parser.add_argument("--driver", metavar="PROVIDER:MODEL")
     parser.add_argument("--browser", choices=("own", "everyday", "headless"))
     parser.add_argument("--workdir", type=Path)
@@ -164,7 +166,7 @@ def main(argv=None) -> int:
     approver = AutoApprover("once") if args.yes else TerminalApprover(cfg)
     # loop.run puts memory (unless cfg.memory is off), then the skills index, in the first message.
     outcome = loop.run(goal, config=cfg, approver=approver, session=session,
-                       state={"ask_user": ask_user}, workdir=workdir, follow_up=follow_up,
+                       state=run_state(args), workdir=workdir, follow_up=follow_up,
                        plan=True if args.plan and follow_up is None else None)
 
     if args.json:
@@ -178,6 +180,14 @@ def main(argv=None) -> int:
                 f"{u.get('cache_hit', 0):.0%} cached, ${u.get('cost', 0):.4f}")
         print(outcome.answer)
     return 0 if outcome.status in ("done", "plan") else 1
+
+
+def run_state(args) -> dict:
+    """The run's starting state: the terminal question, and the task's bot-checks tick."""
+    state = {"ask_user": ask_user}
+    if getattr(args, "bot_checks", False):
+        state["bot_checks_auto"] = True             # the same per-run option the app's tick sets
+    return state
 
 
 def drawn(args) -> bool:

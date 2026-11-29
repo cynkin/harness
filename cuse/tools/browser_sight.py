@@ -91,13 +91,20 @@ def _mouse(page, kind: str, x: float, y: float, held: bool = False, count: int =
     page.call("Input.dispatchMouseEvent", **event)
 
 
+GLIDE_SECONDS = 6.0     # one glide's budget: a page whose input stalls must not push the call past its limit
+
+
 def _glide(page, a: tuple[float, float], b: tuple[float, float], held: bool) -> None:
     """Move from a to b along an eased path, as a hand does: a slider or a puzzle piece that
-    follows the pointer gets every point on the way, not one jump."""
+    follows the pointer gets every point on the way, not one jump. Past GLIDE_SECONDS (a page
+    whose input events stall, as headless Chrome does at times) the rest is one move to b."""
     dist = math.dist(a, b)
     steps = max(8, min(60, int(dist / 10)))
     nx, ny = ((a[1] - b[1]) / dist, (b[0] - a[0]) / dist) if dist else (0.0, 0.0)
+    began = time.monotonic()
     for i in range(1, steps + 1):
+        if time.monotonic() - began > GLIDE_SECONDS:
+            break
         t = i / steps
         e = t * t * (3 - 2 * t)
         wobble = math.sin(math.pi * t) * random.uniform(-1.5, 1.5)
@@ -154,10 +161,15 @@ def browser_point(args: dict, ctx: Context) -> ToolResult:
     elif action == "drag":
         x2, y2, said2 = _where(to, img, dpr, ctx.config)
         _mouse(page, "mousePressed", x, y)
-        time.sleep(random.uniform(0.08, 0.16))
-        _glide(page, (x, y), (x2, y2), True)
-        time.sleep(random.uniform(0.05, 0.12))
-        _mouse(page, "mouseReleased", x2, y2)
+        try:
+            time.sleep(random.uniform(0.08, 0.16))
+            _glide(page, (x, y), (x2, y2), True)
+            time.sleep(random.uniform(0.05, 0.12))
+        finally:                    # the button is let go whatever happened: never left held for the next call
+            try:
+                _mouse(page, "mouseReleased", x2, y2)
+            except Exception:  # noqa: BLE001
+                pass
         words = f"dragged from {said} to {said2}"
     else:
         for n in range(1, 3 if action == "double" else 2):
