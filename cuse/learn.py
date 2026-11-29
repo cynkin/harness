@@ -111,29 +111,33 @@ def _learn(run) -> str:
         return ""
     run.count(reply.usage, reply.model)
     items = parse(getattr(reply, "content", None) or (reply.message or {}).get("content"))[:cap]
-    done, notes = {"memory": 0, "skill": 0}, []
+    done, notes = {"memory": 0, "skill": 0, "proposed": 0}, []
     for item in items:
         kind, ok, note = write(run, item)
         notes.append({"kind": kind, "name": str(item.get("name", ""))[:60], "written": ok, "note": note[:200],
                       "why": str(item.get("why", ""))[:300]})
         if ok:
             done[kind] += 1
-    parts = [f"{n} {k}" for k, n in done.items() if n]
+    words = {"memory": "memory", "skill": "skill", "proposed": "skill proposed"}
+    parts = [f"{n} {words[k]}" for k, n in done.items() if n]
     line = "Learned: " + ", ".join(parts) if parts else ""
     run.session.append("learn", items=notes, line=line, model=getattr(reply, "model", ""))
     return line
 
 
-def _gate_allows(run, tool, args: dict) -> str:
-    """"" when the run's gate lets this write happen without asking anyone, else why not."""
+def _gate_allows(run, tool, args: dict) -> tuple[str, str]:
+    """(verdict, why): ("allow", "") when the run's gate lets this write happen without asking
+    anyone; ("ask", why) when it would ask the person; ("deny", why) otherwise."""
     gate = run.ctx.gate
     if gate is None:
-        return ""
+        return "allow", ""
     try:
         d = gate.check(tool, args, run.ctx)
     except Exception as e:  # noqa: BLE001
-        return f"the permission check failed ({type(e).__name__})"
-    return "" if d.verdict == "allow" else (d.reason or d.kind or d.verdict or "not allowed")
+        return "deny", f"the permission check failed ({type(e).__name__})"
+    if d.verdict == "allow":
+        return "allow", ""
+    return ("ask" if d.verdict == "ask" else "deny"), (d.reason or d.kind or d.verdict or "not allowed")
 
 
 def write(run, item: dict) -> tuple[str, bool, str]:
@@ -180,7 +184,19 @@ def write(run, item: dict) -> tuple[str, bool, str]:
                 return kind, False, "a skill of that name exists and no improvement was stated"
         description = " ".join(str(item.get("description") or item.get("why") or "").split())
         args = {"name": name, "description": description[:limits.get(None, "skills.description_chars")], "body": text}
-    if why := _gate_allows(run, tool, args):
+    verdict, why = _gate_allows(run, tool, args)
+    if verdict == "ask" and kind == "skill":
+        # Nobody is asked after a run: a skill the gate would ask about waits in skills/_proposed/
+        # for the person to keep or drop (Settings > Skills), like the helper's own proposals.
+        try:
+            import datetime
+            got = skills.propose(root, args["name"], args["description"], args["body"],
+                                 str(getattr(run.session, "id", "")), datetime.date.today().isoformat())
+        except Exception as e:  # noqa: BLE001
+            return kind, False, f"could not be proposed: {type(e).__name__}: {e}"
+        ok = got[0] if isinstance(got, tuple) else bool(got)
+        return "proposed", bool(ok), "proposed for the person to keep or drop" if ok else f"not proposed: {got}"
+    if verdict != "allow":
         return kind, False, f"the gate did not allow it: {why}"
     try:
         result = tool.run(args, run.ctx)

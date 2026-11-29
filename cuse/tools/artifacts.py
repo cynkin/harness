@@ -14,8 +14,14 @@ from .registry import params, register
 FOLDER = "artifacts"
 
 
+def _plain(title) -> str:
+    """The title is plain text; a model often passes it HTML-escaped ("Veg &amp; Nuts")."""
+    import html
+    return html.unescape(str(title or "")).strip()
+
+
 def _slug(title: str) -> str:
-    s = re.sub(r"[^a-z0-9]+", "-", (title or "").lower()).strip("-")[:40].strip("-")
+    s = re.sub(r"[^a-z0-9]+", "-", _plain(title).lower()).strip("-")[:40].strip("-")
     return s or "page"
 
 
@@ -34,7 +40,7 @@ def publish_facts(args: dict, ctx: Context) -> dict:
 
 @safe("Check that the working folder may be written.")
 def publish(args: dict, ctx: Context) -> ToolResult:
-    title = str(args.get("title") or "").strip()[:120] or "Untitled"
+    title = _plain(args.get("title"))[:120] or "Untitled"
     html = str(args.get("html") or "")
     data = html.encode("utf-8")
     if not html.strip():

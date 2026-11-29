@@ -491,7 +491,11 @@ def update_status(app, query, **_):
 @route("POST", "/api/sessions")
 def create(app, body, **_):
     _not_blocked(app)
-    options = {k: body.get(k) for k in ("mode", "driver", "workdir", "toolsets", "browser", "effort")}
+    # Every option the new-task form sends: the ticks (sign_ins, admin, bot_checks, plan) and the
+    # profile too. Before 29 Nov only the first six reached the run, so every tick was ignored.
+    # from_phone is set only by the phone path (remote.start_goal), never by the desktop body.
+    from .runs import OPTIONS
+    options = {k: body.get(k) for k in OPTIONS if k != "from_phone"}
     return 201, {"id": app.runs.start(body.get("goal", ""), options)}
 
 

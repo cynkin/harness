@@ -95,3 +95,9 @@ def test_the_token_is_required(make, tmp_path):
     c, sid, name = served(make, tmp_path)
     assert c.call("GET", f"/api/artifacts/{sid}/{name}", token=False)[0] == 401
     assert c.call("GET", f"/api/sessions/{sid}/artifacts", token=False)[0] == 401
+
+
+def test_an_escaped_title_is_shown_and_named_as_plain_text():
+    from cuse.tools import artifacts
+    assert artifacts._plain("Fruit, Veg &amp; Nuts") == "Fruit, Veg & Nuts"
+    assert artifacts._slug("Fruit, Veg &amp; Nuts") == "fruit-veg-nuts"

@@ -15,6 +15,7 @@ import random
 import re
 import time
 
+from .. import limits
 from ..types import Context, Tool, ToolResult
 from . import browser as web
 from .registry import params, register
@@ -44,13 +45,42 @@ def _save(img, ctx: Context) -> str:
     return str(path)
 
 
-def _where(spec: str, img, dpr: float) -> tuple[float, float, str]:
+POINT_PROMPT = ("The image is {size} pixels. Give the centre of this, in the image's own pixels, as "
+                "exactly `x,y` and nothing else (x from the left edge, y from the top edge): ")
+
+
+def _locate_hosted(config, spec: str, img, description: str) -> tuple[float, float]:
+    """Where `description` is in `img` (its pixels), asked of the hosted vision model `spec` alone.
+    The reply must be exactly "x,y" inside the picture as sent; anything else is refused."""
+    from . import system
+    text, (sw, sh) = system.ask_hosted(config, spec, img, POINT_PROMPT + description,
+                                       max_tokens=limits.get(None, "sight.pick_tokens"))
+    reply = text.strip().strip("`").strip()
+    if reply.startswith("(") and reply.endswith(")"):
+        reply = reply[1:-1]
+    m = XY.fullmatch(reply)
+    if not m:
+        raise ValueError(f"the vision model did not give x,y for {description[:60]!r} "
+                         f"(it said {web.render.quote(text, 60)}). Describe the target differently or give x,y.")
+    x, y = float(m.group(1)), float(m.group(2))
+    if not (0 <= x <= sw and 0 <= y <= sh):
+        raise ValueError(f"the vision model's point ({x:g}, {y:g}) is outside the {sw}x{sh} picture. "
+                         "Describe the target differently or give x,y.")
+    return x * img.width / sw, y * img.height / sh
+
+
+def _where(spec: str, img, dpr: float, config=None) -> tuple[float, float, str]:
     """`spec` as page pixels: "x,y" as given, or words the vision model finds in the shot."""
     m = XY.fullmatch(spec or "")
     if m:
         return float(m.group(1)), float(m.group(2)), f"({m.group(1)}, {m.group(2)})"
-    from agent import vision
-    x, y = vision.locate(img, spec)
+    from . import system
+    choice = system.vision_choice(config) if config is not None else None
+    if choice is not None and choice[0] == "hosted":
+        x, y = _locate_hosted(config, choice[1], img, spec)
+    else:
+        from agent import vision
+        x, y = vision.locate(img, spec)
     return x / dpr, y / dpr, f"{web.render.quote(spec, 80)} at ({round(x / dpr)}, {round(y / dpr)})"
 
 
@@ -85,12 +115,13 @@ def browser_look(args: dict, ctx: Context) -> ToolResult:
     if not question:
         return ToolResult("question is empty: ask one thing about the page.", ok=False)
     from . import system
-    model = system._vision_model(ctx.config)
-    if model is None:
+    choice = system.vision_choice(ctx.config)
+    if choice is None:
         return ToolResult("no vision model is set (models.vision in cuse.toml).", ok=False)
+    model = choice[1]
     img, dpr = _shot(page)
     path = _save(img, ctx)
-    answer = " ".join(system._ask(model, img, question).split())
+    answer = " ".join(system.ask_vision(ctx.config, choice, img, question).split())
     if not answer:
         return ToolResult("the vision model gave no answer. Ask a simpler, more specific question.", ok=False,
                           data={"path": path})
@@ -116,12 +147,12 @@ def browser_point(args: dict, ctx: Context) -> ToolResult:
         return ToolResult('a drag needs `to`: where to let go, in words or as "x,y".', ok=False)
     before = ctx.state.get("browser_seen")
     img, dpr = _shot(page)
-    x, y, said = _where(target, img, dpr)
+    x, y, said = _where(target, img, dpr, ctx.config)
     _glide(page, (max(0.0, x - random.uniform(40, 90)), max(0.0, y + random.uniform(-30, 30))), (x, y), False)
     if action == "hover":
         words = f"pointed at {said}"
     elif action == "drag":
-        x2, y2, said2 = _where(to, img, dpr)
+        x2, y2, said2 = _where(to, img, dpr, ctx.config)
         _mouse(page, "mousePressed", x, y)
         time.sleep(random.uniform(0.08, 0.16))
         _glide(page, (x, y), (x2, y2), True)

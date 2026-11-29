@@ -151,6 +151,21 @@ def test_unknown_routes_and_bad_bodies(make):
 
 # ---- runs over HTTP ----------------------------------------------------------------------------
 
+def test_the_new_task_ticks_reach_the_run(make):
+    """The form's ticks (plan, sign_ins, admin, bot_checks) reach the run's start event; before
+    29 Nov the route kept only six fields and every tick was dropped. from_phone never comes
+    from the desktop body."""
+    c = make([reply(PLAN), reply(done())])
+    status, body, _ = c.call("POST", "/api/sessions", {"goal": "plan it", "plan": True, "sign_ins": True,
+                                                       "admin": True, "bot_checks": True, "from_phone": True})
+    assert status == 201
+    sid = body["id"]
+    start = c.call("GET", f"/api/sessions/{sid}/events")[1]["events"][0]
+    assert start["plan"] is True and start["sign_ins"] is True and start["admin"] is True
+    assert start["bot_checks"] is True and "from_phone" not in start
+    wait_for(lambda: c.call("GET", f"/api/sessions/{sid}/events")[1]["status"] != "running")
+
+
 def test_create_stream_events_and_finish(make):
     c = make([reply(PLAN), reply(("echo", {"text": "hi"})), reply(done())])
     stream = Stream(c.port, "/api/stream?token=t0ken")

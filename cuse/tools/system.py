@@ -104,22 +104,82 @@ def _vision_model(config) -> str | None:
     return None
 
 
+def vision_choice(config) -> tuple[str, str] | None:
+    """The first usable model of the vision role: ("ollama", model) or ("hosted", "provider:model")
+    for a provider named in cuse.toml; None when the role has none. Only the role's own list is read
+    (never the driver's), and a picture goes to this one model only, never down a chain."""
+    providers = getattr(config, "providers", {}) or {}
+    for spec in (getattr(config, "models", {}) or {}).get("vision") or []:
+        provider, _, model = spec.partition(":")
+        if not model:
+            continue
+        if provider == "ollama":
+            return "ollama", model
+        if provider in providers:
+            return "hosted", spec
+    return None
+
+
 _ready = {"at": -1e9, "ok": False}
 
 
 def available() -> bool:
-    """A vision model is configured and its host answers; a failure is checked again later."""
+    """A vision model is configured and, for Ollama, its host answers (a failure is checked again
+    later). A hosted model is counted without a ping."""
     now = time.monotonic()
     if _ready["ok"] or now - _ready["at"] < limits.get(None, "sight.recheck"):
         return _ready["ok"]
     _ready["at"] = now
     try:
         from ..config import load
-        from agent import ollama
-        _ready["ok"] = _vision_model(load()) is not None and bool(ollama.base())
+        choice = vision_choice(load())
+        if choice is not None and choice[0] == "hosted":
+            _ready["ok"] = True
+        else:
+            from agent import ollama
+            _ready["ok"] = _vision_model(load()) is not None and bool(ollama.base())
     except Exception:
         _ready["ok"] = False
     return _ready["ok"]
+
+
+def _hosted_model(spec: str, config):
+    from .. import llm
+    return llm.Model(spec, config)
+
+
+def ask_hosted(config, spec: str, image, prompt: str, *, max_tokens: int) -> tuple[str, tuple[int, int]]:
+    """Put `prompt` and `image` to the hosted model `spec` alone and return its words and the size
+    of the picture as sent (width capped at sight.model_width). Raises on any failure."""
+    import base64
+    import io
+    sent = image
+    cap = limits.get(None, "sight.model_width")
+    if cap and image.width > cap:
+        k = cap / image.width
+        sent = image.resize((cap, max(1, round(image.height * k))))
+    buf = io.BytesIO()
+    sent.save(buf, "PNG")
+    uri = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+    messages = [{"role": "user", "content": [
+        {"type": "text", "text": prompt.replace("{size}", f"{sent.width}x{sent.height}")},
+        {"type": "image_url", "image_url": {"url": uri}}]}]
+    reply = _hosted_model(spec, config).chat(messages, max_tokens=max_tokens, thinking="off")
+    return (reply.content or ""), (sent.width, sent.height)
+
+
+def ask_vision(config, choice: tuple[str, str], image, question: str) -> str:
+    """The vision model's plain answer to `question` about `image`, by whichever kind `choice` is."""
+    if choice[0] == "ollama":
+        return _ask(choice[1], image, question)
+    text, _ = ask_hosted(config, choice[1], image, LOOK_PROMPT.format(question=question),
+                         max_tokens=limits.get(None, "sight.answer_tokens"))
+    return text
+
+
+LOOK_PROMPT = ("Answer this question about the screenshot factually and briefly: {question}\n"
+               "Describe only what is actually visible. If you cannot see the thing asked about, say so "
+               "plainly rather than guessing what a screen like this usually shows.")
 
 
 def _ask(model: str, image, question: str) -> str:
@@ -161,13 +221,16 @@ def look(args: dict, ctx: Context) -> ToolResult:
     if not question:
         return ToolResult("question is empty: ask one thing about the screen.", ok=False)
     model = _vision_model(ctx.config)
-    if model is None:
+    choice = ("ollama", model) if model is not None else vision_choice(ctx.config)
+    if choice is None:
         return ToolResult("no vision model is set (models.vision in cuse.toml). Read the screen as text "
                           "instead.", ok=False)
+    model = choice[1]
     with _pointer_hidden(ctx):
         image = _capture("screen")
     path = _save(image, ctx)
-    answer = " ".join(_ask(model, image, question).split())
+    answer = " ".join((_ask(model, image, question) if choice[0] == "ollama"
+                       else ask_vision(ctx.config, choice, image, question)).split())
     if not answer:
         return ToolResult("the vision model gave no answer. Ask a simpler, more specific question.", ok=False,
                           data={"path": str(path)})

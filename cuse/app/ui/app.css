@@ -864,8 +864,8 @@ kbd { font: 11px/1 var(--font); padding: 3px 5px; border-radius: 4px; }
 .verdict-glyph .icon { width: 22px; height: 22px; stroke-width: 2; }
 .verdict-word { font: 600 32px/1.1 var(--display); letter-spacing: -.01em; }
 .outcome.k-done .verdict-glyph { background: var(--ok); } .outcome.k-done .verdict-word { color: var(--ok); }
-.outcome.k-unsure .verdict-glyph, .outcome.k-doubt .verdict-glyph { background: var(--warn-dot); color: #1c1b18; }
-.outcome.k-unsure .verdict-word, .outcome.k-doubt .verdict-word { color: var(--warn); }
+.outcome.k-unsure .verdict-glyph, .outcome.k-doubt .verdict-glyph, .outcome.k-need .verdict-glyph { background: var(--warn-dot); color: #1c1b18; }
+.outcome.k-unsure .verdict-word, .outcome.k-doubt .verdict-word, .outcome.k-need .verdict-word { color: var(--warn); }
 .outcome.k-stop .verdict-glyph { background: var(--bad); color: #fff; } .outcome.k-stop .verdict-word { color: var(--bad); }
 .verdict-why { margin: 10px 0 0 56px; font-size: 15.5px; color: var(--text-2); max-width: 64ch; }
 .verdict-reasons { margin: 10px 0 0 56px; padding: 12px 18px; border-left: 4px solid var(--warn-dot); border-radius: 0 10px 10px 0; background: var(--need-bg); font-size: 15.5px; font-weight: 500; list-style: disc inside; }

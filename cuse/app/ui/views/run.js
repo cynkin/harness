@@ -65,6 +65,8 @@ export function verdictOf(r, s) {
     return ['unsure', 'May be wrong', 'No check ran on this answer. Look at it before you rely on it.'];
   }
   if (status === 'doubted') return ['doubt', 'May be wrong', String(verified || '').replace(/^doubted:\s*/, '') || 'The check did not agree with the answer.'];
+  // A finished plan waits for the person's Approve: it needs them, it did not fail.
+  if (status === 'plan') return ['need', 'Plan ready', 'Nothing has been changed. Approve it, or write what to change.'];
   if (status === 'error') return ['stop', 'Failed', firstLine(end?.error) ? `It stopped on an error: ${firstLine(end.error)}` : 'It stopped on an error.'];
   if (status === 'gave_up') return ['stop', 'Gave up', firstLine(end?.answer) || 'The agent could not find a way to finish.'];
   if (status === 'out_of_budget') return ['stop', 'Stopped at a limit', firstLine(end?.answer) || 'It used up its steps, time or tokens before finishing.'];
@@ -74,7 +76,7 @@ export function verdictOf(r, s) {
 
 /** A task's kind for lists: need | work | paused | done | unsure | doubt | stop. */
 export function kindOf(s) {
-  return s.status === 'waiting' ? 'need' : s.status === 'running' ? 'work' : s.status === 'paused' ? 'paused'
+  return s.status === 'waiting' || s.status === 'plan' ? 'need' : s.status === 'running' ? 'work' : s.status === 'paused' ? 'paused'
     : s.status === 'done' ? (s.verified === 'yes' ? 'done' : 'unsure') : s.status === 'doubted' ? 'doubt' : 'stop';
 }
 export const KIND_ICON = { need: 'shield', work: 'spark', paused: 'pause', done: 'check', unsure: 'alert', doubt: 'alert', stop: 'x' };
@@ -88,6 +90,7 @@ export const kindGlyph = (kind, label = KIND_LABEL[kind]) => kind === 'done' ? n
 export function previewOf(s) {
   const r = state.runs.get(s.id);
   const q = r?.pending?.[0];
+  if (s.status === 'plan') return 'Plan ready · approve it or ask for changes';
   if (s.status === 'waiting') return q ? (q.kind === 'question' ? `Question: ${firstLine(q.question)}` : `Permission: ${q.what || summarize(q.tool, q.args, '').text}`) : 'Waiting for your answer';
   if (s.status === 'running' || s.status === 'paused') {
     const plan = r && r.load === 'ready' ? planOf(s.id) : null;
