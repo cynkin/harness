@@ -1,0 +1,23 @@
+{
+  "name": "cuse-phone",
+  "private": true,
+  "version": "0.1.0",
+  "description": "The cuse phone app: the desktop UI over the owner's relay (docs/designs/phone-app.md).",
+  "type": "module",
+  "scripts": {
+    "web": "node build-web.mjs",
+    "test": "node --test test/*.test.mjs",
+    "sync": "node build-web.mjs && npx cap sync android",
+    "apk": "node build-web.mjs && npx cap sync android && cd android && gradlew.bat assembleDebug"
+  },
+  "dependencies": {
+    "@aparajita/capacitor-biometric-auth": "10.0.0",
+    "@capacitor/android": "8.6.3",
+    "@capacitor/app": "8.1.2",
+    "@capacitor/barcode-scanner": "3.1.5",
+    "@capacitor/core": "8.6.3"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "8.6.3"
+  }
+}

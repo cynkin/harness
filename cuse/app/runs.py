@@ -55,6 +55,40 @@ PHONE_DROPS = ("sign_ins", "admin", "bot_checks")
 PHONE_MODE = "ask"
 
 
+def from_full_phone() -> bool:
+    """True while the phone router (phone_router.py) runs a handler for a Full-level phone: the run
+    is marked from_phone (the gate takes no site, place or file from its words) but keeps every
+    option, unlike `phone=True`. Only the router sets the context variable; the desktop server never."""
+    try:
+        from . import phone_router
+    except Exception:  # noqa: BLE001
+        return False
+    return phone_router.CURRENT_DEVICE.get() is not None
+
+
+def _proof_checked() -> bool:
+    """True while the phone router runs a handler after a good phone-password proof (or a live grant)."""
+    try:
+        from . import phone_router
+    except Exception:  # noqa: BLE001
+        return False
+    return bool(phone_router.PROOF_CHECKED.get())
+
+
+def guard_full_phone(cfg: Config, options: dict) -> None:
+    """The check the router cannot skip (phone-app.md, 3): from a Full-level phone, the EFFECTIVE
+    run (settings, profile and options together) in goal mode, or with the administrator or the
+    sign-ins tick, needs the phone password, proven for this request. Refused 428: the router turns
+    it into the 428 body with the salt. The desktop (no phone context) is never limited here."""
+    if not from_full_phone() or _proof_checked():
+        return
+    why = ("goal mode" if getattr(cfg, "mode", "") == "goal" else
+           "the administrator tick" if options.get("admin") is True else
+           "the sign-ins tick" if options.get("sign_ins") is True else "")
+    if why:
+        raise Refused(f"This run uses {why}: it needs the phone password.", 428)
+
+
 def _phone_mode(cfg: Config) -> None:
     """A launch from a phone: `ask` mode, or the settings' own when it is stricter (plan)."""
     if cfg.mode not in MODES or MODES.index(cfg.mode) > MODES.index(PHONE_MODE):
@@ -273,7 +307,10 @@ class Runs:
         options = {k: v for k, v in (options or {}).items() if k in OPTIONS and v not in (None, "")}
         if options.get("from_phone") is not True:
             options.pop("from_phone", None)     # kept by a retry of a phone's goal (stricter only)
+        if from_full_phone():                   # the phone app at the Full level: marked, nothing else limited
+            options["from_phone"] = True
         cfg = self._configure(self._settings(options), options)          # checks the options first
+        guard_full_phone(cfg, options)
         if phone:
             _phone_mode(cfg)
             options.update(from_phone=True, mode=cfg.mode)
@@ -296,6 +333,7 @@ class Runs:
             if phone:
                 options = {k: v for k, v in options.items() if k not in PHONE_DROPS}
             cfg = self._configure(self._settings(options), options)
+            guard_full_phone(cfg, options)
             if phone:
                 _phone_mode(cfg)
             self._room()
@@ -338,6 +376,7 @@ class Runs:
         """A note to a going run. From a paired phone it is marked so (loop.read_inbox): the
         person's words, but never the ones the gate takes to name a place or a file."""
         text = str(text or "").strip()
+        from_phone = from_phone or from_full_phone()      # a Full phone's notes are marked too
         if not text:
             raise Refused("Write a note.", 400)
         live = self.live.get(sid)
@@ -447,6 +486,7 @@ class Runs:
             if mode not in (None, ""):
                 options["mode"] = mode
             cfg = self._configure(self._settings(options), options)
+            guard_full_phone(cfg, options)
             if phone:
                 _phone_mode(cfg)
             if effort not in (None, "") or mode not in (None, ""):
@@ -588,10 +628,12 @@ class Runs:
     def _launch(self, session: Session, cfg: Config, options: dict, follow_up: str | None = None,
                 phone: bool = False, keep_plan: bool = False) -> None:
         sid = session.id
+        guard_full_phone(cfg, options)          # the last stop: no path to a run skips it
         live = Live(session, threading.Event(), queue.Queue(), options=options)
         approver = AppApprover(self.requests, sid, cfg.limit("approval_seconds"))
         session.listener = lambda e: self.hub.publish({"type": "event", "session": sid, "event": e})
         workdir = Path(options["workdir"]).resolve() if options.get("workdir") else self.workdir(cfg)
+        marked = phone or from_full_phone()       # read here: the run's thread has no phone context
         deltas = Deltas(self.hub, sid)
         output = ShellStream(lambda m: self.hub.publish({"type": "shell", "session": sid, **m}),
                              secrets=live.secrets, keys=known_keys(cfg))
@@ -612,7 +654,7 @@ class Runs:
                                 "visible": cfg.browser.get("use") != "headless",
                                 "scheduled": bool(options.get("scheduled")),
                                 # A follow-up sent from a phone: its user event is marked from_phone.
-                                "follow_up_from_phone": phone and follow_up is not None,
+                                "follow_up_from_phone": marked and follow_up is not None,
                                 "board_box": live.boards,
                                 "pane_box": live.pane,     # browser-pane.md: the hidden/isolated tab
                                 "on_task": lambda row: self.hub.publish({"type": "task", "session": sid, "task": row})},
@@ -731,7 +773,7 @@ class Runs:
         from ..tools import tasks
         return tasks.rows(self.dir(sid))
 
-    def task_act(self, sid: str, tid: int, act: str, text: str = "") -> dict:
+    def task_act(self, sid: str, tid: int, act: str, text: str = "", from_phone: bool = False) -> dict:
         """The board's buttons: Message and Cancel, on a running session's task."""
         from ..tools import tasks
         live = self.live.get(sid)
@@ -742,8 +784,10 @@ class Runs:
         if act == "cancel":
             t["_stop"].set()
         else:
-            # The person's own words, so they reach the child as the person's note.
-            t["_inbox"].put(str(text or ""))
+            # The person's own words, so they reach the child as the person's note; from a phone
+            # (loop.read_inbox's dict form) they never name a place or a file to the gate.
+            text = str(text or "")
+            t["_inbox"].put({"text": text, "from_phone": True} if (from_phone or from_full_phone()) else text)
         return {"ok": True}
 
     def changes(self, sid: str) -> list[dict]:

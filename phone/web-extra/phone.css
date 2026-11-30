@@ -1,0 +1,113 @@
+/* The desktop UI on a phone (phone-app.md section 5). Loaded after app.css; works on the desktop's own
+   class names. Wide screens are left alone. The desktop already folds the runs list into a drawer under
+   760 px (.tcol over .frame, the .tb-toggle button); this makes it thumb-sized and adds the rest. */
+:root { --sat: env(safe-area-inset-top, 0px); --sab: env(safe-area-inset-bottom, 0px); --sal: env(safe-area-inset-left, 0px); --sar: env(safe-area-inset-right, 0px); }
+html, body { overscroll-behavior: none; -webkit-text-size-adjust: 100%; }
+body { padding-left: var(--sal); padding-right: var(--sar); }
+
+/* ---- the banners the bootstrap draws ---- */
+.phone-banner { position: fixed; left: 0; right: 0; top: 0; z-index: 90; padding: calc(var(--sat) + 6px) 12px 6px; text-align: center; font-size: 13px; background: var(--warn-bg, #7a5b00); color: var(--warn-text, #fff); }
+.phone-banner[hidden] { display: none; }
+
+@media (max-width: 600px) {
+  html, body { overflow-x: hidden; max-width: 100vw; }
+  .app { max-width: 100vw; }
+  img, video, canvas, iframe, pre, table { max-width: 100%; }
+  pre, code { overflow-x: auto; }
+
+  /* one column; the title bar keeps only the hamburger, the title and the essentials */
+  .titlebar { height: auto; min-height: 48px; padding-top: var(--sat); padding-left: 4px; gap: 4px; }
+  .titlebar .tb-brand .tb-name, .titlebar .places, .titlebar .strip-panes { display: none; }
+  .tb-btn, .titlebar button, .tcol button { min-width: 44px; min-height: 44px; }
+  .tb-toggle { order: -1; }
+
+  /* the runs list: a slide-in drawer from the left */
+  .frame > .tcol { position: absolute; left: 0; top: 0; bottom: 0; height: auto; z-index: 40; }
+  .tcol { width: min(86vw, 340px); padding-top: var(--sat); padding-bottom: var(--sab); transform: translateX(-102%); transition: transform .2s ease-out; visibility: hidden; }
+  .app.left-open .tcol { transform: none; visibility: visible; }
+  .trow-main { min-height: 56px; padding-top: 12px; padding-bottom: 12px; }
+  .tcol-resize { display: none; }
+
+  /* the run is a conversation; the composer sits at the bottom, clear of the gesture bar */
+  .main, .run-view { min-height: 0; }
+  .thread { padding-left: 12px; padding-right: 12px; }
+  .dock { margin: 0 8px calc(8px + var(--sab)); padding: 8px 10px; position: sticky; bottom: 0; }
+  .dock-input, .dock-field textarea, .input, textarea, select { font-size: 16px; }   /* no zoom on focus */
+  .dock-box { padding: 6px 6px 6px 12px; }
+  .dock-send, .dock-box button { min-width: 44px; min-height: 44px; }
+  .dock-mode, .dock-under button { min-height: 36px; }
+
+  /* dialogs become bottom sheets */
+  .scrim { align-items: flex-end; padding: 0; }
+  .scrim .sheet, .sheet, .sheet.wide, .sheet.palette, .sheet.keys, .sheet.help { width: 100%; max-width: 100%; max-height: 88vh; border-radius: 16px 16px 0 0; padding-bottom: var(--sab); animation: phone-sheet .22s ease-out both; }
+  .set-shade .settings { width: 100%; height: 100%; border-radius: 0; }
+  .sheet-body { padding-bottom: 16px; }
+  .btn, .sheet-foot .btn, .answers button, .card-actions button { min-height: 44px; padding-left: 14px; padding-right: 14px; }
+  .btn.small { min-height: 36px; height: auto; }
+  .input, input[type=text], input[type=search], input[type=password], select { min-height: 44px; }
+  .toasts { left: 8px; right: 8px; bottom: calc(76px + var(--sab)); align-items: stretch; }
+
+  /* settings and other two-column layouts fold to one */
+  .nt-settings, .ws-new { grid-template-columns: 1fr; }
+  /* The new-task bar: the pickers shrink (their labels cut with …) so the Start button stays on screen. */
+  .nt-bar { min-width: 0; }
+  .nt-bar > .nt-pill { min-width: 0; flex: 0 1 auto; }
+  .nt-bar .sel { max-width: 100%; min-width: 0; }
+  .nt-bar .sel-face { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .nt-bar > .nt-send, .nt-bar > .nt-attach { flex: 0 0 auto; }
+  html, body { overflow-x: hidden; }
+  /* Side drawers (file preview, details): the whole screen, not a strip. */
+  html.phone .drawer.from-right, html.phone .drawer.from-left { width: 100vw !important; max-width: 100vw; left: 0; right: 0;
+    padding-top: var(--sat); padding-bottom: var(--sab); z-index: 70; }
+  /* The title bar keeps the task-list button and the Tasks/Harness switch (the desktop hides the
+     whole bar when narrow); back, forward and help are left out. */
+  html.phone .titlebar nav.places { display: flex; align-items: center; gap: 2px; min-width: 0; }
+  html.phone .titlebar nav.places > .tb-group:first-child { display: none; }
+  html.phone .titlebar nav.places [aria-label^="Help"] { display: none; }
+  html.phone .titlebar .tb-toggle { width: 40px; height: 40px; }
+  html.phone .titlebar .tb-end { margin-right: 48px; }       /* room for the panel button */
+  /* The run's side panels (progress, files, details, the browser pane): hidden beside the conversation,
+     opened full screen with the panel button (phone.js). */
+  html.phone .pn-dock.pn-right, html.phone .pn-dock.pn-bottom { display: none; }
+  html.phone.phone-panes-open .pn-dock.pn-right, html.phone.phone-panes-open .pn-dock.pn-bottom {
+    display: flex; flex-direction: column; position: fixed; z-index: 60; left: 0; right: 0;
+    top: calc(var(--sat) + 48px); bottom: 0; width: auto !important; height: auto !important;
+    overflow-y: auto; background: var(--bg-side); padding-bottom: var(--sab); }
+  html.phone.phone-panes-open .pn-dock .pn-col, html.phone.phone-panes-open .pn-dock .pn-group { width: 100% !important; }
+  .phone-panes-btn { position: fixed; z-index: 61; top: calc(var(--sat) + 6px); right: 8px; width: 36px; height: 36px;
+    border-radius: 10px; border: 1px solid var(--line-strong); background: var(--bg-raised); color: var(--text);
+    display: none; align-items: center; justify-content: center; }
+  html.phone.phone-has-panes .phone-panes-btn { display: inline-flex; }
+  html.phone.phone-panes-open .phone-panes-btn { background: var(--accent, #7c5cff); color: #fff; }
+  .tabs, .tab-row, [role=tablist] { overflow-x: auto; flex-wrap: nowrap; scrollbar-width: none; }
+}
+@keyframes phone-sheet { from { transform: translateY(24px); opacity: 0; } to { transform: none; opacity: 1; } }
+
+/* no hover-only controls on a touch screen */
+@media (hover: none) {
+  /* Pin and delete only on the run that is open (or has focus): shown on every row, they hid the titles. */
+  .trow .trow-actions { display: none; }
+  .trow:is(.on, .selected, [aria-current]) .trow-actions, .trow:focus-within .trow-actions { display: flex; }
+  .act-inspect, .pn-x { opacity: 1; }
+  .tooltip, [role=tooltip] { display: none !important; }
+}
+
+/* ---- pairing screen and password sheet (drawn by the bootstrap, not the desktop views) ---- */
+.pair-screen { position: fixed; inset: 0; z-index: 100; display: flex; flex-direction: column; gap: 14px; justify-content: center; padding: calc(var(--sat) + 20px) 20px calc(var(--sab) + 20px); background: var(--bg); color: var(--text); overflow-y: auto; }
+.pair-screen h1 { font-size: 22px; margin: 0; }
+.pair-screen p { margin: 0; color: var(--text-2); line-height: 1.45; }
+.pair-screen textarea { width: 100%; min-height: 96px; font: 14px/1.4 ui-monospace, monospace; word-break: break-all; }
+.pair-screen .row { display: flex; gap: 10px; flex-wrap: wrap; }
+.pair-screen .row .btn { flex: 1 1 140px; }
+.pair-screen .err { color: var(--bad); min-height: 1.2em; }
+.pair-fp { font: 600 clamp(26px, 9vw, 40px)/1.2 ui-monospace, monospace; letter-spacing: .04em; text-align: center; padding: 16px 8px; border: 1px solid var(--line-strong); border-radius: 14px; background: var(--bg-raised); }
+.pair-fp small { display: block; font: 13px var(--display, sans-serif); letter-spacing: 0; color: var(--text-2); margin-top: 6px; }
+.phone-pw { display: flex; flex-direction: column; gap: 12px; padding: 4px 16px 16px; }
+.phone-pw label.chk { display: flex; gap: 10px; align-items: center; min-height: 44px; }
+.phone-pw .err { color: var(--bad); min-height: 1.2em; margin: 0; }
+
+/* The app lock cover: over everything until the phone's screen lock is passed. */
+.phone-lock { position: fixed; inset: 0; z-index: 2147483647; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; background: Canvas; color: CanvasText; }
+.phone-lock[hidden] { display: none; }
+.pair-host { font-size: 0.9em; opacity: 0.85; overflow-wrap: anywhere; }
+.phone-note { font-size: 0.85em; opacity: 0.8; margin: 6px 0 0; }

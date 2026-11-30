@@ -114,6 +114,7 @@ as Hermes Agent's and Claude Code's, and stays readable in a plain pipe.
 | `/cost` | tokens, cache rate and cost of this conversation |
 | `/verbose` | show tool arguments, results and reasoning |
 | `/theme name` | amber, ink, red, purple, neon-red, neon-purple, neon-green, mono |
+| `/key [provider]` | add or replace an API key (the first-run flow) |
 | `/doctor` | check keys, models, browser, Ollama host |
 | `/exit` | leave |
 
@@ -121,6 +122,68 @@ as Hermes Agent's and Claude Code's, and stays readable in a plain pipe.
 They are subcommands only as a word of their own: `cuse "search the web for x"` is a goal.
 While a run goes, only `/help`, `/verbose`, `/plan`, `/cost`, `/changes` and `/theme` work; the
 rest say they wait for the run to end.
+
+## First run (paste the key)
+
+A person with no setup types `cuse` and is asked for one thing: an API key. Nothing else to edit,
+no provider name to know, no restart.
+
+**When.** `cuse` (or `cuse "goal"`) starts in a terminal and no provider of the driver chain is
+usable: none has a key (environment, `.env` or `keys.dat`) and no Ollama answers. This is the
+app's `first_run` test narrowed to the driver (`cuse/tui/firstrun.py: needs_key`).
+
+**Flow.**
+```
+  Welcome to cuse.
+  Paste an API key to start: DeepSeek, OpenAI, OpenRouter or Anthropic.
+  It is kept encrypted on this PC and sent only to that provider.
+
+  Key (hidden):  ********
+  Got it: DeepSeek key, 35 characters. Checking...
+  ok DeepSeek key works. Driver model: deepseek-flash.
+  <banner, then the goal prompt, same process>
+```
+Echo is off (prompt_toolkit password prompt: stars, never the text); after the paste only the
+provider and the length are shown. The key goes to `store.set_key` (keys.dat, DPAPI) and nowhere
+else: not cuse.toml, `.env`, a log, the prompt history or a model's context. One check call goes
+to that provider's own address only, timeout 10 s, `GET <url>/models` (OpenRouter:
+`/auth/key`, which unlike `/models` looks at the key). A provider the home has no entry for gets
+one in cuse.toml (`[providers.<name>]`, no key in it). The driver (and any role whose chain has no
+usable provider) is set to the provider's default model only when it has none usable; a driver
+that already works is left alone. `--driver` is never changed.
+
+`/key` (in the conversation) and `cuse key [provider]` run the same flow to add or replace a key
+later, with "Paste a new key" as the welcome. Esc or Ctrl+C at the key prompt leaves:
+`No key saved. Run `cuse` again (or `cuse key`) when you have one.`
+
+**Provider detection** (only shapes that cannot be mistaken for another):
+
+| Key starts with / is | Provider | Default model |
+|---|---|---|
+| `sk-ant-` | anthropic | claude-sonnet-5-5 |
+| `sk-or-` | openrouter | anthropic/claude-sonnet-4.5 |
+| `sk-proj-`, `sk-svcacct-`, `sk-admin-`, or `sk-` + 48 letters/digits | openai | gpt-4.1 |
+| `sk-` + exactly 32 hex digits | deepseek | deepseek-flash |
+| anything else | unknown: one numbered choice (1 DeepSeek, 2 OpenAI, 3 OpenRouter, 4 Anthropic) | as above |
+
+**When the check fails** (one plain sentence and the fix, never a trace or a code):
+
+| Answer | Said | Then |
+|---|---|---|
+| 401, 403 | "DeepSeek did not accept that key. Check it was copied whole, then paste it again." | asks again, three tries |
+| no connection, timeout, 5xx | "Could not reach DeepSeek (no connection?). Save the key anyway? (y/N)" | `y` saves it unchecked, else asks again |
+| 402, 429 | "The key is real, but DeepSeek says the account has no credit or is over its limit. Saved. Add credit at <page>." | saved; carries on |
+
+**No key, no terminal.** With `--plain`, `--json`, `--quiet`, `NO_COLOR` or piped input or output
+there is never a prompt: one line on stderr, nothing on stdout, exit 1:
+`cuse: no API key is set. Run `cuse` with no arguments in a terminal to paste one.`
+
+**Done when** (all met on 1 Dec):
+- A fresh home, `cuse`, a pasted key and the goal prompt in one process; wrong key, no network and
+  quota each give their sentence.
+- The detection table, the flow with a fake provider check, the no-key lines of `--plain` and
+  `--json` and "the key is in no output, history, log or file but keys.dat" are tests.
+- A real run in a scratch `CUSE_HOME` with a wrong key is shown in the job's report.
 
 ## Ubuntu
 

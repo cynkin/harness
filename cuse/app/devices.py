@@ -28,13 +28,14 @@ import threading
 import time
 import unicodedata
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from . import seal
 from .. import limits as catalogue
 
 FILE = "devices.dat"
 LOG = ("runs", "remote-log.jsonl")
-LEVELS = ("watch", "answer", "start")
+LEVELS = ("watch", "answer", "start", "full")      # full: the phone app (docs/designs/phone-app.md)
 DEFAULT_LEVEL = "answer"
 RISKY = ("purchase", "credentials", "secret", "account", "system")   # answered from a phone only with its password
 PAIR_SECONDS = 120.0
@@ -51,6 +52,8 @@ PBKDF2_ITERATIONS = 600_000     # the PC's verifier when no Argon2id is at hand
 ARGON2 = {"time_cost": 3, "memory_cost": 65536, "parallelism": 4}     # memory in KiB
 MIN_PASSWORD = 8
 DEFAULT_PORT = 47615
+APP_PAIR_SECONDS = 150.0        # how long the relay keeps a pairing token (phone-app.md 8.3)
+COUNTER_START = -1             # a phone app's first message counter may be 0 or more
 VIAS = ("tailscale", "quick", "named")      # how the phone reaches the listener (reach.md 1b)
 CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"                   # no 0/O, 1/I
 CODE_LENGTH = 10
@@ -94,6 +97,29 @@ def unb64(text: str) -> bytes:
         raise ValueError("not base64")
     text = text.replace("+", "-").replace("/", "_").rstrip("=")
     return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def check_relay_url(url) -> str:
+    """The relay's address: "" or https://host[:port], or http://127.0.0.1:<port> for tests and
+    `wrangler dev`. No path, query, fragment or credentials. ValueError with a plain sentence."""
+    text = str(url or "").strip()
+    if not text:
+        return ""
+    bad = ValueError("The relay address is https://name (the address `wrangler deploy` printed), with no path.")
+    if len(text) > 200 or "?" in text or "#" in text or any(c.isspace() for c in text):
+        raise bad
+    parts = urlsplit(text)
+    try:
+        port = parts.port
+    except ValueError:
+        raise bad from None
+    if parts.username or parts.password or not parts.hostname or parts.path not in ("", "/"):
+        raise bad
+    if parts.scheme == "https":
+        return f"https://{parts.netloc.lower()}"
+    if parts.scheme == "http" and parts.hostname == "127.0.0.1" and port:
+        return f"http://127.0.0.1:{port}"
+    raise bad
 
 
 def fingerprint(public: bytes) -> str:
@@ -156,6 +182,7 @@ class Devices:
         self.lock = threading.RLock()
         self.pairings: dict[str, dict] = {}         # device id -> {code, created, expires, claimed}
         self.pair_fails = 0
+        self.watchers: list = []                    # callables told (without blocking) that devices or pairings changed
         self._keys: dict[str, bytes] = {}           # device id -> box key (memory only)
         self._seen_saved: dict[str, float] = {}
         self.data = self._load()
@@ -182,7 +209,15 @@ class Devices:
                 self._save()
         data.setdefault("devices", {})
         data.setdefault("remote", {})
+        data.setdefault("app", {})
         return data
+
+    def _changed(self) -> None:
+        for fn in list(self.watchers):
+            try:
+                fn()
+            except Exception:
+                pass
 
     def _save(self) -> None:
         if not self.crypt:
@@ -233,6 +268,41 @@ class Devices:
 
     def tunnel_token(self) -> str:
         return str(self.data.get("tunnel_token") or "")
+
+    # ---- the relay key and the phone app's settings (phone-app.md 8.1)
+
+    def _relay_key(self):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        with self.lock:
+            r = self.data.get("relay")
+            if not isinstance(r, dict) or not r.get("sk"):
+                sk = Ed25519PrivateKey.generate()
+                r = self.data["relay"] = {"sk": b64(sk.private_bytes_raw()), "pk": b64(sk.public_key().public_bytes_raw())}
+                self._save()
+            return Ed25519PrivateKey.from_private_bytes(unb64(r["sk"]))
+
+    def relay_public(self) -> bytes:
+        """The laptop's Ed25519 relay key (made at first use, kept here with DPAPI like the sealing key)."""
+        return self._relay_key().public_key().public_bytes_raw()
+
+    def relay_sign(self, message: bytes) -> bytes:
+        return self._relay_key().sign(bytes(message))
+
+    def room_id(self) -> str:
+        """base64url (no padding) of SHA-256 of the relay public key, first 32 characters."""
+        return b64(hashlib.sha256(self.relay_public()).digest())[:32]
+
+    def app_settings(self) -> dict:
+        a = self.data.get("app") or {}
+        return {"on": bool(a.get("on")), "relay": str(a.get("relay") or "")}
+
+    def set_app(self, **changes) -> dict:
+        with self.lock:
+            a = self.app_settings()
+            a.update({k: v for k, v in changes.items() if k in a})
+            self.data["app"] = a
+            self._save()
+            return self.app_settings()
 
     # ---- devices
 
@@ -297,7 +367,10 @@ class Devices:
                 rec["locked_until"] = self.clock() + min(most, first * (2 ** min(n, 16)))
                 rec["lockouts"], rec["fails"] = n + 1, 0
             self._save()
-            return self._locked(rec, self.clock())
+            locked = self._locked(rec, self.clock())
+        if locked:
+            self._changed()
+        return locked
 
     def accept_time(self, did: str, t) -> bool:
         """A message's time must be later than every one taken before from this device (kept in
@@ -313,6 +386,32 @@ class Devices:
             if rec is not None:
                 self._save()
             return True
+
+    def accept_counter(self, did: str, n) -> bool:
+        """The phone app's message counter: true only for an int above the last one taken from this
+        device (or pairing). Kept in devices.dat, so a restart does not reopen a replay."""
+        if not isinstance(n, int) or isinstance(n, bool) or n < 0 or n > 2 ** 53:
+            return False
+        with self.lock:
+            rec = self.data["devices"].get(str(did or ""))
+            target = rec if rec is not None else self._pairing(str(did or ""))
+            if target is None:
+                return False
+            if n <= int(target.get("n_seen", COUNTER_START)):
+                return False
+            target["n_seen"] = n
+            if rec is not None:
+                self._save()
+            return True
+
+    def peek_counter(self, did: str, n) -> bool:
+        """Would accept_counter take this n? Nothing is changed."""
+        if not isinstance(n, int) or isinstance(n, bool) or n < 0 or n > 2 ** 53:
+            return False
+        with self.lock:
+            rec = self.data["devices"].get(str(did or ""))
+            target = rec if rec is not None else self._pairing(str(did or ""))
+            return target is not None and n > int(target.get("n_seen", COUNTER_START))
 
     def note_seen(self, did: str) -> None:
         with self.lock:
@@ -333,7 +432,9 @@ class Devices:
             self._keys.pop(str(did or ""), None)
             if rec is not None:
                 self._save()
-            return rec is not None
+        if rec is not None:
+            self._changed()
+        return rec is not None
 
     def update(self, did: str, level=None, kinds=None, screenshots=None) -> dict:
         with self.lock:
@@ -342,7 +443,7 @@ class Devices:
                 raise KeyError("no such device")
             if level is not None:
                 if level not in LEVELS:
-                    raise ValueError("level is watch, answer or start")
+                    raise ValueError("level is watch, answer, start or full")
                 rec["level"] = level
             if kinds is not None:
                 if not isinstance(kinds, dict) or any(k not in RISKY or not isinstance(v, bool) for k, v in kinds.items()):
@@ -353,7 +454,9 @@ class Devices:
                     raise ValueError("screenshots is true or false")
                 rec["screenshots"] = screenshots
             self._save()
-            return self.public(rec)
+            out = self.public(rec)
+        self._changed()
+        return out
 
     # ---- the phone password
 
@@ -487,6 +590,7 @@ class Devices:
             for p in self.pairings.values():          # never the fingerprint: the person types it from the phone
                 c = p["claimed"]
                 out.append({"id": p["id"], "claimed": bool(c), "contested": bool(p.get("contested")),
+                            "app": bool(p.get("token")),
                             "name": c["name"] if c else "", "seconds_left": max(0, int(p["expires"] - now))})
             return out
 
@@ -494,7 +598,7 @@ class Devices:
         """Pair the phone that claimed `did`, when `check` is the first four characters of the
         fingerprint the phone shows. CONFIRM_TRIES wrong ones cancel the pairing."""
         if level not in LEVELS:
-            raise ValueError("level is watch, answer or start")
+            raise ValueError("level is watch, answer, start or full")
         with self.lock:
             p = self._pairing(str(did or ""))
             if p is not None and p.get("contested"):
@@ -518,16 +622,48 @@ class Devices:
             rec = {"id": p["id"], "name": c["name"], "pk": c["pk"], "level": level,
                    "kinds": {k: True for k in RISKY}, "screenshots": False, "paired": self.clock(),
                    "last_seen": None, "fails": 0, "lockouts": 0, "locked_until": None, "t_seen": p.get("t_seen") or 0,
+                   "n_seen": p.get("n_seen", COUNTER_START),
                    "password": None, "pw_fails": 0, "pw_locked": False}
             self.data["devices"][rec["id"]] = rec
             self._keys[rec["id"]] = c["key"]
             del self.pairings[p["id"]]
             self._save()
-            return self.public(rec)
+            out = self.public(rec)
+        self._changed()
+        return out
 
     def decline(self, did: str) -> bool:
         with self.lock:
-            return self.pairings.pop(str(did or ""), None) is not None
+            gone = self.pairings.pop(str(did or ""), None) is not None
+        if gone:
+            self._changed()
+        return gone
+
+    # ---- pairing the phone app over the relay (phone-app.md 8.3)
+
+    def start_app_pairing(self) -> dict:
+        """start_pairing's data plus a random pairing token the relay is told the hash of."""
+        out = self.start_pairing()
+        token = secrets.token_urlsafe(24)
+        with self.lock:
+            self.pairings[out["id"]]["token"] = token
+        self._changed()
+        return {**out, "token": token}
+
+    def app_pairings(self) -> dict[str, str]:
+        """token -> device id of each app pairing still waiting (a claimed one included)."""
+        with self.lock:
+            self._pairing("")
+            return {p["token"]: p["id"] for p in self.pairings.values() if p.get("token")}
+
+    def pairing_state(self, did: str) -> dict | None:
+        """What the relay client needs of a waiting pairing: whether it is claimed, by which key."""
+        with self.lock:
+            p = self._pairing(str(did or ""))
+            if p is None:
+                return None
+            c = p.get("claimed")
+            return {"claimed": bool(c), "pk": c["pk"] if c else "", "contested": bool(p.get("contested"))}
 
 
 # ---------------------------------------------------------------- the log

@@ -110,3 +110,10 @@ def test_a_new_plain_run_records_its_working_folder(running, tmp_path):
     assert cli.main(["--plain", "--workdir", str(work), "a", "goal"]) == 0
     assert running["session"].events()[0]["workdir"] == str(work.resolve())
     assert Session.newest(tmp_path / "runs" / "sessions", work) == running["session"].id
+
+
+@pytest.fixture(autouse=True)
+def _a_key_is_set(monkeypatch):
+    """These tests are about runs, not first run (test_cli_firstrun.py): a key counts as set."""
+    from cuse.tui import firstrun
+    monkeypatch.setattr(firstrun, "needs_key", lambda cfg: False)

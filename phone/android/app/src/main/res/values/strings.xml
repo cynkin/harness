@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">cuse</string>
+    <string name="title_activity_main">cuse</string>
+    <string name="package_name">app.cuse.phone</string>
+    <string name="custom_url_scheme">app.cuse.phone</string>
+</resources>

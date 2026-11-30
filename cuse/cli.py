@@ -76,7 +76,7 @@ def ask_user(question: str, options: list[str] | None = None, multi: bool = Fals
         return ""
 
 
-SUBCOMMANDS = ("sessions", "search", "doctor", "schedule", "run-scheduled", "stats", "policy", "trust", "config", "profiles", "mcp", "plugin", "hooks", "skills")
+SUBCOMMANDS = ("sessions", "search", "doctor", "schedule", "run-scheduled", "stats", "policy", "trust", "config", "profiles", "mcp", "plugin", "hooks", "skills", "key")
 
 
 def main(argv=None) -> int:
@@ -153,6 +153,10 @@ def main(argv=None) -> int:
         parser.error(str(e))
     if drawn(args):
         return terminal(args, cfg, carried)
+    from .tui import firstrun
+    if firstrun.needs_key(cfg):                     # no prompt here: a script may be reading
+        print(firstrun.NO_KEY_LINE, file=sys.stderr)
+        return 1
 
     follow_up = None
     if carried is not None:
@@ -250,6 +254,10 @@ def terminal(args, cfg, carried: Session | None = None) -> int:
     conv = Conversation(cfg, workdir=args.workdir or Path.cwd(), theme=args.theme,
                         verbose=args.verbose, show_banner=False if args.no_banner else None,
                         yes=args.yes, ticks=ticks(args, cfg))
+    from .tui import firstrun
+    if firstrun.needs_key(cfg):                     # first run: paste the key, then straight on
+        if not firstrun.flow(conv, change_driver=not args.driver):
+            return 1 if (args.goal or args.resume or carried) else 0
     if carried is not None:
         goal = " ".join(args.goal).strip()
         if not carried.ended() and not goal:
@@ -270,6 +278,8 @@ def subcommand(name: str, rest: list[str]) -> int:
         return schedule_command(name, rest)
     if name == "stats":
         return stats_command(rest)
+    if name == "key":
+        return key_command(rest)
     if name == "policy":
         return policy_command(rest)
     if name == "trust":
@@ -319,6 +329,22 @@ def subcommand(name: str, rest: list[str]) -> int:
     rows = commands.doctor_rows(cfg)
     console.print(Padding(commands.doctor_table(rows, th.marks), (1, 0, 1, 2)))
     return 0 if all(ok is not False for _, ok, _ in rows) else 1
+
+
+def key_command(rest: list[str]) -> int:
+    """`cuse key [provider]`: add or replace an API key (the first-run flow, docs/designs/terminal.md)."""
+    from .tui import firstrun
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print("cuse key needs a terminal: it asks for the key with the screen hidden.", file=sys.stderr)
+        return 2
+    forced = rest[0].lower() if rest else None
+    if forced and forced not in firstrun.PROVIDERS:
+        print(f"usage: cuse key [{'|'.join(firstrun.CHOICE)}]", file=sys.stderr)
+        return 2
+    from .tui.app import Conversation
+    cfg = config_module.load()
+    conv = Conversation(cfg, show_banner=False)
+    return 0 if firstrun.flow(conv, forced=forced, replace=True) else 1
 
 
 def stats_command(rest: list[str], root: Path | None = None) -> int:

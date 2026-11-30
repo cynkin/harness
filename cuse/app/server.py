@@ -41,7 +41,25 @@ TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
          ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png",
          ".ico": "image/x-icon", ".woff2": "font/woff2", ".txt": "text/plain; charset=utf-8"}
 # Files /file never serves, wherever they are: keys and secrets.
-SECRET_NAMES = re.compile(r"^(keys\.dat|\.env(\..*)?|.*\.(pem|key|pfx|p12|kdbx)|id_(rsa|ed25519|ecdsa)(\.pub)?)$", re.I)
+SECRET_NAMES = re.compile(r"^(keys\.dat|\.env(\..*)?|.*\.(pem|key|pfx|p12|kdbx)|id_(rsa|ed25519|ecdsa)(\.pub)?"
+                          r"|\.git-credentials|\.netrc|_netrc|\.pgpass|\.npmrc|\.pypirc)$", re.I)
+# Names that are secrets only inside a certain folder: .aws/credentials, .docker/config.json.
+SECRET_IN_DIR = {"credentials": ".aws", "config.json": ".docker"}
+
+
+def hidden_file(path: Path, phone: bool = False) -> str:
+    """Why /file never shows `path`, or "". On the phone path the gate's own checks for secrets and
+    credential stores (gate.secret_path) run on the resolved path as well."""
+    if SECRET_NAMES.match(path.name):
+        return "That file holds secrets; it is not shown."
+    folder = SECRET_IN_DIR.get(path.name.lower())
+    if folder and folder in {p.lower() for p in path.parts[:-1]}:
+        return "That file holds secrets; it is not shown."
+    if phone:
+        from .. import gate
+        if gate.secret_path(path):
+            return "That file holds secrets or logins; it is not shown on the phone."
+    return ""
 
 
 def _limit(key: str, default):
@@ -340,12 +358,14 @@ class Routes:
 
     def __init__(self):
         self.table: list[tuple[str, re.Pattern, object]] = []
+        self.patterns: list[str] = []           # the pattern string of each table row ("/api/sessions/{sid}/stop")
 
     def __call__(self, method: str, pattern: str):
         regex = re.compile("^" + re.sub(r"\{(\w+)\}", r"(?P<\1>[^/]+)", pattern) + "$")
 
         def add(fn):
             self.table.append((method, regex, fn))
+            self.patterns.append(pattern)
             return fn
         return add
 
@@ -354,6 +374,14 @@ class Routes:
             found = regex.match(path)
             if found and m == method:
                 return fn, {k: unquote(v) for k, v in found.groupdict().items()}
+        return None
+
+    def match_full(self, method: str, path: str):
+        """Like match, with the route's pattern string too: (fn, params, pattern) or None."""
+        for (m, regex, fn), pattern in zip(list(self.table), list(self.patterns)):
+            found = regex.match(path)
+            if found and m == method:
+                return fn, {k: unquote(v) for k, v in found.groupdict().items()}, pattern
         return None
 
 
@@ -588,8 +616,10 @@ def read_file(app, sid, query, **_):
     if not any(path == f or f in path.parents for f in folders) \
             and str(path) not in {a["path"] for a in app.runs.artifacts(sid)}:     # a file the run wrote
         raise ApiError(403, "Only files under the session's folder or its working folder, or files the run wrote.")
-    if SECRET_NAMES.match(path.name):
-        raise ApiError(403, "That file holds secrets; it is not shown.")
+    from .runs import from_full_phone
+    why = hidden_file(path, phone=from_full_phone())
+    if why:
+        raise ApiError(403, why)
     if not path.is_file():
         raise ApiError(404, "No such file.")
     size = path.stat().st_size
@@ -1083,6 +1113,64 @@ def devices_remote(app, body, **_):
         r.stop()
     _pc_log(app, "remote settings", **{k: v for k, v in settings.items()})
     return devices_list(app)
+
+
+# The phone app over the owner's relay (docs/designs/phone-app.md). Before "/api/devices/{did}".
+
+def _relay(app):
+    from . import relay_client
+    return relay_client.for_app(app)
+
+
+@route("GET", "/api/devices/app")
+def devices_app(app, **_):
+    return _relay(app).status()
+
+
+@route("PUT", "/api/devices/app")
+def devices_app_set(app, body, **_):
+    """{on?, relay?}: saved, then the relay connection is started, restarted or stopped to match."""
+    from .devices import check_relay_url
+    c = _relay(app)
+    before = app.devices.app_settings()
+    changes = {}
+    if "relay" in body:
+        try:
+            changes["relay"] = check_relay_url(body["relay"])
+        except ValueError as e:
+            raise ApiError(400, str(e)) from None
+    if "on" in body:
+        if not isinstance(body["on"], bool):
+            raise ApiError(400, "on is true or false.")
+        changes["on"] = body["on"]
+    settings = app.devices.set_app(**changes)
+    if settings["on"]:
+        if not c.running or settings["relay"] != before["relay"]:
+            try:
+                c.start()
+            except ValueError as e:
+                app.devices.set_app(on=False)
+                raise ApiError(409, str(e)) from None
+    else:
+        c.stop()
+    _pc_log(app, "phone app settings", **settings)
+    return c.status()
+
+
+@route("POST", "/api/devices/app/pair")
+def devices_app_pair(app, **_):
+    """A one-time code and token, and the link the phone app scans: cuse://pair#<base64url JSON>."""
+    from .devices import b64
+    c = _relay(app)
+    s = app.devices.app_settings()
+    if not s["on"] or not s["relay"] or not c.running:
+        raise ApiError(409, "Turn on the phone app and give the relay address first.")
+    p = app.devices.start_app_pairing()
+    pairing = json.dumps({"v": 2, "r": s["relay"], "m": app.devices.room_id(), "k": p["pc"], "p": p["token"], "c": p["code"]},
+                         separators=(",", ":"))
+    _pc_log(app, "pairing started (phone app)", pairing=p["id"])
+    return {"id": p["id"], "code": p["code"], "link": "cuse://pair#" + b64(pairing.encode("utf-8")),
+            "expires": time.time() + p["expires_in"], "expires_in": p["expires_in"]}
 
 
 @route("POST", "/api/devices/pair")
@@ -1596,11 +1684,15 @@ def serve(app: App, port: int = 0) -> ThreadingHTTPServer:
     except Exception:  # noqa: BLE001  (a config that cannot be read now is read again per request)
         pass
     threading.Thread(target=server.serve_forever, daemon=True, name="cuse-app-server").start()
+    from . import relay_client
+    relay_client.start_if_on(app)               # the phone app's relay connection, only when turned on in Settings
     return server
 
 
 def shutdown(app: App, server: ThreadingHTTPServer, wait: float = 5.0) -> None:
     """Stop the runs (each closes what it opened), end the streams, close the socket."""
+    if getattr(app, "relay", None) is not None:
+        app.relay.stop()
     if app.remote is not None:
         app.remote.stop()
     if app.telegram is not None:

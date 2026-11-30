@@ -1,0 +1,7 @@
+{
+  "appId": "app.cuse.phone",
+  "appName": "cuse",
+  "webDir": "www",
+  "android": { "allowMixedContent": false, "captureInput": true },
+  "server": { "androidScheme": "https" }
+}

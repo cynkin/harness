@@ -105,3 +105,10 @@ def test_sessions_subcommand_lists(monkeypatch, tmp_path, capsys):
     assert cli.main(["sessions"]) == 0
     out = capsys.readouterr().out
     assert s.id in out and "done" in out and "tidy the folder" in out
+
+
+@pytest.fixture(autouse=True)
+def _a_key_is_set(monkeypatch):
+    """These tests are about runs, not first run (test_cli_firstrun.py): a key counts as set."""
+    from cuse.tui import firstrun
+    monkeypatch.setattr(firstrun, "needs_key", lambda cfg: False)

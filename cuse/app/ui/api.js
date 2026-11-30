@@ -3,13 +3,15 @@ const params = new URLSearchParams(location.search);
 const hash = new URLSearchParams(location.hash.replace(/^#/, ''));
 const TOKEN = params.get('token') || hash.get('token') || '';
 
-export const hasToken = () => !!TOKEN;
+// In the phone app the page sets globalThis.CUSE_TRANSPORT (transport.js) and nothing below uses fetch.
+export const hasToken = () => !!TOKEN || !!globalThis.CUSE_TRANSPORT;
 
 export class ApiError extends Error {
   constructor(message, status) { super(message); this.status = status; }
 }
 
 export async function api(method, path, body) {
+  if (globalThis.CUSE_TRANSPORT) return globalThis.CUSE_TRANSPORT.api(method, path, body);
   let res;
   try {
     res = await fetch(path, {
@@ -37,13 +39,14 @@ export const del = (p) => api('DELETE', p);
 export const enc = encodeURIComponent;
 
 /** A GET whose body is read as a stream, with the token in the header (the browser pane's frames). */
-export const fetchStream = (path, signal) => fetch(path, { headers: { 'X-Cuse-Token': TOKEN }, signal, cache: 'no-store' });
+export const fetchStream = (path, signal) => globalThis.CUSE_TRANSPORT ? globalThis.CUSE_TRANSPORT.fetchStream(path, signal) : fetch(path, { headers: { 'X-Cuse-Token': TOKEN }, signal, cache: 'no-store' });
 
 /**
  * Opens /api/stream and keeps it open. onMessage(obj) for each message; onState('open'|'lost')
  * when the connection changes. A dropped stream is retried with a growing delay.
  */
 export function openStream(onMessage, onState) {
+  if (globalThis.CUSE_TRANSPORT) return globalThis.CUSE_TRANSPORT.openStream(onMessage, onState);
   let es = null, delay = 1000, timer = null, wasLost = false;
   const connect = () => {
     es = new EventSource(`/api/stream?token=${encodeURIComponent(TOKEN)}`);

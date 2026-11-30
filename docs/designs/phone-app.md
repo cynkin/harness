@@ -229,3 +229,81 @@ existing one) and the phone's X25519 key, exactly as `mobile.md` 25 Nov. JSON in
 Interface between laptop and router: `phone_router.Router(app, devices)`, with
 `router.handle(did, rec, msg, send)` for one opened message (`send(dict)` seals and sends to that
 device) and `router.closed(did)` when its socket goes; it subscribes and unsubscribes the hub itself.
+
+## As built (1 Dec 2026)
+
+Files: `relay/` (Worker, `Room` and `Registry` Durable Objects, 15 vitest tests), `cuse/app/relay_client.py`,
+`cuse/app/phone_router.py`, `cuse/app/devices.py` (level `full`, the Ed25519 relay key, `room_id`, app
+settings, `accept_counter`, app pairings), `server.Routes.match_full`, `/api/devices/app*`, Settings ›
+Devices › Phone app, `cuse/app/ui/transport.js` (+ a switch in `api.js`), `phone/` (web-extra, build-web,
+Capacitor project, `build-apk.ps1`). Tests: `test_phone_router.py` (40), `test_relay_client.py` (17) with
+`tests/harness/fake_relay.py`, `phone/test/` (18), `relay/test/` (15).
+
+Changes from the plan above:
+- **Capacitor 8.6.3**, not 9: Capacitor 9's CLI needs Node 24 and this PC has Node 22. Android minimum
+  is 8.0 (API 26; the QR scanner needs it, and the box needs a WebView with X25519 anyway); target 36.
+  `phone/build-apk.ps1` needs the Android SDK and a JDK 21 (`%LOCALAPPDATA%\cuse-build\jdk-21*`).
+- **The phone's key** is a non-extractable WebCrypto X25519 key in the app's WebView storage (as the
+  PWA), not the Android Keystore; Android backup is off (`allowBackup="false"`) so it is never copied
+  off the phone.
+- **Route classes:** 101 routes: 68 open, 13 password, 16 laptop, 4 conditional (start, resume, follow-up:
+  password with the sign-ins or administrator tick or `goal` mode, also when the run being continued had
+  them; answering a request: "always", or a yes to a kind `remote.needs_password` names). A route with no
+  class is laptop-only, and a test fails until it is classified. Any `PUT /api/settings` needs the
+  password (a harmless subset can be opened later).
+- **Replies over 48 KB**, JSON too, come as a `res` header plus `res_part` pieces; base64 everywhere is
+  url-safe without padding (the relay's sign-in uses standard base64, as `atob` reads it).
+- **Answers that need the password:** a yes from the phone to an approval of a kind ranked above a risky
+  one (a delete, say) asks for the phone password, as `mobile.md` rules for the Start level. A wrong
+  password asks again with the reason; five lock it until the laptop turns it on again.
+- **Bye reasons:** `unpaired` (the phone forgets the pairing), `locked`, `level`, `refused`, `declined`.
+- **The relay:** until the laptop has claimed its room, anyone who knows the relay address could take
+  the `MAX_ROOMS` slots (they read nothing; the fix is to redeploy). `relay/.npmrc` sets
+  `legacy-peer-deps` (npm crashed without it).
+
+Tried live on 1 Dec (all on this PC: `wrangler dev --local` running the real Worker, the cuse app with
+the real home, the phone app's web part in a 375×812 browser tab): the laptop signed in to the Worker;
+pairing by link, fingerprint typed at the laptop, level Full; a goal started from the phone ran on the
+laptop and streamed back (`from_phone` in its start event and app.json; the start in remote-log.jsonl);
+reload kept the pairing; a protected change (limits) asked for the password, a wrong one was refused,
+logged and asked again, the right one went through; laptop-only routes refused; none of the laptop's
+API keys in 14 settings and state replies (checked by hash); a delete approval answered from the phone
+(with the password) and the run finished; the run's side panels and the file preview opened full
+screen; unpairing at the laptop put the phone back on its pairing screen in 3.1 s. Phone layout fixes
+made from that try: the new-task bar's Start button pushed off screen, the side panels beside the
+conversation, the run list drawer cut to half height and its buttons over the titles, the title bar's
+task-list button hidden, half-width drawers.
+
+Not tried yet: the APK on a real phone; the Worker deployed on Cloudflare; QR scanning and the
+`cuse://` deep link (they need the device); the browser pane's live frames over the relay; "Stay
+connected" and notifications, and APK updates from the laptop (section 7, steps 5 and 6, not built).
+
+### After the second builder's security review (1 Dec)
+
+Two high, seven medium and seven low findings, all fixed (tests: `test_phone_review.py`, 31;
+`phone/test/hardening.test.mjs`; four more relay tests):
+- **Starting again from a prompt** of a run that had the administrator or sign-ins tick or goal mode
+  needs the password. **Goal mode and the ticks are judged on the effective settings** (a profile or
+  the default mode), and `Runs` itself refuses them from a Full phone unless the router checked a
+  proof for that request (`guard_full_phone`, `PROOF_CHECKED`), so no route can skip it.
+- **Secret approvals** have their arguments hidden as on the Start level; **notes and task messages
+  from the phone** are `from_phone`; the **file route** refuses credential files (more names on the
+  desktop too, the gate's credential checks on the phone); a **working folder or a new workspace**
+  outside the known ones needs the password.
+- **"Remember for 5 minutes" is a grant held by the laptop** (in memory, 300 s, ended by a wrong
+  password, unpairing, a level change, a lock, a changed password or the phone going offline); the
+  phone keeps no proof after the request that used it, refuses weak password settings
+  (< 600 000 iterations, < 16-byte salt) and pins the first salt.
+- **Command lines** (MCP servers, hooks) and every string on the phone path have secret flags,
+  `NAME=value` assignments, URL query values and `user:pass@` masked.
+- **Replays by the relay:** every laptop message carries an epoch (`e`, new per relay connection),
+  and each stream a phone nonce (`c`); the pairing counter moves only after a claim by that key.
+- **Pairing links only fill the box** and show the relay's host; pairing starts on a tap; relays must
+  be https (127.0.0.1, localhost, 10.0.2.2 for development).
+- **The phone:** an app lock (fingerprint or the phone's PIN) when the app opens and after 5 minutes
+  away (`@aparajita/capacitor-biometric-auth` 10.0.0); no backup and no device-to-device copy of its
+  data (`dataExtractionRules`); a Content-Security-Policy; agent pages shown without scripts.
+- **The relay:** an unsigned laptop socket is closed after 10 s, at most 4 per room; `OWNER_ROOM`
+  locks the relay to one room (Settings › Devices › Phone app shows the room id).
+- Section 4's "Android Keystore" is not used: the phone's key is a non-extractable WebCrypto key in
+  the app's own storage, protected by the app lock and the no-backup rules.

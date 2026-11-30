@@ -707,6 +707,16 @@ def c_doctor(conv, arg):
     _out(conv, doctor_table(doctor_rows(conv.cfg), conv.theme.marks))
 
 
+def c_key(conv, arg):
+    """/key [provider]: add or replace an API key (the first-run flow)."""
+    from . import firstrun
+    forced = arg.strip().lower() or None
+    if forced and forced not in firstrun.PROVIDERS:
+        conv.say(f"Providers: {', '.join(firstrun.CHOICE)}. /key alone works it out from the key.", "warn")
+        return
+    firstrun.flow(conv, forced=forced, replace=True)
+
+
 def c_schedule(conv, arg):
     """The schedules, read-only: `cuse schedule add|remove` changes them."""
     from .. import schedule
@@ -773,6 +783,7 @@ COMMANDS = {
     "compact": ("[what to keep]", "shorten the history now", c_compact),
     "verbose": ("", "show tool arguments, results and reasoning", c_verbose),
     "theme": ("amber|ink|red|purple|neon-red|neon-purple|neon-green|mono", "the colours", c_theme),
+    "key": ("[provider]", "add or replace an API key", c_key),
     "doctor": ("[security]", "check keys, models, browser, Ollama; security: the setup's risks", c_doctor),
     "schedule": ("", "the scheduled runs (read-only)", c_schedule),
     "exit": ("", "leave", c_exit),

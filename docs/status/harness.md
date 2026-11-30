@@ -614,3 +614,18 @@ Still not tried: uninstall (needs the owner's UAC click), a real MCP OAuth serve
 or mail sites (the owner's call), the phone and Telegram (deferred).
 Open: the first held drag after a page load can cost ~1 s per move (budgeted, not solved); the
 slider run said done with Solved as its last title, not Saved.
+
+## 1 Dec: the phone app (docs/designs/phone-app.md)
+
+- Built: `relay/` (Cloudflare Worker), `cuse/app/relay_client.py`, `cuse/app/phone_router.py`, the
+  `full` device level, Settings › Devices › Phone app, `cuse/app/ui/transport.js`, `phone/` (Capacitor 8
+  Android project, debug APK 39 MB).
+- Tested: 40 router tests, 17 relay-client tests (fake relay), 18 phone transport/build tests, 15 Worker
+  tests (vitest, workers pool); full suite.
+- Tried live on this PC with the real Worker under `wrangler dev`: pairing, a goal from the phone,
+  live events, password-protected change (wrong and right), laptop-only refusals, no API key in replies,
+  an approval answered from the phone, side panels and file preview, unpairing in 3.1 s. Six phone
+  layout problems found and fixed.
+- Untried: the APK on a real phone, the deployed Worker, QR scan and deep link, pane frames over the
+  relay. Not built: notifications ("Stay connected"), APK updates from the laptop.
+

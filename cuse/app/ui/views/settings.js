@@ -703,6 +703,8 @@ async function signins() {
 // --- Devices (docs/designs/mobile.md, reach.md 1): the phone remote, set only here ---
 
 const LEVEL_WORDS = [['watch', 'Watch'], ['answer', 'Answer'], ['start', 'Start']];
+const APP_LEVEL_WORDS = [...LEVEL_WORDS, ['full', 'Full']];
+const FULL_HINT = 'Full is for the phone app: every screen and action of this app, settings included. Secret values never reach the phone, and the riskiest changes need the phone password.';
 const LEVEL_HINT = 'Start adds new goals, resume and follow-up from the phone: always in ask mode, in a folder from your workspaces, never with sign-ins, administrator commands or bot checks.';
 let devicePoll = null;
 
@@ -808,7 +810,7 @@ async function devices() {
   // first four characters from the phone, so a phone that is not theirs cannot be confirmed by a glance.
   let drawn = '';
   const drawPending = (rows) => {
-    const shown = rows.filter((p) => p.claimed || p.contested);
+    const shown = rows.filter((p) => !p.app && (p.claimed || p.contested));
     const key = shown.map((p) => `${p.id}:${p.claimed}:${p.contested}`).join('|');
     if (key === drawn) return;                     // redrawn only on a change: what is typed stays
     drawn = key;
@@ -845,10 +847,102 @@ async function devices() {
     h('li', null, h('span', { class: 'muted' }, new Date(e.t * 1000).toLocaleString()), ' ', e.name ? `${e.name}: ` : (e.by === 'pc' ? 'PC: ' : e.by === 'telegram' ? 'Telegram: ' : ''), e.action,
       e.session ? ` (${e.session})` : ''))) : h('p', { class: 'small muted' }, 'Nothing yet.'))).catch(() => {});
 
-  clear(slot, remoteBlock,
+  clear(slot, await phoneAppBlock(reload),
+    remoteBlock,
     section('Pair a phone', h('div', { class: 'row' }, startPair), pairSlot, pendingSlot),
     section('Paired phones', list),
     section('What phones did', logSlot));
+}
+
+// The phone app over the owner's own relay (docs/designs/phone-app.md): address, switch, status, pairing.
+async function phoneAppBlock(reload) {
+  let a;
+  try { a = await get('/api/devices/app'); } catch (e) { return section('Phone app', errorBox(e)); }
+  const on = h('input', { type: 'checkbox', checked: a.on, disabled: !a.allowed });
+  const relay = h('input', { class: 'input mono', type: 'text', value: a.relay, spellcheck: 'false', placeholder: 'https://cuse-relay.your-name.workers.dev', 'aria-label': 'Relay address' });
+  const err = h('p', { class: 'error-text', role: 'alert', hidden: true });
+  const save = button('Save', async () => {
+    save.disabled = true; err.hidden = true;
+    try { await put('/api/devices/app', { relay: relay.value.trim(), on: on.checked }); toast('Phone app saved'); reload(); }
+    catch (x) { err.textContent = x.message; err.hidden = false; save.disabled = false; }
+  }, { kind: 'primary' });
+  const statusLine = h('p', { class: 'small muted' });
+  const showStatus = (s) => {
+    statusLine.className = s.on && !s.connected ? 'small warn-text' : 'small muted';
+    statusLine.textContent = !s.on ? (s.error ? `Off: ${s.error}` : 'Off.')
+      : s.connected ? `Connected to the relay. ${s.phones === 1 ? '1 phone is' : `${s.phones} phones are`} online.`
+      : `Not connected yet.${s.error ? ' ' + s.error : ''}`;
+  };
+  showStatus(a);
+  const pairSlot = h('div');
+  const pendingSlot = h('div');
+  let timer = null;
+  const stop = () => { clearInterval(timer); timer = null; };
+  let drawn = '';
+  const drawPending = (rows) => {
+    const shown = rows.filter((p) => p.app && (p.claimed || p.contested));
+    const key = shown.map((p) => `${p.id}:${p.claimed}:${p.contested}`).join('|');
+    if (key === drawn) return;
+    drawn = key;
+    clear(pendingSlot, shown.map((p) => {
+      if (p.contested) {
+        return h('div', { class: 'pair-confirm', role: 'alert' },
+          h('p', { class: 'warn-text' }, 'Two phones used this code, so neither is paired. Make a new code.'));
+      }
+      let level = 'full';
+      const check = h('input', { class: 'input mono', type: 'text', maxlength: '4', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'First four characters of the phone’s code', placeholder: 'ABCD' });
+      const cerr = h('p', { class: 'error-text', role: 'alert', hidden: true });
+      return h('div', { class: 'pair-confirm', role: 'group', 'aria-label': `Pair with ${p.name}?` },
+        h('p', null, h('b', null, `Pair with ${p.name}?`), ' Type the first four characters of the code the phone shows. If you did not just pair a phone, decline.'),
+        field('Code from the phone', check),
+        field('Level', segmented('Level', APP_LEVEL_WORDS, level, (v) => { level = v; }), FULL_HINT),
+        cerr,
+        h('div', { class: 'row' },
+          button('Pair', async () => {
+            cerr.hidden = true;
+            try { await post(`/api/devices/pairing/${enc(p.id)}/confirm`, { level, check: check.value }); toast(`${p.name} paired`); stop(); clear(pairSlot); reload(); }
+            catch (x) { cerr.textContent = x.message; cerr.hidden = false; drawn = ''; }
+          }, { kind: 'primary' }),
+          button('Decline', async () => { try { await del(`/api/devices/pairing/${enc(p.id)}`); toast('Declined'); stop(); clear(pairSlot); reload(); } catch (x) { fail(x); } }, { kind: 'quiet' })));
+    }));
+  };
+  const startPair = button('Pair the phone app', async () => {
+    try {
+      const p = await post('/api/devices/app/pair');
+      let left = Math.round(p.expires_in);
+      const count = h('span', { class: 'small muted' });
+      const tick = () => { count.textContent = left > 0 ? `This code works for ${left} s more, once.` : 'This code has run out. Make a new one.'; left -= 1; };
+      tick();
+      const linkText = h('p', { class: 'mono small wrap', hidden: true }, p.link);
+      const showLink = button('Show link', () => { linkText.hidden = !linkText.hidden; showLink.querySelector('span').textContent = linkText.hidden ? 'Show link' : 'Hide link'; }, { kind: 'quiet small' });
+      clear(pairSlot, h('div', { class: 'pair-box' }, qrSvg(p.link),
+        h('div', { class: 'pair-text' },
+          h('p', null, 'Open the cuse phone app and scan this, or copy the link into it. The app then shows a code; type its first four characters here to pair.'),
+          h('div', { class: 'row' }, button('Copy', async () => { await copyText(p.link); toast('Link copied'); }, { kind: 'quiet small' }), showLink),
+          linkText, count)));
+      stop();
+      timer = setInterval(async () => {
+        if (!document.contains(pendingSlot)) { stop(); return; }
+        tick();
+        try { const d = await get('/api/devices'); drawPending(d.pending); if (left < -130) stop(); } catch { /* keep trying */ }
+      }, 1000);
+    } catch (x) { fail(x); }
+  }, { kind: 'primary', disabled: !a.on || !a.relay });
+  // The status line follows the connection while the page is open.
+  const watch = setInterval(async () => {
+    if (!document.contains(statusLine)) { clearInterval(watch); return; }
+    try { showStatus(await get('/api/devices/app')); } catch { /* keep trying */ }
+  }, 3000);
+  return section('Phone app',
+    h('p', { class: 'muted' }, 'The phone app does everything this app does, from the phone. It reaches this PC through a small relay on your own Cloudflare account (deploy it once with ',
+      h('code', null, 'npx wrangler deploy'), ' in the relay folder). Every message is sealed end to end, so the relay cannot read or change any of them.'),
+    a.allowed ? null : orgNote(),
+    h('label', { class: 'check' }, on, h('span', null, 'Let the phone app reach this PC')),
+    h('div', { class: 'signin-form' }, field('Relay address', relay, 'The https address `wrangler deploy` printed. Nothing else: no path.'), err, h('div', { class: 'row' }, save)),
+    statusLine,
+    a.room ? h('p', { class: 'small muted' }, 'This PC’s room on the relay: ', h('code', null, a.room),
+      ' (to lock the relay to this PC, set OWNER_ROOM to it and deploy again; see relay/README.md).') : null,
+    h('div', { class: 'row' }, startPair), pairSlot, pendingSlot);
 }
 
 function deviceRow(d, kinds, reload) {
@@ -861,8 +955,8 @@ function deviceRow(d, kinds, reload) {
   return h('div', { class: 'device-card' },
     h('div', { class: 'row' }, h('b', null, d.name), d.locked ? h('span', { class: 'strip-badge' }, `Shut out until ${new Date(d.locked_until * 1000).toLocaleTimeString()}: boxes that did not open`) : null,
       h('span', { class: 'small muted' }, `Last seen ${seen}`), h('span', { class: 'small muted mono' }, d.fingerprint)),
-    field('Level', segmented(`Level of ${d.name}`, LEVEL_WORDS, d.level,
-      (v) => act(() => put(`/api/devices/${enc(d.id)}`, { level: v }), 'Level saved')()), LEVEL_HINT),
+    field('Level', segmented(`Level of ${d.name}`, APP_LEVEL_WORDS, d.level,
+      (v) => act(() => put(`/api/devices/${enc(d.id)}`, { level: v }), 'Level saved')()), LEVEL_HINT + ' ' + FULL_HINT),
     h('div', null,
       h('p', { class: 'small muted' }, d.password.set
         ? (d.password.locked ? 'Phone password: five wrong tries; risky answers from this phone are off.' : 'Phone password set: purchases, sign-in secrets, accounts and system changes can be allowed from this phone with it.')

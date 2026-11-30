@@ -1,0 +1,17 @@
+{
+  "name": "cuse-relay",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "cuse phone relay: a Cloudflare Worker that passes sealed frames between the laptop and the phone app",
+  "scripts": {
+    "test": "vitest run",
+    "deploy": "wrangler deploy",
+    "dev": "wrangler dev --local"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "1.10.1",
+    "vitest": "4.1.12",
+    "wrangler": "4.169.1"
+  }
+}

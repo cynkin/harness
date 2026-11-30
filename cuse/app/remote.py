@@ -71,7 +71,7 @@ TAILNET = ipaddress.ip_network("100.64.0.0/10")
 
 def _text_cap() -> int:
     return int(_limit("remote.text_chars", TEXT_CAP))
-LEVEL_RANK = {"watch": 0, "answer": 1, "start": 2}
+LEVEL_RANK = {"watch": 0, "answer": 1, "start": 2, "full": 3}     # full (the phone app) is at least start on this old path
 OPS = {"hello": "watch", "sessions": "watch", "events": "watch", "wait": "watch",
        "answer": "answer", "message": "answer", "pause": "answer", "stop": "answer",
        "start_options": "start", "start": "start", "resume": "start", "follow_up": "start"}

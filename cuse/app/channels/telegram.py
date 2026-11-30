@@ -50,7 +50,7 @@ def _text_cap() -> int:
 FILE = "channels.dat"
 DEFAULT_API = "https://api.telegram.org"
 DEFAULT_LEVEL = "answer"
-LEVEL_RANK = {"watch": 0, "answer": 1, "start": 2}
+LEVEL_RANK = {"watch": 0, "answer": 1, "start": 2, "full": 2}   # full (the phone app) is start here
 ANSWER_CAP = None               # a run's answer, as sent: None sends it whole, in parts (telegram.answer_chars)
 MESSAGE_CAP = 4000              # one message; Telegram takes 4096 characters (telegram.message_chars, at most 4096)
 POLL_SECONDS = 25.0             # getUpdates' long poll
