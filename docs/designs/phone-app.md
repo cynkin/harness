@@ -149,3 +149,83 @@ same handlers, but every route must be in exactly one class, or the phone gets "
 - The relay's storage and logs hold no readable content (checked by reading what it receives).
 - Unpairing cuts the phone off within five seconds.
 - The second builder's security review is done and its findings fixed.
+
+## 8. Wire protocol (the contract every piece builds to)
+
+### 8.1 Relay frames (JSON text WebSocket frames, 96 KB at most)
+
+Connect: `wss://<relay>/room/<room>?role=pc`, `?role=phone&device=<did>` or `?role=pair&pair=<token>`.
+
+- **Room id** = base64url (no padding) of SHA-256 of the laptop's Ed25519 relay public key, first
+  32 characters.
+- **PC sign-in.** The relay sends `{"t":"challenge","n":<b64 32 random bytes>}`. The PC answers
+  `{"t":"auth","key":<b64 Ed25519 public>,"sig":<b64 signature of "cuse-relay-v1:"+room+":"+n>}`.
+  The key must hash to the room id; the first key that signs in owns the room (kept in the room's
+  storage), and a later sign-in must be the same key. Then `{"t":"ok"}`. Nothing else is taken from
+  a PC socket before `ok`. A new signed-in PC socket replaces the old one.
+- **Rooms per relay:** at most `MAX_ROOMS` (env, default 3) owner keys, kept in one registry object.
+- **Allowed devices.** PC → relay `{"t":"devices","ids":[h…]}` and `{"t":"pairing","ids":[h…]}`
+  where h = base64url SHA-256 of the device id or the pairing token. Kept in room storage
+  (pairing ids drop after 150 s). A phone or pair socket whose hash is not on the list is closed
+  with 4003 before anything passes. Removing an id closes its open sockets at once.
+- **Messages.** phone → relay `{"t":"msg","box":b64}` (a pair socket adds `"key":<b64 phone X25519
+  public>`); relay → PC `{"t":"msg","from":<did or "pair:"+token>,"box":…,"key"?:…}`.
+  PC → relay `{"t":"msg","to":<did or "pair:"+token>,"box":…}`; relay → phone `{"t":"msg","box":…}`.
+- **Presence.** relay → PC `{"t":"phone","from":…,"on":true|false}`; relay → phone
+  `{"t":"pc","on":true|false}` on connect and whenever it changes.
+- **Limits.** 30 frames a second per socket (bursts to 60); over: the frame is dropped, and after
+  100 drops the socket is closed with 4008. Frames over 96 KB: closed with 1009.
+- `ping` → `pong` as the hibernation auto-response. The relay keeps no frame content anywhere and
+  logs only counts and close codes.
+
+### 8.2 Inside the box
+
+`box` = `seal.seal(key, json)` with key = crypto_box key of the PC's sealing key (devices.dat, the
+existing one) and the phone's X25519 key, exactly as `mobile.md` 25 Nov. JSON inside:
+
+- **Phone → PC:** `{"n":<int>,"t":<unix s>,"k":<kind>,…}`. `n` increases by at least 1 with every
+  message from that device, for the device's whole life (the phone stores it); the PC refuses any
+  `n` not above the last it took (kept in devices.dat) and any `t` more than 120 s away.
+  Kinds:
+  - `req`: `{"id","method","path","query"?,"body"?,"proof"?}` — a desktop API call.
+  - `sub` / `unsub`: the event stream on / off.
+  - `frames` `{"sid"}` / `frames_stop`: the browser pane's frames.
+  - `part` `{"id","i","of","data":b64}`: pieces of a large request body (attachments), 48 KB each,
+    put together before the `req` with the same id (which then has `"body_parts":of`).
+  - `pair` `{"code","name"}`: on a pair socket only.
+  - `paired`: is my pairing confirmed at the PC yet?
+- **PC → phone:** `{"n":<int>,"k":…}`, `n` increasing within one relay connection (the phone
+  refuses one not above the last).
+  - `res` `{"id","status","data"}`; a raw reply (an artifact, a file) is `{"id","status","raw":b64,
+    "type"}`, split into `res_part` `{"id","i","of","raw"}` pieces when over 48 KB.
+  - `events` `{"list":[…]}`: what `/api/stream` sends, cleaned (section 4), joined over 150 ms.
+  - `frame` `{"sid","seq","w","h","jpeg"}`, at most 2 a second, newest only.
+  - `paired` `{"state":"waiting"|"paired","device"?,"level"?}`.
+  - `bye` `{"why"}`: unpaired or locked; the phone forgets the pairing on "unpaired".
+
+### 8.3 Pairing over the relay
+
+1. Laptop: Settings › Devices › Pair the phone app → `devices.start_pairing()` plus a random
+   pairing token; the relay is told the token's hash. QR / link:
+   `cuse://pair#<base64url JSON {"v":2,"r":<relay https url>,"m":<room>,"k":<PC sealing public>,
+   "p":<pairing token>,"c":<code>}>`.
+2. Phone: makes its X25519 key, connects as `role=pair`, sends `pair` sealed with
+   box_key(phone secret, PC public) and its public key beside the box. The PC opens it with the
+   existing `devices.claim(...)`; the phone shows its fingerprint; the owner types its first four
+   characters at the laptop (`devices.confirm`), choosing the level (Full offered).
+3. The PC adds the device id to the relay's list, sends `paired` with the device id, drops the
+   pairing token. The phone reconnects as `role=phone&device=<did>`.
+
+### 8.4 Files
+
+| File | Owner |
+|---|---|
+| `relay/` (Worker, Durable Objects, tests, README) | relay builder |
+| `cuse/app/relay_client.py`, `cuse/app/devices.py` (Full level, `n`, relay key, relay settings), Settings › Devices "Phone app" part of `settings.js`, the `/api/devices/app*` routes | laptop builder |
+| `cuse/app/phone_router.py`, the route `pattern` kept in `server.Routes` | router builder |
+| `cuse/app/ui/transport.js`, the transport switch in `api.js`, `phone/web-extra/` (pairing screen, `phone.css`), `phone/build-web.mjs` | phone UI builder |
+| `phone/` Capacitor project | lead, after the above |
+
+Interface between laptop and router: `phone_router.Router(app, devices)`, with
+`router.handle(did, rec, msg, send)` for one opened message (`send(dict)` seals and sends to that
+device) and `router.closed(did)` when its socket goes; it subscribes and unsubscribes the hub itself.
