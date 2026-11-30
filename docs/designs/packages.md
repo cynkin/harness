@@ -15,6 +15,13 @@ holds all of cuse compiled. `packaging/server_entry.py` gains one dispatch: `cus
 console's own stdin, stdout and exit code. Everything else stays as it is (the app server, scheduled
 runs, the administrator helper). One build, one version, for the desktop app, pip, uv and winget.
 
+**Console copy (built 1 Dec).** `cuse-server.exe` is window-less (the shell starts it hidden and reads its
+stdout), so a terminal's stdin, pipes and redirection do not reach it (Nuitka's "attach" mode loses
+redirection and would break the shell's handshake). The build therefore also writes `cuse-cli.exe`:
+the same file with the PE subsystem set to console (`packaging/make_cli_exe.py`). The launcher in the
+wheel and `cuse.cmd` run `cuse-cli.exe cli ...`; in that mode the program points `sys.executable` back
+at `cuse-server.exe`, so scheduled runs and helpers it starts stay window-less.
+
 ## 2. pip and uv: a platform wheel that carries the program
 
 Like tools that ship a native binary through PyPI, the wheel `cuse_cli-<version>-py3-none-win_amd64.whl`

@@ -69,5 +69,10 @@ if ($Variant -eq "sitepkgs") {
     & $py (Join-Path $PSScriptRoot "site_bundle.py") copy $out
     if ($LASTEXITCODE -ne 0) { throw "site_bundle copy failed" }
 }
+# cuse-cli.exe: the same program with the console subsystem, so a terminal's stdin, stdout, pipes
+# and redirection reach it (the window-less cuse-server.exe has no console of its own). The
+# desktop app's server must stay window-less and keep its piped stdout, so it is a separate copy.
+& $py (Join-Path $PSScriptRoot "make_cli_exe.py") (Join-Path $out "cuse-server.exe") (Join-Path $out "cuse-cli.exe")
+if ($LASTEXITCODE -ne 0) { throw "make_cli_exe failed" }
 $size = (Get-ChildItem -Recurse $out | Measure-Object Length -Sum).Sum / 1MB
 Write-Host ("server: {0}\cuse-server.exe  ({1:N1} MB folder)" -f $out, $size)

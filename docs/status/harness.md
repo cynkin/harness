@@ -629,3 +629,14 @@ slider run said done with Solved as its last title, not Saved.
 - Untried: the APK on a real phone, the deployed Worker, QR scan and deep link, pane frames over the
   relay. Not built: notifications ("Stay connected"), APK updates from the laptop.
 
+
+## 1 Dec: CLI first run and package managers
+
+- `cuse` with no key asks for one, detects the provider, checks it, saves it and goes to the goal
+  prompt (`cuse/tui/firstrun.py`, terminal.md "First run"); `/key` and `cuse key`. 38 tests; tried with
+  a wrong key against DeepSeek, and the compiled build's first-run screen in a real terminal.
+- Packages (`docs/designs/packages.md`): the compiled build also writes `cuse-cli.exe` (console);
+  `packaging/build_wheel.py` makes `cuse_cli-<v>-py3-none-win_amd64.whl` (61 MB, only the launcher is
+  Python, checked); installed and run in isolation with uv; the NSIS installer adds `cuse` to PATH
+  (compiles, not yet run); winget manifests validate. Nothing published: the owner's steps are in
+  `docs/releasing.md` (PyPI token, winget PR, the licence decision).

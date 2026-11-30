@@ -8,7 +8,10 @@
 # -Upload puts the installer and then latest.json into the R2 bucket `cuse` under cuse/ with
 # wrangler (it asks you to log in to Cloudflare the first time). Without -Upload the files wait
 # in dist\release\ for you to upload by hand, the installer first and latest.json last.
-param([string]$Notes = "", [switch]$Upload, [switch]$Critical, [string]$MinVersion = "", [string]$Bucket = "cuse", [string]$Base = "https://updates.cynkin.in/cuse")
+# -Packages also builds and checks dist\cuse_cli-<version>-py3-none-win_amd64.whl and writes and
+# validates the winget manifests in packaging\winget\<version>\ (upload the installer first: the
+# manifests name its public URL). It never uploads the wheel.
+param([string]$Notes = "", [switch]$Upload, [switch]$Packages, [switch]$Critical, [string]$MinVersion = "", [string]$Bucket = "cuse", [string]$Base = "https://updates.cynkin.in/cuse")
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
 if (-not $env:TAURI_SIGNING_PRIVATE_KEY) { throw "Set TAURI_SIGNING_PRIVATE_KEY (and its password) first; see the top of this file." }
@@ -51,4 +54,26 @@ if ($Upload) {
         if ($LASTEXITCODE -ne 0) { throw "latest.json upload failed" }
     } finally { Pop-Location }
     Write-Host "Live: $Base/latest.json"
+}
+
+# -Packages (docs/designs/packages.md, docs/releasing.md): the pip/uv wheel and the winget manifests,
+# from the server folder this release just built and the installer just copied to dist\release.
+# Nothing is uploaded here: the owner runs `uv publish` and opens the winget pull request.
+if ($Packages) {
+    $py = Join-Path $root ".venv\Scripts\python.exe"
+    & $py (Join-Path $root "packaging\build_wheel.py") --release (Join-Path $root "dist\cuse-server-release") --out (Join-Path $root "dist")
+    if ($LASTEXITCODE -ne 0) { throw "building the wheel failed" }
+    $wheel = Get-ChildItem (Join-Path $root "dist") -Filter "cuse_cli-${version}-*.whl" | Select-Object -First 1
+    if (-not $wheel) { throw "no wheel for $version in dist" }
+    & $py (Join-Path $root "packaging\check_wheel.py") $wheel.FullName
+    if ($LASTEXITCODE -ne 0) { throw "the wheel check failed: see above (nothing to publish)" }
+    & $py (Join-Path $root "packaging\winget\make_manifests.py") --installer (Join-Path $out $name) --url "$Base/$name" --version $version
+    if ($LASTEXITCODE -ne 0) { throw "writing the winget manifests failed" }
+    $manifests = Join-Path $root "packaging\winget\$version"
+    if (Get-Command winget -ErrorAction SilentlyContinue) {
+        winget validate $manifests
+        if ($LASTEXITCODE -ne 0) { throw "winget validate failed for $manifests" }
+    } else { Write-Warning "winget is not installed here: run 'winget validate $manifests' on a PC that has it" }
+    Write-Host "Packages ready (not uploaded): $($wheel.FullName) and $manifests"
+    Write-Host "Next, by you: uv publish `"$($wheel.FullName)`" ; then the winget pull request (docs\releasing.md)"
 }

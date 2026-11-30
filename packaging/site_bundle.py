@@ -34,6 +34,8 @@ def load_everything() -> None:
     from server_entry import LAZY
     import cuse.app.server  # noqa: F401
     import cuse.loop  # noqa: F401
+    import cuse.cli  # noqa: F401      # `cuse-server.exe cli`: the terminal interface (rich, prompt_toolkit)
+    import cuse.tui.app  # noqa: F401
     from cuse.tools import registry
     registry.load()
     for name in LAZY:

@@ -60,6 +60,22 @@ def selftest() -> int:
 if __name__ == "__main__":
     if "--selftest" in sys.argv[1:]:
         sys.exit(selftest())
+    # `cuse-cli.exe cli [args]` (or cuse-server.exe cli): the terminal interface and every
+    # subcommand, the program behind the pip, uv and winget `cuse` command (docs/designs/packages.md).
+    # cuse-cli.exe is cuse-server.exe with the console subsystem (packaging/make_cli_exe.py), so
+    # stdin, stdout, pipes and the exit code are the terminal's own.
+    if sys.argv[1:2] == ["cli"]:
+        # Programs cuse starts later (a scheduled task, the device daemon, the administrator
+        # helper) must be the window-less server, not the console copy.
+        _me = Path(sys.executable)
+        if _me.name.lower() == "cuse-cli.exe" and _me.with_name("cuse-server.exe").is_file():
+            sys.executable = str(_me.with_name("cuse-server.exe"))
+        try:
+            seed_skills()
+        except OSError:
+            pass
+        from cuse.cli import main as cli_main
+        sys.exit(cli_main(sys.argv[2:]))
     # The installed app is also what a scheduled task runs (cuse.schedule.launcher), and what
     # the administrator helper starts as (cuse.elevated.Helper.start); neither opens a window.
     if sys.argv[1:2] == ["run-scheduled"]:
