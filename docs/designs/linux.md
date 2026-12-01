@@ -218,8 +218,7 @@ the interface; ids stay the tools' own, as now.
   `cuse doctor` says what the person can do and why it is a wide permission.
 - Order inside the backend, cheapest first, as on Windows: AT-SPI action → AT-SPI text set →
   real input (the result says so) → `screen_*`.
-- **OCR:** `winocr` is Windows-only. On Linux, Tesseract (`tesseract` on `PATH`, `pytesseract`)
-  for route 2 of `screen.py`; absent, route 2 is skipped and the log says so.
+- **OCR:** see 5d.
 - **The person's hands** (`agent/presence.py`): X11 `XScreenSaverQueryInfo` idle time; on Wayland
   the `ext-idle-notify` protocol where the compositor has it, else unknown, and unknown means
   "assume busy, ask before real input".
@@ -230,6 +229,56 @@ the interface; ids stay the tools' own, as now.
 - **WSL:** WSLg has no desktop shell and no portals. Linux GUI apps run through XWayland, so the
   X11 column applies and is the test bed. Driving **Windows** apps from WSL is the existing Windows
   backend over the bridge (`bridge.md`), not this one, and is out of scope here.
+
+### 5d. OCR
+
+OCR is the one piece of the sight ladder that is the same on every Linux: only capturing the picture
+differs by display (5c). Everything above one function is already portable: `agent/native/ocr.py`
+`_read(image)` returns Windows OCR's lines (`[{"words": [{"text", "bounding_rect": {x, y, width,
+height}}]}]`), and `items`, `bands`, `inside`, `screen_*` route 2, the blank-tree fallback in the
+app backend and `agent/investigate` only see `(text, box)` rows.
+
+- **Engines behind `_read`, in order:** Windows OCR on Windows (as now: about 0.2 s, built in);
+  **RapidOCR** (`rapidocr` + `onnxruntime`, PaddleOCR's detection and recognition models in ONNX,
+  about 15 MB, installed from pip the same way on every distro, word boxes with
+  `return_word_box`) as the Linux default; **Tesseract** (`tesseract` on `PATH` with
+  `pytesseract`, `image_to_data` grouped by block, paragraph and line) when RapidOCR is not
+  installed. Neither: `_read` returns `[]` and the vision model reads the region, as on Windows
+  without the language pack.
+- **One adapter per engine** turns its output into the `_read` shape; nothing above `_read`
+  changes. `[screen] ocr = "auto" | "windows" | "rapidocr" | "tesseract" | "off"` in `cuse.toml`,
+  `auto` by default (the order above). RapidOCR may also be chosen on Windows.
+- **Preparing the picture** is the engine's adapter's job, not the caller's: Tesseract gets the
+  image upscaled 2x and, when its mean brightness is low, inverted (it reads dark text on light);
+  RapidOCR gets it as grabbed. Boxes are scaled back to the grabbed image's pixels.
+- **Model files:** RapidOCR's wheel carries its models; nothing is downloaded at run time. The
+  first `_read` loads them once per process (about 1 s), on the OCR thread that exists today.
+- **Install:** `cuse[ocr]` = `rapidocr`, `onnxruntime`. The AUR package lists `tesseract` and
+  `tesseract-data-eng` as optional; the `.deb` suggests `tesseract-ocr`.
+- **`cuse doctor`** names the engine in use and its version, or says none is installed and what to
+  install.
+
+**As built (1 Dec).** `agent/native/ocr.py`: `_read` tries `ENGINES` in order (or the one named
+by `CUSE_OCR`; the `cuse.toml` key and `cuse doctor` are not wired yet), with `rapid_lines` and
+`tesseract_lines` as the adapters and `engine()` naming the one in use. `pyproject.toml` extras
+`ocr` and `tesseract`. Measured under WSL (`cuse-ubuntu`, 14 cores, RapidOCR 3.10 with the
+PP-OCRv6 small models, Tesseract 5.3.4), on the 1600x1000 screenshots in `tests/fixtures/screens/`:
+
+| | time | what it read |
+|---|---|---|
+| RapidOCR | 1.1 s | 13 items: the window title, the path, "Action required", every field label |
+| Tesseract (2x, inverted when dark) | 0.3 s | 10-13 items: missed the title, split and garbled the path ("ests/fix") |
+
+Drawn light and dark text: both engines find every word with its box in place. RapidOCR stays the
+default for its accuracy; the models are in its wheel, nothing is downloaded. Install on a Linux
+machine with `scripts/install-linux.sh` (pacman or apt for Python, git and Tesseract, then a venv
+with `cuse[dev,ocr,tesseract]`).
+
+**Done when:** `tests/harness/test_ocr_engines.py` runs each installed engine on the screenshots in
+`bench/` (light and dark, menus, a toolbar, a dialog) and checks that the expected words are found
+with boxes within a few pixels; the measured time per engine on this PC and on the owner's Arch
+machine is written into this section; `screen_find` by text finishes one task on Linux with no
+vision model call.
 
 **Done when:** the interface exists and the Windows `app` and `desktop` bench sets give the same
 results as before; under X11 (WSLg or Arch i3) and under GNOME Wayland (Ubuntu), an app task on

@@ -8,11 +8,15 @@ piece of text becomes a row with its box, and a click on it goes to the box's
 centre, with no model asked. OCR takes about 0.2 s for a whole screen; the
 vision model is left for regions with no text in them at all.
 
-It needs the `winocr` package and Windows' English OCR pack (Settings, Time &
-language, Language, English, Optional features). Without either, `items` finds
-nothing and the vision model reads the region as before.
+On Windows it needs the `winocr` package and Windows' English OCR pack (Settings,
+Time & language, Language, English, Optional features). On Linux (and on Windows
+when chosen) it uses RapidOCR (`pip install cuse[ocr]`) or else Tesseract on PATH
+(docs/designs/linux.md, 5d). With no engine, `items` finds nothing and the vision
+model reads the region as before.
 """
+import os
 import re
+import sys
 from concurrent.futures import ThreadPoolExecutor
 
 LANG = "en"
@@ -21,29 +25,147 @@ LANG = "en"
 ITEM_GAP = 1.5
 WORD = re.compile(r"[A-Za-z0-9]")
 
-_broken = False
+# Which engine reads (docs/designs/linux.md, 5d): "auto" tries them in ENGINES' order; "off" reads
+# nothing. CUSE_OCR in the environment chooses one, as `[screen] ocr` in cuse.toml will.
+ENGINES = ("windows", "rapidocr", "tesseract")
+CHOICE = os.environ.get("CUSE_OCR", "auto").strip().lower() or "auto"
+_missing: set = set()           # engines that could not load: not tried again in this process
+_rapid = None                   # RapidOCR's engine, its models loaded once
 
 
 def _read(image):
-    """winocr's lines, [] when OCR is unavailable.
+    """The engine's lines, as Windows OCR gives them:
+    [{"words": [{"text", "bounding_rect": {x, y, width, height}}]}]; [] when no engine can read.
 
     On a thread of its own: winocr runs its own event loop, which cannot start
-    inside the engine's (a live test read nothing at all).
+    inside the engine's (a live test read nothing at all), and RapidOCR's models
+    stay loaded on that one thread.
     """
-    global _broken
-    if _broken:
-        return []
-    try:
-        import winocr
-    except ImportError:
-        _broken = True              # not asked again
-        return []
-    try:
-        return _worker.submit(winocr.recognize_pil_sync, image.convert("RGB"), LANG).result(10)["lines"]
-    except Exception:
-        return []                   # no language pack, or this image: the vision model reads it
+    for name in (ENGINES if CHOICE == "auto" else (CHOICE,) if CHOICE in ENGINES else ()):
+        if name in _missing:
+            continue
+        try:
+            return _worker.submit(_READERS[name], image.convert("RGB")).result(30)
+        except ImportError:
+            _missing.add(name)          # not installed: the next engine
+        except Exception:
+            return []                   # this image, or no language pack: the vision model reads it
+    return []
 
 
+def engine() -> str:
+    """The engine `_read` uses now, or "" (for cuse doctor)."""
+    for name in (ENGINES if CHOICE == "auto" else (CHOICE,) if CHOICE in ENGINES else ()):
+        if name in _missing:
+            continue
+        try:
+            _LOADERS[name]()
+            return name
+        except ImportError:
+            _missing.add(name)
+        except Exception:
+            continue
+    return ""
+
+
+def _word(text, left, top, right, bottom):
+    return {"text": str(text), "bounding_rect": {"x": float(left), "y": float(top),
+                                                 "width": float(right - left), "height": float(bottom - top)}}
+
+
+# ---------------------------------------------------------------- Windows OCR
+
+def _load_windows():
+    if sys.platform != "win32":
+        raise ImportError("Windows OCR is Windows-only")
+    import winocr
+    return winocr
+
+
+def _read_windows(image):
+    return _load_windows().recognize_pil_sync(image, LANG)["lines"]
+
+
+# ---------------------------------------------------------------- RapidOCR (PaddleOCR models, ONNX)
+
+def _load_rapidocr():
+    global _rapid
+    if _rapid is None:
+        import logging
+        from rapidocr import RapidOCR
+        logging.getLogger("RapidOCR").setLevel(logging.ERROR)   # it logs each model it loads
+        _rapid = RapidOCR()
+    return _rapid
+
+
+def _read_rapidocr(image):
+    import numpy as np
+    out = _load_rapidocr()(np.asarray(image), return_word_box=True)
+    return rapid_lines(getattr(out, "boxes", None), getattr(out, "txts", None),
+                       getattr(out, "word_results", None))
+
+
+def rapid_lines(boxes, txts, word_results=None):
+    """RapidOCR's output as Windows OCR's lines. A line's box is four corner points; its words,
+    when the engine gives them, are (text, score, corners). A line with no word boxes is one word."""
+    lines = []
+    for n, (corners, text) in enumerate(zip(boxes if boxes is not None else (), txts or ())):
+        words = []
+        for item in (word_results[n] if word_results is not None and n < len(word_results) else ()) or ():
+            w_text, w_corners = item[0], item[-1]
+            if w_text and str(w_text).strip() and w_corners is not None and len(w_corners):
+                xs, ys = [float(p[0]) for p in w_corners], [float(p[1]) for p in w_corners]
+                words.append(_word(str(w_text).strip(), min(xs), min(ys), max(xs), max(ys)))
+        if not words:
+            xs, ys = [float(p[0]) for p in corners], [float(p[1]) for p in corners]
+            words = [_word(t, min(xs), min(ys), max(xs), max(ys)) for t in [str(text).strip()] if t]
+        if words:
+            lines.append({"words": words})
+    return lines
+
+
+# ---------------------------------------------------------------- Tesseract
+
+UPSCALE = 2                     # Tesseract reads small UI fonts poorly at screen size
+
+
+def _load_tesseract():
+    import pytesseract
+    pytesseract.get_tesseract_version()         # raises when the program is not on PATH
+    return pytesseract
+
+
+def _read_tesseract(image):
+    from PIL import ImageOps, ImageStat
+    tess = _load_tesseract()
+    grey = image.convert("L")
+    if ImageStat.Stat(grey).mean[0] < 110:      # light text on a dark theme: Tesseract wants dark on light
+        grey = ImageOps.invert(grey)
+    big = grey.resize((grey.width * UPSCALE, grey.height * UPSCALE))
+    data = tess.image_to_data(big, lang="eng", output_type=tess.Output.DICT)
+    return tesseract_lines(data, UPSCALE)
+
+
+def tesseract_lines(data, scale=1):
+    """pytesseract's image_to_data dict as Windows OCR's lines, boxes scaled back by `scale`."""
+    lines: dict = {}
+    for i, text in enumerate(data.get("text", ())):
+        text = str(text or "").strip()
+        try:
+            confident = float(data["conf"][i]) >= 30
+        except (TypeError, ValueError):
+            confident = False
+        if not text or not confident:
+            continue
+        key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
+        left, top = data["left"][i] / scale, data["top"][i] / scale
+        lines.setdefault(key, []).append(_word(text, left, top, left + data["width"][i] / scale,
+                                               top + data["height"][i] / scale))
+    return [{"words": words} for _, words in sorted(lines.items())]
+
+
+_READERS = {"windows": _read_windows, "rapidocr": _read_rapidocr, "tesseract": _read_tesseract}
+_LOADERS = {"windows": _load_windows, "rapidocr": _load_rapidocr, "tesseract": _load_tesseract}
 _worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ocr")
 
 
