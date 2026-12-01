@@ -9,6 +9,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from cuse import platform_paths
+
 from .. import commands, decide
 
 READ, RISKY, HIGH = "read", "risky", "high"
@@ -29,10 +31,35 @@ SYSTEM = re.compile(
     r"|netsh(?![^\n;|&]*\b(?:show|dump)\b)|Set-MpPreference|Add-MpPreference|bcdedit|vssadmin|wmic\s+\S+\s+(delete|call)"
     r"|Set-Date|Set-TimeZone|powercfg\s+/(delete|setactive)|Format-Volume|Clear-Disk|Initialize-Disk)\b",
     re.I)
+# Linux (docs/designs/linux.md, section 2): power, services, boot, kernel, users, clock, firewall,
+# disks. Only as the command itself (the start of a command in the line), never a word that is
+# searched for or echoed (`grep -rn shutdown`, `docker run --mount`), and never their listings
+# (`mount` alone, `fdisk -l`, `iptables -L`). Off Windows only.
+LINUX_SYSTEM = re.compile(
+    r"(?:^|[;&|({\n]\s*|\bsudo\s+|\bexec\s+)(?:"
+    r"systemctl\s+(?:-{1,2}\S+\s+)*(?:poweroff|reboot|halt|suspend|hibernate|kexec|isolate|enable|disable"
+    r"|mask|unmask|stop|start|restart|daemon-reexec|set-default)"
+    r"|(?:shutdown|poweroff|reboot|halt)(?![\w.-])"
+    r"|(?:update-grub|grub-mkconfig|grub-install|grub2-mkconfig|mkinitcpio|update-initramfs|dracut|bootctl"
+    r"|efibootmgr|modprobe|insmod|rmmod)(?![\w.-])"
+    r"|sysctl\s+(?:-\w+\s+)*-w|timedatectl\s+set-\w+|hostnamectl\s+set-\w+"
+    r"|(?:useradd|userdel|usermod|groupadd|groupdel|gpasswd|chsh|visudo|passwd)(?![\w.-])"
+    r"|ufw\s+(?:enable|disable|allow|deny|reset|delete)|nft\s+(?:add|delete|flush)"
+    r"|iptables(?![\w.-])(?!\s+(?:-[LSnv]+|--list)\b)"
+    r"|mount\s+(?!-l\b|--list\b)\S|(?:umount|swapon|swapoff|losetup|cryptsetup|lvcreate|lvremove|vgremove"
+    r"|parted|sgdisk)(?![\w.-])"
+    r"|fdisk(?![\w.-])(?!\s+-l\b))", re.M)
+
+
+def changes_system(text: str) -> bool:
+    """The line changes the system: Windows' settings everywhere, and off Windows the Linux commands."""
+    return bool(SYSTEM.search(text) or (os.name != "nt" and LINUX_SYSTEM.search(text)))
 # Folders where a write is a change to Windows or an installed program.
-SYSTEM_DIRS = [Path(os.environ.get(v, d)).resolve() for v, d in
-               (("SystemRoot", r"C:\Windows"), ("ProgramFiles", r"C:\Program Files"),
-                ("ProgramFiles(x86)", r"C:\Program Files (x86)"), ("ProgramData", r"C:\ProgramData"))]
+# Off Windows: the system's own folders (cuse/platform_paths.py, docs/designs/linux.md, section 2).
+SYSTEM_DIRS = ([Path(os.environ.get(v, d)).resolve() for v, d in
+                (("SystemRoot", r"C:\Windows"), ("ProgramFiles", r"C:\Program Files"),
+                 ("ProgramFiles(x86)", r"C:\Program Files (x86)"), ("ProgramData", r"C:\ProgramData"))]
+               if os.name == "nt" else [Path(str(d)) for d in platform_paths.system_dirs(posix=True)])
 
 SURE_HARMLESS = 0.9     # Jev must be this sure a "read" command changes nothing
 LIKELY_HARM = 0.5       # and at this, a risky one becomes high
@@ -75,8 +102,9 @@ def by_rules(command, cwd=None):
     for kind in found:
         level = HIGH if kind in HIGH_KINDS else READ if kind in NEW_KINDS else RISKY
         v.raise_to(level, f"it {commands.WHY[kind]}")
-    if SYSTEM.search(command):
-        v.raise_to(HIGH, "it changes Windows' settings, installed software or the disk")
+    if changes_system(command):
+        v.raise_to(HIGH, "it changes Windows' settings, installed software or the disk" if os.name == "nt"
+                   else "it changes the system's settings, services, users, installed software or a disk")
     there = paths(command, cwd)
     for m in WRITES.finditer(command):                  # commands' patterns miss the sc alias
         name = m.group(2) or m.group(4)
@@ -157,6 +185,9 @@ def for_write(path):
     """The verdict for writing the file at `path` (write_file, edit_file)."""
     p = Path(path).resolve()
     v = Verdict(RISKY, ["it changes a file that is there (a copy is kept first)"]) if p.exists()         else Verdict(READ, ["it writes a new file"])
-    if any(p == d or d in p.parents for d in SYSTEM_DIRS):
+    if os.name != "nt":
+        if why := platform_paths.in_system(p, posix=True):
+            v.raise_to(HIGH, f"the file is in {why}")
+    elif any(p == d or d in p.parents for d in SYSTEM_DIRS):
         v.raise_to(HIGH, "the file is in a Windows or program folder")
     return v

@@ -49,3 +49,32 @@ sys.txt holds the `uname -a` line (verified). 214 s wall time, most of it waitin
   `registry.failed`; only `--security` does.
 - On Linux `cuse.tools.app` imports fine and is unavailable (`available()` false), so it is not
   in `registry.failed` there.
+
+## Gate (1 Dec, `docs/designs/linux.md` section 2)
+
+Built. Fable was out of credits, so an Opus subagent reviewed it on the owner's word (1 Dec):
+three must-fix findings (wiping from a root was only asked; copies of `/etc` secrets in a project
+were refused; the Linux system words matched plain mentions, also on Windows), all fixed with tests.
+What it does is in the design's "As built (1 Dec)". After the fixes: `test_gate_linux.py` 201
+passed and 16 skipped on Windows, 217 of 217 under WSL; the WSL gate suites fail the same 23
+Windows-written tests as before.
+
+- Windows: the full suite passes (`pytest -x`, exit 0); gate suites 528 passed, 9 skipped.
+- `tests/harness/test_gate_linux.py`: 172 pass on Windows (pure path logic and the command
+  patterns, the 9 real-path tests skip); **181 of 181 pass under WSL**.
+- The existing gate suites under WSL (`test_gate`, `test_gaps_gate`, `test_sandbox_gate`): 23
+  failed, 336 passed. The same suites on the commit before (a temporary worktree): 24 failed. No
+  failure is new; the one fixed is `Remove-Item -Recurse '~/Documents/*'`, now refused on Linux.
+  The 23 are tests written for Windows (backslash paths, PowerShell, `C:\`, `$env:TEMP`); phase 1
+  of the design marks them `windows_only`.
+
+### The WSL machine (1 Dec)
+
+The old distro `Ubuntu` keeps its disk on `E:\WSL\ext4.vhdx`, which is gone; it is left registered.
+A new one, **`cuse-ubuntu`**: Ubuntu 24.04, Python 3.12.3, disk in `D:\WSL\cuse-ubuntu`, default
+user `cuse` (no password, not in sudo), systemd on, a venv `~/cuse-venv` with
+`pip install -e /mnt/d/PROJECTS/cuse[dev]`. To run the tests:
+
+```
+wsl -d cuse-ubuntu --cd /mnt/d/PROJECTS/cuse -- ~/cuse-venv/bin/python -m pytest tests/harness/test_gate_linux.py -q
+```

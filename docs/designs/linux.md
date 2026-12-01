@@ -64,10 +64,13 @@ The gate fails closed, but its lists of what to protect name only Windows folder
   `/mnt/c/Users/<name>` the person's home. `platform_paths.windows_view(p)` turns a `/mnt/x/...`
   path into `X:\...` and the existing Windows rules judge it as well. A WSL run whose working
   folder is on `/mnt/<letter>` works there, as the owner's projects are on `D:`.
-- **Packages:** `pacman -S`, `yay`/`paru -S` (AUR: arbitrary build scripts, so they are `package`
-  and the person sees "AUR"), `dnf`, `zypper`, `snap install`, `flatpak install`, `pipx`, `uv tool`
-  join the `package` kind. `makepkg` runs a PKGBUILD and is `package` too. Removing a system package
-  (`pacman -R`, `apt remove`, `apt purge`) is a delete of the system and always asked.
+- **Packages:** the system's package managers change software for the whole machine, so they are
+  the `install` kind (asked), not `package` (a library from a registry, allowed): `pacman -S/-U/-R`
+  (its searches `-Ss -Si -Sl -Sg` and queries `-Q` are reads), `dpkg -i/-r`, `apt remove/purge/
+  upgrade`, `dnf`, `zypper`, `snap`, `flatpak`, `apk`, `nix-env`. AUR helpers (`yay`, `paru`,
+  `pikaur`, `trizen`, `aura`) and `makepkg` run the package's own build script and the question
+  says "AUR". `pipx install` stays `package` and `uv tool install` stays `install`, as on Windows.
+  With `sudo` in front any of these is already a hard deny.
 - **Hard denies added:** `rm` of `/` or a system folder with `--no-preserve-root` or any spelling;
   `chmod`/`chown -R` on a system folder; writing `/dev/sd*`, `/dev/nvme*`, `/dev/mmcblk*`;
   `echo b > /proc/sysrq-trigger`; `systemctl` `poweroff`/`reboot`/`halt` (asked, not denied, as on
@@ -77,6 +80,36 @@ The gate fails closed, but its lists of what to protect name only Windows folder
 
 Tests: every rule above has a case in `tests/harness/test_gate_linux.py`, judged with the path
 logic of POSIX (`PurePosixPath`) so it runs on Windows too, and under WSL with real paths.
+
+### As built (1 Dec)
+
+- `cuse/platform_paths.py`: `is_wsl`, `xdg_user_dirs`, `windows_view`, `system_dirs`, `in_system`,
+  `protected_root`. Pure path logic with a `posix` switch, so the Linux rules run on Windows tests.
+- `cuse/gate.py`: `protected_root` and the file tools' system check ask `platform_paths` off
+  Windows (the Windows branches are unchanged); the secret folders, credential stores, `CRED_DIR`
+  and `CRED_CALL` gained the Linux entries above; one hard-deny line for the Linux cases; the
+  installs above; the system-change message names the platform.
+- `agent/hands/risk.py`: `SYSTEM_DIRS` and `for_write` off Windows use `platform_paths`; `SYSTEM`
+  gained the Linux system commands (power and services through `systemctl`, boot and kernel,
+  users and `passwd` as a command, clock, firewall, mounts and partitions). `cat /etc/passwd`,
+  `systemctl status`, `mountpoint` stay reads.
+- The `chmod`/`chown -R` rule is case-sensitive, so `chmod -r` (remove read) is not taken for
+  recursive.
+- **After the review (Opus, 1 Dec):** a wildcard name (`rm -rf /*`, `cd / && rm -rf *`,
+  `rm -rf ~/*`) is judged by its folder, and `find ... -delete` / `-exec rm` deletes its start
+  folders, so wiping from a root is a hard deny (it was an askable delete on every platform).
+  `/etc/shadow`, `/etc/sudoers`, `/etc/ssh/ssh_host_*` count only at their real place and
+  `.docker/config.json` only in the home, so copies inside a project are ordinary files. The Linux
+  system commands are their own pattern, `risk.LINUX_SYSTEM`, matched only as the command being
+  run (not `grep shutdown`, `docker run --mount`), never their listings (`mount`, `fdisk -l`,
+  `iptables -L`), and only off Windows. The `chmod -R` rule also takes `--recursive`, `//etc`,
+  `/etc/.`, `/etc/*` and `~`; `crontab -ri` is caught.
+- Waiting (from the review): a shell write into a system folder (`cp x /etc/hosts`) is
+  `outside_workdir`, not `system`, as on Windows; the person sees the Windows wording of the
+  `system` kind on Linux.
+- Not done here: `/etc/fstab`, bootloader entries and package-manager configs are not their own
+  rule; writing them is a write into `/etc`, which is already `system` (and needs `sudo`, which is
+  denied).
 
 ## 3. Phase 1: the core on Linux (Sonnet jobs, Opus splits)
 

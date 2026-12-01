@@ -30,7 +30,7 @@ from urllib.request import url2pathname
 from agent import commands
 from agent.hands import risk
 
-from . import policy
+from . import platform_paths, policy
 from .types import Decision
 
 # ---------------------------------------------------------------- kinds, as data
@@ -140,7 +140,14 @@ PACKAGE = re.compile(
 SYSTEM_INSTALL = re.compile(
     r"\b(?:winget|choco|scoop)\s+(?:install|uninstall|upgrade)|\bmsiexec\b"
     r"|\bapt(?:-get)?\s+install\b|\bbrew\s+install\b|\bInstall-(?:Package|Script)\b"
-    r"|\bnpm\s+(?:install|uninstall|i)\s+-g\b|\bpip3?\s+uninstall\b|\buv\s+tool\s+install\b", re.I)
+    r"|\bnpm\s+(?:install|uninstall|i)\s+-g\b|\bpip3?\s+uninstall\b|\buv\s+tool\s+install\b"
+    # Linux system packages (docs/designs/linux.md, section 2). AUR helpers run the package's own
+    # build script, so they are asked like any installer; removals change the system too.
+    r"|\bapt(?:-get)?\s+(?:remove|purge|autoremove|upgrade|full-upgrade|dist-upgrade)\b|\bdpkg\s+-[irP]\b"
+    r"|(?:^|[;&|(]\s*)pacman\s+-(?:S(?![a-z]*[silg])|[URD])[a-z]*|(?:^|[;&|(]\s*)(?:yay|paru|pikaur|trizen|aura)(?:\s|$)"
+    r"|\bmakepkg\b|\bdnf\s+(?:install|remove|erase|upgrade)\b|\bzypper\s+(?:in|install|rm|remove|up|dup)\b"
+    r"|\bsnap\s+(?:install|remove|refresh)\b|\bflatpak\s+(?:install|uninstall|update)\b"
+    r"|\bapk\s+(?:add|del)\b|\bnix-env\s+-[ie]\b", re.I)
 # Running an installer executable: a .exe/.msi whose own name or a quiet/install flag says installer.
 # (A bare python.exe / curl.exe is not an install, so the generic extension alone never matches.)
 INSTALLER_EXE = re.compile(r"(?:setup|install(?:er)?|setup_\w+)[^\\/\s]*\.(?:exe|msi)\b"
@@ -186,13 +193,33 @@ HARD_DENY = [
     # The Windows credential store.
     (re.compile(r"\bcmdkey(?:\.exe)?\s+/(?:add|generic|delete)", re.I),
      "it changes the Windows credential store"),
+    # Linux (docs/designs/linux.md, section 2): the root guard turned off, a raw disk or the
+    # kernel's emergency keys written, permissions or owners changed across a system folder,
+    # the person's whole crontab removed.
+    (re.compile(r"--no-preserve-root\b"
+                r"|>\s*/dev/(?:sd[a-z]|nvme\d|mmcblk\d|hd[a-z]|vd[a-z]|xvd[a-z]|dm-\d|md\d|disk/)"
+                r"|\btee\b[^\n;|]*\s/dev/(?:sd[a-z]|nvme\d|mmcblk\d|hd[a-z]|vd[a-z]|xvd[a-z])"
+                r"|/proc/sysrq-trigger\b"
+                r"|\b(?:chmod|chown|chgrp|setfacl)\b[^\n;|]*\s(?:-\w*R\w*|--recursive)\b[^\n;|]*?\s['\"]?(?:/+"
+                r"(?:\*|boot|efi|etc|usr|bin|sbin|lib\w*|opt|var|srv|root|home|mnt|media)?|~|\$HOME|\$\{HOME\})"
+                r"(?:/+[.*]?)?['\"]?(?=\s|$|[;&|])"
+                r"|\bcrontab\b[^\n;|&]*\s-\w*r\w*\b", re.M),
+     "it changes the system in a way that cannot be undone (a raw disk, the root guard, a whole "
+     "system folder's permissions, the kernel's emergency keys or the whole crontab)"),
 ]
 # Files that are never written: keys, secrets and credential stores.
-SECRET_DIRS = {".ssh", ".gnupg", ".aws"}
+SECRET_DIRS = {".ssh", ".gnupg", ".aws", ".kube", ".password-store"}
 SECRET_NAMES = {".env", ".git-credentials", ".netrc", "_netrc", ".pgpass"}
 SECRET_TEMPLATES = {"example", "sample", "template", "dist"}      # .env.example is not a secret
 SECRET_SUFFIXES = {".kdbx"}
-CREDENTIAL_STORES = ("microsoft/credentials", "microsoft/protect", "microsoft/vault", "/login data")
+CREDENTIAL_STORES = ("microsoft/credentials", "microsoft/protect", "microsoft/vault", "/login data",
+                     # Linux: the keyrings.
+                     "/.local/share/keyrings", "/.local/share/kwalletd")
+# Linux files that are secrets only at their real place, not as a copy in a project (a Docker
+# image's `rootfs/etc/sudoers`, an Ansible role's `files/etc/ssh/...`): matched from the root, and
+# Docker's logins from the home.
+SYSTEM_SECRETS = ("/etc/shadow", "/etc/gshadow", "/etc/sudoers", "/etc/ssh/ssh_host_")
+HOME_SECRETS = (".docker/config.json",)
 # What a value typed into a password field may be: a placeholder the harness fills, never a secret.
 PLACEHOLDER = re.compile(r"^\s*(?:|\{\{?\s*[\w.\-]+\s*\}?\}|\$\{[\w.\-]+\}|<[\w .\-]+>|%[\w]+%|\*+)\s*$")
 CARD = re.compile(r"(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)")
@@ -223,11 +250,19 @@ def secret_path(p: Path) -> str:
         return f"{p} holds secrets"
     if p.suffix.lower() in SECRET_SUFFIXES or any(s in posix for s in CREDENTIAL_STORES):
         return f"{p} is a credential store"
+    if re.sub(r"^/+", "/", posix).startswith(SYSTEM_SECRETS) or any(posix == f"{HOME.as_posix().lower()}/{s}" for s in HOME_SECRETS):
+        return f"{p} is a credential store"
     return ""
 
 
 def protected_root(p: Path) -> str:
-    """Why deleting `p` is never allowed, or "": a drive root, the system's folders, the person's."""
+    """Why deleting `p` is never allowed, or "": a drive root, the system's folders, the person's.
+    A wildcard name (`/*`, `~/*`, `<cwd>/*` after `cd /`) deletes everything in its folder, so the
+    folder is what is judged."""
+    if any(c in p.name for c in "*?["):
+        p = p.parent
+    if os.name != "nt" and (why := platform_paths.protected_root(p)):    # Linux and WSL
+        return f"{p} is {why}"
     n = _norm(p)
     if p.parent == p or n in _PROTECTED or n.endswith(":"):
         return f"{p} is a root folder of the system or of the person's files"
@@ -258,12 +293,20 @@ CRED_CALL = re.compile(        # DPAPI / OS secret-store calls and the tools tha
     r"|\bvaultcmd\b|\bGet-StoredCredential\b|\bcmdkey(?:\.exe)?\s+/list\b|\bimport\s+keyring\b"
     r"|\bkeyring\.get_password\b|\bkeyring\s+get\b|\bsecurity\s+find-(?:generic|internet)-password\b"
     r"|\bnetsh(?:\.exe)?\s+wlan\s+(?:show|export)\s+profiles?\b[^\n;|&]*\bkey\s*=\s*clear\b"   # saved Wi-Fi passwords
-    r"|\bmimikatz\b|\bsekurlsa\b|\blsadump\b|\bProtect-CmsMessage\b|\bUnprotect-CmsMessage\b", re.I)
+    r"|\bmimikatz\b|\bsekurlsa\b|\blsadump\b|\bProtect-CmsMessage\b|\bUnprotect-CmsMessage\b"
+    # Linux: the Secret Service, KWallet and the pass store, read from the command line or code.
+    r"|\bsecret-tool\s+(?:lookup|search)\b|\bimport\s+secretstorage\b|\bkwallet-query\b"
+    r"|\bgnome-keyring-daemon\s+--unlock\b", re.I)
 CRED_DIR = re.compile(         # a browser profile, the Windows credential folders, key folders
     r"(?:Chrome|Chromium|Edge|Brave(?:Software)?|Opera|Vivaldi)[\\/](?:[^\\/\r\n\"']+[\\/])*?User Data"
     r"|User Data[\\/](?:Default|Guest Profile|Profile)"
     r"|Microsoft[\\/](?:Credentials|Protect|Vault)\b"
-    r"|(?:^|[\\/])\.(?:ssh|gnupg|aws)(?:[\\/]|$)", re.I)
+    r"|(?:^|[\\/])\.(?:ssh|gnupg|aws|kube|password-store)(?:[\\/]|$)"
+    # Linux: browser profiles under ~/.config (and a snap's or flatpak's copy), the keyrings.
+    r"|(?:^|[\\/])(?:\.config|snap[\\/][^\\/\s\"']+[\\/]common|\.var[\\/]app[\\/][^\\/\s\"']+[\\/]config)[\\/]"
+    r"(?:google-chrome(?:-beta|-unstable)?|chromium|BraveSoftware|microsoft-edge(?:-beta|-dev)?|vivaldi"
+    r"|opera)(?:[\\/]|$)"
+    r"|(?:^|[\\/])\.local[\\/]share[\\/](?:keyrings|kwalletd)(?:[\\/]|$)", re.I)
 # Files that are only ever secrets, whatever folder they are in: named anywhere in code they count.
 CRED_FILE = re.compile(r"\.git-credentials\b|\.kdbx\b|(?:^|[\\/\s\"'])_?\.?netrc\b|\.pgpass\b"
                        r"|\blogins\.json\b|\bkey[34]\.db\b|\bcookies\.sqlite\b|\bsignons\.sqlite\b", re.I)
@@ -610,6 +653,9 @@ def _args(words: list[str], params: tuple, cmd_style: bool) -> tuple[dict, list]
     return named, positional
 
 
+FIND_DELETES = re.compile(r"(?<!\S)-delete\b|(?<!\S)-exec(?:dir)?\s+(?:\S*/)?(?:rm|shred|unlink)\b")
+
+
 def segments(command: str, cwd: str) -> list[Segment]:
     """Each command of the line with what it writes and deletes, following cd between them."""
     out = []
@@ -647,6 +693,14 @@ def segments(command: str, cwd: str) -> list[Segment]:
         elif cmd in DELETERS:
             chosen = [v for k, v in named.items() if k in ("-path", "-literalpath") and v] + positional
             seg.deletes = [p for w in chosen if (p := path_of(w, cwd)) is not None]
+        elif cmd == "find" and FIND_DELETES.search(text):
+            # find ... -delete / -exec rm: everything under its start folders may go (none: here)
+            starts = []
+            for w in words[1:]:
+                if w.startswith(("-", "(", "!", "\\(")):
+                    break
+                starts.append(w)
+            seg.deletes = [p for w in (starts or ["."]) if (p := path_of(w, cwd)) is not None]
         elif cmd in WRITERS:
             chosen = [v for k, v in named.items() if k in params and v]
             if at == "all":
@@ -831,8 +885,9 @@ def shell_kinds(command: str, cwd: str, depth: int = 0) -> list[str]:
 
 
 def _changes_system(command: str, cwd: str, depth: int = 0) -> bool:
-    """risk.SYSTEM on the commands themselves and on command lines handed to a shell."""
-    if risk.SYSTEM.search(mask(command)):
+    """risk.SYSTEM (and off Windows risk.LINUX_SYSTEM) on the commands themselves and on command
+    lines handed to a shell."""
+    if risk.changes_system(mask(command)):
         return True
     for s in segments(command, cwd):
         kind, inner = _inline(s)
@@ -1033,7 +1088,11 @@ def _install_why(text: str) -> str:
     low = text.lower()
     if re.search(r"\b\S+\.(?:exe|msi)\b", low):
         return "it runs a downloaded installer (.exe/.msi), which changes software on the whole machine"
-    if re.search(r"\bwinget\b|\bchoco\b|\bscoop\b|\bmsiexec\b|\bapt\b|\bbrew\b", low):
+    if re.search(r"(?<![\w-])(?:yay|paru|pikaur|trizen|aura)\b|\bmakepkg\b", low):
+        return ("it builds and installs a package from the AUR, which runs that package's own build "
+                "script and changes software on the whole machine")
+    if re.search(r"\bwinget\b|\bchoco\b|\bscoop\b|\bmsiexec\b|\bapt\b|\bbrew\b|\bpacman\b|\bdpkg\b"
+                 r"|\bdnf\b|\bzypper\b|\bsnap\b|\bflatpak\b|\bapk\b|\bnix-env\b", low):
         return "it installs or removes software on the whole machine"
     if re.search(r"\bpip3?\s+uninstall\b", low):
         return "it removes a package from the shared Python environment"
@@ -1118,7 +1177,8 @@ def _shell(call: Call, command: str, cwd: str, ctx) -> None:
     if install_kind:
         call.add(install_kind, install_why)
     elif _changes_system(command, cwd):
-        call.add("system", "it changes Windows' settings, installed software or the disk")
+        call.add("system", "it changes Windows' settings, installed software or the disk" if os.name == "nt"
+                 else "it changes the system's settings, services, users, installed software or a disk")
     if RUNS_FETCHED.search(command):
         call.add("install", "it runs code fetched from the web, which can install anything the page serves")
     there = risk.paths(command, cwd)
@@ -1221,7 +1281,10 @@ def _file(call: Call, tool, f: dict, ctx, args: dict | None = None) -> None:
     if not inside(p, roots):
         call.places = [_resolved(p).parent]
         call.add("outside_workdir", f"it writes {p}, outside the working folder" + KEEP)
-    if any(d == p or d in p.parents for d in risk.SYSTEM_DIRS):
+    if os.name != "nt":
+        if why := platform_paths.in_system(p):
+            call.add("system", f"the file is in {why}")
+    elif any(d == p or d in p.parents for d in risk.SYSTEM_DIRS):
         call.add("system", "the file is in a Windows or program folder")
     if exists and p.is_file() and not mine:
         call.backup = [str(p)]
