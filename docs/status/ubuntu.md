@@ -78,3 +78,14 @@ user `cuse` (no password, not in sudo), systemd on, a venv `~/cuse-venv` with
 ```
 wsl -d cuse-ubuntu --cd /mnt/d/PROJECTS/cuse -- ~/cuse-venv/bin/python -m pytest tests/harness/test_gate_linux.py -q
 ```
+
+## OCR and the installer (1 Dec, `docs/designs/linux.md` section 5d)
+
+- `agent/native/ocr.py` tries Windows OCR, RapidOCR, then Tesseract; `CUSE_OCR` forces one or
+  `off`. Extras `cuse[ocr]` (RapidOCR, onnxruntime) and `cuse[tesseract]` (pytesseract).
+- `tests/harness/test_ocr_engines.py`: 9 of 9 under WSL; on Windows the real-engine tests skip.
+- `scripts/install-linux.sh` (pacman or apt, clone to `~/cuse`, venv, `~/.local/bin/cuse`, checks).
+  Tried in `cuse-ubuntu` with `--no-system --dest ~/cuse-test`: fresh install and a second run (the
+  update path) both pass, engine rapidocr, 226 tests passed, `cuse --help` ok.
+- Untested: the pacman branch (needs the owner's Arch), the apt branch with sudo, a live run with a
+  key. Not built: `[screen] ocr` in cuse.toml, the engine in `cuse doctor`.
