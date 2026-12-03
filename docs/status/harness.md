@@ -640,3 +640,27 @@ slider run said done with Solved as its last title, not Saved.
   Python, checked); installed and run in isolation with uv; the NSIS installer adds `cuse` to PATH
   (compiles, not yet run); winget manifests validate. Nothing published: the owner's steps are in
   `docs/releasing.md` (PyPI token, winget PR, the licence decision).
+
+## 3 Dec: the research pane (docs/designs/research-pane.md)
+
+- **Built:** two tools in the `web` set, `web_crawl` (a polite crawl that obeys robots.txt, waits
+  between requests, keeps to the site and stops at the page cap, the depth and the time limit from
+  `web.crawl_*`) and `web_extract` (tables, JSON-LD, meta, or records by a CSS selector with
+  fields; every row keeps its source page; saved as JSON and CSV). The engine is
+  `agent/web/scrape.py` (standard library only). `web_search` and `web_fetch` now record results
+  and titles in `data`. A docked **Research** pane (Alt+9) with five views: Browser (tabs, back,
+  forward, reload, an address bar that also searches, take over and hand back), Search, Crawl (live
+  progress, pause, resume, stop), Data (CSV and JSON export) and Sources (numbered, cited marks).
+  The person can use the pane: during a run only after Take over, and on Hand back the run gets one
+  harness note (URL, title, tabs, searches; titles wrapped as data; secret query values masked;
+  nothing typed). With no run going, the pane opens its own isolated browser (seeded profile only,
+  one at a time), and the next request can "Continue from" it. The phone router classes the seven
+  new routes laptop-only.
+- **Tests:** `tests/harness/test_crawl_tools.py` (10) and `test_research_pane.py` (12), all against
+  local `http.server` pages and fake CDP. No real browser started. The whole `tests/harness`
+  suite without the three real-Chrome files: 2726 passed, 46 skipped. The mock UI
+  (`cuse/app/ui/dev/mock_research.py`) was clicked through every view in light and dark, at 1440 px
+  and 375 px: `docs/screens/research-pane/`.
+- **Not run live:** a real model calling `web_crawl` or `web_extract` on the open web, the pane's
+  own isolated Chrome, take-over on a real page, and the real-Chrome browser tests
+  (`test_browser_tools.py`, `test_browser_pointer.py`, `test_browser_everyday.py`).

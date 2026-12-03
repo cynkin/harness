@@ -173,3 +173,69 @@ async function paint(m) {
     if (el.note.isConnected) el.note.remove();
   } catch { /* a bad picture is skipped */ }
 }
+
+// --- shared with the research pane's Browser view (docs/designs/research-pane.md, section 4) ---
+
+/** The session's frame stream: onFrame(m) per picture, onEnd() when it ends. Returns its AbortController. */
+export function openFrames(id, onFrame, onEnd) {
+  const ctl = new AbortController();
+  (async () => {
+    try {
+      const res = await fetchStream(`/api/sessions/${enc(id)}/pane/frames`, ctl.signal);
+      if (!res.ok || !res.body) throw new Error('no stream');
+      const dec = new TextDecoder();
+      const rd = res.body.getReader();
+      let buf = '';
+      for (;;) {
+        const { value, done } = await rd.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let cut;
+        while ((cut = buf.indexOf('\n\n')) >= 0) {
+          const block = buf.slice(0, cut);
+          buf = buf.slice(cut + 2);
+          if (!block.startsWith('data: ')) continue;
+          let m;
+          try { m = JSON.parse(block.slice(6)); } catch { continue; }
+          if (m.end) { ctl.abort(); break; }
+          onFrame(m);
+        }
+      }
+    } catch { /* aborted or gone */ }
+    onEnd?.();
+  })();
+  return ctl;
+}
+
+/** Draw one frame on a canvas (pictures only, never the page's HTML). */
+export async function paintTo(canvas, m) {
+  if (typeof m.jpeg !== 'string' || !m.jpeg) return false;
+  try {
+    const bytes = Uint8Array.from(atob(m.jpeg), (c) => c.charCodeAt(0));
+    const bmp = await createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }));
+    if (bmp.width !== canvas.width || bmp.height !== canvas.height) { canvas.width = bmp.width; canvas.height = bmp.height; }
+    canvas.getContext('2d').drawImage(bmp, 0, 0);
+    bmp.close?.();
+    return true;
+  } catch { return false; }
+}
+
+/** Clicks, double clicks, the wheel and keys on `canvas` as pane input events; `can()` says whether they go. */
+export function bindInput(canvas, send, can) {
+  const at = (kind, ev, button = 'left') => {
+    const r = canvas.getBoundingClientRect();
+    return { kind, x: Math.min(1, Math.max(0, (ev.clientX - r.left) / (r.width || 1))),
+      y: Math.min(1, Math.max(0, (ev.clientY - r.top) / (r.height || 1))), button, modifiers: mods(ev) };
+  };
+  const go = (e) => { if (can()) { if (e.kind !== 'key') canvas.focus({ preventScroll: true }); send(e); } };
+  canvas.addEventListener('click', (ev) => go(at('click', ev)));
+  canvas.addEventListener('dblclick', (ev) => go(at('dblclick', ev)));
+  canvas.addEventListener('contextmenu', (ev) => { if (!can()) return; ev.preventDefault(); go(at('click', ev, 'right')); });
+  canvas.addEventListener('wheel', (ev) => { if (!can()) return; ev.preventDefault(); go({ ...at('wheel', ev), dx: ev.deltaX, dy: ev.deltaY }); }, { passive: false });
+  canvas.addEventListener('keydown', (ev) => {
+    if (!can()) return;
+    ev.preventDefault();
+    if (['Shift', 'Control', 'Alt', 'Meta'].includes(ev.key)) return;
+    go({ kind: 'key', key: ev.key, code: ev.code, modifiers: mods(ev) });
+  });
+}

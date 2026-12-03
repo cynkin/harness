@@ -61,6 +61,11 @@ const P = {
   trash: '<path d="M3.75 5.75h12.5M8 5.75V4h4v1.75M5.5 5.75l.75 10.5h7.5l.75-10.5M8.5 9v4.5M11.5 9v4.5"/>',
   download: '<path d="M10 3.5v9M6 8.75l4 4 4-4M4 16.25h12"/>',
   external: '<path d="M11.5 3.75h4.75V8.5M16.25 3.75L9.5 10.5M14 11.5v3.25A1.25 1.25 0 0 1 12.75 16h-7.5A1.25 1.25 0 0 1 4 14.75v-7.5A1.25 1.25 0 0 1 5.25 6H8.5"/>',
+  // research (research-pane.md): a page under a lens, a crawl's linked pages, a dataset, a link
+  research: '<path d="M10 16.75H4.75V3.25h6l3.25 3.25V8.5"/><path d="M10.75 3.25V6.5H14"/><circle cx="13.25" cy="12.75" r="2.5"/><path d="M15.1 14.6l1.9 1.9"/>',
+  crawl: '<circle cx="5" cy="5" r="1.75"/><circle cx="15" cy="6.5" r="1.75"/><circle cx="7.5" cy="15" r="1.75"/><circle cx="15.25" cy="15.25" r="1.25"/><path d="M6.7 5.3l6.6 1M5.5 6.7l1.5 6.6M9.25 15.1h4.75M15.05 8.25l.15 5.75"/>',
+  table: '<rect x="3" y="4" width="14" height="12" rx="1.75"/><path d="M3 8h14M3 12h14M8 8v8"/>',
+  link: '<path d="M8.75 11.25a3 3 0 0 0 4.25 0l2.5-2.5a3 3 0 0 0-4.25-4.25l-.9.9"/><path d="M11.25 8.75a3 3 0 0 0-4.25 0l-2.5 2.5a3 3 0 0 0 4.25 4.25l.9-.9"/>',
   // direction
   chevronRight: '<path d="M8 5l5 5-5 5"/>',
   chevronDown: '<path d="M5 8l5 5 5-5"/>',

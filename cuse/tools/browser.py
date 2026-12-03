@@ -273,8 +273,27 @@ def close(ctx: Context) -> None:
             stop()
 
 
+def _follow_pane(ctx: Context, page) -> None:
+    """research-pane.md 5: after a take-over the person left another tab shown; the run works
+    there from its next browser call. Done here, on the run's own thread and connection."""
+    box = ctx.state.get("pane_box")
+    if not isinstance(box, dict) or box.get("page") is not page or not box.get("switch_to"):
+        return
+    target = box.pop("switch_to")
+    box.pop("view", None)
+    if target == getattr(page, "target", None):
+        return
+    with contextlib.suppress(Exception):
+        if target in page._page_targets():
+            page._attach(target, own=True)
+            page.tabs |= page._page_targets()
+            page.settle()
+
+
 def _page(ctx: Context) -> Page | None:
     page = ctx.state.get("browser")
+    if page is not None:
+        _follow_pane(ctx, page)
     if page is not None and not ctx.state.get("surface_read"):
         ctx.state["surface_read"] = lambda: _fresh_read(ctx)
     return page

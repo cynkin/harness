@@ -246,6 +246,9 @@ function onMessage(m) {
       if (m.done) { s.done = true; s.code = m.code ?? null; s.seconds = m.seconds ?? null; s.stopped = !!m.stopped; }
       if (m.session === state.current) touch('shell');
     }
+  } else if (m.type === 'research') {
+    // A crawl's progress or the person's research in the pane (research-pane.md): display only.
+    if (m.session === state.current) touch('research');
   } else if (m.type === 'task') {
     // A background task's latest row (W21): the board and the strip's count follow it.
     if (r && m.task) {
@@ -461,10 +464,10 @@ function onKey(ev) {
   if (ctrl && ev.shiftKey && k === 'h') { ev.preventDefault(); openHarness(); return; }
   if (ctrl && k === 'n') { ev.preventDefault(); openNewTask(); }
   else if (ctrl && k === 'f') { ev.preventDefault(); openPalette(); }
-  else if (ev.altKey && !ctrl && /^[1-6]$/.test(ev.key) && base() === 'run' && state.current) {
+  else if (ev.altKey && !ctrl && /^[1-9]$/.test(ev.key) && base() === 'run' && state.current) {
     ev.preventDefault();
     // Alt+1 is the conversation; Alt+2..6 open or focus Progress, Files, Technical, Usage, Context.
-    openTab(['overview', 'progress', 'files', 'technical', 'usage', 'context'][+ev.key - 1]);
+    openTab(['overview', 'progress', 'files', 'technical', 'usage', 'context', 'board', 'processes', 'research'][+ev.key - 1]);
   }
   else if (ctrl && k === 'l') { ev.preventDefault(); focusComposer(); }
   else if (ctrl && k === 'b') { ev.preventDefault(); togglePanel('left'); }

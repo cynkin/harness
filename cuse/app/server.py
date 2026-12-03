@@ -559,6 +559,8 @@ def stop_call(app, sid, call, **_):
 @route("POST", "/api/sessions/{sid}/resume")
 def resume(app, sid, **_):
     _not_blocked(app)
+    if getattr(app, "panes", None):
+        _panes(app).before_run(sid, False)      # the pane's own browser closes: one at a time
     app.runs.resume(sid)
     return {"ok": True}
 
@@ -689,7 +691,13 @@ def rewind(app, sid, body, **_):
 @route("POST", "/api/sessions/{sid}/follow_up")
 def follow_up(app, sid, body, **_):
     app.runs.dir(sid)
+    # research-pane.md 6: the pane's own browser closes first (one browser at a time); with
+    # "pane": true the new run is offered what the person did there.
+    note = _panes(app).before_run(sid, body.get("pane") is True) if getattr(app, "panes", None) else ""
     app.runs.follow_up(sid, body.get("text", ""), body.get("effort"), body.get("mode"))
+    live = app.runs.live.get(sid)
+    if note and live is not None:
+        live.inbox.put({"pane": note})
     return {"ok": True}
 
 
@@ -1698,6 +1706,8 @@ def shutdown(app: App, server: ThreadingHTTPServer, wait: float = 5.0) -> None:
     if app.telegram is not None:
         app.telegram.stop()
     app.runs.stop_all(wait)
+    if getattr(app, "panes", None) is not None:
+        app.panes.bench.close()                 # the pane's own browser (research-pane.md 5)
     app.closing.set()
     app.hub.close()
     server.shutdown()
@@ -1773,3 +1783,57 @@ def pane_input(app, sid, body, **_):
     """One click, wheel or key of the person's, to the tab. Never logged, stored or published."""
     app.runs.dir(sid)
     return _panes(app).input(sid, body)
+
+
+# ---------------------------------------------------------------- the research pane
+# docs/designs/research-pane.md: the session's searches, pages, crawls, datasets and sources, and
+# what the person does in the pane (searches, crawls, the pane's own browser when no run is going).
+
+@route("POST", "/api/sessions/{sid}/pane/open")
+def pane_open(app, sid, body, **_):
+    """The pane's own isolated browser, with no run going (seeded profile, one at a time)."""
+    app.runs.dir(sid)
+    return _panes(app).open(sid, str(body.get("url") or ""))
+
+
+@route("POST", "/api/sessions/{sid}/pane/close")
+def pane_close(app, sid, **_):
+    app.runs.dir(sid)
+    return _panes(app).close(sid)
+
+
+@route("GET", "/api/sessions/{sid}/research")
+def research_digest(app, sid, **_):
+    from .research import digest
+    app.runs.dir(sid)
+    panes = _panes(app)
+    out = digest(app.runs.events(sid), panes.bench.rows(sid), panes.bench.live_crawls(sid))
+    out["offer"] = None if app.runs.running(sid) else panes.bench.offer(sid)
+    out["person"] = panes.person_may(sid)
+    return out
+
+
+@route("GET", "/api/sessions/{sid}/research/export")
+def research_export(app, sid, query, **_):
+    from .research import export_dataset
+    folder = app.runs.dir(sid)
+    return export_dataset(app.runs.events(sid), folder, (query.get("dataset") or [""])[0],
+                          (query.get("format") or ["csv"])[0])
+
+
+@route("POST", "/api/sessions/{sid}/research/search")
+def research_search(app, sid, body, **_):
+    app.runs.dir(sid)
+    return _panes(app).bench.search(sid, body.get("query", ""))
+
+
+@route("POST", "/api/sessions/{sid}/research/crawl")
+def research_crawl(app, sid, body, **_):
+    app.runs.dir(sid)
+    return _panes(app).bench.crawl(sid, body)
+
+
+@route("POST", "/api/sessions/{sid}/research/crawl/{cid}/{act}")
+def research_crawl_act(app, sid, cid, act, **_):
+    app.runs.dir(sid)
+    return _panes(app).bench.control(sid, cid, act)

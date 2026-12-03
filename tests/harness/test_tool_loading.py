@@ -60,7 +60,7 @@ def test_lazy_starts_with_core_and_the_set_list(tmp_path, monkeypatch):
     out, driver, s = go(tmp_path, reply(PLAN), reply(done()))
     assert names(driver.seen[0]["tools"]) == CORE
     first = driver.seen[0]["messages"][1]["content"]
-    assert first.endswith("Tool sets you can open with use_tools: files — read and write files; web — search and fetch.")
+    assert first.endswith("Tool sets you can open with use_tools: files — read and write files; web — search, fetch, crawl and scrape.")
 
 
 def test_use_tools_appends_and_the_prefix_holds(tmp_path):

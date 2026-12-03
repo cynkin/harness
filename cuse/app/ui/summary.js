@@ -25,6 +25,8 @@ const TABLE = {
   browser_dialog: ['app', (a) => (a.accept === false ? 'Dismissed a dialog' : 'Answered a dialog')],
   web_fetch: ['globe', (a) => `Fetched ${host(a.url)}`],
   web_search: ['search', (a) => `Searched the web for ${q(a.query)}`],
+  web_crawl: ['crawl', (a) => `Crawled ${host(a.url)}`],
+  web_extract: ['table', (a) => `Extracted rows from ${host(a.url || (a.urls || [])[0] || '')}`],
   download: ['download', (a) => `Downloaded ${basename(a.path) || host(a.url)}`],
   shell_run: ['terminal', () => 'Ran a command', (a) => clip((a.command || '').split('\n')[0], 120)],
   shell_output: ['terminal', () => 'Read a command\'s output'],

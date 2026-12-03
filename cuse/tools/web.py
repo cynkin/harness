@@ -49,7 +49,8 @@ def web_search(args: dict, ctx: Context) -> ToolResult:
     # Text aimed at AI agents is cut out, as in the browser tools; no model is asked.
     lines = [f"{n}. {clean(title)}\n   {url}\n   {clean(snippet[:240])}" for n, (title, url, snippet) in enumerate(found, 1)]
     return ToolResult(f"results for {query!r}:\n" + "\n".join(lines) + "\nRead one with web_fetch.",
-                      data={"urls": [u for _, u, _ in found]})
+                      data={"urls": [u for _, u, _ in found], "query": query,      # research-pane.md 2
+                            "results": [{"title": clean(t), "url": u, "snippet": clean(s[:240])} for t, u, s in found]})
 
 
 # ------------------------------------------------------------------ web_fetch
@@ -125,7 +126,7 @@ def web_fetch(args: dict, ctx: Context) -> ToolResult:
             out += [f"- {label or '(no text)'}: {href}" for label, href in shown]
         if len(links) > short:
             out.append(f"({len(links)} links in all, not listed; browser_open shows them)")
-    return ToolResult("\n".join(out), data={"url": url, "chars": len(text)})
+    return ToolResult("\n".join(out), data={"url": url, "chars": len(text), "title": title, "links": len(links)})
 
 
 ASK = ("Answer the question from the page text only, in at most 200 words; quote figures, names and "

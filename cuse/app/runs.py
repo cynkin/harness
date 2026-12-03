@@ -126,6 +126,16 @@ class Deltas:
         self.text = ""
 
 
+def _research(hub, sid: str, box: dict, message: dict) -> None:
+    """A crawl's progress (research-pane.md 1): kept as the newest for the pane's digest and
+    published for display. Never written to the session's events."""
+    if message.get("id"):
+        box.setdefault("progress", {})[message["id"]] = {**message, "t": box.get("progress", {}).get(
+            message["id"], {}).get("t") or time.time()}
+    hub.publish({"type": "research", "session": sid, "kind": message.get("kind"), "id": message.get("id"),
+                 "progress": message})
+
+
 def report(events: list[dict]) -> str:
     """A run as Markdown: goal, plan, one line per step, the answer, the facts line."""
     goal = next((e.get("goal", "") for e in events if e["type"] == "start"), "")
@@ -221,6 +231,7 @@ class Live:
     secrets: list = field(default_factory=list)     # the goal secrets the loop typed: masked in live output
     boards: dict = field(default_factory=dict)      # "board": the run's task board, once a task starts
     pane: dict = field(default_factory=dict)        # "page": a hidden/isolated tab the browser pane may show
+    research: dict = field(default_factory=dict)    # research-pane.md: "crawls" id -> Control, "progress" id -> newest
 
 
 class Runs:
@@ -657,6 +668,9 @@ class Runs:
                                 "follow_up_from_phone": marked and follow_up is not None,
                                 "board_box": live.boards,
                                 "pane_box": live.pane,     # browser-pane.md: the hidden/isolated tab
+                                # research-pane.md 1: a crawl's controls and its progress, live
+                                "research_box": live.research,
+                                "on_research": lambda m: _research(self.hub, sid, live.research, m),
                                 "on_task": lambda row: self.hub.publish({"type": "task", "session": sid, "task": row})},
                          cancel=live.cancel, workdir=workdir, follow_up=follow_up,
                          # Plan mode is the first turn only; a follow-up (Approve, Change) has every tool.

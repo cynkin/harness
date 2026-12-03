@@ -86,6 +86,8 @@ TABLE = {
     "browser_dialog": ("app", lambda a, c: "Dismissed a dialog" if a.get("accept") is False else "Answered a dialog", None),
     "web_fetch": ("globe", lambda a, c: f"Fetched {host(a.get('url'))}", None),
     "web_search": ("search", lambda a, c: f"Searched the web for {q(a.get('query'))}", None),
+    "web_crawl": ("globe", lambda a, c: f"Crawled {host(a.get('url'))}", None),
+    "web_extract": ("list", lambda a, c: f"Extracted rows from {host(a.get('url') or next(iter(a.get('urls') or []), ''))}", None),
     "download": ("download", lambda a, c: f"Downloaded {basename(a.get('path')) or host(a.get('url'))}", None),
     "shell_run": ("terminal", lambda a, c: "Ran a command",
                   lambda a: clip(str(a.get("command") or "").split("\n")[0], 120)),

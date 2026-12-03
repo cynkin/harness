@@ -24,6 +24,7 @@ import { createTechnical, detailsParts } from './technical.js';
 import { drawFiles, hasFiles } from './files.js';
 import { renderHome } from './home.js';
 import { artifactCard } from './artifacts.js';
+import { createResearch, offerChip } from './research.js';
 
 // The side panes, and the tab names the rest of the app uses for them (state.tab, Alt+digits).
 const PANES = [
@@ -34,9 +35,10 @@ const PANES = [
   { id: 'context', title: 'Context', icon: 'layers', key: 'Alt+6' },
   { id: 'board', title: 'Board', icon: 'branch', key: 'Alt+7' },
   { id: 'processes', title: 'Processes', icon: 'cpu', key: 'Alt+8' },
+  { id: 'research', title: 'Research', icon: 'research', key: 'Alt+9' },     // research-pane.md
 ];
 // The steps live in the conversation now, so "activity" means the thread.
-export const TAB_PANE = { technical: 'technical', files: 'files', progress: 'progress', usage: 'usage', context: 'context', board: 'board', processes: 'processes', details: 'usage' };
+export const TAB_PANE = { technical: 'technical', files: 'files', progress: 'progress', usage: 'usage', context: 'context', board: 'board', processes: 'processes', details: 'usage', research: 'research' };
 const DEFAULT_LAYOUT = {
   right: { size: 360, groups: [{ tabs: ['progress', 'files', 'usage', 'context', 'technical'], active: 'progress', grow: 1 }] },
   bottom: { size: 260, groups: [] },
@@ -56,6 +58,7 @@ let views = {};                    // activity, technical: built when their pane
 let homeGoal = null;               // a goal handed to the New task screen
 let headSig = '';                  // what the header was last drawn from
 let seenCtx = 0;                   // events looked at for an end or a compaction
+let seenRes = 0;                   // events the research pane was told of
 const cardFor = new Map();         // request id -> its card, kept across redraws so a locked card stays locked
 const liveTerms = new Map();       // call id -> live block shown in the thread
 
@@ -82,6 +85,7 @@ export function mountTask(root) {
   let lastPlace = null;
   on(['current', 'view'], (st, keys) => { if (!keys.has('current') && base() === lastPlace) return; lastPlace = base(); render(); });
   on(['tab'], () => reveal(state.tab));
+  on(['research'], () => views.research?.refresh());     // a crawl's progress, the person's research
   on(['techTab'], () => views.technical?.draw());
   on(['events'], onEvents);
   // A message being typed on a card is not wiped by the next live row.
@@ -125,6 +129,7 @@ function render() {
   if (!state.current) { shown = null; el.dock.update(); return drawHome(); }
   if (shown !== state.current) {
     shown = state.current;
+    views.research?.destroy(); seenRes = 0;
     views = {}; cardFor.clear(); liveTerms.clear();
     el.stream = null; el.jump.hidden = true; headSig = '';
   }
@@ -417,6 +422,11 @@ function renderPane(id, body) {
   else if (id === 'board') clear(body, boardPane(shown));
   else if (id === 'processes') drawProcesses(body);
   else if (id === 'files') drawFiles(shown, body);
+  else if (id === 'research') {
+    if (!views.research) views.research = createResearch(shown);
+    if (body.firstChild !== views.research.root) clear(body, views.research.root);
+    views.research.draw();
+  }
   else if (id === 'technical') {
     if (!views.technical) views.technical = createTechnical(shown);
     if (body.firstChild !== views.technical.root) clear(body, views.technical.root);
@@ -445,6 +455,8 @@ function onEvents() {
   for (; seenCtx < r.events.length; seenCtx++) if (['end', 'compaction'].includes(r.events[seenCtx].type)) again = true;
   if (again) refreshContext(shown); else el.dock.update();
   if (el.panes.shown().includes('technical')) views.technical?.sync();
+  if (views.research) for (; seenRes < r.events.length; seenRes++) views.research.event(r.events[seenRes]);
+  else seenRes = r.events.length;
   renderHead();
   schedule();
   touch('plan');
@@ -844,12 +856,13 @@ function dock() {
   // A "/" at the start lists the app's commands and the person's own (compose.js); files and
   // images are attached with the paperclip, by dropping or by pasting.
   const menu = slashMenu(ta, { local: COMMANDS, onLocal: () => submit() });
+  const offer = offerChip();          // research-pane.md 6: "Continue from" what the person did in the pane
   const att = attachments({ workdir: () => currentSession()?.workdir || currentSession()?.folder || '', onError: (t) => toast(t, 'error') });
   const root = h('div', { class: 'dock', role: 'region', 'aria-label': 'Write to this task' },
     menu.root,
     att.chips,
     h('div', { class: 'dock-box' }, att.button, att.input, h('div', { class: 'dock-field' }, ta), send),
-    h('div', { class: 'dock-under' }, mode, h('span', { class: 'spacer' }), effort));
+    h('div', { class: 'dock-under' }, mode, offer.el, h('span', { class: 'spacer' }), effort));
   att.wire(root);
   const grow = () => { ta.style.height = 'auto'; ta.style.height = `${Math.min(ta.scrollHeight + 2, 220)}px`; };
   const sync = () => { send.classList.toggle('live', !!ta.value.trim()); send.disabled = !ta.value.trim(); };
@@ -877,7 +890,7 @@ function dock() {
         await post(`/api/sessions/${enc(state.current)}/message`, { text: full });
         toast('Note sent. The agent reads it before its next step.');
       } else {
-        await post(`/api/sessions/${enc(state.current)}/follow_up`, { text: full, ...level });
+        await post(`/api/sessions/${enc(state.current)}/follow_up`, { text: full, ...level, ...(offer.wanted() ? { pane: true } : {}) });
         refreshSessions();
       }
       ta.value = ''; grow(); att.clear();

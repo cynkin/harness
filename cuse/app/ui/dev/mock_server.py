@@ -17,6 +17,7 @@ import mimetypes
 import queue
 import random
 import re
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -25,6 +26,10 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 UI = Path(__file__).resolve().parents[1]
 REPO = UI.parents[2]
+if str(REPO) not in sys.path:        # the research pane's mock uses the real digest (cuse.app.research)
+    sys.path.insert(0, str(REPO))
+import mock_research  # noqa: E402  (beside this file)
+MOD = sys.modules[__name__]
 TOKEN = "dev"
 WORKDIR = r"C:\Users\you\AppData\Roaming\cuse\work"
 SIGN_INS = [{"id": "0000000a", "origin": "https://example.com", "user": "me@example.com", "has_code": True, "subdomains": False, "added": "2026-11-19"}]
@@ -549,6 +554,7 @@ def seed():
     run = new_session("20261114-172000-aa00", goal, now - 4, status="running")
     run["clock"] = now
     replay(run, script or synthetic_script(goal), pace=3.0)
+    mock_research.seed(MOD, now)        # a finished research run and a live crawl (docs/designs/research-pane.md)
 
 
 # ----------------------------------------------------------------------------- HTTP
@@ -616,6 +622,8 @@ class Handler(BaseHTTPRequestHandler):
         time.sleep(0.05 + (LATENCY[0] if parts != ["stream"] else 0))
         if parts == ["stream"] and method == "GET":
             return self.stream()
+        if method == "GET" and len(parts) == 4 and parts[0] == "sessions" and parts[2:] == ["pane", "frames"]:
+            return mock_research.frames(MOD, self, parts[1])        # a stream: outside the lock
         with LOCK:
             return self.api(method, parts, qs, body)
 
@@ -873,6 +881,8 @@ class Handler(BaseHTTPRequestHandler):
         if not s:
             return self._err(404, "no such session")
         sub = p[1] if len(p) > 1 else ""
+        if sub in ("pane", "research"):
+            return mock_research.route(MOD, self, method, s, p, qs, body)
         if method == "GET" and sub == "events":
             after = int(qs.get("after", ["-1"])[0])
             return self._send(200, {"events": [e for e in s["events"] if e["seq"] > after], "status": s["status"],
@@ -946,6 +956,7 @@ class Handler(BaseHTTPRequestHandler):
             append(s, {"type": "user", "content": f"[harness] The person has a further request for this task:\n\n{body['text']}",
                        "request": body["text"], "from_person": True, "follow_up": True, "turn": turn, "effort": effort})
             s["stopped"] = False
+            mock_research.PANE.pop(s["id"], None)       # the pane's own browser closes before a run (research-pane.md 5)
             set_status(s, "running")
             replay(s, synthetic_script(body["text"])[2:])
             return self._send(200, {"ok": True})

@@ -10,7 +10,7 @@ from typing import Iterable
 
 from ..types import Tool
 
-MODULES = ("core", "browser", "browser_sight", "app", "shell", "files", "web", "system", "agents", "workflow", "tasks", "memory", "screen", "artifacts")
+MODULES = ("core", "browser", "browser_sight", "app", "shell", "files", "web", "crawl", "system", "agents", "workflow", "tasks", "memory", "screen", "artifacts")
 _tools: dict[str, Tool] = {}
 _loaded = False
 failed: dict[str, str] = {}   # module -> why it could not load (cuse doctor prints it)
@@ -66,7 +66,7 @@ SET_LINES = {
     "app": "Windows programs",
     "shell": "run commands",
     "files": "read and write files",
-    "web": "search and fetch",
+    "web": "search, fetch, crawl and scrape",
     "system": "clipboard, screenshot",
     "agents": "delegate",
     "memory": "notes and skills",

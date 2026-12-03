@@ -114,7 +114,8 @@ def test_frames_are_relayed_with_the_token_in_the_header_only(make):  # noqa: F8
     assert ("Target.attachToTarget", None, {"targetId": "T1", "flatten": True}) in wire.sent
     start = next(p for m, _, p in wire.sent if m == "Page.startScreencast")
     assert start["format"] == "jpeg" and start["maxWidth"] == 1280
-    assert c.call("GET", f"/api/sessions/{sid}/pane")[1] == {"enabled": True, "available": True, "taken": False}
+    info = c.call("GET", f"/api/sessions/{sid}/pane")[1]     # research-pane.md added url, tabs, mode, input
+    assert {k: info[k] for k in ("enabled", "available", "taken")} == {"enabled": True, "available": True, "taken": False}
     hold.set()
 
 
@@ -184,7 +185,8 @@ def test_typed_text_never_reaches_the_session_or_the_hub(make):  # noqa: F811
 
 def test_the_switch_turns_the_pane_off(make):  # noqa: F811
     c, sid, hold = setup(make, pane=False)
-    assert c.call("GET", f"/api/sessions/{sid}/pane")[1] == {"enabled": False, "available": False, "taken": False}
+    info = c.call("GET", f"/api/sessions/{sid}/pane")[1]
+    assert {k: info[k] for k in ("enabled", "available", "taken")} == {"enabled": False, "available": False, "taken": False}
     status, got = frames(c, f"/api/sessions/{sid}/pane/frames", {"X-Cuse-Token": "t0ken"})
     assert status == 200 and got == [{"end": True}]
     assert c.call("POST", f"/api/sessions/{sid}/pane/take")[0] == 409

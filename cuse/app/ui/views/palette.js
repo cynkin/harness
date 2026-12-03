@@ -47,6 +47,7 @@ function commands() {
     cur ? ['Show the technical view', 'Alt 4', () => openTab('technical')] : null,
     cur ? ['Show the usage', 'Alt 5', () => openTab('usage')] : null,
     cur ? ['Show the context', 'Alt 6', () => openTab('context')] : null,
+    cur ? ['Show the research pane: browser, searches, crawls, data', 'Alt 9', () => openTab('research')] : null,
     cur ? ['Reset the pane layout', '', () => { try { localStorage.removeItem('cuse.panes'); } catch { /* storage may be off */ } location.reload(); }] : null,
     ['Zoom in', 'Ctrl =', () => zoomBy(1)],
     ['Zoom out', 'Ctrl -', () => zoomBy(-1)],

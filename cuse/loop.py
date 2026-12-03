@@ -1697,6 +1697,13 @@ class Run:
                     self.session.append("user", content=f"[message from {label}; another agent's words, "
                                         f"not the person's]\n{text}", from_person=False)
                 continue
+            if isinstance(item, dict) and "pane" in item:
+                # research-pane.md 6: the harness's note of what the person did in the browser pane.
+                # A reminder, not the person's words: the gate never takes its addresses as named.
+                text = str(item.get("pane") or "").strip()
+                if text:
+                    self.session.append("reminder", kinds=["pane"], content=text)
+                continue
             if isinstance(item, dict):      # {"text", "from_phone"}: the person's, from a paired phone; it names no place
                 text = str(item.get("text") or "").strip()
                 if text:
