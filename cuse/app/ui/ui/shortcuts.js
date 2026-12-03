@@ -45,8 +45,8 @@ function places() {
   const cur = !!state.current;
   const task = (tab, techTab) => () => set({ view: 'run', tab, ...(techTab ? { techTab } : {}) });
   return [
-    ['plus', 'Start a task', 'New task, at the right of the title bar', () => openNewTask()],
-    ['search', 'Find a task from before', 'Search in the title bar, or the task list under Tasks', () => openPalette()],
+    ['plus', 'Start a task', 'New task, at the top of the sidebar (Ctrl N)', () => openNewTask()],
+    ['search', 'Find a task from before', 'Search at the top of the sidebar (Ctrl K), or the task list in the sidebar', () => openPalette()],
     ['list', 'What a task did, step by step', 'In the conversation: open a “steps” line', cur ? task('activity') : null],
     ['gauge', 'Cost, tokens and context', 'Usage, the gauge at the top right; or type /usage', cur ? task('technical', 'usage') : null],
     ['file', 'Files it changed, and undo', 'Files, the page icon at the top right', cur ? task('files') : null],
@@ -56,7 +56,7 @@ function places() {
     ['shield', 'What it may do without asking', 'Settings, Permissions', () => openSettings('permissions')],
     ['clock', 'Limits on steps, time and money', 'Settings, Limits', () => openSettings('limits')],
     ['sun', 'Theme and motion', 'Settings, Appearance', () => openSettings('appearance')],
-    ['branch', 'Bench runs and traces', 'Harness, in the title bar', () => openHarness()],
+    ['branch', 'Bench runs and traces', 'Ctrl Shift H, or Open Harness in the search (Ctrl K)', () => openHarness()],
   ];
 }
 

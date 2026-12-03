@@ -39,8 +39,10 @@ export function sheet({ title, label, cls = '', body, wide = false, onClose }) {
     if (before && document.contains(before)) before.focus();
   }
   open = { root: scrim, close };
+  // A sheet with nothing to focus (Scheduled with no rows) takes focus itself, so Esc reaches it.
+  box.tabIndex = -1;
   setTimeout(() => (box.querySelector('[autofocus]') || box.querySelector('.sheet-body input:not([disabled]), .sheet-body textarea, .sheet-body select')
-    || box.querySelector('input,textarea,select,button'))?.focus(), 0);
+    || box.querySelector('input,textarea,select,button') || box).focus(), 0);
   return { box, close };
 }
 

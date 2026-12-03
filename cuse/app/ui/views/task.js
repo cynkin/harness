@@ -17,12 +17,13 @@ import { toast, loadRun, refreshSessions, openSettings, togglePinnedSession, ope
 import { confirmSheet, openPreview, sheet } from './sheets.js';
 import {
   verdictOf, planOf, lastEnd, totals, act, stopCurrent, addCheckpoint, removeRun, exportRun, menuButton,
-  approvalCard, questionCard, termBlock, updateBlocks, tickBlocks, refreshContext, meterInfo, kTokens, skeleton, errorBox, fail, timeOf,
+  approvalCard, questionCard, termBlock, updateBlocks, tickBlocks, refreshContext, meterInfo, kTokens, skeleton, errorBox, fail, timeOf, taskName,
 } from './run.js';
 import { stepRow } from './activity.js';
 import { createTechnical, detailsParts } from './technical.js';
 import { drawFiles, hasFiles } from './files.js';
-import { renderHome } from './home.js';
+import { renderHome, takeGlide } from './home.js';
+import { mountCapsule, drawCapsule, keyLabel, shortTime, doing } from './capsule.js';
 import { artifactCard } from './artifacts.js';
 import { createResearch, offerChip } from './research.js';
 
@@ -64,12 +65,22 @@ const liveTerms = new Map();       // call id -> live block shown in the thread
 
 export function mountTask(root) {
   el.root = root;
-  el.home = h('div', { class: 'nt-scroll' });
-  el.head = document.getElementById('strip-task');          // the task's small title, in the strip
-  el.toggles = document.getElementById('strip-panes');      // the pane openers, in the strip
+  el.home = h('div', { class: 'ec-scroll' });
+  el.head = document.getElementById('strip-task');          // the collapsed title, in the bar
+  el.toggles = document.getElementById('strip-panes');      // the Layout button, in the bar
   el.attn = h('div', { class: 'ws-attn', 'aria-live': 'polite' });
   el.thread = h('div', { class: 'thread', role: 'log', 'aria-label': 'Conversation' });
-  el.scroll = h('div', { class: 'conv-scroll', onscroll: onScroll }, el.thread);
+  // The large title (app-v4.md, section 4): the task's name at 28/34; past 40 px of scroll it
+  // collapses into the bar. It is also the task's menu (pin, pause, stop, export…).
+  el.title = h('h1', { class: 'ftitle' });
+  el.badges = h('p', { class: 'ftitle-meta', hidden: true });
+  el.titleBox = h('div', { class: 'ftitle-box' }, el.title, el.badges);
+  el.scroll = h('div', { class: 'conv-scroll', onscroll: onScroll }, el.titleBox, el.thread);
+  mountCapsule(document.getElementById('capsule'), document.getElementById('cap-layer'), {
+    onJump: () => { el.scroll.scrollTo({ top: el.scroll.scrollHeight, behavior: calm() ? 'auto' : 'smooth' }); },
+    onBackground: () => el.panes.reveal('board'),
+    onChange: () => { headSig = ''; renderHead(); },
+  });
   el.jump = h('button', { class: 'jump', type: 'button', hidden: true, onclick: () => { el.scroll.scrollTop = el.scroll.scrollHeight; } }, icon('arrowDown'), h('span', null, 'Jump to latest'));
   el.dock = dock();
   el.conv = h('section', { class: 'conv', 'aria-label': 'Conversation', tabindex: '-1' }, el.attn, el.scroll, el.jump, el.dock.root);
@@ -91,7 +102,7 @@ export function mountTask(root) {
   // A message being typed on a card is not wiped by the next live row.
   on(['tasks'], () => { renderHead(); if (!document.activeElement?.classList.contains('board-msg')) el.panes.refresh('board'); });
   on(['pending'], () => { renderAttention(); renderHead(); el.dock.update(); schedule(); });
-  on(['delta'], () => { renderStream(); views.technical?.stream(); });
+  on(['delta'], () => { renderStream(); views.technical?.stream(); renderHead(); });
   on(['shell'], () => { updateBlocks(); schedule(); if (el.panes.shown().includes('technical')) views.technical?.sync(); });
   on(['sessions', 'runstatus'], () => { renderHead(); el.dock.update(); schedule(); });
   on(['view', 'current'], renderStripVisibility);
@@ -123,19 +134,21 @@ function drawHome() {
 }
 
 function render() {
-  if (base() !== 'run') return;
+  if (base() !== 'run') { drawCapsule(null); return; }
   el.home.hidden = !!state.current;
   el.ws.hidden = !state.current;
-  if (!state.current) { shown = null; el.dock.update(); return drawHome(); }
+  if (!state.current) { shown = null; drawCapsule(null); el.dock.update(); return drawHome(); }
   if (shown !== state.current) {
     shown = state.current;
     views.research?.destroy(); seenRes = 0;
     views = {}; cardFor.clear(); liveTerms.clear();
     el.stream = null; el.jump.hidden = true; headSig = '';
+    el.head.classList.remove('shown');
   }
   const r = runOf(shown);
   renderHead();
   el.dock.update();
+  glideComposer();
   if (r.load === 'idle' || r.load === 'loading') {
     clear(el.attn); clear(el.thread, skeleton(6)); el.panes.refresh();
     if (r.load === 'idle') loadRun(shown);
@@ -158,7 +171,7 @@ function render() {
 // --- header: name, and a state only when there is something to say ---
 
 function renderHead() {
-  if (!shown || base() !== 'run') return;
+  if (!shown || base() !== 'run' || !state.current) { drawCapsule(null); return; }
   const s = currentSession();
   const r = runOf(shown);
   const goal = s?.goal || r.events.find((e) => e.type === 'start')?.goal || 'Untitled task';
@@ -174,68 +187,114 @@ function renderHead() {
     t.turns > 1 ? `${t.turns} turns` : null,
     started ? `started ${clockTime(started)}` : null,
   ].filter(Boolean);
-  // The clock ticks every second: only the facts change then, so focus and an open menu stay put.
+  const name = taskName(goal);
+  // The capsule: drawn from the run's real state each pass; it changes the page only when that does.
   loadTasks(shown);
-  const tl = tasksLine(runOf(shown).tasks);
-  const mi = meterInfo(shown);
-  const sig = JSON.stringify([shown, goal, status, v, tl, mi && Math.round(mi.pct), mi && kTokens(mi.used), handoverSig(), r.events.find((e) => e.type === 'start')?.admin === true, r.events.find((e) => e.type === 'start')?.sign_ins === true, r.events.find((e) => e.type === 'start')?.bot_checks === true, !!(s?.folder || s?.workdir), (state.pinnedSessions || []).includes(shown)]);
-  if (sig === headSig && el.head.firstChild) { const t = el.head.querySelector('.menu-trigger'); if (t) t.title = [goal, v?.[1], facts.join(' · '), hoverFacts(r, s)].filter(Boolean).join('\n'); return; }
+  drawCapsule(capsuleOf(r, s, v, status, name, secs));
+  // The clock ticks every second: only the hover facts change then, so focus and an open menu stay put.
+  const start = r.events.find((e) => e.type === 'start');
+  const title = [goal, v?.[1], facts.join(' · '), hoverFacts(r, s)].filter(Boolean).join('\n');
+  const sig = JSON.stringify([shown, goal, status, handoverSig(), start?.admin === true, start?.sign_ins === true, start?.bot_checks === true, !!(s?.folder || s?.workdir), (state.pinnedSessions || []).includes(shown)]);
+  if (sig === headSig && el.head.firstChild) { for (const b of [el.head, el.title]) { const x = b.querySelector('.menu-trigger'); if (x) x.title = title; } return; }
   headSig = sig;
-  const actions = [];
-  if (status === 'running' || status === 'waiting') {
-    actions.push(iconBtn('pause', 'Pause before the next step', () => act(shown, 'pause')));
-    actions.push(iconBtn('stop', 'Stop the run (Ctrl+.)', () => stopCurrent(), 'stop'));
-  }
-  if (status === 'paused') {
-    actions.push(iconBtn('play', 'Resume', () => act(shown, 'unpause'), 'go'));
-    actions.push(iconBtn('stop', 'Stop the run (Ctrl+.)', () => stopCurrent(), 'stop'));
-  }
-  if (status === 'stopped') actions.push(iconBtn('play', 'Resume from where it stopped', () => act(shown, 'resume'), 'go'));
   const id = shown;
   const folder = s?.folder || s?.workdir;
   const pinned = (state.pinnedSessions || []).includes(id);
-  const kind = v?.[0] || 'none';
-  const title = [goal, v?.[1], facts.join(' · '), hoverFacts(r, s)].filter(Boolean).join('\n');
-  // The title is the menu's trigger: a small name, the chevron, the task's own actions.
-  const menu = menuButton(goal, [
+  // The task's own actions. The bar no longer carries run buttons (app-v4.md, section 2): Pause,
+  // Resume, Stop and Take over live here, Stop also on Ctrl+., Resume also on the paused capsule.
+  const hv = handover?.on && isLive(status) ? handover : null;
+  const items = () => [
+    status === 'running' || status === 'waiting' ? ['Pause before the next step', () => act(id, 'pause')] : null,
+    status === 'paused' ? ['Resume', () => act(id, 'unpause')] : null,
+    status === 'stopped' ? ['Resume from where it stopped', () => act(id, 'resume')] : null,
+    isLive(status) ? ['Stop the run', () => stopCurrent(), 'danger', { kbd: 'Ctrl+.' }] : null,
+    hv ? [hv.paused ? 'Hand the PC back' : 'Take over the PC', () => post('/api/handover', { action: hv.paused ? 'resume' : 'pause' }).then(pollHandover, (e) => toast(e.message, 'error'))] : null,
+    isLive(status) || hv ? '-' : null,
     [pinned ? 'Unpin from the list' : 'Pin to the top of the list', () => togglePinnedSession(id)],
     status ? ['Mark a checkpoint', () => addCheckpoint(id)] : null,
     folder ? ['Show the folder', () => post('/api/reveal', { path: folder }).catch(fail)] : null,
     status && !isLive(status) ? ['Export as Markdown', () => exportRun(id, 'md')] : null,
     status && !isLive(status) ? ['Export the event log (JSON)', () => exportRun(id, 'json')] : null,
     '-',
-    ['Reset the pane layout', () => el.panes.reset()],
-  ], { icon: null, kind: 'strip-title', title, align: 'start' });
-  menu.querySelector('.menu-trigger').append(icon('chevronDown', 'strip-chev'));
-  // A task that worked shows no mark; waiting, working, may-be-wrong and a bad end do.
-  clear(el.head,
-    kind !== 'done' && kind !== 'none' ? h('span', { class: `strip-mark k-${kind}`, role: 'img', 'aria-label': v?.[1] || '', title: v?.[1] || '' }, glyph(kind)) : null,
-    ['need', 'unsure', 'doubt'].includes(kind) ? h('span', { class: `strip-word k-${kind}` }, v[1]) : null,
-    menu,
-    tl ? h('button', { class: 'strip-tasks', type: 'button', title: 'Open the task board', onclick: () => el.panes.reveal('board') }, tl) : null,
-    r.events.find((e) => e.type === 'start')?.sign_ins === true ? h('span', { class: 'strip-badge', title: 'This task may type your saved sign-ins and codes' }, 'Sign-ins on') : null,
-    r.events.find((e) => e.type === 'start')?.admin === true ? h('span', { class: 'strip-badge', title: 'This task may run administrator commands after your Yes in the Windows prompt' }, 'Administrator on') : null,
-    r.events.find((e) => e.type === 'start')?.bot_checks === true ? h('span', { class: 'strip-badge', title: 'This task may solve CAPTCHAs and bot checks itself' }, 'Bot checks on') : null,
-    el.facts = h('span', { class: 'strip-facts num', hidden: true }),
-    handoverPill(status),
-    mi ? meter(mi, true) : null,
-    actions.length ? h('span', { class: 'strip-acts', role: 'group', 'aria-label': 'Run' }, actions) : null);
-  document.title = `${goal.slice(0, 60)} · cuse`;
+    ['Reset the layout', () => el.panes.reset()],
+  ];
+  // The bar's collapsed title and the large title open the same menu.
+  clear(el.head, menuButton(name, items(), { icon: null, kind: 'fbar-tbtn', title, align: 'start' }));
+  const big = menuButton(name, items(), { icon: null, kind: 'ftitle-btn', title, align: 'start' });
+  big.querySelector('.menu-trigger').append(icon('chevronDown', 'ftitle-chev'));
+  clear(el.title, big);
+  // What this task may do beyond the defaults: said once, quietly, under the title.
+  const badges = [
+    start?.sign_ins === true ? h('span', { title: 'This task may type your saved sign-ins and codes' }, 'Sign-ins on') : null,
+    start?.admin === true ? h('span', { title: 'This task may run administrator commands after your Yes in the Windows prompt' }, 'Administrator on') : null,
+    start?.bot_checks === true ? h('span', { title: 'This task may solve CAPTCHAs and bot checks itself' }, 'Bot checks on') : null,
+  ].filter(Boolean);
+  clear(el.badges, badges);
+  el.badges.hidden = !badges.length;
+  document.title = `${name.slice(0, 60)} · cuse`;
+}
+
+// New task is an empty conversation (app-v4.md, section 2): on send, the centred composer glides
+// to its resting place at the bottom (FLIP on --spring-smooth) as the run begins in the same view.
+function glideComposer() {
+  const from = takeGlide();
+  if (!from || calm()) return;
+  requestAnimationFrame(() => {
+    const box = el.dock.root.getBoundingClientRect();
+    if (!box.width) return;
+    const dx = from.left + from.width / 2 - (box.left + box.width / 2), dy = from.top - box.top;
+    const cs = getComputedStyle(document.documentElement);
+    el.dock.root.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }],
+      { duration: parseFloat(cs.getPropertyValue('--dur-smooth')) || 0, easing: cs.getPropertyValue('--spring-smooth').trim() || 'ease-out' });
+  });
+}
+
+const calm = () => document.documentElement.classList.contains('reduce-motion') || matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+// The capsule's state from the run's real state (app-v4.md, section 3): the verdict, the pending
+// requests and their cards, the last step, the background work and the hand-over.
+function capsuleOf(r, s, v, status, name, secs) {
+  if (!v) return null;
+  const k = v[0];
+  const tools = r.events.filter((e) => e.type === 'tool' && e.name !== 'finish' && e.name !== 'update_plan');
+  const key = state.info?.config?.desktop?.handover_key || (handover?.on ? handover.key : '');
+  if (k === 'need') {
+    const cards = r.pending.map((q) => cardFor.get(q.id)).filter(Boolean);
+    const q = r.pending[0];
+    const line = !q ? v[1] : q.kind === 'question' ? 'It asks you something' : (cardFor.get(q.id)?.querySelector('.card-head h2')?.textContent || v[2]);
+    return { kind: 'needs', cards, line, foot: `${name} · step ${tools.length + 1}` };
+  }
+  if (k === 'paused' || (k === 'work' && handover?.on && handover.paused)) {
+    return { kind: 'paused', key: keyLabel(key), resume: status === 'paused' ? () => act(shown, 'unpause') : null };
+  }
+  if (k === 'work') {
+    const live = r.stream?.tool;
+    const last = tools[tools.length - 1];
+    const text = live ? doing(live, {}) : last ? doing(last.name, last.args) : 'Starting';
+    const glyph = summarize(live || last?.name || '', live ? {} : last?.args, '').icon;
+    const bg = (r.tasks || []).filter((t) => ['running', 'waiting', 'blocked'].includes(t.state)).length
+      + [...r.shells.values()].filter((sh) => sh.background && !sh.done).length;
+    return { kind: 'running', glyph, text, step: Math.max(1, tools.length + (live ? 1 : 0)), bg };
+  }
+  if (k === 'done' || k === 'unsure' || k === 'doubt') {
+    const end = lastEnd(r);
+    return { kind: 'done', time: shortTime(end?.seconds ?? secs), key: `${shown}:${end?.seq ?? ''}` };
+  }
+  return { kind: 'stopped', word: 'Stopped' };
 }
 
 const iconBtn = (ic, label, fn, cls = '') => h('button', { class: `strip-btn ${cls}`.trim(), type: 'button', 'aria-label': label.replace(/ \(.*\)$/, ''), title: label, onclick: fn }, icon(ic));
 
-// The pane openers: one small icon each; pressed while the pane shows.
+// The one Layout button (app-v4.md, section 2; the eight pane icons are gone): a menu that shows
+// or hides each pane, with its key, and resets the layout. Job 5 turns the panes into modules.
 function renderToggles() {
   if (!el.toggles) return;
   const shownNow = el.panes ? el.panes.shown() : [];
-  clear(el.toggles, PANES.map((p) => {
+  const items = [...PANES.map((p) => {
     const on = shownNow.includes(p.id);
-    return h('button', {
-      class: `strip-btn${on ? ' on' : ''}`, type: 'button', 'aria-pressed': String(on), 'aria-label': p.title, title: `${p.title} (${p.key})`,
-      onclick: () => (on ? el.panes.close(p.id) : el.panes.reveal(p.id, { focus: false })),
-    }, icon(p.icon));
-  }));
+    return [`${on ? 'Hide' : 'Show'} ${p.title}`, () => (on ? el.panes.close(p.id) : el.panes.reveal(p.id, { focus: false })), on ? 'on' : '', { kbd: p.key }];
+  }), '-', ['Reset the layout', () => el.panes.reset()]];
+  clear(el.toggles, menuButton('Layout', items, { iconOnly: true, icon: 'layout', title: 'Layout: show or hide panes' }));
 }
 
 function renderStripVisibility() {
@@ -253,7 +312,6 @@ function glyph(kind) {
 function renderAttention() {
   if (!shown) return;
   const r = runOf(shown);
-  const had = el.attn.childElementCount;
   for (const id of [...cardFor.keys()]) if (!r.pending.some((p) => p.id === id)) cardFor.delete(id);
   const cards = r.pending.map((q) => {
     if (!cardFor.has(q.id)) cardFor.set(q.id, q.kind === 'question' ? questionCard(q) : approvalCard(q));
@@ -261,13 +319,15 @@ function renderAttention() {
   });
   const start = r.events.find((e) => e.type === 'start');
   const trusts = (start?.untrusted || []).filter((u) => !TRUST_DONE.has(`${shown}|${u.kind}|${u.digest}`)).map((u) => trustCard(shown, start, u));
-  clear(el.attn, trusts, cards);
-  el.attn.hidden = !cards.length && !trusts.length;
-  if (cards.length > had) {
-    el.attn.scrollTop = 0;
-    el.live.textContent = r.pending[0].kind === 'question' ? 'The agent asked you a question.' : 'The agent is waiting for your permission.';
-  }
+  // Approvals and questions open from the capsule (app-v4.md, section 3); the project's trust
+  // cards stay at the top of the conversation.
+  clear(el.attn, trusts);
+  el.attn.hidden = !trusts.length;
+  if (cards.length > had) el.live.textContent = r.pending[0].kind === 'question' ? 'The agent asked you a question.' : 'The agent is waiting for your permission.';
+  had = cards.length;
+  renderHead();
 }
+let had = 0;                       // cards last shown, to announce a new one
 
 // The project file's hooks or MCP servers that are off until the person trusts them
 // (platform.md W16). Granted only by this click; it applies from the next run in that folder.
@@ -443,6 +503,8 @@ let atBottom = true;
 function onScroll() {
   const s = el.scroll;
   atBottom = s.scrollHeight - s.scrollTop - s.clientHeight < 48;
+  // Past 40 px of scroll the large title collapses into the bar (app-v4.md, section 4).
+  el.head.classList.toggle('shown', s.scrollTop > 40);
   if (shown && runOf(shown).load === 'ready') memo.set(shown, { ...memo.get(shown), scroll: atBottom ? null : s.scrollTop });
   if (atBottom) el.jump.hidden = true;
 }
@@ -697,7 +759,7 @@ function nowSection(r, s, v) {
     if (!liveTerms.has(call)) liveTerms.set(call, termBlock({ sid: shown, call, shell: sh }));
     return liveTerms.get(call).root;
   });
-  const lead = v[0] === 'need' ? 'Waiting for your answer above' : v[0] === 'paused' ? 'Paused' : 'Working on';
+  const lead = v[0] === 'need' ? 'Waiting for your answer' : v[0] === 'paused' ? 'Paused' : 'Working on';
   const out = h('article', { class: `msg agent now k-${v[0]}`, 'aria-label': 'What it is doing now' },
     h('div', { class: 'msg-who' }, 'cuse', h('span', { class: 'now-lead' }, lead)),
     i >= 0

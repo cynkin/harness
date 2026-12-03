@@ -37,7 +37,7 @@ export function landFocus() {
   requestAnimationFrame(() => requestAnimationFrame(() => {
     const t = state.view === 'settings' ? document.querySelector('.settings .set-link.on')
       : state.view === 'harness' ? document.querySelector('.harness:not([hidden]) h1')
-      : state.current ? document.querySelector('.ws .ws-title') : document.querySelector('.nt-scroll textarea');
+      : state.current ? document.querySelector('.ftitle-btn') : document.querySelector('#composer');
     if (!t) return;
     if (!t.matches('textarea,button,input') && !t.hasAttribute('tabindex')) t.setAttribute('tabindex', '-1');
     t.focus({ preventScroll: true });
@@ -186,7 +186,6 @@ export function setReduceMotion(on) {
 export function togglePanel(side) {
   // The inspector became the Technical tab (app-v3): "right" opens or leaves it.
   if (side === 'right') { set({ view: 'run', tab: state.tab === 'technical' && state.view === 'run' ? 'overview' : 'technical' }); return; }
-  if (side === 'left' && base() !== 'run') { openTasks(); return; }
   set({ panels: { ...state.panels, [side]: !state.panels[side] } });
   save('cuse.panels', state.panels);
 }
@@ -297,9 +296,9 @@ function onStreamState(s, recovered) {
 
 function renderChrome() {
   const app = $('app');
-  // The task column belongs to the Tasks place; Harness brings its own section list.
+  // The sidebar is in every place (app-v4.md, section 2): it is the way back from Harness too.
   const place = base();
-  const left = !!state.panels.left && place === 'run';
+  const left = !!state.panels.left;
   app.classList.toggle('left-open', left);
   app.dataset.view = place;
   $('left').hidden = !left;
@@ -383,12 +382,12 @@ document.addEventListener('mousedown', (ev) => {
   const api = window.pywebview?.api;
   if (ev.button !== 0 || ev.detail > 1 || typeof api?.start_drag !== 'function') return;
   if (!document.documentElement.classList.contains('desktop-chrome')) return;
-  if (ev.target.closest?.('.titlebar') && !ev.target.closest('button, a, input, [role="button"], [role="link"]')) api.start_drag();
+  if (ev.target.closest?.('.fbar, .sb-top') && !ev.target.closest('button, a, input, [role="button"], [role="link"]')) api.start_drag();
 });
 // Double-click on the bar maximizes or restores, as a Windows title bar does.
 document.addEventListener('dblclick', (ev) => {
   if (!document.documentElement.classList.contains('desktop-chrome')) return;
-  if (ev.target.closest?.('.titlebar') && !ev.target.closest('button, a, input')) window.cuseWindow('toggle_maximize');
+  if (ev.target.closest?.('.fbar, .sb-top') && !ev.target.closest('button, a, input')) window.cuseWindow('toggle_maximize');
 });
 
 // The runs panel's width: dragged, or arrow keys on the handle; remembered; double-click resets.
@@ -499,7 +498,7 @@ function onKey(ev) {
 // --- boot ---
 
 async function boot() {
-  mountNav($('places'), $('tb-end'), $('left'));
+  mountNav($('left'), $('bar-start'));
   mountTask($('run-view'));
   mountBrowserPane();               // the hidden browser, shown while a run uses it (browser-pane.md)
   mountSettings();
@@ -558,7 +557,7 @@ function fatal(text) {
 
 // Under 760 px the task list floats over the task: a click outside it, or picking a task, closes it.
 document.addEventListener('click', (ev) => {
-  if (window.innerWidth < 760 && state.panels.left && (ev.target.classList?.contains('frame') || ev.target.closest?.('.trow-main'))) togglePanel('left');
+  if (window.innerWidth < 760 && state.panels.left && (ev.target.classList?.contains('frame') || ev.target.closest?.('.sb-main'))) togglePanel('left');
 });
 
 boot();

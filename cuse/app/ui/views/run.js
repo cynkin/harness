@@ -15,6 +15,9 @@ export const fail = (e) => toast(e.message, 'error');
 export const firstLine = (t) => String(t || '').split('\n')
   .map((x) => x.replace(/[*_~`]+/g, '').replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+[.)])\s+/, '').trim())
   .find((x) => x && !/^\|?[-:| ]+$/.test(x)) || '';
+/** A task's name in the sidebar, the bar and the large title (app-v4.md, section 4): the goal's
+ * first line, as the sessions carry no shorter name. */
+export const taskName = (goal) => firstLine(goal) || 'Untitled task';
 export const pct = (v) => `${Math.round(v > 1 ? v : v * 100)}%`;
 
 export async function copy(text) {

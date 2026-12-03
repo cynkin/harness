@@ -14,6 +14,10 @@ const P = {
   gauge: '<path d="M3.5 13.5a6.5 6.5 0 1 1 13 0"/><path d="M10 13.5l3-4"/><circle cx="10" cy="13.5" r="1"/><path d="M5.4 9.2l.9.6M10 6.5v1M14.6 9.2l-.9.6"/>',
   panelLeft: '<rect x="3" y="4" width="14" height="12" rx="2"/><path d="M8 4v12"/>',
   panelRight: '<rect x="3" y="4" width="14" height="12" rx="2"/><path d="M12 4v12"/>',
+  // v4 frame (app-v4.md, section 2): the bar's Layout button, and the sidebar footer's Plugins and Settings.
+  layout: '<rect x="2.5" y="3.5" width="15" height="13" rx="2.5"/><path d="M12 3.5v13M12 10h5.5"/>',
+  grid4: '<rect x="3" y="3" width="5.75" height="5.75" rx="1.25"/><rect x="11.25" y="3" width="5.75" height="5.75" rx="1.25"/><rect x="3" y="11.25" width="5.75" height="5.75" rx="1.25"/><rect x="11.25" y="11.25" width="5.75" height="5.75" rx="1.25"/>',
+  sliders: '<path d="M3.5 5.5h13M3.5 10h13M3.5 14.5h13"/><circle cx="7.5" cy="5.5" r="1.75" fill="currentColor"/><circle cx="13" cy="10" r="1.75" fill="currentColor"/><circle cx="6.25" cy="14.5" r="1.75" fill="currentColor"/>',
   app: '<rect x="3" y="4" width="14" height="12" rx="2"/><path d="M3 7.5h14"/>',
   // states
   check: '<path d="M4.5 10.5l3.5 3.5 7.5-8"/>',

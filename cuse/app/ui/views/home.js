@@ -10,6 +10,7 @@ import { state, MODES } from '../store.js';
 import { startTask, toast, openNewTask } from '../app.js';
 import { select, pickFolder } from './sheets.js';
 import { loadWorkspaces } from './nav.js';
+import { createSelect } from '../ui/select.js';
 
 const select_ = (...a) => select(...a);
 
@@ -32,9 +33,10 @@ let el = null;
 export function renderHome(root, goal = null) {
   const cfg = state.info?.config || {};
   const models = [...new Set(Object.values(cfg.models || {}).flat())];
-  const goalEl = h('textarea', { class: 'nt-goal', id: 'composer', rows: 6, 'aria-label': 'New task: what should the PC do?', placeholder: 'Describe the outcome you want. For example: find the cheapest flight from Leeds to Lisbon next Friday and write the options to flights.txt' });
+  const goalEl = h('textarea', { class: 'ec-input', id: 'composer', rows: 1, 'aria-label': 'New task: what should the PC do?', placeholder: 'Describe the outcome you want' });
   goalEl.value = goal ?? readDraft();
-  const mode = select('Mode', MODES, cfg.mode || 'ask');
+  // The mode as a short chip ("ask first"); the list says each in full.
+  const mode = createSelect('Mode', MODES.map(([k, label, hint]) => [k, MODE_CHIP[k] || label, `${label}. ${hint || ''}`.trim()]), cfg.mode || 'ask', { cls: 'ec-chip bordered' });
   const modeHint = h('span', { class: 'nt-hint' });
   const syncMode = () => { modeHint.textContent = (MODES.find(([k]) => k === mode.value) || [])[2] || ''; };
   mode.addEventListener('change', syncMode); syncMode();
@@ -42,7 +44,8 @@ export function renderHome(root, goal = null) {
   // Flash is the default; a Pro (or any stronger) model is chosen only on purpose here.
   const driver0 = cfg.models?.driver?.[0] || '';
   const flash = /flash/i.test(driver0) ? '' : (models.find((m) => /flash/i.test(m)) || '');
-  const model = select('Model', [['', `Default${driver0 ? ` (${driver0})` : ''}`], ...models.map((m) => [m, m, /pro\b|-pro|opus/i.test(m) ? 'Stronger and slower; costs more. Pick it on purpose.' : /flash/i.test(m) ? 'Fast and cheap: the default' : ''])], flash);
+  // The model as a short chip ("flash", never "deepseek:deepseek-flash"); the list has the full ids.
+  const model = createSelect('Model', [['', short(driver0) || 'Default', `Default${driver0 ? `: ${driver0}` : ''}`], ...models.map((m) => [m, short(m), `${m}${/pro\b|-pro|opus/i.test(m) ? '. Stronger and slower; costs more. Pick it on purpose.' : /flash/i.test(m) ? '. Fast and cheap: the default' : ''}`])], flash, { cls: 'ec-chip' });
   const browserUse = cfg.browser?.use || 'own';
   const browser = select('Browser', BROWSERS, browserUse);
   // Tick A (docs/designs/bridge.md 4): this task only, off for every new task, never remembered.
@@ -83,7 +86,7 @@ export function renderHome(root, goal = null) {
   const chips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Tool sets' }, Object.entries(TOOLSETS).map(([k, label]) =>
     h('label', { class: 'chip' }, h('input', { type: 'checkbox', checked: on.has(k), value: k, disabled: k === 'core' || denied.has(k) }), h('span', { title: denied.has(k) ? 'Set by your organization' : null }, label))));
   const err = h('p', { class: 'error-text', role: 'alert', hidden: true });
-  const start = h('button', { class: 'nt-send', type: 'button', onclick: () => go(), 'aria-label': 'Start task', 'aria-keyshortcuts': 'Control+Enter', title: 'Start task (Ctrl+Enter)' }, icon('arrowUp'));
+  const start = h('button', { class: 'ec-send', type: 'button', onclick: () => go(), 'aria-label': 'Start task', 'aria-keyshortcuts': 'Enter', title: 'Start task (Enter)' }, icon('arrowUp'));
   // "/" lists the custom commands (the server expands "/name args"); files and images attach
   // with the paperclip, by dropping on the card or by pasting, into the chosen working folder.
   const menu = slashMenu(goalEl);
@@ -96,6 +99,7 @@ export function renderHome(root, goal = null) {
   const wsForm = h('div', { hidden: true });
   const lastWs = () => { try { return localStorage.getItem('cuse.workspace') || ''; } catch { return ''; } };
   let shownWs = '';
+  let afterWs = () => {};          // the folder line under the composer follows the picker
   function drawWorkspaces(select = lastWs()) {
     const list = state.workspaces || [];
     const options = [...list.map((w) => [w.folder, w.name, w.folder]), [NEW, 'Add workspace…', 'Pick a folder']];
@@ -104,6 +108,8 @@ export function renderHome(root, goal = null) {
     shownWs = pick;
     wsPick.addEventListener('change', () => { if (wsPick.value === NEW) addWorkspace(); else shownWs = wsPick.value; });
     clear(wsSlot, wsPick);
+    wsPick.addEventListener('change', () => afterWs());
+    afterWs();
   }
   async function addWorkspace() {
     const back = shownWs;
@@ -129,6 +135,7 @@ export function renderHome(root, goal = null) {
     if (!chosenFolder()) { err.textContent = 'Pick a workspace, or add one with a name and a folder.'; err.hidden = false; return; }
     start.disabled = true; err.hidden = true;
     try { localStorage.setItem('cuse.workspace', chosenFolder()); } catch { /* remembered only when it can be */ }
+    glideFrom = box.getBoundingClientRect();
     try {
       await startTask({
         goal: text + att.suffix(), mode: mode.value, workdir: chosenFolder(), driver: model.value || undefined,
@@ -138,13 +145,18 @@ export function renderHome(root, goal = null) {
         bot_checks: bots.checked && !botsOrg ? true : undefined, plan: planFirst.checked ? true : undefined, profile: profile.value || undefined, toolsets: [...chips.querySelectorAll('input:checked')].map((x) => x.value),
       });
       writeDraft(null); att.clear();
-    } catch (e) { err.textContent = e.message; err.hidden = false; start.disabled = false; }
+    } catch (e) { glideFrom = null; err.textContent = e.message; err.hidden = false; start.disabled = false; }
   };
-  goalEl.addEventListener('input', () => writeDraft(goalEl.value));
+  // The field grows with what is written (up to about eight lines), then scrolls.
+  const grow = () => { goalEl.style.height = 'auto'; goalEl.style.height = `${Math.min(goalEl.scrollHeight, 200)}px`; };
+  goalEl.addEventListener('input', () => { writeDraft(goalEl.value); grow(); });
+  // Enter sends, Shift+Enter is a new line (app-v4.md, section 4). The "/" menu takes Enter first.
   goalEl.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); go(); }
+    if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); go(); }
     else if (ev.key === 'Escape' && !ev.isComposing) { ev.preventDefault(); goalEl.blur(); }
   });
+  goalEl.addEventListener('focus', () => box.classList.add('focused'));
+  goalEl.addEventListener('blur', () => box.classList.remove('focused'));
   const setting = (label, control, hint) => h('label', { class: 'nt-setting' }, h('span', { class: 'nt-label' }, label), control, hint || null);
   const more = h('details', { class: 'nt-more' },
     h('summary', null, icon('chevronRight'), h('span', null, 'Model, browser and tools')),
@@ -158,32 +170,43 @@ export function renderHome(root, goal = null) {
       browserUse === 'everyday' ? h('p', { class: 'nt-hint warn' }, icon('alert'), 'Your current browser is selected. It is experimental: use a separate browser for safer task isolation.') : null,
       h('div', { class: 'nt-setting' }, h('span', { class: 'nt-label' }, 'Tool sets'), chips)));
   el = { goal: goalEl };
-  // The reference layout: a centred title; workspace and mode as pills above one box; inside the
-  // box attach and effort on the left, the model and a round send on the right.
-  clear(root, h('div', { class: 'nt nt-min' },
-    h('header', { class: 'nt-head' }, h('h1', { class: 'nt-title' }, 'New task')),
-    h('div', { class: 'nt-pills', role: 'group', 'aria-label': 'Workspace and mode' },
-      h('span', { class: 'nt-pill' }, icon('folder'), wsSlot), h('span', { class: 'nt-pill' }, icon('shield'), mode)),
-    h('div', { class: 'nt-sheet' },
-      att.chips,
-      h('div', { class: 'nt-goal-wrap' }, menu.root, goalEl),
-      h('div', { class: 'nt-bar' },
-        h('div', { class: 'nt-attach' }, att.button, att.input),
-        h('span', { class: 'nt-pill quiet' }, effort),
-        h('span', { class: 'nt-bar-fill' }),
-        h('span', { class: 'nt-pill quiet' }, model), start)),
+  // The empty conversation (app-v4.md, section 2; reference.html "empty"): one question, the
+  // composer centred in the page, and under it the workspace and its folder. The rest of the
+  // task's settings fold under "More options".
+  const folderLine = h('span', { class: 'ec-path mono' });
+  const syncFolder = () => { folderLine.textContent = chosenFolder(); };
+  afterWs = syncFolder;
+  const moreBtn = h('button', { class: 'ec-more', type: 'button', 'aria-expanded': 'false', onclick: () => { more.open = !more.open; moreBtn.setAttribute('aria-expanded', String(more.open)); } }, 'More options');
+  more.classList.add('ec-details');
+  more.addEventListener('toggle', () => moreBtn.setAttribute('aria-expanded', String(more.open)));
+  const box = h('div', { class: 'ec-composer' },
+    att.chips,
+    h('div', { class: 'ec-row' },
+      h('span', { class: 'ec-glyph', 'aria-hidden': 'true' }, '/'),
+      h('div', { class: 'ec-field' }, menu.root, goalEl),
+      mode, model, start));
+  clear(root, h('div', { class: 'ec' }, h('div', { class: 'ec-inner' },
+    h('p', { class: 'ec-q' }, 'What should happen?'),
+    box,
+    h('div', { class: 'ec-under' },
+      h('span', { class: 'ec-ws' }, h('span', null, 'In'), wsSlot), folderLine,
+      h('span', { class: 'ec-attach' }, att.button, att.input), moreBtn),
     wsForm,
-    h('div', { class: 'nt-modeline' }, modeHint),
     err,
-    more,
-    h('section', { class: 'nt-ideas', 'aria-label': 'Ideas' },
-      h('div', { class: 'nt-idea-row' }, IDEAS.map(([ic, title, text]) => h('button', { class: 'nt-idea', type: 'button', onclick: () => { goalEl.value = text; writeDraft(text); goalEl.focus(); goalEl.setSelectionRange(text.length, text.length); } },
-        icon(ic), h('span', null, title))))),
-  ));
-  att.wire(root.querySelector('.nt-sheet'));
+    more)));
+  att.wire(box);
+  syncFolder();
+  // The workspace picker is redrawn when the list arrives; the folder line follows it.
   root.scrollTop = 0;
-  requestAnimationFrame(() => { if (!document.querySelector('.scrim')) goalEl.focus(); });
+  requestAnimationFrame(() => { grow(); if (!document.querySelector('.scrim, .cap-layer.open')) goalEl.focus(); });
 }
+
+// Where the composer was when the task was sent: views/task.js glides the run's composer from there.
+let glideFrom = null;
+export function takeGlide() { const r = glideFrom; glideFrom = null; return r; }
+const MODE_CHIP = { plan: 'read only', ask: 'ask first', edits: 'edit freely', goal: 'full auto' };
+// A model id's short name: the part after the provider, without the provider's own prefix.
+const short = (m) => { const [p, id] = String(m || '').includes(':') ? String(m).split(':') : ['', String(m || '')]; return (p && id.startsWith(`${p}-`) ? id.slice(p.length + 1) : id).split('/').pop(); };
 
 // The sidebar's New workspace: Windows' folder picker at once; the folder's name names the
 // workspace, which is then selected on the New task screen.

@@ -282,6 +282,9 @@ its body brings cuse to the front. It closes when the request is answered anywhe
 2. **Tokens and the theme cut (Sonnet).** `tokens.css`, `springs.py`, `theme.js` down to light
    and dark, Bahnschrift removed.
 3. **Frame (Opus).** Bar, sidebar, capsule states, new task as an empty conversation.
+   *Built 4 Dec (`views/capsule.js`, `nav.js`, `task.js`, `home.js`); screens app beside
+   reference in `docs/screens/app-v4-job3/`. The large title is the goal's first line (there is
+   no short-name field). Back/forward, Harness and Help left the bar (keys and palette keep them).*
 4. **Conversation and composer (Sonnet).** Prompt lines, step groups, done and failed endings,
    composer, glyph setting.
 5. **Workspace engine (Opus).** Docking, tabs, splits, snapping, limits, `ui.layout` persistence.
