@@ -285,7 +285,8 @@ its body brings cuse to the front. It closes when the request is answered anywhe
    *Built 4 Dec (`views/capsule.js`, `nav.js`, `task.js`, `home.js`); screens app beside
    reference in `docs/screens/app-v4-job3/`. The large title is the goal's first line (there is
    no short-name field). Back/forward, Harness and Help left the bar (keys and palette keep them).*
-4. **Conversation and composer (Sonnet).** Prompt lines, step groups, done and failed endings,
+4. **Conversation and composer (Sonnet).** *Built 4 Dec (`views/steps.js`, `task.js`, `home.js`;
+   screens in `docs/screens/app-v4-job4/`).* Prompt lines, step groups, done and failed endings,
    composer, glyph setting.
 5. **Workspace engine (Opus).** Docking, tabs, splits, snapping, limits, `ui.layout` persistence.
 6. **Modules (Sonnet, one job each).** Cost and context, Changes, Background, Log. The Screen

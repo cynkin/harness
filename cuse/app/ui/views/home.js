@@ -2,11 +2,11 @@
 // field, the settings for this task beside it, one primary action. Continuing a task is the dock
 // under that task (views/task.js), never here.
 import { BROWSERS } from './settings.js';
-import { h, clear, button } from '../dom.js';
+import { h, clear, button, shortModel } from '../dom.js';
 import { get, post } from '../api.js';
 import { slashMenu, attachments } from '../ui/compose.js';
 import { icon } from '../icons.js';
-import { state, MODES } from '../store.js';
+import { state, MODES, MODE_CHIP, promptGlyph } from '../store.js';
 import { startTask, toast, openNewTask } from '../app.js';
 import { select, pickFolder } from './sheets.js';
 import { loadWorkspaces } from './nav.js';
@@ -182,7 +182,7 @@ export function renderHome(root, goal = null) {
   const box = h('div', { class: 'ec-composer' },
     att.chips,
     h('div', { class: 'ec-row' },
-      h('span', { class: 'ec-glyph', 'aria-hidden': 'true' }, '/'),
+      h('span', { class: 'ec-glyph pglyph', 'aria-hidden': 'true', hidden: !promptGlyph() }, promptGlyph()),
       h('div', { class: 'ec-field' }, menu.root, goalEl),
       mode, model, start));
   clear(root, h('div', { class: 'ec' }, h('div', { class: 'ec-inner' },
@@ -204,9 +204,7 @@ export function renderHome(root, goal = null) {
 // Where the composer was when the task was sent: views/task.js glides the run's composer from there.
 let glideFrom = null;
 export function takeGlide() { const r = glideFrom; glideFrom = null; return r; }
-const MODE_CHIP = { plan: 'read only', ask: 'ask first', edits: 'edit freely', goal: 'full auto' };
-// A model id's short name: the part after the provider, without the provider's own prefix.
-const short = (m) => { const [p, id] = String(m || '').includes(':') ? String(m).split(':') : ['', String(m || '')]; return (p && id.startsWith(`${p}-`) ? id.slice(p.length + 1) : id).split('/').pop(); };
+const short = shortModel;
 
 // The sidebar's New workspace: Windows' folder picker at once; the folder's name names the
 // workspace, which is then selected on the New task screen.

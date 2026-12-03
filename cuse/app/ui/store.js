@@ -23,6 +23,7 @@ export const state = {
   connection: 'connecting', // connecting | open | lost
   theme: load('cuse.theme', 'system'),
   reduceMotion: load('cuse.reduce-motion', false),   // Settings > Appearance: no motion at all
+  glyph: load('cuse.glyph', '/'),                    // Settings > Appearance: the prompt glyph (app-v4.md, section 4)
   trace: null,              // { session, seq } the Traces view opens on
 };
 
@@ -86,6 +87,12 @@ export const MODES = [
   ['edits', 'Edit freely', 'Writes and changes files in the working folder unasked (copies kept); everything else waits for your yes.'],
   ['goal', 'Full auto', 'What the goal asks for counts as your yes. Anything beyond it is still asked, and blocked targets stay blocked.'],
 ];
+// The prompt glyph choices (Settings > Appearance); 'none' draws no glyph.
+export const GLYPHS = [['/', '/'], ['❯', '❯'], ['>', '>'], ['$', '$'], ['none', 'None']];
+/** The glyph to draw now, or '' when the person chose none. */
+export const promptGlyph = () => (state.glyph === 'none' ? '' : GLYPHS.some(([v]) => v === state.glyph) ? state.glyph : '/');
+// The mode as a short chip; the list says each in full.
+export const MODE_CHIP = { plan: 'read only', ask: 'ask first', edits: 'edit freely', goal: 'full auto' };
 export const modeLabel = (m) => (MODES.find(([k]) => k === m) || [])[1] || m || '—';
 
 // Per task: the tab and scroll a person left it on, so coming back lands in the same place.

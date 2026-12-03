@@ -3,9 +3,9 @@
 // anything waiting on the person at its top, then the thread (your requests and notes, the agent's
 // answers, what it is doing now), then the composer. Steps, Technical, Files, Progress and Details
 // are panes beside or below it (ui/panes.js). No new task starts here.
-import { h, clear, button, duration, money, count, isLive, toMs, liveSeconds, clockTime, clip, basename } from '../dom.js';
+import { h, clear, button, duration, money, count, isLive, toMs, liveSeconds, clockTime, clip, basename, shortModel } from '../dom.js';
 import { icon } from '../icons.js';
-import { state, set, on, run as runOf, currentSession, touch, modeLabel, memo, base, MODES } from '../store.js';
+import { state, set, on, run as runOf, currentSession, touch, modeLabel, memo, base, MODES, MODE_CHIP, promptGlyph } from '../store.js';
 import { createSelect } from '../ui/select.js';
 import { slashMenu, attachments } from '../ui/compose.js';
 import { createPanes } from '../ui/panes.js';
@@ -17,9 +17,9 @@ import { toast, loadRun, refreshSessions, openSettings, togglePinnedSession, ope
 import { confirmSheet, openPreview, sheet } from './sheets.js';
 import {
   verdictOf, planOf, lastEnd, totals, act, stopCurrent, addCheckpoint, removeRun, exportRun, menuButton,
-  approvalCard, questionCard, termBlock, updateBlocks, tickBlocks, refreshContext, meterInfo, kTokens, skeleton, errorBox, fail, timeOf, taskName,
+  approvalCard, questionCard, termBlock, updateBlocks, tickBlocks, refreshContext, meterInfo, kTokens, skeleton, errorBox, fail, timeOf, taskName, copy,
 } from './run.js';
-import { stepRow } from './activity.js';
+import { stepsGroup, rowsFor, noteLine } from './steps.js';
 import { createTechnical, detailsParts } from './technical.js';
 import { drawFiles, hasFiles } from './files.js';
 import { renderHome, takeGlide } from './home.js';
@@ -303,10 +303,6 @@ function renderStripVisibility() {
   if (onTask) renderToggles();
 }
 
-function glyph(kind) {
-  return icon({ need: 'shield', work: 'spark', paused: 'pause', done: 'check', unsure: 'alert', doubt: 'alert', stop: 'x' }[kind] || 'dot');
-}
-
 // --- attention: approvals and questions, fixed at the top of the conversation ---
 
 function renderAttention() {
@@ -555,71 +551,83 @@ function renderThread() {
   const live = v && ['work', 'need', 'paused'].includes(v[0]);
   const onPath = knownPath(r);
   const follow = atBottom;
+  const hadRetry = document.activeElement?.classList?.contains('fail-retry');
   const items = [];
   const ends = r.events.filter((e) => e.type === 'end');
   const lastEndEv = ends[ends.length - 1];
   // Steps sit between the messages like a log: consecutive ones fold into one "N steps" group.
   let group = [];
-  const flush = (last) => {
+  let turnOpen = false;          // a turn began and no end has closed it yet
+  const flush = (last, ofLastEnd = false) => {
     if (!group.length) return;
-    items.push(stepsGroup(group, last && live));
+    items.push(...stepsOf(group, last && live, r, ofLastEnd && !live && v?.[0] === 'stop'));
     group = [];
   };
   const isStep = (e) => !['start', 'end', 'artifact'].includes(e.type) && !(e.type === 'user' && (e.follow_up || e.from_person)) && (e.type !== 'tool' || e.name !== 'finish');
   for (const e of r.events) {
     if (isStep(e)) { if (e.type !== 'user') group.push(e); continue; }
-    flush(false);
-    if (e.type === 'start') items.push(you(e.goal || s?.goal || '', null, e));
-    else if (e.type === 'user' && e.follow_up) items.push(you(e.request || e.content || '', null, e));
+    flush(false, e === lastEndEv);
+    if (e.type === 'start') { items.push(you(e.goal || s?.goal || '', null, e)); turnOpen = true; }
+    else if (e.type === 'user' && e.follow_up) { items.push(you(e.request || e.content || '', null, e)); turnOpen = true; }
     else if (e.type === 'user' && e.from_person) items.push(you(String(e.content || '').replace(PERSON_NOTE, ''), 'note', e));
     else if (e.type === 'artifact') items.push(artifactCard(shown, e));
-    else if (e.type === 'end') items.push(e === lastEndEv && !live ? outcome(r, s, v, e, onPath) : answerOf(e, onPath));
+    else if (e.type === 'end') { items.push(outcome(r, s, e === lastEndEv && !live ? v : endVerdict(e), e, onPath, e === lastEndEv && !live)); turnOpen = false; }
   }
-  flush(true);
+  flush(true, true);
+  // A run stopped by the person has no end event: its last turn still says how it ended.
+  if (!live && turnOpen && v && v[0] === 'stop') items.push(outcome(r, s, v, null, onPath, true));
   if (live) items.push(nowSection(r, s, v));
   for (const c of localCards.get(shown) || []) items.push(c);
   clear(el.thread, items);
   renderStream();
+  if (hadRetry) el.thread.querySelector('.fail-retry')?.focus({ preventScroll: true });
   if (follow) el.scroll.scrollTop = el.scroll.scrollHeight;
 }
 
-const openGroups = new Map();     // task -> first seq of each group the person opened (or closed)
+// How an earlier turn ended, as verdictOf would say it of a run that ended there.
+const endVerdict = (end) => verdictOf({ events: [end], pending: [], status: end.status }, { status: end.status, verified: end.verified });
 
-/** A run of steps: one line when folded ("12 steps", the latest one), its rows when open. */
-function stepsGroup(events, current) {
-  const key = events[0].seq;
-  const mine = openGroups.get(shown) || new Map();
-  openGroups.set(shown, mine);
-  const tools = events.filter((e) => e.type === 'tool');
-  const failed = tools.filter((e) => e.ok === false).length;
-  const lastTool = [...tools].reverse().find((e) => e.name !== 'update_plan');
-  const lastText = lastTool ? summarize(lastTool.name, lastTool.args, lastTool.content, lastTool.data).text : '';
-  const open = mine.has(key) ? mine.get(key) : current;
-  const list = h('ol', { class: 'act-list steps-rows' });
-  const fill = () => {
-    if (list.childElementCount) return;
-    const frag = document.createDocumentFragment();
-    for (const e of events) { const row = stepRow(e, shown, inspect); if (row) frag.append(row); }
-    list.append(frag);
-  };
-  const d = h('details', { class: `steps${failed ? ' has-bad' : ''}`, open },
-    h('summary', { class: 'steps-head' },
-      icon('chevronRight', 'steps-chev'),
-      h('span', { class: 'steps-n' }, `${tools.length || events.length} step${(tools.length || events.length) === 1 ? '' : 's'}`),
-      failed ? h('span', { class: 'steps-bad' }, icon('alert'), `${failed} failed`) : null,
-      lastText ? h('span', { class: 'steps-last ell' }, lastText) : null,
-      h('span', { class: 'msg-time num' }, timeOf(events[events.length - 1]))),
-    list);
-  if (open) fill();
-  d.addEventListener('toggle', () => { mine.set(key, d.open); if (d.open) fill(); });
-  return d;
+const openGroups = new Map();     // task -> first seq of each group the person opened (or closed)
+const allGroups = new Set();      // task:first seq of each long group shown in full
+
+/**
+ * A run of steps as it reads in the conversation: the agent's words before and after become
+ * plain lines, the steps between them one group (closed: one mono line; open: one row each).
+ */
+function stepsOf(events, current, r, openIt = false) {
+  let i = 0, j = events.length;
+  while (i < j && events[i].type === 'assistant') i++;
+  while (j > i && events[j - 1].type === 'assistant') j--;
+  const said = (list) => list.map((e) => (e.message?.content || '').trim()).filter(Boolean).map(noteLine);
+  const out = said(events.slice(0, i));
+  const core = events.slice(i, j);
+  if (core.some((e) => e.type === 'tool' && e.name !== 'update_plan')) {
+    const key = core[0].seq;
+    const mine = openGroups.get(shown) || new Map();
+    openGroups.set(shown, mine);
+    const gk = `${shown}:${key}`;
+    out.push(stepsGroup({
+      sid: shown, events: core, live: current, pending: r.pending.length, asks: r.pending, inspect,
+      stream: current ? r.stream?.tool || null : null,
+      open: mine.has(key) ? mine.get(key) : current || openIt,
+      onToggle: (open) => mine.set(key, open),
+      all: allGroups.has(gk), onAll: () => allGroups.add(gk),
+    }));
+  } else if (core.length) {
+    // Notes and checkpoints with no step among them: plain lines.
+    const rows = rowsFor(core, { sid: shown, inspect, pending: r.pending.length, asks: r.pending }).map((x) => x.el);
+    if (rows.length) out.push(h('div', { class: 'srows flat' }, rows));
+  }
+  return out.concat(said(events.slice(j)));
 }
 
+/** Your turn: a prompt line, not a bubble. The glyph (a setting), then your words at 15/24. */
 function you(text, kind, e) {
-  const box = h('article', { class: `msg you${kind ? ` ${kind}` : ''}` },
-    h('div', { class: 'msg-who' }, kind === 'note' ? 'Your note' : 'You', h('span', { class: 'msg-time num' }, timeOf(e))),
-    h('div', { class: 'msg-text md' }, md(text)));
-  // The time and actions sit on their own line under the bubble, right-aligned.
+  const g = promptGlyph();
+  const box = h('article', { class: `msg you${kind ? ` ${kind}` : ''}`, 'aria-label': kind === 'note' ? 'Your note' : 'You' },
+    h('span', { class: 'pglyph', 'aria-hidden': 'true', hidden: !g }, g),
+    h('div', { class: 'msg-text md' }, kind === 'note' ? h('span', { class: 'tag' }, 'note') : null, md(text)));
+  // The time and actions sit under the prompt, shown on hover.
   return h('div', { class: 'you-wrap' }, box, promptActions(text, kind === 'note' ? null : e));
 }
 
@@ -671,47 +679,125 @@ function editPrompt(text, done) {
   setTimeout(() => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }, 50);
 }
 
-/** An earlier turn's answer. A doubted or unconfirmed one keeps its amber mark. */
-function answerOf(e, onPath) {
-  const unsure = e.status === 'doubted' || (e.status === 'done' && e.verified !== 'yes');
-  const bad = e.status !== 'done' && e.status !== 'doubted' && e.status !== 'plan';
-  return h('article', { class: `msg agent${unsure ? ' unconfirmed' : ''}${bad ? ' bad' : ''}` },
-    h('div', { class: 'msg-who' }, 'cuse', unsure ? h('span', { class: 'msg-flag' }, icon('alert'), 'May be wrong') : null, h('span', { class: 'msg-time num' }, timeOf(e))),
-    e.answer ? h('div', { class: 'msg-text md' }, md(e.answer, { onPath })) : e.error ? h('p', { class: 'msg-text' }, clip(e.error.split('\n')[0], 300)) : h('p', { class: 'muted' }, 'No answer.'));
+// The sentence a failed turn opens with, from how it stopped. Plain words; the exception string
+// is never the headline (it is the block below).
+function failWords(status, error) {
+  const t = String(error || '');
+  if (status === 'gave_up') return 'Cuse gave up: it could not find a way to finish.';
+  if (status === 'out_of_budget') return 'Cuse stopped at its limit before it finished.';
+  if (status === 'stopped') return 'You stopped it before it finished.';
+  if (/\b429\b|rate.?limit|too many requests|quota/i.test(t)) return 'Cuse stopped because the model service is limiting requests.';
+  if (/\b40[13]\b|unauthori[sz]ed|api key|authenticat/i.test(t)) return 'Cuse stopped because the model service did not accept its key.';
+  if (/\b5\d\d\b|unavailable|overloaded|timed? ?out|connection|provider|network|\bdns\b|\bssl\b/i.test(t)) return 'Cuse stopped because the model service stopped answering.';
+  if (/traceback|\bFile "|\b\w*Error\b|exception/i.test(t)) return 'Cuse stopped because of a bug in its own code.';
+  return 'Cuse stopped because something went wrong.';
 }
 
-function outcome(r, s, v, end, onPath) {
+// Files this turn changed, as the summary under an answer finds them.
+function turnOf(r, end) {
+  if (!end) {
+    let from = r.events.length;
+    while (from > 0 && !['start', 'user'].includes(r.events[from - 1].type)) from--;
+    return r.events.slice(Math.max(0, from - 1));
+  }
+  const endAt = r.events.indexOf(end);
+  let from = endAt;
+  while (from > 0 && !['start', 'user'].includes(r.events[from - 1].type)) from--;
+  return r.events.slice(Math.max(0, from), endAt < 0 ? undefined : endAt);
+}
+const changedIn = (turn) => new Set(turn.filter((e) => e.type === 'tool' && e.ok !== false && CHANGES.test(e.name || '') && (e.args?.path || e.args?.dest)).map((e) => String(e.args.dest || e.args.path))).size;
+
+/** The quiet mono line under an answer: tokens · cost · time, from the end event's own figures. */
+function endedLine(end, extra = []) {
+  if (!end) return null;
+  const u = end.usage || {};
+  const tokens = (u.prompt || 0) + (u.completion || 0);
+  const parts = [...extra, tokens ? `${count(tokens)} tokens` : null, u.cost != null ? money(u.cost) : null, end.seconds != null ? shortTime(end.seconds) : null].filter(Boolean);
+  return parts.length ? h('p', { class: 'ended' }, parts.join(' · ')) : null;
+}
+
+const focusedFail = new Set();     // ends whose Retry already took the focus once
+
+/** A turn that stopped: one plain sentence, Retry and Copy error, then the real error in a mono block. */
+function failure(r, s, end, status, onPath, last = true) {
+  const error = String(end?.error || '').trim();
+  const sentence = failWords(status, error);
+  const changed = changedIn(turnOf(r, end));
+  const why = status === 'error'
+    ? `${changed ? `${changed} file${changed === 1 ? '' : 's'} it changed stay${changed === 1 ? 's' : ''} as they are.` : 'Nothing was changed.'} Retry carries on from where it stopped.`
+    : status === 'stopped' ? 'Resume carries on from where it was.' : '';
+  const actions = [];
+  if (!last) { if (error) actions.push(button('Copy error', () => copy(error), { kind: 'quiet' })); }
+  else if (status === 'stopped') actions.push(button('Resume', () => act(shown, 'resume'), { kind: 'primary' }));
+  else if (status === 'out_of_budget') actions.push(button('Continue with more', () => el.dock.draft('Carry on from where you stopped and finish the goal.'), { kind: 'primary' }), button('Change the limits', () => openSettings('limits'), { kind: 'quiet' }));
+  else {
+    const retry = button('Retry', () => act(shown, 'resume'), { kind: 'primary' });
+    retry.classList.add('fail-retry');
+    actions.push(retry, button('Copy error', () => copy(error || sentence), { kind: 'quiet' }));
+    const key = `${shown}:${end?.seq ?? 'x'}`;
+    if (!focusedFail.has(key)) {
+      focusedFail.add(key);
+      requestAnimationFrame(() => { const a = document.activeElement; if (!a || a === document.body || a === el.scroll) retry.focus({ preventScroll: true }); });
+    }
+  }
+  // The real error: the first three lines, the rest on request.
+  let block = null;
+  if (error) {
+    const lines = error.split('\n');
+    const rest = lines.length - 3;
+    const pre = h('pre', { class: 'errtext mono' }, lines.slice(0, 3).join('\n'));
+    let open = false;
+    const more = rest > 0 ? h('button', { class: 'more', type: 'button', 'aria-expanded': 'false', onclick: () => {
+      open = !open;
+      pre.textContent = (open ? lines : lines.slice(0, 3)).join('\n');
+      more.textContent = open ? 'Show less' : `Show ${rest} more line${rest === 1 ? '' : 's'}`;
+      more.setAttribute('aria-expanded', String(open));
+    } }, `Show ${rest} more line${rest === 1 ? '' : 's'}`) : null;
+    block = h('div', { class: 'errbox', role: 'group', 'aria-label': 'The error' }, pre, more);
+  }
+  const steps = end?.steps;
+  return [
+    h('div', { class: 'fail-head' }, h('span', { class: 'fdot bad', 'aria-hidden': 'true' }), h('p', null, sentence)),
+    why ? h('p', { class: 'fail-why' }, why) : null,
+    end?.answer && status !== 'error' ? h('div', { class: 'fail-said msg-text md' }, md(end.answer, { onPath })) : null,
+    actions.length ? h('div', { class: 'actions' }, actions) : null,
+    block,
+    endedLine(end, steps ? [`${steps} step${steps === 1 ? '' : 's'}`] : []),
+  ];
+}
+
+/**
+ * How a turn ended. Done: the answer, then one quiet line. May be wrong: the mark, the reasons, the
+ * answer. Stopped, failed, out of budget: the plain sentence first (failure above).
+ */
+function outcome(r, s, v, end, onPath, last) {
   const kind = v?.[0] || 'stop';
-  const status = r.status || s?.status;
+  const status = end?.status || r.status || s?.status;
+  const planned = status === 'plan' || end?.status === 'plan';
   const reason = kind === 'doubt' ? v[2] : '';
   const next = [];
   // Plan mode (claude-code-adoption.md, 5): the answer is the plan. Approve is a follow-up on the same
   // session (every tool, plan mode off); Change is the box below.
-  const planned = status === 'plan' || end?.status === 'plan';
-  if (planned) next.push(button('Approve', async () => {
+  if (last && planned) next.push(button('Approve', async () => {
     try { await post(`/api/sessions/${enc(state.current)}/follow_up`, { text: 'Approved: carry out the plan.' }); refreshSessions(); atBottom = true; } catch (e) { fail(e); }
   }, { icon: 'check', kind: 'primary' }));
-  else if (kind === 'unsure') next.push(button('Ask it to verify', () => el.dock.draft('Check your answer against the goal, step by step, and show the evidence for each part.'), { icon: 'check', kind: 'primary' }));
-  else if (kind === 'doubt') next.push(button('Ask it to fix this', () => el.dock.draft(`An independent check did not confirm the result:\n${reason}\nFix this, then verify the result again.`), { icon: 'send', kind: 'primary' }));
-  else if (status === 'stopped') next.push(button('Resume', () => act(shown, 'resume'), { icon: 'play', kind: 'primary' }));
-  else if (status === 'out_of_budget') next.push(button('Continue with more', () => el.dock.draft('Carry on from where you stopped and finish the goal.'), { icon: 'send', kind: 'primary' }),
-    button('Change the limits', () => openSettings('limits'), { icon: 'settings', kind: 'quiet' }));
-  else if (kind === 'stop') next.push(button('See the technical log', () => { el.panes.reveal('technical'); }, { icon: 'terminal', kind: 'quiet' }));
+  else if (last && kind === 'unsure') next.push(button('Ask it to verify', () => el.dock.draft('Check your answer against the goal, step by step, and show the evidence for each part.'), { icon: 'check', kind: 'primary' }));
+  else if (last && kind === 'doubt') next.push(button('Ask it to fix this', () => el.dock.draft(`An independent check did not confirm the result:\n${reason}\nFix this, then verify the result again.`), { icon: 'send', kind: 'primary' }));
   const unsure = kind === 'unsure' || kind === 'doubt';
-  return h('article', { class: `msg agent outcome k-${kind}${unsure ? ' unconfirmed' : ''}` },
-    h('div', { class: 'msg-who' }, 'cuse', h('span', { class: 'msg-time num' }, timeOf(end))),
-    // May be wrong: the large mark and the reasons stay; this is what tells the person to look.
-    unsure ? h('div', { class: 'verdict' }, h('span', { class: 'verdict-glyph', 'aria-hidden': 'true' }, glyph(kind)), h('p', { class: 'verdict-word' }, v[1])) : null,
-    unsure ? h('p', { class: 'verdict-why' }, kind === 'doubt' ? 'Not confirmed by the check:' : v[2]) : null,
-    kind === 'doubt' ? h('ul', { class: 'verdict-reasons' }, reason.split('\n').map((x) => x.trim()).filter(Boolean).map((x) => h('li', null, x))) : null,
-    // Ended badly: one line saying why, in red.
-    kind === 'stop' && !planned ? h('p', { class: 'ended-why' }, icon('x'), h('span', null, v[2] || v[1])) : null,
-    planned ? h('p', { class: 'muted' }, 'This is a plan. Nothing has been changed. Approve it, or write what to change below.') : null,
-    end?.answer ? h('div', { class: 'msg-text md' }, md(end.answer, { onPath })) : null,
-    end?.error && kind === 'stop' && end.error.trim().includes('\n') ? h('pre', { class: 'answer-error mono' }, end.error) : null,
-    !end?.answer && !end?.error && kind !== 'stop' ? h('p', { class: 'muted' }, 'The run ended without an answer.') : null,
-    summaryFoot(r, end, onPath),
-    next.length ? h('div', { class: 'next-row' }, next) : null);
+  const stopped = kind === 'stop' && !planned;
+  return h('article', { class: `turn endturn k-${kind}${unsure ? ' unconfirmed' : ''}`, 'aria-label': 'How it ended' },
+    stopped ? failure(r, s, end, status, onPath, last) : [
+      // May be wrong: the mark and the reasons stay; this is what tells the person to look.
+      unsure ? h('p', { class: 'flag' }, h('span', { class: 'fdot needs', 'aria-hidden': 'true' }), v[1]) : null,
+      unsure ? h('p', { class: 'flag-why' }, kind === 'doubt' ? 'Not confirmed by the check:' : v[2]) : null,
+      kind === 'doubt' ? h('ul', { class: 'verdict-reasons' }, reason.split('\n').map((x) => x.trim()).filter(Boolean).map((x) => h('li', null, x))) : null,
+      planned ? h('p', { class: 'note' }, 'This is a plan. Nothing has been changed. Approve it, or write what to change below.') : null,
+      end?.answer ? h('div', { class: 'msg-text md answer' }, md(end.answer, { onPath })) : null,
+      !end?.answer && !end?.error ? h('p', { class: 'note' }, 'The run ended without an answer.') : null,
+      endedLine(end),
+      last ? summaryFoot(r, end, onPath) : null,
+      next.length ? h('div', { class: 'next-row' }, next) : null,
+    ]);
 }
 
 // Under the final answer, like a change summary: the files this turn changed and the commands
@@ -737,21 +823,12 @@ function summaryFoot(r, end, onPath) {
     cmds.length ? part('Commands', cmds.length, h('ul', { class: 'sum-list' }, cmds.map((c) => h('li', { class: c.ok ? '' : 'bad' }, h('code', { class: 'mono' }, c.cmd))))) : null);
 }
 
-function lastAction(r) {
-  for (let i = r.events.length - 1; i >= 0; i--) {
-    const e = r.events[i];
-    if (e.type === 'tool' && e.name !== 'update_plan' && e.name !== 'finish') return e;
-  }
-  return null;
-}
-
+// What is going on now, kept to what the steps do not already say: the agent's words as they
+// stream, a command's live terminal, and the hand-back line while paused. The step it is on is the
+// live row of the open group.
 function nowSection(r, s, v) {
-  const plan = planOf(shown);
-  const i = plan ? plan.findIndex((x) => x.status === 'in_progress') : -1;
-  const steps = r.events.filter((e) => e.type === 'tool' && e.name !== 'finish').length;
-  const last = lastAction(r);
-  el.stream = h('blockquote', { class: 'now-voice', hidden: true, 'aria-hidden': 'true' });
-  el.nowAge = h('span', { class: 'now-age num' });
+  el.stream = h('p', { class: 'now-voice', hidden: true, 'aria-hidden': 'true' });
+  el.nowAge = null; el.nowLast = null;
   // A command running now gets its terminal here; finished ones live in Technical.
   const running = [...r.shells].filter(([, sh]) => !sh.done);
   for (const call of [...liveTerms.keys()]) if (!running.some(([c]) => c === call)) liveTerms.delete(call);
@@ -759,19 +836,10 @@ function nowSection(r, s, v) {
     if (!liveTerms.has(call)) liveTerms.set(call, termBlock({ sid: shown, call, shell: sh }));
     return liveTerms.get(call).root;
   });
-  const lead = v[0] === 'need' ? 'Waiting for your answer' : v[0] === 'paused' ? 'Paused' : 'Working on';
-  const out = h('article', { class: `msg agent now k-${v[0]}`, 'aria-label': 'What it is doing now' },
-    h('div', { class: 'msg-who' }, 'cuse', h('span', { class: 'now-lead' }, lead)),
-    i >= 0
-      ? h('p', { class: 'now-step' }, h('span', { class: 'now-n num' }, `${i + 1}/${plan.length}`), h('span', null, plan[i].text))
-      : h('p', { class: 'now-step' }, h('span', { class: 'now-n num' }, String(steps + 1)), h('span', null, v[0] === 'need' ? v[2] : 'Next step')),
-    v[0] === 'paused' ? h('p', { class: 'now-sub' }, v[2]) : null,
-    last ? h('p', { class: 'now-last' }, icon(summarize(last.name, last.args, last.content, last.data).icon), h('span', null, summarize(last.name, last.args, last.content, last.data).text), el.nowAge) : null,
+  return h('div', { class: `nowbox k-${v[0]}`, 'aria-label': 'What it is doing now' },
+    v[0] === 'paused' ? h('p', { class: 'handback' }, `Paused. ${v[2]}`) : null,
     el.stream,
     terms.length ? h('div', { class: 'now-terms' }, terms) : null);
-  el.nowLast = last;
-  renderNowAge();
-  return out;
 }
 
 function renderNowAge() {
@@ -824,7 +892,6 @@ function hoverFacts(r, s) {
   return [modelOf(r, s), modeLabel(s?.mode || state.info?.config?.mode), cost != null ? money(cost) : '', folder ? `in ${basename(folder)}` : ''].filter(Boolean).join(' · ');
 }
 const modelOf = (r, s) => s?.model || [...r.events].reverse().find((e) => e.type === 'assistant' && e.model)?.model || '';
-const shortModel = (m) => String(m || '').split(/[:/]/).pop();
 
 // The Context pane: the instrument on top, then Drop and Compact.
 function contextPane() {
@@ -901,20 +968,23 @@ function localCard(cmd) {
 // --- the composer: a note to a running task, or the next request in this task ---
 
 function dock() {
-  const ta = h('textarea', { class: 'dock-input', rows: 2, id: 'composer-continue' });
-  // The model and the effort, as one quiet control: "deepseek-flash · Medium" opens the effort list.
-  const effort = createSelect('Model and effort for the next request', EFFORTS, '', { cls: 'effort-pick quiet-pick', prefix: ' ' });
+  const ta = h('textarea', { class: 'dock-input', rows: 1, id: 'composer-continue' });
+  // The model, as a short chip ("flash"); with an effort chosen it reads "flash · High". Its list sets the effort.
+  const effort = createSelect('Model and effort for the next request', EFFORTS, '', { cls: 'effort-pick quiet-pick dock-chip', prefix: ' ' });
   let effortSession = null, effortTouched = false;
   const drafts = new Map();
-  effort.addEventListener('change', () => { effortTouched = true; });
-  // This task's permission mode: a choice here applies to this task from its next request on
-  // (follow_up's `mode`, checked by the server as for a new run). Settings keeps the default.
-  const mode = createSelect('This task’s permissions', MODES, '', { cls: 'dock-mode quiet-pick' });
+  const markEffort = () => { effort.classList.toggle('is-default', !effort.value); };
+  effort.addEventListener('change', () => { effortTouched = true; markEffort(); });
+  // This task's permission mode, as a short chip ("ask first"): a choice here applies to this task
+  // from its next request on (follow_up's `mode`, checked by the server as for a new run).
+  const mode = createSelect('This task’s permissions', MODES.map(([k, label, hint]) => [k, MODE_CHIP[k] || label, `${label}. ${hint || ''}`.trim()]), '', { cls: 'dock-mode quiet-pick dock-chip bordered' });
   let modeSession = null, modeTouched = false;
   mode.addEventListener('change', () => { modeTouched = true; });
-  // Send: a filled return glyph, live when there is text.
-  const send = h('button', { class: 'dock-send', type: 'button', 'aria-keyshortcuts': 'Control+Enter', onclick: () => submit() },
+  // Send: a white button with an arrow. Enter sends, Shift+Enter is a new line.
+  const send = h('button', { class: 'dock-send', type: 'button', 'aria-keyshortcuts': 'Enter', onclick: () => submit() },
     sendGlyph(), h('span', { class: 'sr-only' }, 'Continue'));
+  const g = promptGlyph();
+  const glyphEl = h('span', { class: 'dock-glyph pglyph', 'aria-hidden': 'true', hidden: !g }, g);
   // A "/" at the start lists the app's commands and the person's own (compose.js); files and
   // images are attached with the paperclip, by dropping or by pasting.
   const menu = slashMenu(ta, { local: COMMANDS, onLocal: () => submit() });
@@ -922,15 +992,16 @@ function dock() {
   const att = attachments({ workdir: () => currentSession()?.workdir || currentSession()?.folder || '', onError: (t) => toast(t, 'error') });
   const root = h('div', { class: 'dock', role: 'region', 'aria-label': 'Write to this task' },
     menu.root,
-    att.chips,
-    h('div', { class: 'dock-box' }, att.button, att.input, h('div', { class: 'dock-field' }, ta), send),
-    h('div', { class: 'dock-under' }, mode, offer.el, h('span', { class: 'spacer' }), effort));
+    h('div', { class: 'dock-box composer' },
+      att.chips,
+      h('div', { class: 'dock-row' }, glyphEl, h('div', { class: 'dock-field' }, ta), att.button, att.input, mode, effort, send)),
+    h('div', { class: 'dock-under' }, offer.el));
   att.wire(root);
-  const grow = () => { ta.style.height = 'auto'; ta.style.height = `${Math.min(ta.scrollHeight + 2, 220)}px`; };
-  const sync = () => { send.classList.toggle('live', !!ta.value.trim()); send.disabled = !ta.value.trim(); };
+  const grow = () => { ta.style.height = 'auto'; ta.style.height = `${Math.min(ta.scrollHeight, 220)}px`; };
+  const sync = () => { send.classList.toggle('live', !!ta.value.trim()); };
   ta.addEventListener('input', () => { grow(); sync(); });
   ta.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); submit(); }
+    if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); submit(); }
     else if (ev.key === 'Escape' && !ev.isComposing) { ev.preventDefault(); ta.blur(); }   // Esc leaves the field; the text stays
   });
   let busy = false;
@@ -958,7 +1029,7 @@ function dock() {
       ta.value = ''; grow(); att.clear();
       atBottom = true;
     } catch (e) { fail(e); }
-    finally { busy = false; sync(); }
+    finally { busy = false; send.disabled = false; sync(); }
   }
 
   // The picker starts from the effort the session reports; a choice of the person's stays until they send.
@@ -972,13 +1043,13 @@ function dock() {
     }
     if (!effortTouched) effort.value = EFFORTS.some(([v]) => v === c?.effort) ? c.effort : '';
     const none = c?.effort_style === 'none';
-    effort.disabled = none;
+    effort.disabled = none || l;
     const r = runOf(state.current), s = currentSession();
     const m = shortModel(modelOf(r, s) || (state.info?.config?.models?.driver || [])[0]);
     const pre = effort.querySelector('.sel-pre');
-    if (pre) pre.textContent = m ? `${m} ·` : '';
+    if (pre) pre.textContent = m ? (effort.value ? `${m} ·` : m) : '';
+    markEffort();
     effort.title = none ? `${m}: this model has no effort setting` : `${m}: how hard it thinks, from the next request on`;
-    effort.hidden = l;
   }
 
   function update() {
@@ -986,14 +1057,12 @@ function dock() {
     if (root.hidden) return;
     const l = live();
     const s = currentSession();
-    const turns = runOf(state.current).events.filter((e) => e.type === 'end').length;
     root.classList.toggle('is-live', l);
-    ta.placeholder = l ? 'A note for the agent: it reads it before its next step' : `Ask for the next thing in this task (turn ${turns + 1}, same folder). Type / for commands`;
+    ta.placeholder = l ? 'Send a note to the agent' : 'Ask a follow-up';
     ta.setAttribute('aria-label', l ? 'Note for the agent' : 'Next request in this task');
     send.lastChild.textContent = l ? 'Send note' : 'Continue';
     send.setAttribute('aria-label', l ? 'Send note' : 'Continue');
-    send.classList.toggle('primary', !runOf(state.current).pending.length);
-    send.title = l ? 'Send the note (Ctrl+Enter)' : 'Continue this task (Ctrl+Enter)';
+    send.title = l ? 'Send the note (Enter)' : 'Send (Enter)';
     if (state.current !== modeSession) { modeSession = state.current; modeTouched = false; }
     if (!modeTouched) mode.value = s?.mode || state.info?.config?.mode || 'ask';
     mode.disabled = l;

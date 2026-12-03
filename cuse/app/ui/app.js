@@ -1,7 +1,7 @@
 // The app: boot, the event stream, panels, theme, keyboard. Views live in views/ (docs/designs/app-v3.md).
 import { h, clear, isLive } from './dom.js';
 import { icon } from './icons.js';
-import { state, set, on, touch, save, load, run as runOf, currentSession, memo, base } from './store.js';
+import { state, set, on, touch, save, load, run as runOf, currentSession, memo, base, promptGlyph } from './store.js';
 import { get, post, enc, hasToken, openStream } from './api.js';
 import { applyChunk, stripUnsafe } from './term.js';
 import { mountTask, showHome, focusComposer } from './views/task.js';
@@ -181,6 +181,16 @@ export const openTrace = (session, seq = null) => set({ view: 'harness', harness
 export function setReduceMotion(on) {
   set({ reduceMotion: !!on });
   save('cuse.reduce-motion', !!on);
+}
+
+/** The prompt glyph (Settings > Appearance): '/', '❯', '>', '$' or 'none'. Every glyph on screen follows. */
+export function setGlyph(g) {
+  set({ glyph: g });
+  save('cuse.glyph', g);
+}
+export function applyGlyph() {
+  const g = promptGlyph();
+  for (const el of document.querySelectorAll('.pglyph')) { el.textContent = g; el.hidden = !g; }
 }
 
 export function togglePanel(side) {
@@ -513,6 +523,7 @@ async function boot() {
   });
   on(['connection'], renderConnection);
   on(['theme', 'reduceMotion'], applyTheme);
+  on(['glyph'], applyGlyph);
   applyTheme();
   renderChrome();
   showWindowControls();

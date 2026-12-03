@@ -119,6 +119,15 @@ export function money(c) {
   return c < 0.01 ? `$${c.toFixed(4)}` : `$${c.toFixed(2)}`;
 }
 
+/** A model id's short name (flash): the part after the provider, without the provider's own prefix. */
+export function shortModel(m) {
+  const s = String(m || '');
+  const i = s.indexOf(':');
+  const provider = i >= 0 ? s.slice(0, i) : '';
+  const id = (i >= 0 ? s.slice(i + 1) : s).split('/').pop();
+  return provider && id.startsWith(provider + '-') ? id.slice(provider.length + 1) : id;
+}
+
 export function count(n) {
   if (n == null) return '';
   return n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n);

@@ -2681,3 +2681,148 @@ html.desktop-chrome:not(.chrome-preview) .fbar, html.desktop-chrome:not(.chrome-
 }
 /* A sheet that takes focus itself (nothing inside to focus) shows no ring around the whole box. */
 .sheet:focus { outline: none; }
+
+/* ==== v4 conversation (docs/designs/app-v4.md, sections 4 and 5; the target is dev/reference.html) ====
+   Prompt lines, step groups, the answer and its endings, the composer. 15 px body, 13 px mono step
+   lines, 4 px between rows, 24 px between turns. Only var(--…) below. */
+.thread { gap: 24px; }
+.thread > * { min-width: 0; }
+.thread .pglyph { flex: none; width: 20px; font: 400 15px/24px var(--font-mono); color: var(--text-3); }
+.thread .pglyph[hidden], .dock-glyph[hidden], .ec-glyph[hidden] { display: none; }
+
+/* your turns: prompt lines */
+.thread .you-wrap { position: relative; display: block; }
+.thread .msg.you { display: flex; flex-direction: row; align-items: flex-start; gap: 4px; align-self: auto; max-width: none; padding: 0; border: 0; border-radius: 0; background: none; }
+.thread .msg.you .msg-text { flex: 1; min-width: 0; font: 400 15px/24px var(--font-text); color: var(--text); }
+.thread .msg.you.note .msg-text { color: var(--text-2); }
+.thread .msg.you .md-p { margin: 0; white-space: pre-wrap; }
+.thread .tag { display: inline-block; margin-right: 8px; font: 400 12px/16px var(--font-mono); color: var(--text-2); border: 1px solid var(--line-strong); border-radius: var(--r-chip); padding: 1px 6px; vertical-align: 1px; }
+.thread .tag.needs { color: var(--needs); border-color: var(--needs); }
+.thread .tag.bad { color: var(--bad); border-color: var(--bad); }
+.thread .you-wrap .prompt-actions { position: absolute; right: 0; top: -2px; height: 24px; margin: 0; padding-left: 8px; background: var(--bg); }
+.thread .pa-btn:hover { background: var(--select); }
+.thread .note { margin: 0; color: var(--text-2); font: 400 15px/24px var(--font-text); }
+
+/* step groups */
+.thread .grp { font: 400 13px/20px var(--font-mono); }
+.thread .grp-head { list-style: none; display: grid; grid-template-columns: 12px minmax(0, 1fr); gap: 8px; align-items: start; width: 100%; padding: 2px 0; border-radius: 4px;
+  color: var(--text-2); cursor: pointer; user-select: none; }
+.thread .grp-head::-webkit-details-marker { display: none; }
+.thread .grp-head:hover { color: var(--text); }
+.thread .grp-head:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.thread .grp-head .chev { display: inline-block; width: 12px; color: var(--text-3); transition: transform var(--dur-snappy) var(--spring-snappy); }
+.thread .grp[open] > .grp-head .chev { transform: rotate(90deg); }
+.thread .grp-head .gl { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thread .grp-head .sep { color: var(--text-3); }
+.thread .grp-head .bad, .thread .srow .r .bad { color: var(--bad); }
+.thread .srows { display: grid; gap: 4px; margin: 8px 0 0 20px; padding-left: 12px; border-left: 1px solid var(--line); font: 400 13px/20px var(--font-mono); }
+.thread .srows.flat { margin: 0; padding-left: 0; border-left: 0; }
+.thread .srow { display: grid; grid-template-columns: 56px minmax(0, 1fr) auto; gap: 8px; align-items: center; min-height: 20px; }
+.thread .srow .v { color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thread .srow .c { min-width: 0; padding: 0; border: 0; background: none; text-align: left; font: inherit; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.thread .srow button.c { cursor: pointer; }
+.thread .srow button.c:hover { color: var(--text); }
+.thread .srow button.c:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; border-radius: 4px; }
+.thread .srow .r { display: flex; align-items: center; gap: 8px; color: var(--text-3); }
+.thread .srow .tag { margin: 0; }
+.thread .srow.now .c { color: var(--text); }
+.thread .srow.say, .thread .srow.earlier { display: block; }
+.thread .srow.say .c { display: block; white-space: normal; overflow: visible; font: 400 13px/20px var(--font-text); color: var(--text-2); overflow-wrap: anywhere; }
+.thread .srow.earlier { color: var(--text-3); }
+.thread .srow.earlier .link { color: var(--text); font: inherit; text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
+.thread .srow .btn.rewind { height: 20px; padding: 0 6px; font: 400 12px/16px var(--font-text); }
+
+/* the answer: plain text at 15/24, Markdown as before */
+.thread .msg-text.md, .thread .answer { font: 400 15px/24px var(--font-text); color: var(--text); margin: 0; }
+.thread .answer .md-p { margin: 0 0 12px; }
+.thread .md-h { margin: 20px 0 8px; font: 600 15px/24px var(--font-text); }
+.thread .md-list { margin: 0 0 12px; padding-left: 22px; }
+.thread .md-list li { margin: 0; }
+.thread .md-quote { margin: 0 0 12px; padding: 0 0 0 14px; border-left: 2px solid var(--line-strong); color: var(--text-2); }
+.thread .md-code { margin: 0 0 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--surface-1); font: 400 13px/20px var(--font-mono); }
+.thread .md code.inline { padding: 1px 5px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface-1); font: 400 13px/20px var(--font-mono); }
+.thread .md-link, .thread .md-path { color: var(--text); text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
+.thread .md-table-wrap { margin: 4px 0 12px; }
+.thread .md-table { width: 100%; font: 400 15px/24px var(--font-text); }
+.thread .md-table th, .thread .md-table td { padding: 6px 0; border: 0; border-bottom: 1px solid var(--line); background: none; }
+.thread .md-table th { padding-bottom: 8px; border-bottom-color: var(--line-strong); font: 400 12px/16px var(--font-text); color: var(--text-3); }
+.thread .md-table td:last-child, .thread .md-table th:last-child { text-align: right; font-family: var(--font-mono); font-size: 13px; }
+.thread .ended { margin: 12px 0 0; font: 400 12px/16px var(--font-mono); color: var(--text-3); }
+.thread .flag { display: flex; align-items: center; gap: 12px; margin: 0; font-weight: 600; }
+.thread .flag-why { margin: 4px 0 0 20px; color: var(--text-2); }
+.thread .verdict-reasons { margin: 8px 0 12px 20px; padding: 0 0 0 18px; border: 0; border-radius: 0; background: none; color: var(--text-2); font: 400 15px/24px var(--font-text); }
+.thread .sum-foot { margin-top: 12px; padding-top: 0; border-top: 0; font: 400 12px/16px var(--font-text); color: var(--text-3); }
+.thread .next-row { margin-top: 12px; }
+.thread .btn { height: 32px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: var(--r-chip); background: var(--surface-2); color: var(--text); font: 400 13px/20px var(--font-text); }
+.thread .btn:hover:not(:disabled) { border-color: var(--text-3); background: var(--surface-2); }
+.thread .btn.primary { background: var(--primary); border-color: var(--primary); color: var(--on-primary); font-weight: 600; }
+.thread .btn.quiet { background: none; border-color: transparent; color: var(--text-2); }
+.thread .btn.quiet:hover:not(:disabled) { color: var(--text); background: none; border-color: transparent; }
+.thread .btn:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+
+/* failed: one plain sentence, Retry and Copy error, then the real error */
+.thread .fail-head { display: grid; grid-template-columns: 8px minmax(0, 1fr); gap: 12px; align-items: baseline; }
+.thread .fail-head .fdot { transform: translateY(-1px); }
+.thread .fail-head p { margin: 0; font-weight: 600; }
+.thread .fail-why { margin: 4px 0 0 20px; color: var(--text-2); }
+.thread .fail-said { margin: 12px 0 0 20px; color: var(--text-2); }
+.thread .actions { display: flex; gap: 8px; margin: 12px 0 0 20px; }
+.thread .errbox { margin: 12px 0 0 20px; overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--surface-1); font: 400 13px/20px var(--font-mono); color: var(--text-2); }
+.thread .errbox .errtext { margin: 0; padding: 12px 14px; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+.thread .errbox .errtext + .more { padding-top: 0; }
+.thread .errbox .more { display: block; margin: 0; padding: 0 14px 10px; font: 400 12px/16px var(--font-text); color: var(--text-3); text-align: left; }
+.thread .errbox .more:hover { color: var(--text); }
+.thread .endturn.k-stop .ended { margin-left: 20px; }
+
+/* now: the agent's words as they stream, a live terminal, the hand-back line */
+.thread .nowbox { display: flex; flex-direction: column; gap: 12px; }
+.thread .nowbox:not(:has(> :not([hidden]))) { display: none; }
+.thread .now-voice { margin: 0; padding: 0; border: 0; color: var(--text-2); font: 400 15px/24px var(--font-text); }
+.thread .now-voice.thinking { font-style: normal; color: var(--text-3); }
+.thread .handback { margin: 0; color: var(--text-2); font: 400 13px/20px var(--font-text); }
+.thread .now-terms { margin: 0; }
+
+/* the composer: floating on surface-2, one line, no glow */
+.conv .dock { width: 100%; max-width: 720px; margin: 0 auto; padding: 0 32px 16px; box-sizing: border-box; border: 0; background: none; box-shadow: none; }
+.conv .dock-box { display: block; padding: 0; border: 1px solid var(--line-strong); border-radius: var(--r-card); background: var(--surface-2); box-shadow: none;
+  transition: border-color var(--dur-snappy) var(--spring-snappy); }
+.conv .dock-box:focus-within { border-color: var(--text-3); box-shadow: none; }
+.conv .dock-box.drop-on, .conv .dock.drop-on .dock-box { border-color: var(--text-2); }
+.conv .dock-box .attach-chips { margin: 0; padding: 8px 16px 0; }
+.dock-row { display: flex; align-items: center; gap: 8px; min-height: 52px; padding: 8px 8px 8px 16px; }
+.dock-glyph { flex: none; width: 12px; align-self: flex-start; padding-top: 6px; font: 400 15px/24px var(--font-mono); color: var(--text-3); }
+.conv .dock-field { flex: 1; min-width: 0; }
+.conv .dock .dock-input { display: block; width: 100%; min-height: 36px; max-height: 220px; margin: 0; padding: 6px 0; border: 0; background: none; resize: none; font: 400 15px/24px var(--font-text); color: var(--text); }
+.conv .dock .dock-input:focus, .conv .dock .dock-input:focus-visible { outline: none; }
+.conv .dock .dock-input::placeholder { color: var(--text-3); }
+.dock-row .attach-btn { width: 28px; height: 28px; color: var(--text-3); opacity: 0; transition: opacity var(--dur-snappy) var(--spring-snappy); }
+.dock-box:hover .attach-btn, .dock-box:focus-within .attach-btn, .dock-row .attach-btn:focus-visible { opacity: 1; }
+.dock-row .attach-btn:hover { background: none; color: var(--text); }
+.conv .dock-row .sel.dock-chip { flex: none; width: auto; max-width: none; height: 28px; min-height: 0; display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; border: 1px solid transparent; border-radius: var(--r-chip);
+  background: none; font: 400 12px/16px var(--font-mono); color: var(--text-2); }
+.conv .dock-row .sel.dock-chip.bordered { border-color: var(--line-strong); }
+.conv .dock-row .sel.dock-chip:hover:not(:disabled) { background: none; color: var(--text); }
+.conv .dock-row .sel.dock-chip:disabled { opacity: 1; cursor: default; }
+.conv .dock-row .sel.dock-chip:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.dock-chip .sel-pre { font: inherit; letter-spacing: 0; text-transform: none; color: inherit; }
+.dock-chip .sel-chev { display: none; }
+.dock-chip.is-default .sel-face { display: none; }
+.conv .dock .dock-send, .conv .dock .dock-send:not(.primary), .conv .dock .dock-send.live { flex: none; width: 32px; height: 32px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 8px; background: var(--primary); color: var(--on-primary); }
+.conv .dock .dock-send:hover:not(:disabled) { background: var(--primary); opacity: .88; }
+.conv .dock .dock-send:disabled { opacity: .5; cursor: default; }
+.conv .dock .dock-send:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.conv .dock .dock-send .icon { width: 16px; height: 16px; stroke-width: 2; }
+.conv .dock-under { justify-content: center; min-height: 0; padding: 8px 0 0; }
+.conv .dock-under:not(:has(> :not([hidden]))) { display: none; }
+@media (max-height: 780px) {
+  .conv .dock { margin: 0 auto; padding: 0 32px 16px; }
+  .conv .dock:not(:focus-within) .dock-input:placeholder-shown { height: 36px !important; min-height: 36px; margin: 0; }
+}
+
+/* Settings > Appearance: the prompt glyph */
+.glyph-pick { display: flex; flex-wrap: wrap; gap: 8px; }
+.glyph-opt { min-width: 48px; height: 36px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: var(--r-chip); background: var(--surface-2); color: var(--text-2); font: 400 15px/24px var(--font-text); }
+.glyph-opt .mono { font: 400 15px/24px var(--font-mono); }
+.glyph-opt:hover { color: var(--text); }
+.glyph-opt.on { background: var(--select); border-color: var(--text); color: var(--text); }
+.glyph-opt:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }

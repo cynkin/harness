@@ -256,7 +256,13 @@ def build_failed(sid, started):
     _ev(s, "retry", attempt=1, reason="the model provider answered 503 Service Unavailable", seconds=4)
     _ev(s, "retry", attempt=2, reason="the model provider answered 503 Service Unavailable", seconds=8)
     s["clock"] += 0.2
-    _ev(s, "end", status="error", answer="", error="The model provider kept answering 503 Service Unavailable after 3 tries.",
+    _ev(s, "end", status="error", answer="", error=("ProviderError: 503 Service Unavailable from api.deepseek.com\n"
+               "  after 3 tries (waited 4 s, then 8 s); last at 14:31:07\n"
+               "Traceback (most recent call last):\n"
+               "  File \"cuse/loop.py\", line 218, in step\n    reply = llm.complete(messages, tools)\n"
+               "  File \"cuse/llm.py\", line 412, in complete\n    raise ProviderError(response.status_code, response.reason)\n"
+               "  File \"cuse/llm.py\", line 377, in _retry\n    time.sleep(delay)\n"
+               "cuse.llm.ProviderError: 503 Service Unavailable (request id req_9f2c1e)"),
         steps=2, seconds=round(s["clock"] - started, 1), verified=None, usage={"prompt": 9100, "completion": 320, "cost": 0.0009})
     s.update(status="error", ended=s["clock"], steps=2, seconds=round(s["clock"] - started, 1), cost=0.0009)
     return s
