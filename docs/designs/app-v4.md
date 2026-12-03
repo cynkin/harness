@@ -277,6 +277,8 @@ its body brings cuse to the front. It closes when the request is answered anywhe
    static page in the final design showing the frame, the capsule in every state, a done run, a
    failed run and the default modules, filled with mock data. Iterate with screenshots
    (`ui-check` skill) until the owner approves. **No other job starts before this approval.**
+   *Built and approved by the owner on 4 Dec; screens in `docs/screens/app-v4-reference/`.
+   Its token block is the source for job 2.*
 2. **Tokens and the theme cut (Sonnet).** `tokens.css`, `springs.py`, `theme.js` down to light
    and dark, Bahnschrift removed.
 3. **Frame (Opus).** Bar, sidebar, capsule states, new task as an empty conversation.
