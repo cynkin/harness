@@ -489,20 +489,8 @@ function workspace() {
 function appearance() {
   const choices = [
     ['system', 'Use system setting', 'Light or dark, following Windows'],
-    ['light', 'Light', 'Soft white surfaces, the purple accent'],
-    ['dark', 'Dark', 'Graphite surfaces, the purple accent'],
-    ['black', 'Black (OLED)', 'Pure black surfaces, the purple accent'],
-    ['black2', 'Black (OLED) 2', 'Black with signal colours: blue when there is room, yellow for doubts, red when nearly full'],
-    ['ledger-light', 'Ledger light', 'Paper and graphite with an ink-teal accent'],
-    ['ledger-dark', 'Ledger dark', 'The same, in graphite'],
-    ['rose-light', 'Rose light', 'Warm white surfaces with a rose accent'],
-    ['rose-dark', 'Rose dark', 'Near-black surfaces with a rose accent'],
-    ['pink-dark', 'Pink dark', 'Deep plum surfaces with muted pink controls'],
-    ['green-dark', 'Green dark', 'Dark surfaces with a green accent'],
-    ['green-light', 'Green light', 'Light surfaces with a fresh green accent'],
-    ['violet-dark', 'Violet dark', 'Black surfaces with a rich ultraviolet accent'],
-    ['amber-dark', 'Amber dark', 'Warm dark surfaces with a confident amber accent'],
-    ['ocean-light', 'Ocean light', 'Crisp pale blue surfaces with a deep ocean accent'],
+    ['light', 'Light', 'White surfaces, black text'],
+    ['dark', 'Dark', 'True black surfaces, white text'],
   ];
   const picker = h('div', { class: 'theme-cards', role: 'radiogroup', 'aria-label': 'Theme' }, choices.map(([value, title, detail]) =>
     h('button', {
@@ -511,7 +499,7 @@ function appearance() {
     }, h('span', { class: 'theme-swatch', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')),
     h('span', { class: 'theme-copy' }, h('strong', null, title), h('span', { class: 'small muted' }, detail)))));
   el.page.append(section('Colour theme',
-    h('p', { class: 'muted' }, 'Choose the palette used across the desktop app. Your choice is saved on this device.'),
+    h('p', { class: 'muted' }, 'Light, dark, or follow Windows. Your choice is saved on this device.'),
     picker),
   section('Motion', h('label', { class: 'check' },
     h('input', { type: 'checkbox', role: 'switch', class: 'switch', checked: !!state.reduceMotion, onchange: (ev) => setReduceMotion(ev.target.checked) }),

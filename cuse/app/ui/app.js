@@ -320,14 +320,22 @@ function renderConnection() {
 
 function applyTheme() {
   const t = state.theme;
-  // OLED2 is Black with signal colours: the same palette, plus data-signals.
   const d = document.documentElement.dataset;
-  if (THEMES.includes(t)) d.theme = t === 'black2' ? 'black' : t;
-  else delete d.theme;
-  if (t === 'black2') d.signals = 'on'; else delete d.signals;
+  const k = themeKind(t);
+  if (k !== t) { setTheme(k); return; }   // a removed theme name saved earlier: store its fallback
+  if (k === 'light' || k === 'dark') d.theme = k;
+  else delete d.theme;                    // 'system': the media query decides
+  delete d.signals;
   document.documentElement.classList.toggle('reduce-motion', !!state.reduceMotion);
 }
-export const THEMES = ['light', 'dark', 'black', 'black2', 'rose-light', 'rose-dark', 'pink-dark', 'green-dark', 'green-light', 'violet-dark', 'amber-dark', 'ocean-light', 'ledger-light', 'ledger-dark'];
+export const THEMES = ['light', 'dark'];
+/** The theme a saved name stands for: dark themes go to dark, light themes to light, the rest to system. */
+export function themeKind(t) {
+  if (t === 'light' || t === 'dark' || t === 'system') return t;
+  if (typeof t === 'string' && (t === 'black' || t === 'black2' || /-dark$/.test(t))) return 'dark';
+  if (typeof t === 'string' && /-light$/.test(t)) return 'light';
+  return 'system';
+}
 
 // The window's own title bar (docs/designs/app-v3.md, "Arrangement and polish").
 // Desktop chrome is on when the shell can act on the window: pywebview's js_api (minimize,

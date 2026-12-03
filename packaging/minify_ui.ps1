@@ -29,6 +29,8 @@ New-Item -ItemType Directory -Force $OutDir | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "esbuild app.js failed" }
 & $esbuild (Join-Path $ui "app.css") --minify "--outfile=$OutDir\app.css" --log-level=warning
 if ($LASTEXITCODE -ne 0) { throw "esbuild app.css failed" }
+& $esbuild (Join-Path $ui "tokens.css") --minify "--outfile=$OutDir\tokens.css" --log-level=warning
+if ($LASTEXITCODE -ne 0) { throw "esbuild tokens.css failed" }
 $theme = (& $esbuild (Join-Path $ui "theme.js") --minify --log-level=warning) -join ""
 if ($LASTEXITCODE -ne 0) { throw "esbuild theme.js failed" }
 
