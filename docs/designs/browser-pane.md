@@ -82,6 +82,9 @@ It builds on `live-view.md` (display only, safe against what a page controls) an
   clicks, double clicks, wheel and keys are sent as above (keys are not sent while the person
   types in another field). The pane closes itself when the run ends.
 - `cuse/app/ui/views/settings.js`: a switch "Show the hidden browser in the app" in Workspace.
+- *Since app v4 (4 Dec): the floating panel and its Browser button are gone. The picture shows in
+  the Screen module (`views/screen.js`, `app-v4.md` 6a) and in Research's Browser view, both fed by
+  one frame stream per window (`views/pane.js` `watchFrames`). Server side unchanged.*
 
 ## Done when
 

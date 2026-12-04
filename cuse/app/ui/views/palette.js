@@ -10,6 +10,7 @@ import { sheet, openDiagnostics } from './sheets.js';
 import { stopCurrent, exportRun, previewOf, kindOf, kindGlyph, KIND_WORD } from './run.js';
 import { keyChips } from '../ui/pop.js';
 import { layoutCommands } from './task.js';
+import { toggleStage } from './screen.js';
 
 // The second line without the state word the coloured label already says.
 function previewRest(s) {
@@ -48,7 +49,8 @@ function commands() {
     ['Zoom in', 'Ctrl =', () => zoomBy(1)],
     ['Zoom out', 'Ctrl -', () => zoomBy(-1)],
     ['Reset zoom', 'Ctrl 0', () => zoomBy(0)],
-    cur ? ['Stop the run', 'Ctrl .', () => stopCurrent()] : null,
+    cur ? ['Stop the run', 'Ctrl Shift .', () => stopCurrent()] : null,
+    cur ? ['Put the screen on the stage, or back', 'Ctrl .', () => toggleStage()] : null,
     cur ? ['Export current task (Markdown)', '', () => exportRun(state.current, 'md')] : null,
     cur ? ['Export current task (event log JSON)', '', () => exportRun(state.current, 'json')] : null,
     ['Run diagnostics', '', () => openDiagnostics()],

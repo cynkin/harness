@@ -3011,3 +3011,74 @@ button.lg-line:focus-visible { outline: 2px solid var(--text); outline-offset: -
 .df-l.add { background: var(--select); color: var(--text); }
 .df-l.del { color: var(--text-3); text-decoration: line-through; text-decoration-color: var(--line-strong); }
 .mod-sheet.wide { width: min(760px, calc(100vw - 32px)); }
+
+/* ======================================================================= the Screen module (6a)
+   The run's browser: one 28 px address line (text, never the page's HTML) with Take over at the
+   right, the picture letterboxed in --surface-1 with 10 px corners, a note under it. The same
+   element sits in the module, on the stage, or (drawn small) in the capsule's thumbnail. */
+.pn-pane:has(> .sc) { padding-top: 4px; }
+.sc { display: flex; flex-direction: column; min-width: 0; }
+.sc-addr { flex: none; height: 28px; display: flex; align-items: center; gap: 8px; min-width: 0; }
+.sc-url { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font: 400 12px/16px var(--font-mono); color: var(--text-2); }
+.sc-url b { font-weight: 400; color: var(--text); }
+.sc-url-wait { color: var(--text-3); font-family: var(--font-text); }
+.sc-btn { flex: none; height: 24px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: var(--r-chip); background: var(--surface-2); color: var(--text);
+  font: 400 12px/16px var(--font-text); cursor: pointer; transition: border-color var(--dur-snappy) var(--spring-snappy); }
+.sc-btn:hover:not(:disabled) { border-color: var(--text-3); }
+.sc-btn:disabled { color: var(--text-3); cursor: default; }
+.sc-btn:focus-visible, .sc-link:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.sc-fit { margin-top: 6px; min-width: 0; }
+.sc-frame { position: relative; width: 100%; aspect-ratio: var(--ar, 1.6); background: var(--surface-1); border-radius: var(--r-card); overflow: hidden;
+  box-shadow: 0 0 0 1px var(--line); }
+.sc-canvas { display: block; width: 100%; height: 100%; outline: none; cursor: default; transition: opacity var(--dur-smooth) var(--spring-smooth); }
+.sc[data-mode="live"] .sc-canvas { cursor: not-allowed; }
+.sc-frame.empty .sc-canvas { visibility: hidden; }
+.sc-frame.ended .sc-canvas { opacity: .4; }
+.sc-frame.taken::after { content: ""; position: absolute; inset: 0; border-radius: var(--r-card); box-shadow: inset 0 0 0 2px var(--needs); pointer-events: none; z-index: 3; }
+.sc-cover { display: none; position: absolute; inset: 0; place-items: center; font: 400 13px/20px var(--font-text); color: var(--text); pointer-events: none; }
+.sc-frame.ended .sc-cover { display: grid; }
+.sc-cover > span { padding: 2px 10px; border-radius: var(--r-pill); background: var(--surface-2); border: 1px solid var(--line-strong); }
+.sc-note { flex: none; margin: 8px 0 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font: 400 12px/16px var(--font-text); color: var(--text-3); }
+.sc-note:empty { display: none; }
+.sc[data-mode="taken"] .sc-note-text { color: var(--needs); }
+.sc-msg, .sc-away { margin: 0; padding: 4px 0; font: 400 13px/20px var(--font-text); color: var(--text-3); }
+.sc-link { all: unset; color: var(--text-2); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; border-radius: 2px; }
+.sc-link:hover { color: var(--text); }
+
+/* the agent's hand (live-view.md): a white dot, a ring that spreads and fades on a click, a caret while it types */
+.sc-ptr { position: absolute; left: 0; top: 0; width: 0; height: 0; z-index: 2; pointer-events: none;
+  transition: transform var(--dur-snappy) var(--spring-snappy); }
+.sc-ptr[hidden] { display: none; }
+.sc-dot { position: absolute; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%; background: var(--pointer); box-shadow: 0 0 0 1.5px var(--pointer-edge); }
+.sc-caret { position: absolute; left: 7px; top: -8px; width: 2px; height: 14px; background: var(--pointer); box-shadow: 0 0 0 1px var(--pointer-edge);
+  animation: sc-blink var(--dur-blink) steps(1) infinite; }
+.sc-caret[hidden] { display: none; }
+@keyframes sc-blink { 50% { opacity: 0; } }
+.sc-ring { position: absolute; left: 0; top: 0; width: 0; height: 0; z-index: 2; pointer-events: none; }
+.sc-ring i { position: absolute; width: 20px; height: 20px; margin: -10px 0 0 -10px; border-radius: 50%; border: 1.5px solid var(--pointer); box-shadow: 0 0 0 1px var(--pointer-edge); opacity: 0; }
+.on-stage .sc-dot { width: 12px; height: 12px; margin: -6px 0 0 -6px; }
+.on-stage .sc-ring i { width: 32px; height: 32px; margin: -16px 0 0 -16px; border-width: 2px; }
+html.reduce-motion .sc-caret { animation: none; }
+@media (prefers-reduced-motion: reduce) { .sc-caret { animation: none; } }
+
+/* the capsule's thumbnail: the same pictures at 28 x 18; a click grows it into the module */
+.cap-thumb.live { overflow: hidden; cursor: zoom-in; transition: border-color var(--dur-snappy) var(--spring-snappy); }
+.cap-main:hover .cap-thumb.live { border-color: var(--text-3); }
+.sc-thumb { display: block; width: 100%; height: 100%; }
+
+/* the stage: the screen takes the centre, the conversation narrows to a 360 px column at the left */
+.ws.staged .pn-root > :not(.pn-mainwrap) { display: none; }
+.ws.staged .pn-mainwrap { flex: 0 0 360px; max-width: 360px; }
+.ws.staged .pn-mainwrap > :not(.pn-main) { display: none; }
+/* At 360 px the composer keeps its words: the model and attach controls come back with Esc. */
+.ws.staged .dock .effort-pick, .ws.staged .dock .attach-btn { display: none; }
+.sc-stage { position: absolute; top: 0; bottom: 0; left: 360px; right: 0; z-index: 2; display: flex; flex-direction: column; min-width: 0;
+  padding: 16px 24px 24px; background: var(--surface-1); border-left: 1px solid var(--line); }
+.sc-stage[hidden] { display: none; }
+.sc-stage { container-type: size; }
+/* The address line, the frame and the note stay one block, centred, as wide as the picture can be
+   (the height left after the 28 px line, its 10 px gap and the 24 px note). */
+.sc.on-stage { flex: 1; min-height: 0; justify-content: center; align-items: center; --fw: min(100cqw, calc((100cqh - 66px) * var(--ar, 1.6))); }
+.sc.on-stage > .sc-addr, .sc.on-stage > .sc-fit, .sc.on-stage > .sc-note { width: var(--fw); }
+.sc.on-stage .sc-fit { margin-top: 10px; }
+.sc.on-stage .sc-frame { background: var(--bg); }

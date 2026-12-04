@@ -7,7 +7,7 @@ import { icon } from '../icons.js';
 import { state, on, run as runOf, currentSession, load, save } from '../store.js';
 import { get, post, enc } from '../api.js';
 import { toast } from '../app.js';
-import { openFrames, paintTo, bindInput } from './pane.js';
+import { watchFrames, drawFrame, bindInput } from './pane.js';
 
 const VIEWS = [
   ['browser', 'Browser', 'globe'],
@@ -118,10 +118,13 @@ export function createResearch(sid) {
 
   function startFrames() {
     if (frames || !info?.available || !root.isConnected) return;
-    frames = openFrames(sid, async (m) => { if (await paintTo(canvas, m)) { if (!painted) { painted = true; drawStage(); } } },
-      () => { frames = null; painted = false; });
+    // The same stream as the Screen module and the capsule's thumbnail (app-v4.md 6a): one request.
+    frames = watchFrames(sid, {
+      frame: (f) => { drawFrame(canvas, f); if (!painted) { painted = true; drawStage(); } },
+      end: () => { frames = null; painted = false; },
+    });
   }
-  function stopFrames() { if (frames) { frames.abort(); frames = null; } }
+  function stopFrames() { if (frames) { frames(); frames = null; } }
 
   async function send(e) {
     try { await post(`/api/sessions/${enc(sid)}/pane/input`, e); } catch (err) { toast(err.message, 'error'); }

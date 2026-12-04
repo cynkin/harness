@@ -8,6 +8,7 @@ import { get, post, del, enc } from '../api.js';
 import { summarize } from '../summary.js';
 import { toast, loadRun, refreshSessions } from '../app.js';
 import { confirmSheet } from './sheets.js';
+import { screenCapsule } from './screen.js';
 import { parseSgr, promptFor, storedOutput, stripUnsafe } from '../term.js';
 
 export const fail = (e) => toast(e.message, 'error');
@@ -55,6 +56,8 @@ export function verdictOf(r, s) {
   }
   if (status === 'running') return ['work', 'Working', ''];
   if (status === 'paused') {
+    // Paused because the person took over the run's browser (app-v4.md 6a): Hand back resumes it.
+    if (screenCapsule().taken) return ['paused', 'You have the browser', 'Hand back gives it to the run (Ctrl Alt Pause).'];
     const key = state.info?.config?.desktop?.handover_key;
     return ['paused', 'Paused', key ? `${key} hands it back.` : 'Resume hands it back.'];
   }
