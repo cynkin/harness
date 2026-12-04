@@ -673,6 +673,8 @@ class Handler(BaseHTTPRequestHandler):
         if not p:
             return self._err(404, "no such endpoint")
         key = (method, p[0])
+        if p == ["dev", "screen"] and method == "POST":     # the Screen module's states (app-v4.md 6a)
+            return mock_research.screen_step(MOD, self, body)
         if p[0] == "sessions" and len(p) >= 3 and p[2] == "tasks":     # W21 board
             if method == "GET" and len(p) == 3:     # the running run's sub-agents; other runs have none
                 return self._send(200, MOCK_TASKS if p[1] == "20261114-172000-aa00" else [])

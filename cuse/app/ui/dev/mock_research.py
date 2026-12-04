@@ -25,6 +25,10 @@ PANE: dict[str, dict] = {}          # sid -> {mode, taken, tabs: [{id, url, titl
 PICTURES: dict[str, str] = {}       # url -> base64 jpeg
 DONE_ID = "20261114-133000-aa0d"
 LIVE_ID = "20261114-172500-aa0e"
+# The Screen module's run (app-v4.md 6a): starts with no browser; POST /api/dev/screen moves it
+# through its states (none, open = connecting, live, end) so each can be looked at.
+SCREEN_ID = "20261114-173500-aa0f"
+CFG: dict = {}                      # mock_server's STATE["config"]: [browser] pane off turns the pane off
 
 BOOKS = "https://books.toscrape.com"
 TRAVEL = f"{BOOKS}/catalogue/category/books/travel_2/index.html"
@@ -170,6 +174,60 @@ def seed(m, now):
                      "tabs": [{"id": "T1", "url": "https://quotes.toscrape.com/page/3/", "title": "Quotes to Scrape", "run": True},
                               {"id": "T2", "url": "https://quotes.toscrape.com/author/Albert-Einstein/", "title": "Albert Einstein | Quotes to Scrape", "run": False}]}
     threading.Thread(target=_live_crawl, args=(m, live), daemon=True, name="mock-crawl").start()
+    CFG.clear()
+    CFG.update({"_": m.STATE["config"]})
+    _screen_seed(m, now)
+
+
+SCREEN_GOAL = "Find the cheapest four-star travel book on books.toscrape.com and put it in the basket."
+
+
+def _screen_seed(m, now):
+    s = m.new_session(SCREEN_ID, SCREEN_GOAL, now - 70, status="running")
+    s["clock"] = now - 66
+    m._assistant(s, "I'll open the catalogue in the isolated browser and sort the travel books by rating.")
+    m._tool(s, "web_search", {"query": "books to scrape travel category"}, "<data>\nresults…\n</data>", secs=0.8)
+    s["clock"] = now
+    PANE[SCREEN_ID] = {"mode": None, "taken": False, "tabs": [], "active": None, "history": [], "hold": False}
+
+
+def screen_step(m, h, body):
+    """POST /api/dev/screen {step}: none | open (connecting) | live | end | again."""
+    s = m.SESSIONS.get(SCREEN_ID)
+    st = PANE.setdefault(SCREEN_ID, {"mode": None, "taken": False, "tabs": [], "active": None, "history": []})
+    step = str(body.get("step") or "")
+    if step in ("none", "again"):
+        st.update(mode=None, taken=False, tabs=[], active=None, hold=False)
+        if s["status"] != "running":
+            s["ended"] = None
+            m.set_status(s, "running")
+    elif step in ("open", "live"):
+        if st["mode"] is None:
+            m.append(s, {"type": "tool", "call_id": "call_scr_open", "name": "browser_open", "args": {"url": TRAVEL, "isolated": True},
+                         "content": "<data>\nURL … | TITLE Travel | Books to Scrape - Sandbox\n</data>", "ok": True, "seconds": 2.2})
+        st.update(mode="run", tabs=[{"id": "S1", "url": TRAVEL, "title": "Travel | Books to Scrape - Sandbox", "run": True}], active="S1",
+                  hold=step == "open")
+    elif step == "end":
+        st["taken"] = False
+        m.append(s, {"type": "tool", "call_id": "call_scr_fin", "name": "finish", "args": {"status": "done"}, "content": "Finished.", "ok": True, "seconds": 0.0})
+        m.append(s, {"type": "end", "status": "done", "answer": "\"1,000 Places to See Before You Die\" is the cheapest four-star-or-better travel book "
+                                                             "at £26.08; it is in the basket.", "seconds": round(time.time() - s["started"], 1), "verified": "yes"})
+        m.set_status(s, "done")
+    else:
+        return h._err(400, "step is one of none, open, live, end, again")
+    m.broadcast({"type": "research", "session": SCREEN_ID, "kind": "pane"})
+    return h._send(200, info(s))
+
+
+# The agent's pointer on the Screen run's page (live-view.md): it moves between the book cards'
+# "Add to basket" buttons and clicks each one; on every fourth it types. Fractions of 1120 x 780.
+_TARGETS = [((260 + (i % 4) * 210 + 90) / 1120, (172 + (i // 4) * 290 + 261) / 780) for i in range(8)]
+
+
+def _pointer(t):
+    k = int(t / 1.6)
+    x, y = _TARGETS[k % len(_TARGETS)]
+    return {"x": round(x, 4), "y": round(y, 4), "click": k, "typing": k % 4 == 3}
 
 
 def _quote_pages():
@@ -316,8 +374,9 @@ def _pane(s):
 def info(s):
     st, running = _pane(s)
     tab = next((t for t in st["tabs"] if t["id"] == st["active"]), None)
-    available = st["mode"] in ("run", "own") and tab is not None
-    return {"enabled": True, "available": available, "taken": st["taken"], "running": running, "mode": st["mode"] if available else None,
+    on = (CFG.get("_") or {}).get("browser", {}).get("pane", True) is not False
+    available = on and st["mode"] in ("run", "own") and tab is not None
+    return {"enabled": on, "available": available, "taken": st["taken"], "running": running, "mode": st["mode"] if available else None,
             "input": (st["mode"] == "run" and st["taken"]) or st["mode"] == "own",
             "url": tab["url"] if tab else "", "title": tab["title"] if tab else "",
             "tabs": [{"id": t["id"], "url": t["url"], "title": t["title"], "active": t["id"] == st["active"], "run": t.get("run", False)} for t in st["tabs"]]}
@@ -491,13 +550,19 @@ def frames(m, h, sid):
                 h.wfile.write(b"data: " + json.dumps({"end": True}).encode() + b"\n\n")
                 h.wfile.flush()
                 return
+            screen = sid == SCREEN_ID
             jpeg = picture(i["url"], i["title"])
-            if not jpeg:
+            if screen and PANE.get(sid, {}).get("hold"):
+                h.wfile.write(b": connecting\n\n")         # the browser is there, no picture yet
+            elif not jpeg:
                 h.wfile.write(b": no pillow\n\n")
             else:
                 seq += 1
-                h.wfile.write(b"data: " + json.dumps({"seq": seq, "w": 1120, "h": 780, "jpeg": jpeg}).encode() + b"\n\n")
+                msg = {"seq": seq, "w": 1120, "h": 780, "jpeg": jpeg}
+                if screen and not i["taken"]:
+                    msg["pointer"] = _pointer(time.time())
+                h.wfile.write(b"data: " + json.dumps(msg).encode() + b"\n\n")
             h.wfile.flush()
-            time.sleep(1.0)
+            time.sleep(0.2 if screen else 1.0)          # the Screen run streams at 5 a second
     except (OSError, ValueError):
         pass

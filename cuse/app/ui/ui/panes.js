@@ -19,7 +19,7 @@ const MIN_BOTTOM = 160, HEAD = 32;
 const snap = (px) => Math.round(px / GRID) * GRID;
 const SIDE_WORD = { left: 'Left dock', right: 'Right dock', bottom: 'Bottom dock' };
 
-export function createPanes({ main, panes, render, defaults, aliases = {}, initial = null, persist = () => {}, onLayout }) {
+export function createPanes({ main, panes, render, defaults, aliases = {}, initial = null, persist = () => {}, onLayout, onClose }) {
   const known = new Map(panes.map((p) => [p.id, p]));
   const bodies = new Map();
   const SIDES = ['left', 'right', 'bottom'];
@@ -202,6 +202,8 @@ export function createPanes({ main, panes, render, defaults, aliases = {}, initi
       h('button', { class: 'pn-x', type: 'button', 'aria-label': `Hide ${p.title}`, title: `Hide ${p.title} (the Layout menu shows it again)`, onclick: () => close(g.active) }, icon('x')));
     // The empty part of the header drags the module that shows.
     head.addEventListener('pointerdown', (ev) => { if (!ev.target.closest('.pn-mtab, .pn-x, .pn-tools > *')) pressTab(ev, g.active, head); });
+    // A double-click on the header is the module's own (Screen: onto the stage, app-v4.md 6a).
+    head.addEventListener('dblclick', (ev) => { if (!ev.target.closest('.pn-x, .pn-tools > *')) known.get(g.active)?.onDouble?.(); });
     const body = h('div', { class: 'pn-body' }, bodyOf(g.active));
     return h('section', { class: 'pn-group', dataset: { side, ci: String(ci), gi: String(gi) }, style: `flex-grow:${g.grow}` }, head, body);
   }
@@ -319,6 +321,7 @@ export function createPanes({ main, panes, render, defaults, aliases = {}, initi
     const last = w.g.tabs.length === 1;
     const node = last ? root.querySelector(`.pn-group[data-side="${w.side}"][data-ci="${w.ci}"][data-gi="${w.gi}"]`) : null;
     const done = () => { take(id); keep(); build(); };
+    onClose?.(id);
     if (!node || calm()) return done();
     node.classList.add('pn-leave');
     let ended = false;
@@ -332,11 +335,18 @@ export function createPanes({ main, panes, render, defaults, aliases = {}, initi
   /** Where a module goes when it is shown: back where it was hidden, else beside its default neighbours, else its home dock. */
   function home(id) {
     const m = lastAt.get(id);
-    if (m && !m.alone) { const sib = m.with.map((t) => where(t)).find(Boolean); if (sib) return () => tabInto(id, sib.side, sib.ci, sib.gi); }
+    if (m && !m.alone) {
+      const sib = m.with.map((t) => where(t)).find(Boolean);
+      // A module that comes first (Screen) goes back to the front of its group's tabs.
+      if (sib) return () => { tabInto(id, sib.side, sib.ci, sib.gi); const w = where(id); if (known.get(id)?.first && w) { w.g.tabs.splice(w.g.tabs.indexOf(id), 1); w.g.tabs.unshift(id); } };
+    }
     if (m && m.alone && layout[m.side].cols[m.ci]) {
       return () => { layout[m.side].cols[m.ci].groups.splice(Math.min(m.gi, layout[m.side].cols[m.ci].groups.length), 0, { tabs: [id], active: id, grow: 1 }); };
     }
     if (m && m.alone && allowed({ kind: 'col', side: m.side, atStart: m.side === 'right' }, id)) return () => newCol(id, m.side, m.side === 'right');
+    // A module that comes first (Screen: the first tab of the right column, app-v4.md 6a).
+    const fs = known.get(id)?.first;
+    if (fs && hasDock(fs)) return () => { take(id); const g = layout[fs].cols[0].groups[0]; g.tabs.unshift(id); g.active = id; };
     const dg = where(id, clean(clone(defaults)));
     if (dg) {
       const sib = dg.g.tabs.filter((t) => t !== id).map((t) => where(t)).find(Boolean);

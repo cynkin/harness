@@ -30,24 +30,28 @@ import { renderHome, takeGlide } from './home.js';
 import { mountCapsule, drawCapsule, keyLabel, shortTime, doing } from './capsule.js';
 import { artifactCard } from './artifacts.js';
 import { createResearch, offerChip } from './research.js';
+import { mountScreen, showScreen, screenInto, screenClosed, screenLayout, screenCapsule, toggleStage, growFromThumb } from './screen.js';
 
-// The workspace modules (app-v4.md, section 6), in the order of Ctrl+1…5, drawn by views/modules.js.
-// What the old panels had beyond them is in Ctrl+K: the run's files and outputs (Files), Run
-// details (Details), Compact the context, and every process cuse started (Processes). Research
-// (research-pane.md) and Progress stay dockable modules as before.
+// The workspace modules (app-v4.md, section 6), in the order of Ctrl+1…6, drawn by views/modules.js
+// and views/screen.js. What the old panels had beyond them is in Ctrl+K: the run's files and
+// outputs (Files), Run details (Details), Compact the context, and every process cuse started
+// (Processes). Screen (6a) is the run's live browser; Research (research-pane.md) is the person's
+// browser workspace (tabs, address, searches, crawls, data) and stays a module, now on Ctrl+6.
+// Progress stays a dockable module as before.
 const PANES = [
   { id: 'cost', title: 'Cost and context', key: 'Ctrl+1' },
   { id: 'changes', title: 'Changes', key: 'Ctrl+2', empty: 'Nothing changed yet.' },
   { id: 'background', title: 'Background', key: 'Ctrl+3', empty: 'Nothing running in the background.' },
   { id: 'log', title: 'Log', key: 'Ctrl+4', home: 'bottom', empty: 'The run’s events appear here as it works.' },
-  { id: 'research', title: 'Research', key: 'Ctrl+5' },
+  { id: 'screen', title: 'Screen', key: 'Ctrl+5', first: 'right', onDouble: () => toggleStage() },
+  { id: 'research', title: 'Research', key: 'Ctrl+6' },
   { id: 'progress', title: 'Progress' },
 ];
 // The app's tab names (state.tab, Alt+digits) and the older pane names, as modules. A layout saved
 // with the older names keeps its arrangement under the new ones.
 const ALIASES = { files: 'changes', usage: 'cost', context: 'cost', details: 'cost', technical: 'log', board: 'background', processes: 'background' };
 // The steps live in the conversation now, so "activity" means the thread.
-export const TAB_PANE = { ...ALIASES, progress: 'progress', research: 'research', cost: 'cost', changes: 'changes', background: 'background', log: 'log' };
+export const TAB_PANE = { ...ALIASES, progress: 'progress', research: 'research', screen: 'screen', cost: 'cost', changes: 'changes', background: 'background', log: 'log' };
 // One right column, 340 px: Cost and context above; Changes below, with Background as a tab beside it.
 const DEFAULT_LAYOUT = {
   left: { size: 340, cols: [] },
@@ -89,6 +93,7 @@ export function mountTask(root) {
   mountCapsule(document.getElementById('capsule'), document.getElementById('cap-layer'), {
     onJump: () => { el.scroll.scrollTo({ top: el.scroll.scrollHeight, behavior: calm() ? 'auto' : 'smooth' }); },
     onBackground: () => el.panes.reveal('background'),
+    onThumb: () => growFromThumb(),
     onChange: () => { headSig = ''; renderHead(); },
   });
   el.jump = h('button', { class: 'jump', type: 'button', hidden: true, onclick: () => { el.scroll.scrollTop = el.scroll.scrollHeight; } }, icon('arrowDown'), h('span', null, 'Jump to latest'));
@@ -97,12 +102,14 @@ export function mountTask(root) {
   el.panes = createPanes({
     main: el.conv, defaults: DEFAULT_LAYOUT, aliases: ALIASES, persist: writeLayout,
     panes: PANES.map((p) => ({ ...p, badge: BADGES[p.id], tools: TOOLS[p.id], isEmpty: EMPTY[p.id] })),
-    render: renderPane, onLayout: renderToggles,
+    render: renderPane, onLayout: () => { renderToggles(); screenLayout(); },
+    onClose: (id) => { if (id === 'screen') screenClosed(); },
   });
   // The saved layout is the server's ui.layout (ui/layout_store.js); it arrives after the first paint.
   readLayout().then((l) => { if (l) el.panes.adopt(l); });
   el.live = h('div', { class: 'sr-only', 'aria-live': 'polite', 'aria-atomic': 'true' });
   el.ws = h('section', { class: 'ws', 'aria-label': 'Task' }, el.panes.root);
+  mountScreen({ panes: el.panes, ws: el.ws, onChange: () => { renderHead(); schedule(); } });
   root.append(el.home, el.ws, el.live);
 
   let lastPlace = null;
@@ -160,9 +167,10 @@ function render() {
   if (base() !== 'run') { drawCapsule(null); return; }
   el.home.hidden = !!state.current;
   el.ws.hidden = !state.current;
-  if (!state.current) { shown = null; drawCapsule(null); el.dock.update(); return drawHome(); }
+  if (!state.current) { shown = null; showScreen(null); drawCapsule(null); el.dock.update(); return drawHome(); }
   if (shown !== state.current) {
     shown = state.current;
+    showScreen(shown);
     views.research?.destroy(); views.log?.destroy(); seenRes = 0;
     views = {}; cardFor.clear(); liveTerms.clear();
     el.stream = null; el.jump.hidden = true; headSig = '';
@@ -224,13 +232,13 @@ function renderHead() {
   const folder = s?.folder || s?.workdir;
   const pinned = (state.pinnedSessions || []).includes(id);
   // The task's own actions. The bar no longer carries run buttons (app-v4.md, section 2): Pause,
-  // Resume, Stop and Take over live here, Stop also on Ctrl+., Resume also on the paused capsule.
+  // Resume, Stop and Take over live here, Stop also on Ctrl+Shift+., Resume also on the paused capsule.
   const hv = handover?.on && isLive(status) ? handover : null;
   const items = () => [
     status === 'running' || status === 'waiting' ? ['Pause before the next step', () => act(id, 'pause')] : null,
     status === 'paused' ? ['Resume', () => act(id, 'unpause')] : null,
     status === 'stopped' ? ['Resume from where it stopped', () => act(id, 'resume')] : null,
-    isLive(status) ? ['Stop the run', () => stopCurrent(), 'danger', { kbd: 'Ctrl+.' }] : null,
+    isLive(status) ? ['Stop the run', () => stopCurrent(), 'danger', { kbd: 'Ctrl+Shift+.' }] : null,
     hv ? [hv.paused ? 'Hand the PC back' : 'Take over the PC', () => post('/api/handover', { action: hv.paused ? 'resume' : 'pause' }).then(pollHandover, (e) => toast(e.message, 'error'))] : null,
     isLive(status) || hv ? '-' : null,
     [pinned ? 'Unpin from the list' : 'Pin to the top of the list', () => togglePinnedSession(id)],
@@ -281,6 +289,9 @@ function capsuleOf(r, s, v, status, name, secs) {
   const k = v[0];
   const tools = r.events.filter((e) => e.type === 'tool' && e.name !== 'finish' && e.name !== 'update_plan');
   const key = state.info?.config?.desktop?.handover_key || (handover?.on ? handover.key : '');
+  // The person took over the run's browser (app-v4.md 6a): their turn, so amber, with Hand back.
+  const sc = screenCapsule();
+  if (sc.taken && isLive(status)) return { kind: 'taken', thumb: sc.thumb, give: sc.give };
   if (k === 'need') {
     const cards = r.pending.map((q) => cardFor.get(q.id)).filter(Boolean);
     const q = r.pending[0];
@@ -297,7 +308,7 @@ function capsuleOf(r, s, v, status, name, secs) {
     const glyph = summarize(live || last?.name || '', live ? {} : last?.args, '').icon;
     // The same count as Background's header: sub-agents, background commands and processes still going.
     const bg = bgCount(shown);
-    return { kind: 'running', glyph, text, step: Math.max(1, tools.length + (live ? 1 : 0)), bg };
+    return { kind: 'running', glyph, text, step: Math.max(1, tools.length + (live ? 1 : 0)), bg, thumb: sc.thumb };
   }
   if (k === 'done' || k === 'unsure' || k === 'doubt') {
     const end = lastEnd(r);
@@ -458,6 +469,7 @@ function renderPane(id, body) {
   else if (id === 'cost') drawCost(shown, body);
   else if (id === 'background') { loadTasks(shown); drawBackground(shown, body, again); }
   else if (id === 'changes') drawChanges(shown, body, again);
+  else if (id === 'screen') screenInto(body);
   else if (id === 'research') {
     if (!views.research) views.research = createResearch(shown);
     if (body.firstChild !== views.research.root) clear(body, views.research.root);

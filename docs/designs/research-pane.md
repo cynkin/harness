@@ -254,7 +254,9 @@ Built as designed, with these differences and details:
   `tests/harness/test_browser_pane.py` became subset checks on `enabled`, `available` and
   `taken`, because `GET pane` now also gives `running`, `mode`, `input`, `url`, `title`, `tabs`.
   The floating browser pane (`views/pane.js`) is unchanged; it now exports `openFrames`,
-  `paintTo` and `bindInput` for the docked pane to share. `tests/harness/test_tool_loading.py`
+  `paintTo` and `bindInput` for the docked pane to share. *(4 Dec, app v4 6a: the floating pane
+  became the Screen module; Research's Browser view now watches the same shared stream,
+  `watchFrames`, and Research moved from Ctrl+5 to Ctrl+6.)* `tests/harness/test_tool_loading.py`
   expects the new tool-set line "web — search, fetch, crawl and scrape."
 - `agent/web/scrape.py`: a table whose every row is a `<th>` label followed by `<td>` values
   (a product information table) gets the columns `field, value`.

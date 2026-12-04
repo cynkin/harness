@@ -7,7 +7,8 @@
 //
 // draw(model) takes one of (task.js derives it from the run's real state):
 //   null                                   no run shown: hidden
-//   { kind: 'running', glyph, text, step, bg }
+//   { kind: 'running', glyph, text, step, bg, thumb }   thumb: the Screen's live canvas, or null
+//   { kind: 'taken', thumb, give }        the person has the run's browser (app-v4.md 6a)
 //   { kind: 'needs', cards: [Node], line, foot }   cards empty: the plan waits, or no request yet
 //   { kind: 'paused', key, resume }
 //   { kind: 'done', time, key }            fades out 2.5 s after it first shows
@@ -109,14 +110,24 @@ const dot = (kind) => h('span', { class: `fdot ${kind}`, 'aria-hidden': 'true' }
 
 function content(m) {
   const folded = m.kind === 'needs' && m.cards.length;
+  // The live thumbnail (app-v4.md 6a) is the Screen module's own canvas, drawn from the one frame
+  // stream; a click on it grows it into the module. Without a browser it is the tool's glyph.
+  const thumb = () => (m.thumb
+    ? h('span', { class: 'cap-thumb live', title: 'Show the screen', 'aria-hidden': 'true' }, m.thumb)
+    : h('span', { class: 'cap-thumb', 'aria-hidden': 'true' }, icon(m.glyph || 'spark')));
   const main = (cls, ...kids) => h('button', {
     class: `cap-main${cls ? ` ${cls}` : ''}`, type: 'button',
-    onclick: () => (folded ? unfold() : opts.onJump?.()), title: folded ? 'Open what it asks' : 'Go to the current step',
+    onclick: (ev) => (ev.target.closest?.('.cap-thumb.live') ? opts.onThumb?.() : folded ? unfold() : opts.onJump?.()),
+    title: folded ? 'Open what it asks' : 'Go to the current step',
   }, ...kids);
   if (m.kind === 'running') {
-    return [main('', h('span', { class: 'cap-thumb', 'aria-hidden': 'true' }, icon(m.glyph || 'spark')), dot('run'),
+    return [main('', thumb(), dot('run'),
       h('span', { class: 'cap-text' }, m.text), h('span', { class: 'cap-meta' }, `· step ${m.step}`)),
     m.bg ? h('button', { class: 'cap-bg', type: 'button', onclick: () => opts.onBackground?.(), title: 'Open what runs in the background' }, `· ${m.bg} in background`) : null];
+  }
+  if (m.kind === 'taken') {
+    return [main(m.thumb ? '' : 'textonly', m.thumb ? thumb() : null, dot('needs'), h('span', { class: 'cap-text' }, 'You have the browser')),
+      h('button', { class: 'cap-hand', type: 'button', title: 'Hand the browser back to the run (Ctrl Alt Pause)', onclick: () => m.give?.() }, 'Hand back')];
   }
   if (m.kind === 'needs') {
     return [main('textonly', dot('needs'), h('span', { class: 'cap-text' }, m.cards.length ? 'Needs you' : (m.line || 'Needs you')),
@@ -148,7 +159,7 @@ export function drawCapsule(model) {
   const open = cards.some((c) => !folded.has(c.dataset.rid));
   drawCard(open ? cards : [], m);
   // 'none' for no capsule, so a reset sig ('') always redraws, the done fade-out included.
-  const s = m ? JSON.stringify([m.kind, m.text, m.step, m.bg, m.glyph, m.line, m.key, m.time, m.word, open, !!m.resume]) : 'none';
+  const s = m ? JSON.stringify([m.kind, m.text, m.step, m.bg, m.glyph, m.line, m.key, m.time, m.word, open, !!m.resume, !!m.thumb]) : 'none';
   if (s === sig) return;
   sig = s;
   const cap = el.cap;

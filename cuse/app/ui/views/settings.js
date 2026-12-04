@@ -463,7 +463,7 @@ function browserPaneSection(cfg) {
     onchange: (ev) => saveSettings({ browser: { pane: ev.target.checked } }, 'Browser pane') });
   return section('Browser pane',
     h('label', { class: 'check' }, sw, h('span', null, 'Show the hidden browser in the app')),
-    h('p', { class: 'small muted' }, 'When a task works in the hidden or isolated browser, a Browser button shows its tab live, and Take over lets you click and type in it while the task waits. Your own browser is never shown there.'));
+    h('p', { class: 'small muted' }, 'When a task works in the hidden or isolated browser, the Screen module shows its tab live, and Take over lets you click and type in it while the task waits. Your own browser is never shown there.'));
 }
 
 function workspace() {
@@ -612,7 +612,7 @@ function editSkill(slot, s, edit) {
 function about() {
   const i = state.info || {};
   const keys = [['Ctrl+N', 'New task'], ['Ctrl+K', 'Command palette'], ['Ctrl+Shift+H', 'Open Harness'], ['Ctrl+F', 'Search runs'], ['Ctrl+B', 'Show or hide runs'], ['Ctrl+I', 'Show or hide the inspector'],
-    ['Ctrl+Enter', 'Start a task or send a note'], ['Ctrl+.', 'Stop the run'], ['1 to 4', 'Answer a permission request'], ['Esc', 'Close a sheet or go back']];
+    ['Ctrl+Enter', 'Start a task or send a note'], ['Ctrl+.', 'Put the screen on the stage'], ['Ctrl+Shift+.', 'Stop the run'], ['1 to 4', 'Answer a permission request'], ['Esc', 'Close a sheet or go back']];
   el.page.append(
     section('', h('dl', { class: 'details' },
       h('div', { class: 'drow' }, h('dt', null, 'Version'), h('dd', { class: 'mono' }, i.version || '—')),

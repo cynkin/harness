@@ -298,6 +298,17 @@ its body brings cuse to the front. It closes when the request is answered anywhe
    new write_file, scheduled tasks not linked to runs.* The Screen
    module is its own job (Opus): it moves `views/pane.js` into the docks, shares the frame stream
    with the capsule, and adds the stage and the FLIP moves. No change to `cuse/app/pane.py`.
+   *Built 4 Dec (`views/screen.js`; `views/pane.js` is now the shared stream, `watchFrames`, with
+   no overlay; screens in `docs/screens/app-v4-screen/`). Screen and Research stay two modules:
+   Screen is the run's live picture (arrives by itself, thumbnail, stage, take over), Research the
+   person's browser workspace (tabs, address, back and forward, their own isolated browser,
+   searches, crawls, data, the note to the model on Hand back). Both and the capsule draw from
+   one `pane/frames` request; take-over state is the server's, so either module's Take over or
+   Hand back shows in both and in the capsule. Keys: Screen Ctrl+5, Research Ctrl+6. Ctrl+. is the
+   stage as designed, so Stop the run moved from Ctrl+. to Ctrl+Shift+. (the task menu and Ctrl+K
+   keep it); with no screen Ctrl+. says so and does nothing else. The agent's pointer is drawn
+   when a frame carries `pointer {x, y, click, typing}`; `pane.py` does not send it yet (the dev
+   mock does). Hiding the module stops its arrival (kept in browser storage, `cuse.screen.hidden`).*
 7. **Floating approval (Fable).** The Tauri window and the self-input refusal (Safety).
 8. **Clean-up (Haiku, then Sonnet).** Delete dead CSS and views; `ui_token_lint.py --all`
    reports zero raw values outside `tokens.css`.

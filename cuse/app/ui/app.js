@@ -5,7 +5,8 @@ import { state, set, on, touch, save, load, run as runOf, currentSession, memo, 
 import { get, post, enc, hasToken, openStream } from './api.js';
 import { applyChunk, stripUnsafe } from './term.js';
 import { mountTask, showHome, focusComposer, toggleModule } from './views/task.js';
-import { mountBrowserPane } from './views/pane.js';
+import { toggleStage, leaveStage, screenStaged, handBack } from './views/screen.js';
+import { isHandBack } from './views/pane.js';
 import { stopCurrent, errorBox } from './views/run.js';
 import { mountNav, loadWorkspaces } from './views/nav.js';
 import { watchUpdates, checkUpdate } from './ui/update.js';
@@ -473,14 +474,16 @@ function onKey(ev) {
     ev.preventDefault(); zoomBy(ev.key === '0' ? 0 : ev.key === '-' || ev.key === '_' ? -1 : 1); return;
   }
   if (ctrl && k === 'k') { ev.preventDefault(); closeDrawer(); if (sheetOpen()) closeSheet(); else openPalette(); return; }
+  // Ctrl+Alt+Pause hands the run's browser back (app-v4.md 6a), wherever the focus is.
+  if (isHandBack(ev) && handBack()) { ev.preventDefault(); return; }
   if (sheetOpen() || drawerOpen()) return;
   // Navigation keys: none of them answers an approval.
   if (ev.altKey && !ctrl && (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight') && !typing()) { ev.preventDefault(); goHistory(ev.key === 'ArrowLeft' ? -1 : 1); return; }
   if (ctrl && !ev.shiftKey && !ev.altKey && k === 'j') { ev.preventDefault(); nextNeedsYou(); return; }
   if (ev.key === '?' && !ctrl && !ev.altKey && !typing()) { ev.preventDefault(); openShortcuts(); return; }
   if (ctrl && ev.shiftKey && k === 'h') { ev.preventDefault(); openHarness(); return; }
-  // Ctrl+1…5 show or hide the workspace modules (app-v4.md, section 6). No other key used them.
-  if (ctrl && !ev.altKey && !ev.shiftKey && /^[1-5]$/.test(ev.key) && base() === 'run' && state.current) { ev.preventDefault(); toggleModule(+ev.key); return; }
+  // Ctrl+1…6 show or hide the workspace modules (app-v4.md, section 6; 5 is Screen, 6 Research).
+  if (ctrl && !ev.altKey && !ev.shiftKey && /^[1-6]$/.test(ev.key) && base() === 'run' && state.current) { ev.preventDefault(); toggleModule(+ev.key); return; }
   if (ctrl && k === 'n') { ev.preventDefault(); openNewTask(); }
   else if (ctrl && k === 'f') { ev.preventDefault(); openPalette(); }
   else if (ev.altKey && !ctrl && /^[1-9]$/.test(ev.key) && base() === 'run' && state.current) {
@@ -491,10 +494,17 @@ function onKey(ev) {
   else if (ctrl && k === 'l') { ev.preventDefault(); focusComposer(); }
   else if (ctrl && k === 'b') { ev.preventDefault(); togglePanel('left'); }
   else if (ctrl && k === 'i') { ev.preventDefault(); togglePanel('right'); }
-  else if (ctrl && k === '.') { ev.preventDefault(); stopCurrent(); }
+  // Ctrl+. puts the run's screen on the stage and back (app-v4.md 6a). Stop the run moved to
+  // Ctrl+Shift+. so the stage key can never stop a run by mistake (the task menu and Ctrl+K keep Stop).
+  else if (ctrl && (ev.code === 'Period' || k === '.' || k === '>')) {
+    ev.preventDefault();
+    if (ev.shiftKey) stopCurrent();
+    else if (!(base() === 'run' && state.current && toggleStage())) toast('No screen to put on the stage: this run has no browser shown here. Ctrl+Shift+. stops the run.');
+  }
   else if (ctrl && k === ',') { ev.preventDefault(); openSettings(); }
   else if (k === 'escape') {
-    if (state.view === 'settings') { ev.preventDefault(); closeSettings(); }
+    if (screenStaged() && state.view === 'run') { ev.preventDefault(); leaveStage(); }
+    else if (state.view === 'settings') { ev.preventDefault(); closeSettings(); }
     else if (window.innerWidth < 760 && state.panels.left) togglePanel('left');
   } else if (!ctrl && !ev.altKey && !ev.repeat && /^[1-4]$/.test(ev.key) && !typing()) {
     // A digit answers the approval on screen, but never a held key, never while typing, and
@@ -512,7 +522,6 @@ function onKey(ev) {
 async function boot() {
   mountNav($('left'), $('bar-start'));
   mountTask($('run-view'));
-  mountBrowserPane();               // the hidden browser, shown while a run uses it (browser-pane.md)
   mountSettings();
   mountHarness($('main'));
   on(['panels', 'current', 'view', 'sessions'], renderChrome);

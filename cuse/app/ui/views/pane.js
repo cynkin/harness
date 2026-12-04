@@ -1,180 +1,12 @@
-// The browser pane (docs/designs/browser-pane.md): the run's hidden or isolated tab, drawn from
-// the server's frame stream, with Take over / Hand back. Only pictures are drawn (a canvas, never
-// the page's HTML). While taken over, clicks, the wheel and keys on the canvas go to the tab.
-import { h, isLive } from '../dom.js';
-import { icon } from '../icons.js';
-import { state, on, run as runOf, currentSession } from '../store.js';
-import { get, post, enc, fetchStream } from '../api.js';
+// The browser pane's client side (docs/designs/browser-pane.md; app-v4.md, section 6a). The floating
+// overlay is gone: the run's browser shows in the Screen module (views/screen.js) and in the
+// Research module's Browser view (views/research.js). Both, and the capsule's thumbnail, draw from
+// ONE frame stream per session, opened here (`watchFrames`): a second watcher shares the first one's
+// request. Only pictures are drawn (a canvas, never the page's HTML).
+import { enc, fetchStream } from '../api.js';
 
-let el = {};
-let info = null;            // GET /api/sessions/<sid>/pane: {enabled, available, taken}
-let sid = null;             // the session the pane is for
-let open = false;
-let reader = null;          // the frame stream's AbortController
-let size = { w: 0, h: 0 };
-let busy = false;
-
-const CSS = `
-.bpane { position: fixed; right: 12px; bottom: 12px; width: min(46vw, 760px); z-index: 40; display: flex; flex-direction: column;
-  background: var(--bg-raised); border: 1px solid var(--line-strong); border-radius: var(--r, 8px); box-shadow: 0 8px 28px rgba(0,0,0,.25); overflow: hidden; }
-.bpane[hidden] { display: none; }
-.bpane-head { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-bottom: 1px solid var(--line); color: var(--text-2); font-size: 12px; }
-.bpane-head .grow { flex: 1; }
-.bpane-head button { border: 1px solid var(--line-strong); border-radius: 6px; padding: 3px 10px; background: var(--bg); color: var(--text); }
-.bpane-head button.take { background: var(--accent); color: var(--bg); border-color: var(--accent); }
-.bpane-head .x { border: 0; background: none; padding: 2px; color: var(--text-2); }
-.bpane canvas { width: 100%; height: auto; display: block; background: var(--bg-sunk); outline: none; }
-.bpane.taken canvas { box-shadow: inset 0 0 0 3px var(--warn); cursor: default; }
-.bpane:not(.taken) canvas { cursor: not-allowed; }
-.bpane-note { padding: 18px; color: var(--text-3); font-size: 12px; text-align: center; }`;
-
-export function mountBrowserPane() {
-  document.head.append(h('style', null, CSS));
-  el.canvas = h('canvas', { tabindex: '-1', 'aria-label': 'The hidden browser' });
-  el.ctx = el.canvas.getContext('2d');
-  el.who = h('span', { class: 'grow', 'aria-live': 'polite' });
-  el.act = h('button', { type: 'button', onclick: toggleTake });
-  el.note = h('div', { class: 'bpane-note' }, 'Waiting for the page…');
-  el.root = h('aside', { class: 'bpane', hidden: true, 'aria-label': 'Browser' },
-    h('div', { class: 'bpane-head' }, icon('globe'), el.who, el.act,
-      h('button', { class: 'x', type: 'button', 'aria-label': 'Close the browser pane', title: 'Close', onclick: () => setOpen(false) }, icon('x'))),
-    el.note, el.canvas);
-  document.body.append(el.root);
-  el.toggle = h('button', { id: 'strip-browser', class: 'strip-btn', type: 'button', hidden: true, 'aria-pressed': 'false',
-    'aria-label': 'Browser', title: 'Browser: watch the hidden browser and take over', onclick: () => setOpen(!open) }, icon('globe'));
-  const end = document.getElementById('tb-end');
-  if (end) end.before(el.toggle); else document.body.append(el.toggle);
-
-  el.canvas.addEventListener('click', (ev) => send(pointer('click', ev)));
-  el.canvas.addEventListener('dblclick', (ev) => send(pointer('dblclick', ev)));
-  el.canvas.addEventListener('contextmenu', (ev) => { ev.preventDefault(); send(pointer('click', ev, 'right')); });
-  el.canvas.addEventListener('wheel', (ev) => { if (!taken()) return; ev.preventDefault(); send({ ...pointer('wheel', ev), dx: ev.deltaX, dy: ev.deltaY }); }, { passive: false });
-  el.canvas.addEventListener('keydown', (ev) => {
-    if (!taken()) return;
-    ev.preventDefault();
-    if (['Shift', 'Control', 'Alt', 'Meta'].includes(ev.key)) return;
-    send({ kind: 'key', key: ev.key, code: ev.code, modifiers: mods(ev) });
-  });
-
-  on(['current', 'view', 'sessions', 'runstatus'], () => { check(); });
-  setInterval(check, 1000);
-}
-
-const taken = () => !!(info && info.taken);
 const mods = (ev) => (ev.altKey ? 1 : 0) | (ev.ctrlKey ? 2 : 0) | (ev.metaKey ? 4 : 0) | (ev.shiftKey ? 8 : 0);
-
-function pointer(kind, ev, button = 'left') {
-  const r = el.canvas.getBoundingClientRect();
-  const x = Math.min(1, Math.max(0, (ev.clientX - r.left) / (r.width || 1)));
-  const y = Math.min(1, Math.max(0, (ev.clientY - r.top) / (r.height || 1)));
-  return { kind, x, y, button, modifiers: mods(ev) };
-}
-
-function send(event) {
-  if (!taken() || !sid) return;
-  if (event.kind !== 'key') el.canvas.focus({ preventScroll: true });
-  post(`/api/sessions/${enc(sid)}/pane/input`, event).catch(() => {});
-}
-
-function liveShown() {
-  const s = currentSession();
-  if (!s || state.view !== 'run') return null;
-  return isLive(runOf(s.id).status || s.status) ? s.id : null;
-}
-
-async function check() {
-  if (busy) return;
-  const id = liveShown();
-  if (id !== sid) { stopFrames(); sid = id; info = null; if (!id) setOpen(false); }
-  if (!id) { draw(); return; }
-  busy = true;
-  try { info = await get(`/api/sessions/${enc(id)}/pane`); } catch { info = null; }
-  busy = false;
-  if (!info || !info.available) { if (open && !taken()) setOpen(false); }
-  draw();
-  if (open && info?.available && !reader) startFrames();
-}
-
-function draw() {
-  const can = !!(info && info.enabled && info.available);
-  el.toggle.hidden = !can;
-  el.toggle.classList.toggle('on', open);
-  el.toggle.setAttribute('aria-pressed', String(open));
-  el.root.classList.toggle('taken', taken());
-  el.who.textContent = taken() ? 'You have the browser. The run waits.' : 'The run has the browser.';
-  el.act.textContent = taken() ? 'Hand back' : 'Take over';
-  el.act.classList.toggle('take', !taken());
-  el.act.disabled = !can && !taken();
-}
-
-function setOpen(on) {
-  open = on && !!sid;
-  el.root.hidden = !open;
-  if (!open) stopFrames();
-  else if (info?.available) startFrames();
-  draw();
-}
-
-async function toggleTake() {
-  if (!sid) return;
-  try {
-    info = await post(`/api/sessions/${enc(sid)}/pane/${taken() ? 'give' : 'take'}`);
-    if (taken()) el.canvas.focus({ preventScroll: true });
-  } catch { /* the next check shows the state */ }
-  draw();
-}
-
-function stopFrames() {
-  if (reader) { reader.abort(); reader = null; }
-}
-
-async function startFrames() {
-  stopFrames();
-  const ctl = new AbortController();
-  reader = ctl;
-  const id = sid;
-  try {
-    const res = await fetchStream(`/api/sessions/${enc(id)}/pane/frames`, ctl.signal);
-    if (!res.ok || !res.body) throw new Error('no stream');
-    const dec = new TextDecoder();
-    const rd = res.body.getReader();
-    let buf = '';
-    for (;;) {
-      const { value, done } = await rd.read();
-      if (done) break;
-      buf += dec.decode(value, { stream: true });
-      let cut;
-      while ((cut = buf.indexOf('\n\n')) >= 0) {
-        const block = buf.slice(0, cut);
-        buf = buf.slice(cut + 2);
-        if (!block.startsWith('data: ')) continue;
-        let m;
-        try { m = JSON.parse(block.slice(6)); } catch { continue; }
-        if (m.end) { ctl.abort(); break; }
-        paint(m);
-      }
-    }
-  } catch { /* aborted or gone */ }
-  if (reader === ctl) reader = null;
-}
-
-async function paint(m) {
-  if (typeof m.jpeg !== 'string' || !m.jpeg) return;
-  try {
-    const bytes = Uint8Array.from(atob(m.jpeg), (c) => c.charCodeAt(0));
-    const bmp = await createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }));
-    if (bmp.width !== size.w || bmp.height !== size.h) {
-      size = { w: bmp.width, h: bmp.height };
-      el.canvas.width = bmp.width;
-      el.canvas.height = bmp.height;
-    }
-    el.ctx.drawImage(bmp, 0, 0);
-    bmp.close?.();
-    if (el.note.isConnected) el.note.remove();
-  } catch { /* a bad picture is skipped */ }
-}
-
-// --- shared with the research pane's Browser view (docs/designs/research-pane.md, section 4) ---
+export { mods as modifiers };
 
 /** The session's frame stream: onFrame(m) per picture, onEnd() when it ends. Returns its AbortController. */
 export function openFrames(id, onFrame, onEnd) {
@@ -207,23 +39,116 @@ export function openFrames(id, onFrame, onEnd) {
   return ctl;
 }
 
-/** Draw one frame on a canvas (pictures only, never the page's HTML). */
-export async function paintTo(canvas, m) {
-  if (typeof m.jpeg !== 'string' || !m.jpeg) return false;
+// --- one stream, every size (app-v4.md 6a: "One stream, three sizes") ---
+//
+// A frame is decoded once into an ImageBitmap and handed to every watcher, which draws it at its
+// own size (the capsule's 28 x 18 thumbnail, the module, the stage, Research's Browser view).
+// The newest frame is kept per session, so a watcher that arrives late, and the Screen module's
+// "run ended" state, still have a picture.
+
+const hub = { sid: null, ctl: null, watchers: new Set(), opened: 0 };
+const lastBy = new Map();         // sid -> { bmp, w, h, seq, pointer, at }
+
+/** Watch the session's pictures: `frame(f)` per decoded frame, `end()` when the stream ends.
+ * Returns a function that stops watching; the stream closes when the last watcher leaves. */
+export function watchFrames(sid, { frame, end } = {}) {
+  if (hub.sid !== sid) closeHub();
+  hub.sid = sid;
+  const w = { frame, end };
+  hub.watchers.add(w);
+  const last = lastBy.get(sid);
+  if (last && hub.ctl) frame?.(last);
+  if (!hub.ctl) openHub(sid);
+  return () => { hub.watchers.delete(w); if (!hub.watchers.size) closeHub(); };
+}
+
+/** The newest picture this window saw for a session (kept after its stream ended), or null. */
+export const lastFrame = (sid) => lastBy.get(sid) || null;
+/** Forget a session's kept picture (a new run in it, or its browser opened again). */
+export function forgetFrame(sid) { const f = lastBy.get(sid); f?.bmp?.close?.(); lastBy.delete(sid); }
+/** How many frame requests this window has opened (for the screenshots' check of "one request"). */
+export const framesOpened = () => hub.opened;
+
+function openHub(sid) {
+  hub.opened += 1;
+  let decoding = false, pending = null;
+  const ctl = openFrames(sid, async (m) => {
+    // Decode the newest only: a slow decode skips frames, never queues them.
+    pending = m;
+    if (decoding) return;
+    decoding = true;
+    while (pending) {
+      const cur = pending; pending = null;
+      const f = await decode(cur);
+      if (!f || hub.ctl !== ctl) continue;
+      const old = lastBy.get(sid);
+      lastBy.set(sid, f);
+      for (const w of [...hub.watchers]) { try { w.frame?.(f); } catch { /* a watcher's bug stays its own */ } }
+      if (old && old.bmp !== f.bmp) old.bmp?.close?.();
+    }
+    decoding = false;
+  }, () => {
+    if (hub.ctl !== ctl) return;
+    hub.ctl = null;
+    const ws = [...hub.watchers];
+    hub.watchers.clear();
+    for (const w of ws) { try { w.end?.(); } catch { /* ignore */ } }
+  });
+  hub.ctl = ctl;
+}
+
+function closeHub() {
+  const ctl = hub.ctl;
+  hub.ctl = null;
+  hub.watchers.clear();
+  ctl?.abort();
+}
+
+async function decode(m) {
+  if (typeof m.jpeg !== 'string' || !m.jpeg) return null;
   try {
     const bytes = Uint8Array.from(atob(m.jpeg), (c) => c.charCodeAt(0));
     const bmp = await createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }));
-    if (bmp.width !== canvas.width || bmp.height !== canvas.height) { canvas.width = bmp.width; canvas.height = bmp.height; }
-    canvas.getContext('2d').drawImage(bmp, 0, 0);
-    bmp.close?.();
-    return true;
-  } catch { return false; }
+    // The agent's pointer (live-view.md), when the stream carries one: fractions of the picture.
+    const p = m.pointer && typeof m.pointer === 'object' && Number.isFinite(+m.pointer.x) && Number.isFinite(+m.pointer.y) ? {
+      x: Math.min(1, Math.max(0, +m.pointer.x)), y: Math.min(1, Math.max(0, +m.pointer.y)),
+      click: m.pointer.click ?? null, typing: !!m.pointer.typing } : null;
+    return { bmp, w: bmp.width, h: bmp.height, seq: m.seq, pointer: p, at: performance.now() };
+  } catch { return null; }
 }
 
-/** Clicks, double clicks, the wheel and keys on `canvas` as pane input events; `can()` says whether they go. */
-export function bindInput(canvas, send, can) {
+/** Draw a decoded frame on a canvas at the canvas's own pixel size (the thumbnail) or the picture's. */
+export function drawFrame(canvas, f, { fit = false } = {}) {
+  if (!canvas || !f?.bmp) return;
+  try {
+    if (fit) {
+      // Fills the canvas without stretching: the top of the page, cropped at the sides or the foot.
+      const ctx = canvas.getContext('2d');
+      ctx.imageSmoothingQuality = 'high';
+      const k = Math.max(canvas.width / f.w, canvas.height / f.h);
+      const sw = canvas.width / k, sh = canvas.height / k;
+      ctx.drawImage(f.bmp, (f.w - sw) / 2, 0, sw, sh, 0, 0, canvas.width, canvas.height);
+      return;
+    }
+    if (canvas.width !== f.w || canvas.height !== f.h) { canvas.width = f.w; canvas.height = f.h; }
+    canvas.getContext('2d').drawImage(f.bmp, 0, 0);
+  } catch { /* a closed bitmap is skipped */ }
+}
+
+/** Draw one raw frame message on a canvas (kept for callers that read a stream of their own). */
+export async function paintTo(canvas, m) {
+  const f = await decode(m);
+  if (!f) return false;
+  drawFrame(canvas, f);
+  f.bmp.close?.();
+  return true;
+}
+
+/** Clicks, double clicks, the wheel and keys on `canvas` as pane input events; `can()` says whether they go.
+ * `rect()` may give the picture's own rectangle inside the canvas (letterboxed); else the canvas's. */
+export function bindInput(canvas, send, can, rect = null) {
   const at = (kind, ev, button = 'left') => {
-    const r = canvas.getBoundingClientRect();
+    const r = rect?.() || canvas.getBoundingClientRect();
     return { kind, x: Math.min(1, Math.max(0, (ev.clientX - r.left) / (r.width || 1))),
       y: Math.min(1, Math.max(0, (ev.clientY - r.top) / (r.height || 1))), button, modifiers: mods(ev) };
   };
@@ -234,8 +159,15 @@ export function bindInput(canvas, send, can) {
   canvas.addEventListener('wheel', (ev) => { if (!can()) return; ev.preventDefault(); go({ ...at('wheel', ev), dx: ev.deltaX, dy: ev.deltaY }); }, { passive: false });
   canvas.addEventListener('keydown', (ev) => {
     if (!can()) return;
+    // Ctrl+Alt+Pause is the app's hand-back key (app-v4.md 6a): it never goes to the page.
+    if (isHandBack(ev)) return;
     ev.preventDefault();
+    // Every key while taken goes to the tab, never to the app's own shortcuts (Esc, Ctrl+.).
+    ev.stopPropagation();
     if (['Shift', 'Control', 'Alt', 'Meta'].includes(ev.key)) return;
     go({ kind: 'key', key: ev.key, code: ev.code, modifiers: mods(ev) });
   });
 }
+
+/** Ctrl+Alt+Pause (Windows reports Ctrl+Pause as the key "Cancel"; the code stays "Pause"). */
+export const isHandBack = (ev) => ev.ctrlKey && ev.altKey && (ev.code === 'Pause' || ev.key === 'Pause' || ev.key === 'Cancel');
