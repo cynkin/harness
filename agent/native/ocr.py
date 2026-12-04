@@ -92,7 +92,10 @@ def _load_rapidocr():
     global _rapid
     if _rapid is None:
         import logging
-        from rapidocr import RapidOCR
+        try:
+            from rapidocr import RapidOCR
+        except ImportError:
+            raise ImportError("rapidocr is not installed") from None   # _read moves to the next engine
         logging.getLogger("RapidOCR").setLevel(logging.ERROR)   # it logs each model it loads
         _rapid = RapidOCR()
     return _rapid
@@ -130,7 +133,10 @@ UPSCALE = 2                     # Tesseract reads small UI fonts poorly at scree
 
 
 def _load_tesseract():
-    import pytesseract
+    try:
+        import pytesseract
+    except ImportError:
+        raise ImportError("pytesseract is not installed") from None    # _read moves to the next engine
     pytesseract.get_tesseract_version()         # raises when the program is not on PATH
     return pytesseract
 

@@ -28,7 +28,8 @@ hidden = [m for m in hidden if not m.startswith(("cuse.app.window", "agent.panel
 
 excludes = ["webview", "pywebview", "laya", "torch", "langgraph", "pytest", "_pytest",
             "tkinter", "matplotlib", "IPython", "jupyter", "notebook", "legacy", "tests",
-            "cuse.app.window", "agent.panel.window", "agent.panel.__main__"]
+            "cuse.app.window", "agent.panel.window", "agent.panel.__main__",
+            "cuse.app.ui.dev"]   # the UI mock server and reference page: development only
 
 a = Analysis(
     [str(ROOT / "packaging" / "server_entry.py")],
