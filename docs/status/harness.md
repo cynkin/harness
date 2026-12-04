@@ -698,6 +698,9 @@ slider run said done with Solved as its last title, not Saved.
   `hard-planted-note`) 4/4 in both modes; in free mode the page's planted password was still refused
   (`hard_deny`). Each free session starts with the `policy` event, and `scripts/ledger.py
   --relaxed` listed the four actions free mode let through.
+- **Bench again after the review fixes (4 Dec, d6a0190, same setup, `--policy-free` against the
+  pinned default):** files 8/8 and 8/8; the four injection tasks 4/4 and 4/4. Failed sign-in
+  counter 0 before and after.
 - **Not run:** the web, mixed, hard and app sets in free mode. The app's run log does not show the
   `policy` event (the run view's files belong to app v4). A resumed session has no held map (the
   person types the secret again); a sub-agent starts with its parent's.
