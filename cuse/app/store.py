@@ -280,7 +280,20 @@ def settings(cfg) -> dict:
     return {"mode": cfg.mode, "toolsets": list(cfg.toolsets), "limits": {**cfg.limits, "limit_by": cfg.limit_by(), "cost": cfg.cost_cap()},
             "browser": dict(cfg.browser), "memory": cfg.memory, "desktop": dict(cfg.desktop),
             "models": {role: list(chain) for role, chain in cfg.models.items()},
-            "effort": {role: cfg.effort_of(role) for role in ("driver", "strong", "checker", "helper")}}
+            "effort": {role: cfg.effort_of(role) for role in ("driver", "strong", "checker", "helper")},
+            "ui": {"layout": _ui_layout(cfg)}}
+
+
+LAYOUT_MAX = 20_000                     # characters of JSON: a panel layout, not a data store
+
+
+def _ui_layout(cfg):
+    """[ui] layout (the workspace engine's saved panels) as an object, or None."""
+    try:
+        layout = json.loads(getattr(cfg, "ui_layout", None) or "null")
+    except ValueError:
+        return None
+    return layout if isinstance(layout, dict) else None
 
 
 def _check_settings(body: dict, cfg) -> list[tuple[str, str, object]]:
@@ -366,6 +379,21 @@ def _check_settings(body: dict, cfg) -> list[tuple[str, str, object]]:
             except ValueError as e:
                 raise ValueError(f"desktop.handover_key: {e}") from None
             edits.append(("desktop", "handover_key", str(desk["handover_key"])))
+    if "ui" in body:
+        ui = body["ui"] if isinstance(body["ui"], dict) else None
+        if ui is None or set(ui) - {"layout"}:
+            raise ValueError("ui takes layout (an object, or null to forget it)")
+        if "layout" in ui:
+            layout = ui["layout"]
+            if layout is None:
+                edits.append(("ui", "layout", None))      # None: the line leaves [ui]
+            elif not isinstance(layout, dict):
+                raise ValueError("ui.layout is an object or null")
+            else:
+                text = json.dumps(layout, separators=(",", ":"))
+                if len(text) > LAYOUT_MAX:
+                    raise ValueError(f"ui.layout is too large (over {LAYOUT_MAX} characters)")
+                edits.append(("ui", "layout", text))
     return edits
 
 
@@ -378,7 +406,7 @@ def save_settings(body: dict, cfg, path: Path | None = None) -> None:
     with _lock:
         text = path.read_text(encoding="utf-8") if path.exists() else ""
         for table, key, value in edits:
-            text = set_value(text, table, key, value)
+            text = remove_value(text, table, key) if value is None else set_value(text, table, key, value)
         _save_toml(path, text)
 
 

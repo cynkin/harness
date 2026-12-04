@@ -1,8 +1,8 @@
 // Where the workspace layout is kept (docs/designs/app-v4.md, section 6): on the server, as the
 // settings key ui.layout (GET and PUT /api/settings), so it survives a reload and a restart. A
 // layout from browser storage (the older `cuse.panes`) moves to the server once, then leaves the
-// browser. Until the server keeps ui.layout (its GET /api/settings has no `ui`), the layout stays
-// in browser storage under `cuse.layout`: the one line that decides is marked below.
+// browser. An older server whose GET /api/settings has no `ui` leaves the layout in browser
+// storage under `cuse.layout`: the one line that decides is marked below.
 import { get, put } from '../api.js';
 import { load, save } from '../store.js';
 

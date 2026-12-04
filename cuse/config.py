@@ -108,6 +108,8 @@ class Config:
     # CUSE_POLICY names another file; agent/policy.py reads the same one (free-mode.md, review N3).
     policy_path: Path = field(default_factory=lambda: Path(os.getenv("CUSE_POLICY") or ROOT / "policy.toml"))
     root: Path = ROOT
+    # [ui] layout: the app's saved panel layout as JSON text (app-v4.md, job 5); None when unset.
+    ui_layout: str | None = None
 
     def chain(self, role: str) -> list[str]:
         """The models of a role, in the order they are tried."""
@@ -287,6 +289,8 @@ def _load_home(path: Path | None = None) -> Config:
     skills_cfg = data.get("skills") or {}
     cfg.skills_propose = bool(skills_cfg.get("propose", True)) if isinstance(skills_cfg, dict) else True
     cfg.browser = dict(data.get("browser") or {})
+    ui = data.get("ui")
+    cfg.ui_layout = ui.get("layout") if isinstance(ui, dict) and isinstance(ui.get("layout"), str) else None
     hooks = data.get("hooks") or []
     cfg.hooks = list(hooks) if isinstance(hooks, list) else [hooks]     # a bad shape is reported at run start
     mcp = data.get("mcp") or {}

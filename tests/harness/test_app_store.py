@@ -120,14 +120,29 @@ def test_settings_round_trip_and_keep_comments(tmp_path):
         "limits": {**config_module.DEFAULT_LIMITS, "steps": 30, "seconds": 120, "limit_by": "cost", "cost": 2.0},
         "browser": {"use": "headless"},
         "models": {"driver": ["deepseek:deepseek-v4-pro"], "checker": ["deepseek:deepseek-flash"]},
-        "effort": {"driver": None, "strong": None, "checker": None, "helper": None}}
+        "effort": {"driver": None, "strong": None, "checker": None, "helper": None},
+        "ui": {"layout": None}}
     assert new.providers["ollama"]["url"] == "http://localhost:11434"
+
+
+def test_ui_layout_saves_reads_and_forgets(tmp_path):
+    path = tmp_path / "cuse.toml"
+    path.write_text(TOML, encoding="utf-8")
+    layout = {"split": "row", "sizes": [62, 38], "panes": [{"module": "screen"}, {"module": "files", "note": "a \"quote\""}]}
+    store.save_settings({"ui": {"layout": layout}}, config_module.load(path), path)
+    assert "# keep this comment" in path.read_text(encoding="utf-8")
+    assert store.settings(config_module.load(path))["ui"] == {"layout": layout}
+    store.save_settings({"ui": {"layout": None}}, config_module.load(path), path)
+    assert "layout" not in tomllib.loads(path.read_text(encoding="utf-8")).get("ui", {})
+    assert store.settings(config_module.load(path))["ui"] == {"layout": None}
 
 
 @pytest.mark.parametrize("body", [
     {"mode": "yolo"}, {"limits": {"steps": -1}}, {"limits": {"nope": 3}}, {"toolsets": ["rm"]},
     {"models": {"driver": ["nobody:m"]}}, {"browser": {"use": "chrome"}}, {"memory": "yes"},
     {"limits": {"limit_by": "money"}}, {"limits": {"cost": 0}}, {"limits": {"cost": "5"}},
+    {"ui": "wide"}, {"ui": {"theme": "dark"}}, {"ui": {"layout": [1, 2]}},
+    {"ui": {"layout": {"x": "y" * 30_000}}},
 ])
 def test_wrong_settings_write_nothing(tmp_path, body):
     path = tmp_path / "cuse.toml"
