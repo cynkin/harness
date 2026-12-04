@@ -63,11 +63,36 @@ def test_cuse_processes_are_this_one_the_claimed_shell_and_their_webviews(monkey
     assert not own.own_pid(0, mine, (parent, exe))
 
 
-def test_cuse_titles_are_a_belt_on_the_pids():
-    for t in ("cuse", "cuse approval", "cuse panel", "Ethernet or Wi-Fi? · cuse"):
-        assert own.own_title(t)
-    for t in ("cuse - Notepad", "Cuse docs - Google Chrome", "", "approval"):
-        assert not own.own_title(t)
+def test_a_stale_panel_pid_is_not_cuses(tmp_path, monkeypatch):
+    """panel.json outlives the panel: its pid may now be another program's. It counts only for a
+    process of a cuse executable that started before the file was written."""
+    from agent import config
+    monkeypatch.setattr(config, "RUNS_DIR", tmp_path)
+    f = tmp_path / "panel.json"
+    f.write_text(json.dumps({"pid": 4321}), encoding="utf-8")
+    monkeypatch.setattr(own, "_win", True)
+    exe = {4321: "python.exe"}
+    started = [time.time() - 60]
+    monkeypatch.setattr(own, "_processes", lambda: ({}, exe))
+    monkeypatch.setattr(own, "_started", lambda pid: started[0])
+    assert own._panel_pid() == 4321
+    exe[4321] = "notepad.exe"                                # the pid went to another program
+    assert own._panel_pid() == 0
+    exe[4321] = "python.exe"
+    started[0] = time.time() + 60                            # a python started after the file
+    assert own._panel_pid() == 0
+    started[0] = None                                        # gone
+    assert own._panel_pid() == 0
+
+
+@windows_only
+def test_a_title_does_not_make_a_window_cuses(card, monkeypatch):
+    """By the process only: a window titled "cuse approval" in a process that is not cuse's (an
+    Explorer window on a folder named cuse, a page titled so) is not cuse's."""
+    assert own.is_own(card.hwnd) and own.is_own(card.button)
+    monkeypatch.setattr(own, "pids", lambda: {1})            # this process is no longer cuse's
+    assert not own.is_own(card.hwnd) and not own.is_own(card.button)
+    assert not hasattr(own, "own_title")
 
 
 def test_agent_busy_while_its_input_is_sent():
@@ -316,17 +341,62 @@ def test_the_guard_takes_only_the_persons_latest_press_on_a_cuse_window():
     assert g.refuse() == answer_guard.INJECTED
     g.record(False, 7, "mouse", t=99.7)                      # then the person's own click
     assert g.refuse() == ""
+    assert g.refuse() == answer_guard.NO_PRESS               # one press carries one request
     g.record(True, 7, "key", t=99.8)                         # a program's key into cuse after it
     assert g.refuse() == answer_guard.INJECTED
     g.record(False, 7, "key", t=99.9)
-    assert g.refuse() == ""
     g.record(True, 9, "key", t=99.95)                        # a program typing elsewhere: no matter
     assert g.refuse() == ""
-    t[0] = 99.9 + answer_guard.WITHIN + 0.1                  # too long ago
+    g.record(True, 9, "key", t=99.96)
+    assert g.refuse() == answer_guard.NO_PRESS               # still that one used press
+    g.record(False, 7, "mouse", t=99.97)
+    t[0] = 99.97 + answer_guard.WITHIN + 0.1                 # too long ago
     assert g.refuse() == answer_guard.NO_PRESS
     g.record(False, 7, "mouse")
     g.own._busy = True                                       # the agent's input is being sent
     assert g.refuse() == answer_guard.AGENT_BUSY
+    g.own._busy = False
+    assert g.refuse() == ""
+
+
+def test_the_guard_knows_when_windows_dropped_its_hooks(monkeypatch):
+    """Windows removes a slow low-level hook without a word. Input Windows saw after the hooks'
+    last event means they are gone: they are set again and this request is refused."""
+    last = [10_000]
+    g = AnswerGuard(own=FakeOwn(mine={7}), clock=lambda: 50.0, last_input=lambda: last[0])
+    g.watching = True
+    g.record(False, 7, "mouse", t=49.9, tick=10_000)
+    assert not g.hooks_lost()
+    last[0] = 10_000 + answer_guard.MISSED_MS + 500          # Windows saw input the hooks did not
+    assert g.hooks_lost()
+    restarts = []
+    monkeypatch.setattr(g, "start", lambda: restarts.append(1) or setattr(g, "watching", True) or True)
+    assert g.refuse() == answer_guard.REWATCH and restarts == [1]
+    g.saw(last[0])                                           # the hooks see input again
+    g.record(False, 7, "mouse", t=49.95)
+    assert g.refuse() == ""
+    last[0] += answer_guard.MISSED_MS + 500
+    monkeypatch.setattr(g, "start", lambda: setattr(g, "watching", False) or False)
+    assert g.refuse() == answer_guard.NOT_WATCHING           # they could not be set again
+    g2 = AnswerGuard(own=FakeOwn(), last_input=lambda: 0xFFFFFF00)
+    g2.saw(0x100)                                            # the tick wrapped: the hooks' event is newer
+    assert not g2.hooks_lost()
+
+
+def test_which_requests_need_the_persons_press():
+    need = answer_guard.needs_press
+    assert need("POST", "/api/requests/r1", {"answer": "once"})
+    assert need("PUT", "/api/settings", {"autonomy": "free"})
+    assert need("PUT", "/api/settings", {"ui": {}, "autonomy": "free"})
+    assert not need("PUT", "/api/settings", {"ui": {"split": 0.4}})   # the page saving its layout
+    for path in ("/api/policy", "/api/policy/free", "/api/policy/rules/3"):
+        assert need("PUT", path, {}) and need("POST", path, {}) and need("DELETE", path, {})
+    assert need("PUT", "/api/limits", {})
+    assert need("POST", "/api/presets", {}) and need("DELETE", "/api/presets/x", {})
+    assert need("PUT", "/api/keys/openai", {}) and need("DELETE", "/api/keys/openai", {})
+    for method, path in (("GET", "/api/policy"), ("GET", "/api/settings"), ("POST", "/api/sessions"),
+                         ("POST", "/api/sessions/s1/notes"), ("GET", "/api/requests/r1")):
+        assert not need(method, path, {}), (method, path)
 
 
 @pytest.fixture
@@ -390,6 +460,63 @@ def test_a_phone_answer_does_not_pass_the_window_guard(served):
     assert server.answer(served, rid=rid, body={"answer": "no"}) == {"ok": True}
     th.join(5)
     assert result["answer"] == "no"
+
+
+def call(app, method, path, body=None, token=True):
+    conn = http.client.HTTPConnection("127.0.0.1", app.port, timeout=10)
+    headers = {"Host": f"127.0.0.1:{app.port}", "Content-Type": "application/json"}
+    if token:
+        headers["X-Cuse-Token"] = app.token
+    conn.request(method, path, body=None if body is None else json.dumps(body).encode(), headers=headers)
+    r = conn.getresponse()
+    status = r.status
+    data = b"" if path.startswith("/api/stream") and status == 200 else r.read()   # a stream never ends
+    conn.close()
+    return status, data
+
+
+def test_a_write_that_widens_the_gate_needs_the_persons_press_too(served):
+    """A script that cannot answer the card could instead turn the gate off from the window:
+    Settings, the policy (free mode included), limits, presets and keys take the same press."""
+    g = AnswerGuard(own=FakeOwn(mine={7}))
+    g.watching = True
+    served.answer_guard = g
+    before = call(served, "GET", "/api/policy")
+    for method, path, body in (("PUT", "/api/policy", {"rules": []}), ("PUT", "/api/settings", {"autonomy": "free"}),
+                               ("PUT", "/api/limits", {})):   # /api/policy/free: needs_press (not routed here yet)
+        status, data = call(served, method, path, body)
+        assert status == 409 and json.loads(data)["error"] == answer_guard.NO_PRESS, path
+    assert call(served, "GET", "/api/policy") == before                 # nothing changed
+    assert call(served, "PUT", "/api/settings", {"ui": {"split": 0.5}})[0] != 409  # the page's own layout
+    g.record(False, 7, "mouse")                                          # the person's press
+    assert call(served, "GET", "/api/policy")[0] == 200
+    status, _ = call(served, "PUT", "/api/limits", {})
+    assert status != 409
+
+
+def test_under_the_shell_the_token_is_taken_only_from_a_header(served):
+    """WebView2 writes every address it opens to its History and Cache: under the desktop shell
+    (--header-token-only) a token in the URL is refused, and the page sends it as a header."""
+    assert call(served, "GET", "/api/stream?token=t0ken", token=False)[0] == 200    # the dev window
+    served.url_token = False
+    assert call(served, "GET", "/api/stream?token=t0ken", token=False)[0] == 401
+    assert call(served, "GET", "/api/policy?token=t0ken", token=False)[0] == 401
+    assert call(served, "GET", "/api/stream")[0] == 200                             # the header
+
+
+def test_the_app_entry_turns_url_tokens_off_for_the_shell(monkeypatch, tmp_path):
+    from cuse.app import __main__ as main_module
+    seen = {}
+    monkeypatch.setattr(main_module.store, "ensure_home", lambda: tmp_path)
+    monkeypatch.setattr(main_module, "Hub", lambda: None)
+    monkeypatch.setattr(main_module, "Runs", lambda hub: None)
+    monkeypatch.setattr(main_module, "App", lambda *a, **k: SimpleNamespace(url_token=True))
+    monkeypatch.setattr(sys, "stdout", sys.stdout)          # main() points stdout at stderr
+    monkeypatch.setattr(main_module, "guard_answers", lambda app, pid: seen.setdefault("url_token", app.url_token))
+    monkeypatch.setattr(main_module, "serve_sticky", lambda *a, **k: (_ for _ in ()).throw(SystemExit(0)))
+    with pytest.raises(SystemExit):
+        main_module.main(["--no-window", "--header-token-only"])
+    assert seen == {"url_token": False}
 
 
 def test_the_request_reaches_the_stream_well_within_300_ms(served):
@@ -512,7 +639,8 @@ def test_the_overlay_page_is_served_and_answers_only_through_the_requests_route(
     js = (UI / "overlay.js").read_text(encoding="utf-8")
     assert re.findall(r"\bpost\(`([^`]*)`", js) == ["/api/requests/${enc(q.id)}"]
     assert "fetch(" not in js and "put(" not in js and "del(" not in js
-    assert "gesture.byHand(b)" in js                          # a bare click (Invoke) answers nothing
+    assert "gesture.byHand(b, { keys: false })" in js         # pointer only: no key, no bare click (Invoke)
+    assert "armKey" not in js and "keydown" not in js
     css = (UI / "overlay.css").read_text(encoding="utf-8")
     assert "var(--spring-bouncy)" in css and "var(--needs)" in css
 
@@ -522,9 +650,18 @@ def test_the_shell_makes_the_overlay_as_designed():
     assert 'const OVERLAY_W: f64 = 360.0;' in rs and 'const OVERLAY_H: f64 = 120.0;' in rs
     for must in (".always_on_top(true)", ".skip_taskbar(true)", ".visible(false)", ".focused(false)",
                  ".content_protected(true)", "WS_EX_NOACTIVATE", "SWP_NOACTIVATE", "rcWork",
-                 "MonitorFromWindow(mh", "/overlay.html?token=", '"cuse-overlay-want"', '"cuse-overlay-front"',
+                 "MonitorFromWindow(mh", '"{origin}/overlay.html"', '"cuse-overlay-want"', '"cuse-overlay-front"',
                  "tauri::WindowEvent::Focused", "api.prevent_close()"):
         assert must in rs, must
+    # The token is in no URL: an initialization script hands it over, the server refuses it in a
+    # query, and WebView2's history and cache are cleared at start.
+    code = "\n".join(line.split("//")[0] for line in rs.splitlines())
+    assert "token=" not in code and "?token" not in code
+    assert code.count(".initialization_script(&token_script(") == 2
+    assert '"--header-token-only"' in code and "clear_traces(&dir.join(\"EBWebView\").join(\"Default\"))" in code
+    for trace in ('"History"', '"Visited Links"', '"Cache"', '"Code Cache"', '"Sessions"'):
+        assert trace in code, trace
+    assert "location.origin === {o}" in code
     cap = json.loads((TAURI / "capabilities" / "approval.json").read_text(encoding="utf-8"))
     assert cap["windows"] == ["approval"] and cap["permissions"] == ["core:event:allow-emit"]
     conf = json.loads((TAURI / "tauri.conf.json").read_text(encoding="utf-8"))
@@ -534,33 +671,129 @@ def test_the_shell_makes_the_overlay_as_designed():
 NODE = shutil.which("node")
 
 
+def run_node(tmp_path, script):
+    (tmp_path / "run.mjs").write_text(script, encoding="utf-8")
+    r = subprocess.run([NODE, str(tmp_path / "run.mjs")], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
 @pytest.mark.skipif(not NODE, reason="node is not installed")
 def test_gesture_answers_only_after_a_trusted_press_on_that_button(tmp_path):
     (tmp_path / "gesture.mjs").write_text((UI / "ui" / "gesture.js").read_text(encoding="utf-8"), encoding="utf-8")
-    (tmp_path / "run.mjs").write_text("""
+    out = run_node(tmp_path, """
 import { makeGesture, WITHIN } from './gesture.mjs';
 let t = 1000;
 const listeners = {};
-const doc = { activeElement: null };
-const target = { document: doc, addEventListener: (k, f) => { (listeners[k] ||= []).push(f); } };
+const target = { addEventListener: (k, f) => { (listeners[k] ||= []).push(f); } };
 const fire = (k, ev) => listeners[k].forEach((f) => f(ev));
-const node = (tag) => ({ tagName: tag, contains(o) { return o === this; } });
+const node = (tag, kids = []) => ({ tagName: tag, contains(o) { return o === this || kids.includes(o); } });
 const g = makeGesture(target, () => t);
-const yes = node('BUTTON'), other = node('BUTTON'), field = node('TEXTAREA');
+const label = node('SPAN');
+const yes = node('BUTTON', [label]), other = node('BUTTON'), box = node('TEXTAREA');
+const key = (extra = {}) => ({ isTrusted: true, type: 'keydown', repeat: false, ...extra });
 const out = [];
-out.push(g.byHand(yes));                                             // a bare click: Invoke
-fire('pointerdown', { isTrusted: false, target: yes }); out.push(g.byHand(yes));   // a page's own event
-fire('pointerdown', { isTrusted: true, target: other }); out.push(g.byHand(yes));  // pressed elsewhere
-fire('pointerdown', { isTrusted: true, target: yes }); out.push(g.byHand(yes));    // the person's press
-t += WITHIN + 1; out.push(g.byHand(yes));                            // too long ago
-doc.activeElement = field;
-fire('keydown', { isTrusted: true, key: '1', repeat: false }); out.push(g.byHand(yes));   // typing in a field
-doc.activeElement = null;
-fire('keydown', { isTrusted: true, key: '1', repeat: false }); out.push(g.byHand(yes));   // key 1 on the card
-fire('keydown', { isTrusted: true, key: 'a', repeat: false }); out.push(g.byHand(yes));   // another key
-fire('keydown', { isTrusted: false, key: '1', repeat: false }); out.push(g.byHand(yes));  // untrusted: unchanged
+out.push(g.byHand(yes));                                             // 0 a bare click: Invoke
+fire('pointerdown', { isTrusted: false, target: yes }); out.push(g.byHand(yes));   // 1 a page's own event
+fire('pointerdown', { isTrusted: true, target: other }); out.push(g.byHand(yes));  // 2 pressed elsewhere
+fire('pointerdown', { isTrusted: true, target: label }); out.push(g.byHand(yes));  // 3 the person's press
+out.push(g.byHand(yes));                                             // 4 the same press again: used
+fire('pointerdown', { isTrusted: true, target: yes }); t += WITHIN + 1; out.push(g.byHand(yes));  // 5 too long ago
+g.armKey(key(), yes); out.push(g.byHand(other));                     // 6 a key armed one button: not another
+out.push(g.byHand(yes));                                             // 7 ...but that one, once
+out.push(g.byHand(yes));                                             // 8 not twice
+g.armKey(key(), yes); out.push(g.byHand(yes, { keys: false }));      // 9 the overlay takes no keys
+g.armKey(key({ isTrusted: false }), yes); out.push(g.byHand(yes));   // 10 a page's own key
+g.armKey(key({ repeat: true }), yes); out.push(g.byHand(yes));       // 11 a held key
+g.armKey(key(), box); out.push(g.byHand(box));                       // 12 Ctrl+Enter in a question's box
+fire('pointerdown', { isTrusted: true, target: yes });
+g.armKey(key({ isTrusted: false }), other); out.push(g.byHand(yes)); // 13 an untrusted key clears the press
 console.log(JSON.stringify(out));
-""", encoding="utf-8")
-    r = subprocess.run([NODE, str(tmp_path / "run.mjs")], capture_output=True, text=True, timeout=60)
-    assert r.returncode == 0, r.stderr
-    assert json.loads(r.stdout) == [False, False, False, True, False, False, True, False, False]
+""")
+    assert out == [False, False, False, True, False, False, False, True, False, False, False, False, True, False]
+
+
+def test_every_answer_button_in_the_app_asks_for_the_persons_press():
+    """The run's approval, question and choice cards (S1), and the app's keys arm one button."""
+    run = (UI / "views" / "run.js").read_text(encoding="utf-8")
+    for card in ("function approvalCard", "function questionCard", "function choiceCard"):
+        assert card in run, card
+        body = run.split(card, 1)[1].split("\nfunction ", 1)[0]
+        assert "byHand(" in body, card
+    app = (UI / "app.js").read_text(encoding="utf-8")
+    assert "armKey(ev, b); b.click();" in app
+
+
+@pytest.mark.skipif(not NODE, reason="node is not installed")
+def test_the_header_stream_reads_server_sent_events(tmp_path):
+    (tmp_path / "api.mjs").write_text((UI / "api.js").read_text(encoding="utf-8"), encoding="utf-8")
+    out = run_node(tmp_path, """
+globalThis.location = { search: '', hash: '' };
+globalThis.__CUSE_TOKEN__ = 'abc';
+const api = await import('./api.mjs');
+const got = [];
+let rest = api.parseEvents('data: {"a":1}\\n\\n: ping\\n\\ndata: {"b"', (m) => got.push(m));
+rest = api.parseEvents(rest + ':2}\\n\\n', (m) => got.push(m));
+console.log(JSON.stringify({ got, rest, token: api.hasToken(), left: '__CUSE_TOKEN__' in globalThis }));
+""")
+    assert out == {"got": [{"a": 1}, {"b": 2}], "rest": "", "token": True, "left": False}
+
+
+def _cleared():
+    """The files and folders main.rs clear_traces removes from WebView2's profile at start."""
+    rs = (TAURI / "src" / "main.rs").read_text(encoding="utf-8")
+    body = rs.split("fn clear_traces(", 1)[1].split("\n}\n", 1)[0]
+    files, dirs = (set(re.findall(r'"([^"]+)"', part.split("]", 1)[0])) for part in body.split("for ")[1:3])
+    return files, dirs
+
+
+URL_TOKEN = re.compile(rb"token=[A-Za-z0-9_-]{16,}|t\x00o\x00k\x00e\x00n\x00=\x00")
+
+
+def _holds_token(path: Path) -> bool:
+    try:
+        if path.stat().st_size > 64 << 20:
+            return False
+        return bool(URL_TOKEN.search(path.read_bytes()))
+    except OSError:
+        return False
+
+
+def test_no_file_in_webview2s_profile_keeps_a_token_past_the_shells_start(tmp_path):
+    """Before this fix the shell opened ?token=... and WebView2 kept it in History and its Cache.
+    Now no URL holds it; and every file in this PC's profile that still holds one (from an older
+    build) is one the shell removes at start. A stand-in profile checks the removal itself."""
+    files, dirs = _cleared()
+    assert {"History", "Visited Links", "Top Sites", "Favicons"} <= files
+    assert {"Cache", "Code Cache", "Sessions", "Sessions_Encrypted"} <= dirs
+
+    def removed(rel: Path) -> bool:
+        return rel.parts[0] in dirs or (len(rel.parts) == 1 and rel.name in files)
+
+    fake = tmp_path / "Default"
+    for rel in ("History", "Cache/Cache_Data/data_1", "Sessions/Session_1", "Favicons", "Preferences"):
+        (fake / rel).parent.mkdir(parents=True, exist_ok=True)
+        (fake / rel).write_bytes(b"{}" if rel == "Preferences" else b"x http://127.0.0.1:5/?token=" + b"A" * 43)
+    left = [p for p in fake.rglob("*") if p.is_file() and not removed(p.relative_to(fake)) and _holds_token(p)]
+    assert left == []
+
+    profile = Path(os.environ.get("LOCALAPPDATA", "")) / "dev.cuse.app" / "EBWebView" / "Default"
+    if not profile.is_dir():
+        pytest.skip("the desktop app has not run on this PC")
+    kept = [str(p.relative_to(profile)) for p in profile.rglob("*")
+            if p.is_file() and not removed(p.relative_to(profile)) and _holds_token(p)]
+    assert kept == [], f"a token would outlive the shell's start in {kept}"
+
+
+@windows_only
+def test_reach_moves_the_panel_out_of_the_way_before_the_own_window_check(monkeypatch):
+    """S3: the cuse panel is always on top and moves aside when the pointer comes near; reach must
+    move it first, or the panel itself is the window under the point and every click is refused."""
+    from agent import primitives, panel
+    calls = []
+    monkeypatch.setattr(panel, "avoid", lambda x, y: calls.append("avoid"))
+    monkeypatch.setattr(own, "at_point", lambda x, y: calls.append("at_point") or 99)
+    monkeypatch.setattr(own, "is_own", lambda h: calls.append("is_own") or True)
+    monkeypatch.setattr(primitives.pyautogui, "moveTo", lambda *a, **k: calls.append("moveTo"))
+    got = primitives.reach(10, 10)
+    assert got["own"] is True and calls[:3] == ["avoid", "at_point", "is_own"] and "moveTo" not in calls

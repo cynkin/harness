@@ -62,6 +62,23 @@ BUTTON_CHARS = 190              # the note after a button press; Telegram takes 
 # use time; Telegram's own limits (4096 a message, 200 a button note) stay ceilings.
 
 
+# The agent must never answer its own request (app-v4.md, Safety): it could drive a signed-in
+# Telegram on this PC with its input tools. So no answer (other than "no") is taken while its input
+# is being sent or within AGENT_QUIET seconds after. Its browser tools (CDP) are not counted: see
+# the design's "Not covered".
+AGENT_QUIET = 10.0
+AGENT_ACTING = ("Not taken: the agent was using this PC's mouse or keyboard just now. Answer again "
+                "in a few seconds.")
+
+
+def agent_acting() -> bool:
+    try:
+        from agent.native import own
+    except Exception:
+        return False
+    return own.busy(tail=AGENT_QUIET)
+
+
 def _message_cap() -> int:
     return max(1, min(4096, int(_limit("telegram.message_chars", MESSAGE_CAP))))
 
@@ -579,6 +596,10 @@ class Telegram:
         rid = target.get("request")
         if rid and target.get("kind") == "question":
             body = runs.requests.body(rid)
+            if body is not None and agent_acting():
+                self._log("refused: the agent was using the PC's input", request=rid)
+                self.send(AGENT_ACTING, reply_to=mid)
+                return
             if body is None or body.get("kind") != "question" or not runs.requests.answer(rid, {"text": text[:_text_cap()]}):
                 self.send("That question is no longer open.", reply_to=mid)
                 return
@@ -671,6 +692,9 @@ class Telegram:
         else:
             self._log("refused: answered only at the PC", request=rid)
             return self._ack(qid, f"This is answered only at the PC: {PC_ONLY}.")
+        if reply.get("answer") != "no" and agent_acting():
+            self._log("refused: the agent was using the PC's input", request=rid)
+            return self._ack(qid, AGENT_ACTING)
         if not requests_.answer(rid, reply):
             return self._ack(qid, "That is no longer open.")
         with self.lock:

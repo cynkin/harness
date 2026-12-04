@@ -17,10 +17,10 @@ What is a cuse window (is_own): its top-level window belongs to one of cuse's pr
     the floating approval) is claimed by the server at start (--parent-pid), and the claim is
     kept in CUSE_OWN_PIDS so helpers the server starts (the admin helper, the device worker)
     inherit it;
-  - the cuse panel's process (agent/panel writes its pid in panel.json);
-  - a WebView2 process (msedgewebview2.exe) started by one of those (its popups);
-or its title is exactly one of cuse's (TITLES), a belt on top of the pids: refusing a stranger's
-window that copies the name costs nothing.
+  - the cuse panel's process (agent/panel writes its pid in panel.json; a stale file, whose pid
+    now belongs to another program or a newer process, counts for nothing);
+  - a WebView2 process (msedgewebview2.exe) started by one of those (its popups).
+Never by title: anyone can copy a title.
 
 This is one layer of four. The others: the floating approval is excluded from screen capture;
 the server takes an answer from its windows only after the person's own click or key on a cuse
@@ -43,8 +43,6 @@ from ctypes import wintypes as w
 from pathlib import Path
 
 ENV = "CUSE_OWN_PIDS"
-TITLES = frozenset({"cuse", "cuse approval", "cuse panel"})
-TITLE_ENDS = (" · cuse",)                   # the main page's title as pywebview shows it
 WEBVIEW = "msedgewebview2.exe"
 GA_ROOT, GA_ROOTOWNER = 2, 3
 TABLE_TTL = 2.0                             # seconds a process table is reused
@@ -103,11 +101,45 @@ def _claimed() -> set[int]:
     return out
 
 
+PANEL_EXES = frozenset({"python.exe", "pythonw.exe", "cuse.exe", "cuse-server.exe"})
+
+
+def _started(pid: int) -> float | None:
+    """When process `pid` started (time.time() seconds), or None."""
+    if not _win:
+        return None
+    k32 = ctypes.WinDLL("kernel32")
+    k32.OpenProcess.restype = w.HANDLE
+    k32.OpenProcess.argtypes = [w.DWORD, w.BOOL, w.DWORD]
+    k32.CloseHandle.argtypes = [w.HANDLE]
+    h = k32.OpenProcess(0x1000, False, int(pid))           # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return None
+    try:
+        times = [w.FILETIME() for _ in range(4)]
+        if not k32.GetProcessTimes(h, *[ctypes.byref(t) for t in times]):
+            return None
+        ticks = (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+        return ticks / 1e7 - 11644473600
+    finally:
+        k32.CloseHandle(h)
+
+
 def _panel_pid() -> int:
+    """The cuse panel's process, from panel.json; 0 when that file is stale: the pid now belongs
+    to another program, or to a process started after the file was written."""
     try:
         from agent import config
-        info = json.loads(Path(config.RUNS_DIR / "panel.json").read_text(encoding="utf-8"))
-        return int(info.get("pid") or 0)
+        f = Path(config.RUNS_DIR / "panel.json")
+        info = json.loads(f.read_text(encoding="utf-8"))
+        pid = int(info.get("pid") or 0)
+        if not pid or not _win:
+            return 0
+        _, exe = _processes()
+        started = _started(pid)
+        if exe.get(pid) not in PANEL_EXES or started is None or started > f.stat().st_mtime + 2:
+            return 0
+        return pid
     except Exception:
         return 0
 
@@ -183,13 +215,9 @@ def _title(hwnd) -> str:
     return buf.value
 
 
-def own_title(title: str) -> bool:
-    t = (title or "").strip()
-    return t.lower() in TITLES or t.endswith(TITLE_ENDS)
-
-
 def is_own(hwnd) -> bool:
-    """Is `hwnd`, or the top-level window it is part of, or that window's owner, cuse's?"""
+    """Is `hwnd`, or the top-level window it is part of, or that window's owner, cuse's? By the
+    process only: a title can be copied by anyone (an Explorer window on a folder named cuse)."""
     if not _win or not hwnd:
         return False
     hwnd = int(hwnd)
@@ -199,7 +227,7 @@ def is_own(hwnd) -> bool:
         if not h or h in seen:
             continue
         seen.add(h)
-        if own_pid(_pid_of(h), mine) or own_title(_title(h)):
+        if own_pid(_pid_of(h), mine):
             return True
     return False
 

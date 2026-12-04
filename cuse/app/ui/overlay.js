@@ -69,7 +69,7 @@ function choice(label, kind, act) {
   const b = h('button', { class: `ov-btn${kind ? ` ${kind}` : ''}`, type: 'button', title: label }, label);
   b.addEventListener('click', (ev) => {
     ev.stopPropagation();
-    if (gesture.byHand(b)) act();
+    if (gesture.byHand(b, { keys: false })) act();      // pointer only: the overlay has no keys
   });
   return b;
 }

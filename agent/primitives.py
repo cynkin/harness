@@ -505,10 +505,10 @@ def reach(x, y, window=None):
     meant for the app (issue 33)."""
     if screen_locked():
         return {"why": "the screen is locked or a secure prompt is up"}
+    from . import panel
+    panel.avoid(x, y)                   # always on top: it would take the click (moved out of the way first)
     if own.is_own(own.at_point(x, y)) or (window is not None and own.is_own(window)):
         return {"why": own.REFUSAL.removeprefix("nothing was sent: "), "own": True}
-    from . import panel
-    panel.avoid(x, y)                   # always on top: it would take the click
     try:
         pyautogui.moveTo(x, y)
     except pyautogui.FailSafeException:

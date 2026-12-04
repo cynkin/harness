@@ -104,6 +104,8 @@ def main(argv=None) -> int:
     parser.add_argument("--no-window", action="store_true", help="run the server only")
     parser.add_argument("--dev", action="store_true", help="no caching; log requests to stderr")
     parser.add_argument("--parent-pid", type=int, help="exit when this process is gone")
+    parser.add_argument("--header-token-only", action="store_true",
+                        help="refuse the token in a URL (the desktop shell hands it in a script)")
     args = parser.parse_args(argv)
 
     # Started by double-click, the windowed build has no stdout or stderr: write nowhere then.
@@ -113,6 +115,7 @@ def main(argv=None) -> int:
     home = store.ensure_home()
     hub = Hub()
     app = App(Runs(hub), hub, dev=args.dev)
+    app.url_token = not args.header_token_only
     guard_answers(app, args.parent_pid)
     server = serve_sticky(app, args.port, Path(home))
     from .remote import start_if_on

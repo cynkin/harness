@@ -16,6 +16,7 @@ import { openFirstRun, sheetOpen, closeSheet } from './views/sheets.js';
 import { drawerOpen, closeDrawer } from './ui/drawer.js';
 import { mountTooltips } from './ui/tooltip.js';
 import { openShortcuts } from './ui/shortcuts.js';
+import { armKey } from './ui/gesture.js';
 
 const $ = (id) => document.getElementById(id);
 let stream = null;
@@ -503,7 +504,11 @@ function onKey(ev) {
     const q = r?.pending.find((p) => p.kind === 'approval');
     const card = q && document.querySelector(`.card.ask[data-rid="${CSS.escape(q.id)}"]`);
     const age = card ? performance.now() - (+card.dataset.shown || 0) : 0;
-    if (q && state.view === 'run' && card && age > 800) { ev.preventDefault(); card.querySelector(`.card-actions button[aria-keyshortcuts="${ev.key}"]`)?.click(); }
+    if (q && state.view === 'run' && card && age > 800) {
+      ev.preventDefault();
+      const b = card.querySelector(`.card-actions button[aria-keyshortcuts="${ev.key}"]`);
+      if (b) { armKey(ev, b); b.click(); }      // this key presses this button only (gesture.js)
+    }
   }
 }
 

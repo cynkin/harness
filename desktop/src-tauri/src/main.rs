@@ -1,6 +1,9 @@
 // The cuse desktop shell: start the frozen server (resources/server/cuse-server.exe) with
-// `--no-window --parent-pid <our pid>`, wait for its ready line {"port", "token"}, and open one
-// window on http://127.0.0.1:<port>/?token=<token>. The window has no Windows frame: the page
+// `--no-window --header-token-only --parent-pid <our pid>`, wait for its ready line {"port",
+// "token"}, and open one window on http://127.0.0.1:<port>/. The token is in no URL (WebView2
+// keeps URLs in its History and Cache on disk): an initialization script hands it to the page
+// (token_script), the page sends it as a header, and the server refuses it in a query. WebView2's
+// history and cache are cleared at each start (clear_traces). The window has no Windows frame: the page
 // draws its own title bar, and its only Tauri IPC is capabilities/main.json (move, minimize,
 // maximize, close its own window). It may navigate only within that origin; other links open
 // in the default browser. A second, hidden window is the floating approval (build_overlay); its
@@ -89,10 +92,34 @@ fn hwnd_of(w: &tauri::WebviewWindow) -> Option<windows_sys::Win32::Foundation::H
     w.hwnd().ok().map(|h| h.0 as windows_sys::Win32::Foundation::HWND)
 }
 
+/// The script WebView2 runs before the page's own (main frame only): it hands the token to the
+/// page as window.__CUSE_TOKEN__ (cuse/app/ui/api.js takes and deletes it), and only on cuse's
+/// own origin.
+fn token_script(origin: &str, token: &str) -> String {
+    let o = serde_json::to_string(origin).unwrap_or_default();
+    let t = serde_json::to_string(token).unwrap_or_default();
+    format!("if (location.origin === {o}) {{ Object.defineProperty(window, '__CUSE_TOKEN__', \
+             {{ value: {t}, configurable: true, writable: true }}); }}")
+}
+
+/// WebView2's history and caches for the app's pages, removed at start: an older cuse put the
+/// token in URLs, and no page's address needs keeping. Missing files are fine.
+fn clear_traces(profile: &std::path::Path) {
+    for f in ["History", "History-journal", "Visited Links", "Top Sites", "Top Sites-journal",
+              "Network Action Predictor", "Network Action Predictor-journal", "Current Session",
+              "Last Session", "Current Tabs", "Last Tabs", "Favicons", "Favicons-journal"] {
+        let _ = std::fs::remove_file(profile.join(f));
+    }
+    for d in ["Cache", "Code Cache", "Sessions", "Sessions_Encrypted", "EdgeSessions", "Service Worker"] {
+        let _ = std::fs::remove_dir_all(profile.join(d));
+    }
+}
+
 fn build_overlay(app: &tauri::App, origin: &str, token: &str, port: u16)
                  -> Result<(), Box<dyn std::error::Error>> {
-    let url: Url = format!("{origin}/overlay.html?token={token}").parse()?;
+    let url: Url = format!("{origin}/overlay.html").parse()?;
     let w = WebviewWindowBuilder::new(app, OVERLAY, WebviewUrl::External(url))
+        .initialization_script(&token_script(origin, token))
         .title("cuse approval")
         .inner_size(OVERLAY_W, OVERLAY_H)
         .resizable(false)
@@ -219,7 +246,7 @@ fn start_server(exe: PathBuf, log: PathBuf, version: &str) -> Result<(Child, u16
         .map(Stdio::from)
         .unwrap_or_else(|_| Stdio::null());
     let mut child = Command::new(&exe)
-        .args(["--no-window", "--parent-pid", &std::process::id().to_string()])
+        .args(["--no-window", "--header-token-only", "--parent-pid", &std::process::id().to_string()])
         .env("CUSE_APP_VERSION", version)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -276,8 +303,12 @@ fn main() {
             *app.state::<Server>().0.lock().unwrap() = Some(child);
 
             let origin = format!("http://127.0.0.1:{port}");
-            let url: Url = format!("{origin}/?token={token}").parse()?;
+            if let Ok(dir) = app.path().app_local_data_dir() {
+                clear_traces(&dir.join("EBWebView").join("Default"));
+            }
+            let url: Url = format!("{origin}/").parse()?;
             WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+                .initialization_script(&token_script(&origin, &token))
                 .title("cuse")
                 .inner_size(1280.0, 820.0)
                 .min_inner_size(640.0, 480.0)

@@ -124,6 +124,16 @@ def unlocked(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def agent_not_acting():
+    """The agent's input of one test does not make the next test see the agent as acting
+    (agent/native/own.py busy(): the Telegram channel waits seconds after it)."""
+    from agent.native import own
+    own._acting.update(n=0, last=0.0)
+    yield
+    own._acting.update(n=0, last=0.0)
+
+
+@pytest.fixture(autouse=True)
 def an_ollama_host(monkeypatch):
     """A host in use, never probed: a test that stands in Ollama's replies is not
     held up (or failed) by whether wdesktop is on. test_hosts.py tests the probe."""

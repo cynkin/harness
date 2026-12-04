@@ -284,32 +284,70 @@ rest was designed in job 7. Four layers, each enough for some routes, none relie
 1. **The device layer refuses cuse's windows** (`agent/native/own.py`). A cuse window is one whose
    top-level window (or its owner) belongs to the server process, a process it claimed (the shell,
    `--parent-pid`, kept in `CUSE_OWN_PIDS` for the helpers it starts), the cuse panel, or a
-   WebView2 process one of those started; or whose title is exactly cuse's (a belt). Refused
+   WebView2 process one of those started. By the process only: a title can be copied by anyone (an
+   Explorer window on a folder named cuse). panel.json's pid counts only for a cuse executable
+   (python, pythonw, cuse, cuse-server) that started before the file was written, so a stale file
+   whose pid went to another program does not make that program's windows cuse's. Refused
    before anything is sent: every pyautogui press at a point on one (or where the pointer is), keys
    and typing and raw moves while one is in front (`type_text`, `send_scan_chord`, `move_relative`,
-   pyautogui keys), `primitives.reach`, posted clicks and UI Automation at a point
-   (`native/posted.py`), any `native.Window` for one, the app tools' `_guard`; and they are left out
-   of `Desktop.top_windows` (app_list, the screen tools). A bare move is let through (it presses
-   nothing).
+   pyautogui keys), `primitives.reach` (after `panel.avoid` has moved the always-on-top panel out of
+   the way, so the panel itself does not refuse every click under it), posted clicks and UI
+   Automation at a point (`native/posted.py`), any `native.Window` for one, the app tools' `_guard`;
+   and they are left out of `Desktop.top_windows` (app_list, the screen tools). A bare move is let
+   through (it presses nothing).
 2. **The overlay is out of screen capture** and never activated, so the agent cannot see it to aim
    at, and keys cannot reach it.
-3. **The server takes a window's answer only after the person's own press**
-   (`cuse/app/answer_guard.py`, the real app only: `__main__.guard_answers`). Low-level hooks record
-   each button and key press, whether Windows marked it injected, and its window. `POST
-   /api/requests/{rid}` from a window is refused (409, the request stays open) unless, among the
-   presses on a cuse window in the last 3 s, the latest is not injected, and the agent's own input
-   is not being sent at that moment (`own.busy()`). So a script the agent runs that sends keys or
-   clicks (injected), posts messages or drives UI Automation (no press at all) cannot answer. Hooks
-   that fail to start refuse every window answer (fail closed: no answer is no). Phone and
-   Telegram answers do not pass here (their own proof). Cost: input from assistive programs that
-   inject it (on-screen keyboard, voice control) is refused too; such a person answers from the
-   phone.
-4. **The page answers only a press on that button** (`ui/ui/gesture.js`, the overlay and the run's
-   approval card): a trusted `pointerdown` on the button in the last 1.5 s, or a trusted key (1–4,
-   Enter, Space) outside a text field. A UI Automation Invoke arrives as a bare click and does
-   nothing.
-Not covered: the terminal interface's approvals (out of scope here), and the agent learning the
-server's token (it lives only in memory and in the shell's pipe).
+3. **The server takes a guarded request from a window only after the person's own press**
+   (`cuse/app/answer_guard.py`, the real app only: `__main__.guard_answers`). Guarded: `POST
+   /api/requests/{rid}` (answers) and every write that widens the gate: `PUT /api/settings` (except
+   a body of only `{"ui": ...}`, the page saving its layout), anything under `/api/policy`
+   (`/api/policy/free` included), `PUT /api/limits`, `/api/presets`, `/api/keys`. Low-level hooks
+   record each button and key press, whether Windows marked it injected, and its window. A guarded
+   request is refused (409, nothing changes, a request stays open) unless, among the presses on a
+   cuse window in the last 3 s, the latest is not injected and has not already carried a request
+   (one press, one request), and the agent's own input is not being sent at that moment
+   (`own.busy()`). So a script the agent runs that sends keys or clicks (injected), posts messages
+   or drives UI Automation (no press at all) cannot answer nor turn the gate off. Hooks that fail to
+   start refuse every guarded request (fail closed: no answer is no). Windows drops a low-level
+   hook that is slow to return without a word: each check compares `GetLastInputInfo` with the
+   last event the hooks saw; if Windows saw input the hooks missed (by more than 1.5 s), the hooks
+   are set again and this request is refused ("press once more"), or, if they cannot be set, the
+   guard reports that it is not watching. Phone answers do not pass here (their own proof).
+   Telegram takes no answer but "No" while the agent's input is being sent or for 10 s after
+   (`channels/telegram.py`, `agent_acting`): the agent could press a signed-in Telegram on this PC.
+   Cost: input from assistive programs that inject it (on-screen keyboard, voice control) is
+   refused too; such a person answers from the phone.
+4. **The page answers only a press bound to that button** (`ui/ui/gesture.js`; the overlay and the
+   run's approval, question and choice cards): a trusted `pointerdown` on the button in the last
+   1.5 s, or the app's own key handler arming that very button inside a trusted keydown (`armKey`:
+   keys 1–4 on the run's card, Ctrl+Enter in a question's box). A key never opens a window for any
+   other button, and each press answers once. The overlay is pointer only (`byHand(b, {keys:
+   false})`). A UI Automation Invoke arrives as a bare click and does nothing.
+5. **The token is in no URL** (fixed after review). WebView2 writes every address it opens to its
+   History and Cache on disk, where any program the agent runs could read it. The shell opens
+   `http://127.0.0.1:<port>/` and `/overlay.html` with no query; an initialization script (main
+   frame, cuse's origin only) hands the token to the page as `__CUSE_TOKEN__`, which `api.js` takes
+   and deletes; every call and the event stream (a `fetch` stream, not `EventSource`) send it in
+   the `X-Cuse-Token` header. The shell starts the server with `--header-token-only`, so a token in
+   a query is refused. At each start the shell removes WebView2's History, Visited Links, Top
+   Sites, Favicons, the session files and the Cache and Code Cache folders (`clear_traces`), which
+   also removes the tokens older builds left there. The development window (pywebview), tests and
+   the phone keep `?token=` or their own transport.
+
+Not covered:
+- The terminal interface's approvals (out of scope here).
+- The agent reading the token from the server's or the shell's memory, or from the development
+  window's URL (the pywebview window still uses `?token=`; it is for development only).
+- The agent setting WebView2's environment variables (remote debugging) for the shell's next start.
+- The agent driving Telegram through its own browser (CDP, not counted as acting): Telegram still
+  never takes "always" or "this run", nor any risky kind.
+- With "Allow administrator commands", the admin helper could install a virtual input driver whose
+  input Windows does not mark injected. The gate asks before such an install; the guard cannot
+  tell it apart.
+- The Linux development window has no guard (`answer_guard.for_app` returns None off Windows:
+  confirmed); the Linux app answers only from its own window and the phone.
+- Touch and pen input reach the hooks as mouse input; the secure desktop (lock screen, UAC) hides
+  input from the hooks, so the first request after unlocking may be refused once and re-hooked.
 - Undo in Changes uses the existing `POST /api/sessions/{id}/undo`; it asks before undoing more
   than one change.
 
@@ -350,7 +388,9 @@ server's token (it lives only in memory and in the shell's pipe).
    with the capsule, and adds the stage and the FLIP moves. No change to `cuse/app/pane.py`.
 7. **Floating approval (Fable).** The Tauri window and the self-input refusal (Safety).
    *Built 4 Dec: Python, page and tests run; the shell passes `cargo check` but was not built
-   or run as an app. Test: `tests/harness/test_floating_approval.py`.*
+   or run as an app. Test: `tests/harness/test_floating_approval.py`. Review fixes the same day:
+   no token in any URL, keys bound to their button, gate writes guarded, one press one request,
+   dropped hooks detected, Telegram quiet while the agent acts (Safety, layers 3 to 5).*
 8. **Clean-up (Haiku, then Sonnet).** Delete dead CSS and views; `ui_token_lint.py --all`
    reports zero raw values outside `tokens.css`.
 

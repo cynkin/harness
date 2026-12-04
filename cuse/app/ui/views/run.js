@@ -1,7 +1,7 @@
 // Run primitives shared by the workspace views (docs/designs/app-v3.md): the command block,
 // approval and question cards, the run's verdict in words, and the run actions.
 import { createMenu } from '../ui/menu.js';
-import { byHand } from '../ui/gesture.js';
+import { byHand, armKey } from '../ui/gesture.js';
 import { h, button, iconButton, duration, count, STATUS, isLive, copyText, clockTime, toMs } from '../dom.js';
 import { icon } from '../icons.js';
 import { state, set, run as runOf, currentSession, touch } from '../store.js';
@@ -399,15 +399,16 @@ export function approvalCard(q) {
 export function questionCard(q) {
   if (Array.isArray(q.options) && q.options.length) return choiceCard(q);
   const ta = h('textarea', { class: 'input', rows: 3, 'aria-label': 'Your answer', placeholder: 'Type your answer' });
-  const send = () => { const text = ta.value.trim(); if (text) answer(q.id, { text }); else ta.focus(); };
-  ta.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); send(); } });
+  // Every answer needs the person's own press on what sends it (gesture.js, app-v4.md Safety).
+  const send = (by) => { if (!byHand(by)) return; const text = ta.value.trim(); if (text) answer(q.id, { text }); else ta.focus(); };
+  ta.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); armKey(ev, ta); send(ta); } });
   const card = h('section', { class: 'card ask question', role: 'group', 'aria-label': 'Question from the agent', dataset: { rid: q.id } },
     h('div', { class: 'card-head' }, icon('question'), h('h2', null, 'The agent asks')),
     h('p', { class: 'what' }, q.question || ''),
     ta,
     h('div', { class: 'card-actions' }, h('span', { class: 'small muted' }, 'Ctrl+Enter to send'), h('span', { class: 'spacer' }),
-      button("Don't answer", () => answer(q.id, { text: '', answer: 'no' }), { kind: 'quiet' }),
-      button('Send answer', send, { kind: 'primary' })));
+      button("Don't answer", (ev) => { if (byHand(ev.currentTarget)) answer(q.id, { text: '', answer: 'no' }); }, { kind: 'quiet' }),
+      button('Send answer', (ev) => send(ev.currentTarget), { kind: 'primary' })));
   if (!document.activeElement || document.activeElement === document.body) setTimeout(() => ta.focus(), 0);
   return card;
 }
@@ -417,24 +418,25 @@ export function questionCard(q) {
 // Nothing is pre-selected, and the card answers once.
 function choiceCard(q) {
   let sent = false;
-  const send = (text) => { if (sent || !text) return; sent = true; card.querySelectorAll('button, input').forEach((b) => { b.disabled = true; }); answer(q.id, { text }); };
+  // Every answer needs the person's own press on what sends it (gesture.js, app-v4.md Safety).
+  const send = (text, by) => { if (sent || !text || !byHand(by)) return; sent = true; card.querySelectorAll('button, input').forEach((b) => { b.disabled = true; }); answer(q.id, { text }); };
   const other = h('input', { class: 'input', type: 'text', placeholder: 'Other…', 'aria-label': 'Another answer' });
-  other.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && other.value.trim()) { ev.preventDefault(); send(other.value.trim()); } });
+  other.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && other.value.trim()) { ev.preventDefault(); armKey(ev, other); send(other.value.trim(), other); } });
   const picks = q.multi
     ? h('div', { class: 'choice-list', role: 'group', 'aria-label': 'Choices' }, q.options.map((o) => h('label', { class: 'check choice' }, h('input', { type: 'checkbox', value: o }), h('span', null, o))))
-    : h('div', { class: 'choice-list', role: 'group', 'aria-label': 'Choices' }, q.options.map((o) => h('button', { class: 'btn choice', type: 'button', onclick: () => send(o) }, o)));
-  const submit = () => {
+    : h('div', { class: 'choice-list', role: 'group', 'aria-label': 'Choices' }, q.options.map((o) => h('button', { class: 'btn choice', type: 'button', onclick: (ev) => send(o, ev.currentTarget) }, o)));
+  const submit = (ev) => {
     const chosen = [...picks.querySelectorAll('input:checked')].map((x) => x.value);
     if (other.value.trim()) chosen.push(other.value.trim());
-    send(chosen.join(', '));
+    send(chosen.join(', '), ev.currentTarget);
   };
   const card = h('section', { class: 'card ask question', role: 'group', 'aria-label': 'Question from the agent', dataset: { rid: q.id } },
     h('div', { class: 'card-head' }, icon('question'), h('h2', null, 'The agent asks')),
     h('p', { class: 'what' }, q.question || ''),
     picks,
-    h('div', { class: 'choice-other' }, other, q.multi ? null : button('Send', () => send(other.value.trim()), { kind: 'quiet' })),
+    h('div', { class: 'choice-other' }, other, q.multi ? null : button('Send', (ev) => send(other.value.trim(), ev.currentTarget), { kind: 'quiet' })),
     h('div', { class: 'card-actions' }, h('span', { class: 'spacer' }),
-      button("Don't answer", () => { if (!sent) { sent = true; answer(q.id, { text: '', answer: 'no' }); } }, { kind: 'quiet' }),
+      button("Don't answer", (ev) => { if (!sent && byHand(ev.currentTarget)) { sent = true; answer(q.id, { text: '', answer: 'no' }); } }, { kind: 'quiet' }),
       q.multi ? button('Send answer', submit, { kind: 'primary' }) : null));
   return card;
 }
