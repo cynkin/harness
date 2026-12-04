@@ -63,15 +63,18 @@ BUTTON_CHARS = 190              # the note after a button press; Telegram takes 
 
 
 # The agent must never answer its own request (app-v4.md, Safety): it could drive a signed-in
-# Telegram on this PC with its input tools. So no answer (other than "no") is taken while its input
-# is being sent or within AGENT_QUIET seconds after. Its browser tools (CDP) are not counted: see
-# the design's "Not covered".
+# Telegram on this PC. So no answer (other than "no") is taken while its input tools are sending,
+# or while any program sent a click or key on this PC (the answer guard's hooks see Windows' injected
+# flag: a script, a delayed click), within AGENT_QUIET seconds. Not counted: its browser tools
+# (CDP) and UI Automation, which send no input; see the design's "Not covered".
 AGENT_QUIET = 10.0
-AGENT_ACTING = ("Not taken: the agent was using this PC's mouse or keyboard just now. Answer again "
-                "in a few seconds.")
+AGENT_ACTING = ("Not taken: the agent or a program was using this PC's mouse or keyboard just now. "
+                "Answer again in a few seconds.")
 
 
-def agent_acting() -> bool:
+def agent_acting(guard=None) -> bool:
+    if guard is not None and guard.injected_recently(AGENT_QUIET):
+        return True
     try:
         from agent.native import own
     except Exception:
@@ -596,7 +599,7 @@ class Telegram:
         rid = target.get("request")
         if rid and target.get("kind") == "question":
             body = runs.requests.body(rid)
-            if body is not None and agent_acting():
+            if body is not None and agent_acting(getattr(self.app, "answer_guard", None)):
                 self._log("refused: the agent was using the PC's input", request=rid)
                 self.send(AGENT_ACTING, reply_to=mid)
                 return
@@ -692,7 +695,7 @@ class Telegram:
         else:
             self._log("refused: answered only at the PC", request=rid)
             return self._ack(qid, f"This is answered only at the PC: {PC_ONLY}.")
-        if reply.get("answer") != "no" and agent_acting():
+        if reply.get("answer") != "no" and agent_acting(getattr(self.app, "answer_guard", None)):
             self._log("refused: the agent was using the PC's input", request=rid)
             return self._ack(qid, AGENT_ACTING)
         if not requests_.answer(rid, reply):

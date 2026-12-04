@@ -16,12 +16,11 @@
 import { h, clear } from './dom.js';
 import { post, enc, openStream, hasToken } from './api.js';
 import { summarize, askTitle } from './summary.js';
-import { makeGesture } from './ui/gesture.js';
+import * as gesture from './ui/gesture.js';
 
 const params = new URLSearchParams(location.search);
 const PREVIEW = params.get('preview') || '';
 const root = document.getElementById('ov');
-const gesture = makeGesture(window);
 const pending = new Map();          // request id -> request, oldest first
 const sending = new Set();          // ids answered here, waiting for the server
 let note = '';                      // why the last answer here was not taken

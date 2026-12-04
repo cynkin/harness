@@ -90,7 +90,7 @@ def test_a_title_does_not_make_a_window_cuses(card, monkeypatch):
     """By the process only: a window titled "cuse approval" in a process that is not cuse's (an
     Explorer window on a folder named cuse, a page titled so) is not cuse's."""
     assert own.is_own(card.hwnd) and own.is_own(card.button)
-    monkeypatch.setattr(own, "pids", lambda: {1})            # this process is no longer cuse's
+    monkeypatch.setattr(own, "pids", lambda panel=True: {1})            # this process is no longer cuse's
     assert not own.is_own(card.hwnd) and not own.is_own(card.button)
     assert not hasattr(own, "own_title")
 
@@ -322,7 +322,8 @@ class FakeOwn:
     def __init__(self, mine=(), busy=False):
         self.mine, self._busy = set(mine), busy
 
-    def is_own(self, hwnd):
+    def is_own(self, hwnd, panel=True):
+        assert panel is False, "a press counts only on a window panel.json cannot name"
         return hwnd in self.mine
 
     def busy(self):
@@ -362,8 +363,8 @@ def test_the_guard_takes_only_the_persons_latest_press_on_a_cuse_window():
 def test_the_guard_knows_when_windows_dropped_its_hooks(monkeypatch):
     """Windows removes a slow low-level hook without a word. Input Windows saw after the hooks'
     last event means they are gone: they are set again and this request is refused."""
-    last = [10_000]
-    g = AnswerGuard(own=FakeOwn(mine={7}), clock=lambda: 50.0, last_input=lambda: last[0])
+    last, t = [10_000], [50.0]
+    g = AnswerGuard(own=FakeOwn(mine={7}), clock=lambda: t[0], last_input=lambda: last[0])
     g.watching = True
     g.record(False, 7, "mouse", t=49.9, tick=10_000)
     assert not g.hooks_lost()
@@ -372,15 +373,48 @@ def test_the_guard_knows_when_windows_dropped_its_hooks(monkeypatch):
     restarts = []
     monkeypatch.setattr(g, "start", lambda: restarts.append(1) or setattr(g, "watching", True) or True)
     assert g.refuse() == answer_guard.REWATCH and restarts == [1]
+    assert g.refuse() == answer_guard.REWATCH and restarts == [1]   # at most one re-hook in REHOOK_EVERY
     g.saw(last[0])                                           # the hooks see input again
     g.record(False, 7, "mouse", t=49.95)
     assert g.refuse() == ""
     last[0] += answer_guard.MISSED_MS + 500
+    t[0] += answer_guard.REHOOK_EVERY
     monkeypatch.setattr(g, "start", lambda: setattr(g, "watching", False) or False)
     assert g.refuse() == answer_guard.NOT_WATCHING           # they could not be set again
     g2 = AnswerGuard(own=FakeOwn(), last_input=lambda: 0xFFFFFF00)
     g2.saw(0x100)                                            # the tick wrapped: the hooks' event is newer
     assert not g2.hooks_lost()
+    # The hooks stamp what they saw with their own GetTickCount, never the event's time field
+    # (a program sending input sets that), and a re-hook removes the old hooks first.
+    import inspect
+    src = inspect.getsource(AnswerGuard._start)
+    assert "self.saw(tick())" in src and "e.time" not in src and "UnhookWindowsHookEx(h)" in src
+    assert "self._stop_pump()" in inspect.getsource(AnswerGuard.start)
+    assert "_start_lock" in inspect.getsource(AnswerGuard.start)
+
+
+@windows_only
+def test_setting_the_hooks_again_removes_the_old_ones():
+    """Re-hooking quits the old pump (WM_QUIT), which unhooks both; two starts at once do not
+    leave two sets."""
+    before = {th.native_id for th in threading.enumerate() if th.name == "answer-guard"}
+    g = AnswerGuard()
+    assert g.start()
+    first = g._pump
+    threads = [threading.Thread(target=g.start) for _ in range(3)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join(10)
+    assert g.watching and g._pump != first
+
+    def mine():
+        return {th.native_id for th in threading.enumerate() if th.name == "answer-guard"} - before
+    deadline = time.time() + 3
+    while mine() != {g._pump[0]} and time.time() < deadline:
+        time.sleep(0.05)
+    assert mine() == {g._pump[0]}                            # only the last set of hooks is running
+    g._stop_pump()
 
 
 def test_which_requests_need_the_persons_press():
@@ -389,14 +423,44 @@ def test_which_requests_need_the_persons_press():
     assert need("PUT", "/api/settings", {"autonomy": "free"})
     assert need("PUT", "/api/settings", {"ui": {}, "autonomy": "free"})
     assert not need("PUT", "/api/settings", {"ui": {"split": 0.4}})   # the page saving its layout
-    for path in ("/api/policy", "/api/policy/free", "/api/policy/rules/3"):
-        assert need("PUT", path, {}) and need("POST", path, {}) and need("DELETE", path, {})
-    assert need("PUT", "/api/limits", {})
-    assert need("POST", "/api/presets", {}) and need("DELETE", "/api/presets/x", {})
-    assert need("PUT", "/api/keys/openai", {}) and need("DELETE", "/api/keys/openai", {})
+    for method, path in (("PUT", "/api/policy"), ("PUT", "/api/limits"), ("POST", "/api/presets"),
+                         ("PUT", "/api/keys/openai"), ("DELETE", "/api/keys/openai"),
+                         ("POST", "/api/trust"), ("POST", "/api/trust/remove"),
+                         ("PUT", "/api/devices/remote"), ("PUT", "/api/devices/app"), ("POST", "/api/devices/pair"),
+                         ("POST", "/api/devices/app/pair"), ("POST", "/api/devices/pairing/p1/confirm"),
+                         ("PUT", "/api/devices/d1"), ("DELETE", "/api/devices/d1/password"),
+                         ("POST", "/api/devices/d1/password/unlock"), ("PUT", "/api/channels/telegram"),
+                         ("POST", "/api/sign_ins"), ("DELETE", "/api/sign_ins/x"), ("POST", "/api/plugins")):
+        assert need(method, path, {}), (method, path)
+    # A route nobody classified yet (the free-mode switch, on another branch) is the laptop's: guarded.
+    assert answer_guard.guarded("POST", "/api/policy/free") and answer_guard.guarded("PUT", "/api/new/thing")
     for method, path in (("GET", "/api/policy"), ("GET", "/api/settings"), ("POST", "/api/sessions"),
-                         ("POST", "/api/sessions/s1/notes"), ("GET", "/api/requests/r1")):
+                         ("POST", "/api/sessions/s1/message"), ("GET", "/api/requests/r1"),
+                         ("POST", "/api/reveal"), ("POST", "/api/pick-folder")):
         assert not need(method, path, {}), (method, path)
+
+
+def test_every_write_the_phone_may_not_make_freely_is_guarded_at_the_window():
+    """The window's guarded list is the phone's: every write whose phone class is "password" or
+    "laptop" (every /api/devices* route included) needs the person's press, except the few in
+    EXEMPT, each with why. A new route lands here as "laptop", so it is guarded until decided."""
+    from cuse.app import server
+    from cuse.app.phone_router import route_class, OPEN
+    open_writes, missed = [], []
+    for (method, _, _), pattern in zip(server.ROUTES.table, server.ROUTES.patterns):
+        if method == "GET":
+            continue
+        cls = route_class(method, pattern)
+        if callable(cls):
+            continue                                # judged per request on the phone: see Not covered
+        if cls == OPEN:
+            open_writes.append((method, pattern))
+            assert not answer_guard.guarded(method, pattern) or pattern == "/api/requests/{rid}"
+        elif not answer_guard.guarded(method, pattern) and (method, pattern) not in answer_guard.EXEMPT:
+            missed.append((method, pattern))
+    assert missed == [], f"writes the phone may not make freely, unguarded at the window: {missed}"
+    assert all(why for why in answer_guard.EXEMPT.values())
+    assert ("PUT", "/api/devices/remote") not in answer_guard.EXEMPT and open_writes
 
 
 @pytest.fixture
@@ -408,10 +472,13 @@ def served(tmp_path):
     shutdown(app, srv, wait=2)
 
 
-def post(app, path, body):
+def post(app, path, body, press=None):
+    """`press`: the page's X-Cuse-Press header (gesture.js), as a page sends it after a bound press."""
     conn = http.client.HTTPConnection("127.0.0.1", app.port, timeout=10)
-    conn.request("POST", path, body=json.dumps(body).encode(),
-                 headers={"Host": f"127.0.0.1:{app.port}", "X-Cuse-Token": app.token, "Content-Type": "application/json"})
+    headers = {"Host": f"127.0.0.1:{app.port}", "X-Cuse-Token": app.token, "Content-Type": "application/json"}
+    if press:
+        headers["X-Cuse-Press"] = press
+    conn.request("POST", path, body=json.dumps(body).encode(), headers=headers)
     r = conn.getresponse()
     data = json.loads(r.read() or b"{}")
     conn.close()
@@ -442,11 +509,35 @@ def test_an_answer_without_the_persons_press_is_refused_and_the_request_stays(se
     status, body = post(served, f"/api/requests/{rid}", {"answer": "session"})
     assert status == 409 and body["error"] == answer_guard.INJECTED
     assert served.runs.requests.pending("s1")[0]["id"] == rid and "answer" not in result
-    # The person's own press: the answer is taken.
+    # The person's own press, but the page saw no press bound to what sent this (an Invoke on the
+    # page's button while the person clicked elsewhere on cuse): refused, the press kept.
     g.record(False, 7, "mouse")
-    assert post(served, f"/api/requests/{rid}", {"answer": "once"})[0] == 200
+    status, body = post(served, f"/api/requests/{rid}", {"answer": "once"})
+    assert status == 409 and body["error"] == answer_guard.NOT_BOUND
+    status, body = post(served, f"/api/requests/{rid}", {"answer": "once"}, press="key:0")
+    assert status == 409 and body["error"] == answer_guard.NOT_BOUND        # a key, but the hook saw a click
+    status, body = post(served, f"/api/requests/{rid}", {"answer": "once"}, press="tampered:0")
+    assert status == 409 and body["error"] == answer_guard.TAMPERED
+    # The page's press and the hook's press agree: the answer is taken, once.
+    assert post(served, f"/api/requests/{rid}", {"answer": "once"}, press="mouse:40")[0] == 200
     th.join(5)
     assert result["answer"] == "once"
+
+
+def test_the_pages_press_must_be_the_hooks_latest_press():
+    t = [100.0]
+    g = AnswerGuard(own=FakeOwn(mine={7}), clock=lambda: t[0])
+    g.watching = True
+    g.record(False, 7, "mouse", t=97.5)                      # the person clicked 2.5 s ago
+    assert g.refuse("mouse:100") == answer_guard.NOT_BOUND   # the page says 0.1 s: not that press
+    assert g.refuse("mouse:2400") == ""                      # the page's press is that press
+    g.record(False, 7, "key", t=99.9)
+    assert g.refuse("mouse:50") == answer_guard.NOT_BOUND
+    assert g.refuse("any:0") == ""                           # a confirm dialog's answer, either kind
+    g.record(False, 7, "mouse", t=99.95)
+    for bad in ("", "mouse", "mouse:x", "mouse:-5", "pen:3", "mouse:99999"):
+        assert g.refuse(bad) == answer_guard.NOT_BOUND, bad
+    assert g.refuse("mouse:10") == ""
 
 
 def test_a_phone_answer_does_not_pass_the_window_guard(served):
@@ -462,11 +553,13 @@ def test_a_phone_answer_does_not_pass_the_window_guard(served):
     assert result["answer"] == "no"
 
 
-def call(app, method, path, body=None, token=True):
+def call(app, method, path, body=None, token=True, press=None):
     conn = http.client.HTTPConnection("127.0.0.1", app.port, timeout=10)
     headers = {"Host": f"127.0.0.1:{app.port}", "Content-Type": "application/json"}
     if token:
         headers["X-Cuse-Token"] = app.token
+    if press:
+        headers["X-Cuse-Press"] = press
     conn.request(method, path, body=None if body is None else json.dumps(body).encode(), headers=headers)
     r = conn.getresponse()
     status = r.status
@@ -482,15 +575,20 @@ def test_a_write_that_widens_the_gate_needs_the_persons_press_too(served):
     g.watching = True
     served.answer_guard = g
     before = call(served, "GET", "/api/policy")
+    remote_before = call(served, "GET", "/api/devices")
     for method, path, body in (("PUT", "/api/policy", {"rules": []}), ("PUT", "/api/settings", {"autonomy": "free"}),
-                               ("PUT", "/api/limits", {})):   # /api/policy/free: needs_press (not routed here yet)
-        status, data = call(served, method, path, body)
+                               ("PUT", "/api/limits", {}), ("PUT", "/api/devices/remote", {"on": True}),
+                               ("POST", "/api/devices/pair", {}), ("POST", "/api/trust", {"folder": "x", "kind": "hooks"}),
+                               ("PUT", "/api/channels/telegram", {"on": True})):
+        status, data = call(served, method, path, body, press="mouse:0")
         assert status == 409 and json.loads(data)["error"] == answer_guard.NO_PRESS, path
     assert call(served, "GET", "/api/policy") == before                 # nothing changed
+    assert call(served, "GET", "/api/devices") == remote_before
     assert call(served, "PUT", "/api/settings", {"ui": {"split": 0.5}})[0] != 409  # the page's own layout
-    g.record(False, 7, "mouse")                                          # the person's press
-    assert call(served, "GET", "/api/policy")[0] == 200
-    status, _ = call(served, "PUT", "/api/limits", {})
+    g.record(False, 7, "mouse")                                          # the person's press...
+    status, data = call(served, "PUT", "/api/limits", {})                # ...but no press bound on the page
+    assert status == 409 and json.loads(data)["error"] == answer_guard.NOT_BOUND
+    status, _ = call(served, "PUT", "/api/limits", {}, press="mouse:0")
     assert status != 409
 
 
@@ -552,7 +650,7 @@ def test_a_script_driving_the_card_by_ui_automation_cannot_answer(served, card):
     served.answer_guard = g
     th, result, rid = ask(served)
     replies = []
-    card.on_click = lambda: replies.append(post(served, f"/api/requests/{rid}", {"answer": "once"}))
+    card.on_click = lambda: replies.append(post(served, f"/api/requests/{rid}", {"answer": "once"}, press="mouse:0"))   # as if the page saw a press: the server alone decides
 
     button = auto.ControlFromHandle(card.button)
     button.GetInvokePattern().Invoke()                       # UI Automation, as a script would
@@ -585,7 +683,7 @@ def test_a_real_injected_click_on_the_card_cannot_answer(served, card):
     served.answer_guard = g
     th, result, rid = ask(served)
     replies = []
-    card.on_click = lambda: replies.append(post(served, f"/api/requests/{rid}", {"answer": "once"}))
+    card.on_click = lambda: replies.append(post(served, f"/api/requests/{rid}", {"answer": "once"}, press="mouse:0"))
     x, y = card.centre()
     if own.at_point(x, y) != card.button:
         pytest.skip("another window is over the card's button")
@@ -658,7 +756,7 @@ def test_the_shell_makes_the_overlay_as_designed():
     code = "\n".join(line.split("//")[0] for line in rs.splitlines())
     assert "token=" not in code and "?token" not in code
     assert code.count(".initialization_script(&token_script(") == 2
-    assert '"--header-token-only"' in code and "clear_traces(&dir.join(\"EBWebView\").join(\"Default\"))" in code
+    assert '"--header-token-only"' in code and "clear_traces(&dir.join(\"EBWebView\").join(\"Default\"), shell_log.as_deref())" in code
     for trace in ('"History"', '"Visited Links"', '"Cache"', '"Code Cache"', '"Sessions"'):
         assert trace in code, trace
     assert "location.origin === {o}" in code
@@ -713,6 +811,68 @@ console.log(JSON.stringify(out));
     assert out == [False, False, False, True, False, False, False, True, False, False, False, False, True, False]
 
 
+@pytest.mark.skipif(not NODE, reason="node is not installed")
+def test_a_write_carries_a_press_only_from_the_control_the_person_pressed(tmp_path):
+    """B2 of the second review: the person types in the chat box or clicks elsewhere, and within
+    the moment a script Invokes Save: Save's write carries no press. And a field a program set
+    spoils every write while it is on screen; an answer box a program filled is emptied."""
+    (tmp_path / "gesture.mjs").write_text((UI / "ui" / "gesture.js").read_text(encoding="utf-8"), encoding="utf-8")
+    out = run_node(tmp_path, """
+import { makeGesture, WITHIN } from './gesture.mjs';
+let t = 1000;
+const listeners = {};
+const target = { addEventListener: (k, f) => { (listeners[k] ||= []).push(f); } };
+const fire = (k, ev) => (listeners[k] || []).forEach((f) => f({ isTrusted: true, ...ev, type: k }));
+const el = (tagName, kids = [], extra = {}) => {
+  const n = { tagName, kids, isConnected: true, value: '', type: extra.type, own: {},
+    contains(o) { return o === this || kids.some((k) => k.contains(o)); },
+    closest() { return null; }, getAttribute(a) { return extra[a] ?? null; },
+    addEventListener(k, f) { (this.own[k] ||= []).push(f); },
+    emit(k, ev) { fire(k, { target: this, ...ev }); (this.own[k] || []).forEach((f) => f({ isTrusted: true, ...ev, type: k, target: this })); } };
+  return n;
+};
+const g = makeGesture(target, () => t);
+const span = el('SPAN');
+const save = el('BUTTON', [span]), x = el('BUTTON'), chat = el('TEXTAREA'), card = el('SECTION', [save]);
+const body = el('BODY', [card, x, chat]);
+const out = {};
+const press = (b, inner = b) => { fire('pointerdown', { target: inner }); fire('click', { target: b }); };
+
+press(save, span); out.bound = g.pressHeader();                         // the person clicked Save
+t += 10; fire('click', { target: save }); out.invokeAfterOwn = g.pressHeader();   // a 2nd click, no press: Invoke
+press(x); t += 5; fire('click', { target: save }); out.raceOther = g.pressHeader();  // person on X, script on Save
+chat.emit('keydown', { key: 'h' }); chat.emit('input', {}); fire('click', { target: save }); out.raceTyping = g.pressHeader();
+fire('pointerdown', { target: card }); fire('click', { target: save }); out.pressOnCard = g.pressHeader();
+fire('keydown', { key: 'ArrowDown', target: body }); fire('click', { target: save }); out.scrollKey = g.pressHeader();
+fire('keydown', { key: 'Enter', target: save }); out.enterOnSave = g.pressHeader();
+press(save, span); fire('change', { target: save, isTrusted: false }); out.pagesOwnEvent = g.pressHeader();
+t += WITHIN + 1; out.stale = g.pressHeader();
+press(save); out.confirmYes = (g.confirmByHand('sure?', () => true), g.pressHeader());
+out.confirmNoPress = (t += WITHIN + 1, g.confirmByHand('sure?', () => true), g.pressHeader());
+
+const field = el('INPUT', [], { type: 'text' });
+field.emit('keydown', { key: 'a' }); field.emit('input', {}); out.typed = g.pressHeader();
+t += 5000; field.emit('input', {}); press(save); out.tampered = g.pressHeader();   // a program set it
+field.isConnected = false; press(save); out.goneAgain = g.pressHeader();
+
+const box = el('TEXTAREA'); let cleared = 0;
+g.guardField(box, () => cleared++);
+box.emit('keydown', { key: 'o' }); box.value = 'ok'; box.emit('input', {}); out.boxTyped = [box.value, box.typedByHand()];
+t += 5000; box.value = 'rm -rf'; box.emit('input', {}); out.boxSet = [box.value, cleared];
+box.value = 'silent'; out.boxSilent = [box.typedByHand(), box.value, cleared];
+press(save); out.afterClear = g.pressHeader();
+console.log(JSON.stringify(out));
+""")
+    assert out["bound"] == "mouse:0"
+    assert out["invokeAfterOwn"] == "mouse:10"     # the same press, still within its moment: that is the person's Save
+    assert out["raceOther"] == "" and out["raceTyping"] == "" and out["pressOnCard"] == "" and out["scrollKey"] == ""
+    assert out["enterOnSave"] == "key:0" and out["pagesOwnEvent"] == "mouse:0" and out["stale"] == ""
+    assert out["confirmYes"] == "any:0" and out["confirmNoPress"] == ""
+    assert out["typed"] == "" and out["tampered"] == "tampered:0" and out["goneAgain"] == "mouse:0"
+    assert out["boxTyped"] == ["ok", True] and out["boxSet"] == ["", 1] and out["boxSilent"] == [False, "", 2]
+    assert out["afterClear"] == "mouse:0"
+
+
 def test_every_answer_button_in_the_app_asks_for_the_persons_press():
     """The run's approval, question and choice cards (S1), and the app's keys arm one button."""
     run = (UI / "views" / "run.js").read_text(encoding="utf-8")
@@ -722,11 +882,31 @@ def test_every_answer_button_in_the_app_asks_for_the_persons_press():
         assert "byHand(" in body, card
     app = (UI / "app.js").read_text(encoding="utf-8")
     assert "armKey(ev, b); b.click();" in app
+    # Every write from the page carries the press its handler was run by (one place: api.js).
+    api = (UI / "api.js").read_text(encoding="utf-8")
+    body = api.split("export async function api(", 1)[1].split("\n}\n", 1)[0]
+    assert body.index("pressHeader()") < body.index("await fetch(") and "'X-Cuse-Press'" in body
+    # Answer boxes a program filled are emptied; ticks it set are undone.
+    assert run.count("guardField(h(") == 2 and "typedByHand()" in run and "undoUnpressed" in run
+    settings = (UI / "views" / "settings.js").read_text(encoding="utf-8")
+    assert "confirmByHand(`Remove ${d.name}" in settings     # a dialog's yes carries the press (device removal)
+
+
+def test_a_forged_panel_file_never_makes_a_press_count(monkeypatch):
+    """Should-fix 3: panel.json is under RUNS_DIR, which a program the agent runs can write. It may
+    make the agent refuse more (the device layer), never make a press count (the answer guard)."""
+    monkeypatch.setattr(own, "_panel_pid", lambda: 4321)
+    assert 4321 in own.pids() and 4321 not in own.pids(panel=False)
+    import inspect
+    assert "is_own(p.hwnd, panel=False)" in inspect.getsource(AnswerGuard.refuse)
 
 
 @pytest.mark.skipif(not NODE, reason="node is not installed")
 def test_the_header_stream_reads_server_sent_events(tmp_path):
     (tmp_path / "api.mjs").write_text((UI / "api.js").read_text(encoding="utf-8"), encoding="utf-8")
+    (tmp_path / "ui").mkdir()
+    (tmp_path / "ui" / "gesture.js").write_text((UI / "ui" / "gesture.js").read_text(encoding="utf-8"), encoding="utf-8")
+    (tmp_path / "ui" / "package.json").write_text('{"type": "module"}', encoding="utf-8")
     out = run_node(tmp_path, """
 globalThis.location = { search: '', hash: '' };
 globalThis.__CUSE_TOKEN__ = 'abc';

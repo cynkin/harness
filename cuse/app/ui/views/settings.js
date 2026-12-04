@@ -9,6 +9,7 @@ import { toast, refreshInfo, closeSettings, setTheme, setReduceMotion } from '..
 import { skeleton, errorBox } from './run.js';
 import { showResult, openDiagnostics } from './sheets.js';
 import { qrMatrix } from '../vendor/qrcode.js';
+import { confirmByHand } from '../ui/gesture.js';
 
 const SECTIONS = [
   ['models', 'Models and keys', 'cpu'], ['permissions', 'Permissions', 'shield'], ['signins', 'Sign-ins', 'key'], ['devices', 'Devices', 'globe'], ['channels', 'Channels', 'send'], ['trust', 'Trust', 'shield'], ['limits', 'Limits', 'gauge'],
@@ -954,7 +955,7 @@ function deviceRow(d, kinds, reload) {
         d.password.set ? button('Clear', act(() => del(`/api/devices/${enc(d.id)}/password`), 'Phone password cleared'), { kind: 'quiet small' }) : null,
         d.password.locked ? button('Turn risky answers on again', act(() => post(`/api/devices/${enc(d.id)}/password/unlock`), 'Turned on'), { kind: 'quiet small' }) : null)),
     h('div', null, h('p', { class: 'small muted' }, 'Kinds this phone may allow with its password:'), h('div', { class: 'row' }, kindBoxes)),
-    h('div', { class: 'row' }, button('Remove', act(async () => { if (confirm(`Remove ${d.name}? It is cut off at once.`)) await del(`/api/devices/${enc(d.id)}`); }, ''), { kind: 'quiet small danger' })));
+    h('div', { class: 'row' }, button('Remove', act(async () => { if (confirmByHand(`Remove ${d.name}? It is cut off at once.`)) await del(`/api/devices/${enc(d.id)}`); }, ''), { kind: 'quiet small danger' })));
 }
 
 // --- Channels (docs/designs/reach.md 2): Telegram, set only here. The token goes in only. ---

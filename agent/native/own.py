@@ -18,14 +18,17 @@ What is a cuse window (is_own): its top-level window belongs to one of cuse's pr
     kept in CUSE_OWN_PIDS so helpers the server starts (the admin helper, the device worker)
     inherit it;
   - the cuse panel's process (agent/panel writes its pid in panel.json; a stale file, whose pid
-    now belongs to another program or a newer process, counts for nothing);
+    now belongs to another program or a newer process, counts for nothing). For refusing only:
+    the file is one a program could write, so the answer guard leaves the panel out (panel=False);
+    a forged file can make the agent refuse more, never make a press count;
   - a WebView2 process (msedgewebview2.exe) started by one of those (its popups).
 Never by title: anyone can copy a title.
 
-This is one layer of four. The others: the floating approval is excluded from screen capture;
-the server takes an answer from its windows only after the person's own click or key on a cuse
-window (cuse/app/answer_guard.py: input Windows marks as injected never counts); the page itself
-answers only a click whose pointer went down on that button (ui/ui/gesture.js).
+This is one layer of five (app-v4.md, Safety). The others: the floating approval is excluded from
+screen capture; the server takes an answer or a gate change from its windows only after the
+person's own click or key on a cuse window (cuse/app/answer_guard.py: input Windows marks as
+injected never counts); the page binds each press to the control it went to (ui/ui/gesture.js);
+the token is in no URL.
 
 `acting()` marks the time the agent's input is being sent: the answer guard refuses an answer
 that arrives meanwhile (busy()).
@@ -144,10 +147,12 @@ def _panel_pid() -> int:
         return 0
 
 
-def pids() -> set[int]:
-    """The processes whose windows are cuse's."""
+def pids(panel: bool = True) -> set[int]:
+    """The processes whose windows are cuse's. With panel=False, without the panel's: panel.json
+    is a file under RUNS_DIR that a program the agent runs could write, so it may only ever make
+    the agent refuse more (the device layer), never make a press count (answer_guard)."""
     out = {os.getpid()} | _claimed()
-    if (p := _panel_pid()):
+    if panel and (p := _panel_pid()):
         out.add(p)
     return out
 
@@ -215,13 +220,14 @@ def _title(hwnd) -> str:
     return buf.value
 
 
-def is_own(hwnd) -> bool:
+def is_own(hwnd, panel: bool = True) -> bool:
     """Is `hwnd`, or the top-level window it is part of, or that window's owner, cuse's? By the
-    process only: a title can be copied by anyone (an Explorer window on a folder named cuse)."""
+    process only: a title can be copied by anyone (an Explorer window on a folder named cuse).
+    panel=False leaves the cuse panel out (see pids)."""
     if not _win or not hwnd:
         return False
     hwnd = int(hwnd)
-    mine = pids()
+    mine = pids(panel)
     seen = set()
     for h in (hwnd, _user32.GetAncestor(hwnd, GA_ROOT), _user32.GetAncestor(hwnd, GA_ROOTOWNER)):
         if not h or h in seen:

@@ -1,6 +1,6 @@
 """The person's own press (docs/designs/app-v4.md, Safety): an answer to a request, or a write that
 widens what the agent may do, counts from cuse's windows only when the person's own hand just
-pressed on a cuse window.
+pressed the control that sent it.
 
 The agent must never answer its own approval. The device layer already refuses every input the
 agent's tools aim at a cuse window (agent/native/own.py). This is the layer behind it, for input
@@ -11,21 +11,30 @@ drives UI Automation):
   when, whether Windows marked it injected (SendInput, keybd_event, mouse_event, pyautogui: every
   program's input), and which window it went to (the window under the pointer, or the window in
   front for a key).
-- A guarded request (needs_press) is taken only when, among the presses that went to a cuse window
-  in the last WITHIN seconds, the latest is not injected and has not already been used. One press
-  carries one guarded request: a script racing the person's click wins at most that one, and the
-  person's own answer then fails where they see it. A posted message or a UI Automation Invoke
-  leaves no press at all and is refused; a synthetic click or key is injected and is refused.
+- The page sends a guarded request only from a control the person's press is bound to
+  (ui/ui/gesture.js), and says so in the X-Cuse-Press header: "mouse:<ms>" or "key:<ms>", the kind
+  of that press and how long ago it was. A request without it is refused: a UI Automation Invoke,
+  a value set by a program, or a control that sends on a change nobody pressed for.
+- The server then takes it only when, among the presses that went to a cuse window in the last
+  WITHIN seconds, the latest is of that kind, no older than the page's press (plus SLACK), not
+  injected, and has not already carried a request. One press carries one guarded request: a
+  script racing the person's click wins at most that one, and the person's own answer then fails
+  where they see it. A posted message or a UI Automation Invoke leaves no press at all; a
+  synthetic click or key is injected.
 - Never while the agent's own input is being sent (own.busy()).
 - Windows drops a low-level hook that is slow to return, without a word. Each check compares the
-  last input Windows saw (GetLastInputInfo) with the last event the hooks saw: if Windows saw
-  input the hooks missed, they are set again, and this request is refused as not watched.
+  last input Windows saw (GetLastInputInfo) with the last event the hooks saw (stamped with
+  GetTickCount inside the hook, not the event's own time, which an injector sets): if Windows saw
+  input the hooks missed, the old hooks are removed and set again (at most once in REHOOK_EVERY
+  seconds), and this request is refused.
 
-The guarded requests: POST /api/requests/{rid} (answers), and the writes that widen the gate:
-PUT /api/settings (except a body that only saves the window's layout, {"ui": ...}), anything under
-/api/policy, PUT /api/limits, /api/presets, /api/keys. A refused request changes nothing (409);
-the person presses again. Answers from a paired phone or Telegram do not come through here (they
-are the person's by their own proof, reach.md).
+The guarded requests (needs_press) are derived from the phone's classes (phone_router.CLASSES), so
+the two lists cannot drift: POST /api/requests/{rid} (answers); every write whose phone class is
+"password" or "laptop" (keys, sign-ins, policy, settings, limits, trust, Telegram, plugins,
+presets, every /api/devices* route, and any route nobody classified yet), except the few in
+EXEMPT, which change nothing the gate decides; and PUT /api/settings except a body that only saves
+the window's layout ({"ui": ...}). A refused request changes nothing (409); the person presses
+again. Answers from a paired phone do not come through here (their own proof, reach.md).
 
 Cost: input from assistive programs that inject it (the on-screen keyboard, voice control) is
 injected too and is refused here; such a person answers from the phone. If the hooks cannot be
@@ -34,49 +43,100 @@ set, no guarded request from a window is taken (fail closed): a request then run
 from __future__ import annotations
 
 import ctypes
-import re
 import sys
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 WITHIN = 3.0                    # seconds between the person's press and the request reaching here
+SLACK = 1.0                     # the hook's press may be this much older than the page says (delivery)
 KEEP = 512                      # presses kept (a fast typist elsewhere does not push the click out)
 MISSED_MS = 1500                # input Windows saw this long after the hooks' last event: hooks lost
+REHOOK_EVERY = 10.0             # seconds between two re-hooks at most
 PRESSES = frozenset({0x201, 0x204, 0x207, 0x20B})           # button downs: left, right, middle, X
 KEYS = frozenset({0x100, 0x104})                            # WM_KEYDOWN, WM_SYSKEYDOWN
 LLKHF_INJECTED, LLMHF_INJECTED = 0x10, 0x01
+WM_QUIT = 0x0012
+HEADER = "X-Cuse-Press"
 
 NOT_WATCHING = ("cuse could not confirm this came from you (it cannot watch for your click on "
                 "this PC). Answer from your phone, or restart cuse.")
 REWATCH = "cuse lost track of your clicks for a moment and is watching again. Press once more."
 AGENT_BUSY = "The agent was using the mouse or keyboard at that moment. Press again."
 NO_PRESS = "cuse did not see your click or key on its window. Press again."
+NOT_BOUND = "cuse did not see you press this button. Press it again."
+TAMPERED = ("A program changed a field on this page (not your typing or your press), so nothing was "
+            "sent. Close this page or card, open it again and make your change there.")
 INJECTED = ("That came from a program's input, not your own hand, so it was not taken. "
             "Press again.")
 
-# (method, path) that need the person's press. A body of only {"ui": ...} on /api/settings (the
-# saved layout, written by the page itself after a drag or a resize) does not.
-GUARDED = [
-    ("POST", re.compile(r"^/api/requests/[^/]+$")),
-    ("PUT", re.compile(r"^/api/settings$")),
-    ("*", re.compile(r"^/api/policy(/.*)?$")),
-    ("PUT", re.compile(r"^/api/limits$")),
-    ("*", re.compile(r"^/api/presets(/.*)?$")),
-    ("*", re.compile(r"^/api/keys(/.*)?$")),
-]
+# Writes the phone may not make (or makes only with its password) that change nothing the gate
+# decides; the window's own use of them is not guarded. Each with why.
+EXEMPT = {
+    ("POST", "/api/pick-folder"): "opens the folder dialog; the folder it gives is used by a guarded write",
+    ("POST", "/api/reveal"): "shows a folder in Explorer",
+    ("POST", "/api/sessions/{sid}/pane/open"): "opens the research pane's view",
+    ("POST", "/api/sessions/{sid}/pane/close"): "closes the research pane's view",
+    ("POST", "/api/sessions/{sid}/research/search"): "a search the person types in the research pane",
+    ("POST", "/api/sessions/{sid}/research/crawl"): "reads pages for the research pane",
+    ("POST", "/api/sessions/{sid}/research/crawl/{cid}/{act}"): "pauses or stops that reading",
+}
+
+
+def _route(method: str, path: str):
+    """(pattern, class) of the server's route for this request, or None."""
+    from . import server
+    from .phone_router import route_class
+    found = server.ROUTES.match_full(method, path)
+    if found is None:
+        return None
+    _, _, pattern = found
+    return pattern, route_class(method, pattern)
+
+
+def guarded(method: str, pattern: str) -> bool:
+    """Does a write to this route need the person's press (whatever its body)?"""
+    from .phone_router import OPEN
+    if method == "GET":
+        return False
+    if (method, pattern) == ("POST", "/api/requests/{rid}"):
+        return True
+    if (method, pattern) in EXEMPT:
+        return False
+    from .phone_router import route_class
+    cls = route_class(method, pattern)
+    return not callable(cls) and cls != OPEN        # "password" or "laptop"
 
 
 def needs_press(method: str, path: str, body) -> bool:
     if method == "GET":
         return False
-    for m, rx in GUARDED:
-        if (m == "*" or m == method) and rx.match(path):
-            if path == "/api/settings" and isinstance(body, dict) and body and set(body) <= {"ui"}:
-                return False
-            return True
-    return False
+    found = _route(method, path)
+    if found is None:
+        return False                                # no such route: 404 anyway
+    pattern, _ = found
+    if not guarded(method, pattern):
+        return False
+    if pattern == "/api/settings" and isinstance(body, dict) and body and set(body) <= {"ui"}:
+        return False                                # the page saving its own layout
+    return True
+
+
+def parse_press(header) -> tuple[str, float] | None:
+    """"mouse:120" -> ("mouse", 0.12); None when missing or malformed."""
+    if not isinstance(header, str) or ":" not in header:
+        return None
+    kind, _, age = header.partition(":")
+    if kind not in ("mouse", "key", "any"):         # any: the answer in a confirm dialog (gesture.js)
+        return None
+    try:
+        ms = float(age)
+    except ValueError:
+        return None
+    if not (0 <= ms <= WITHIN * 1000):
+        return None
+    return kind, ms / 1000
 
 
 @dataclass(frozen=True)
@@ -88,17 +148,11 @@ class Press:
     n: int = 0                  # its number, so one press is used once
 
 
-@dataclass
-class _Ticks:
-    seen: int = 0               # the hooks' last event, in GetTickCount ms
-    lock: threading.Lock = field(default_factory=threading.Lock)
-
-
 class AnswerGuard:
     """`own` is agent.native.own (tests hand in their own); `clock` is time.monotonic;
-    `last_input` gives GetLastInputInfo's tick (None: not known)."""
+    `last_input` gives GetLastInputInfo's tick (None: not known); `tick` gives GetTickCount."""
 
-    def __init__(self, own=None, clock=time.monotonic, within: float = WITHIN, last_input=None):
+    def __init__(self, own=None, clock=time.monotonic, within: float = WITHIN, last_input=None, tick=None):
         if own is None:
             from agent.native import own
         self.own, self.clock, self.within = own, clock, within
@@ -106,10 +160,14 @@ class AnswerGuard:
         self.watching = False
         self.used = 0                       # the number of the last press that carried a request
         self._n = 0
-        self._ticks = _Ticks()
+        self._seen = 0                      # the hooks' last event, in GetTickCount ms
         self._last_input = last_input if last_input is not None else _last_input_tick
+        self._tick = tick if tick is not None else _tick
         self._procs = ()
+        self._pump = None                   # (thread id, hooks) of the hooks now set
+        self._rehooked = -1e9
         self._lock = threading.Lock()
+        self._start_lock = threading.Lock()
 
     # -- what the hooks see
 
@@ -121,32 +179,47 @@ class AnswerGuard:
             self.saw(tick)
 
     def saw(self, tick: int) -> None:
-        """The hooks saw an event at `tick` (any event, moves included)."""
-        self._ticks.seen = int(tick) & 0xFFFFFFFF
+        """The hooks saw an event at `tick` (GetTickCount, taken in the hook)."""
+        self._seen = int(tick) & 0xFFFFFFFF
+
+    def injected_recently(self, seconds: float) -> bool:
+        """Did a program send a click or key anywhere on this PC in the last `seconds`?"""
+        now = self.clock()
+        with self._lock:
+            return any(p.injected and now - p.t <= seconds for p in self.presses)
 
     # -- the decision
 
-    def refuse_request(self, method: str, path: str, body) -> str:
-        """"" when the request may go on; else why not, for the person."""
-        return self.refuse() if needs_press(method, path, body) else ""
+    def refuse_request(self, method: str, path: str, body, press=None) -> str:
+        """"" when the request may go on; else why not, for the person. `press` is the page's
+        X-Cuse-Press header ("" or None when it sent none)."""
+        if not needs_press(method, path, body):
+            return ""
+        return self.refuse(press or "")
 
     def hooks_lost(self) -> bool:
         """Did Windows see input the hooks did not (they were dropped)?"""
         last = self._last_input()
-        seen = self._ticks.seen
+        seen = self._seen
         if last is None or not seen:
             return False
-        return ((int(last) - seen) & 0xFFFFFFFF) < 0x80000000 and ((int(last) - seen) & 0xFFFFFFFF) > MISSED_MS
+        gap = (int(last) - seen) & 0xFFFFFFFF
+        return gap < 0x80000000 and gap > MISSED_MS
 
-    def refuse(self) -> str:
+    def refuse(self, press: str | None = None) -> str:
+        """`press` is the page's header; None skips that check (the guard's own tests)."""
         if not self.watching:
             return NOT_WATCHING
         if self.hooks_lost():
-            self.watching = False
-            self.start()
+            if self.clock() - self._rehooked >= REHOOK_EVERY:
+                self._rehooked = self.clock()
+                self.start()
             return REWATCH if self.watching else NOT_WATCHING
         if self.own.busy():
             return AGENT_BUSY
+        if press is not None and press.startswith("tampered:"):
+            return TAMPERED                         # the page saw a field set by a program
+        page = parse_press(press) if press is not None else None
         now = self.clock()
         mine: dict[int, bool] = {}
         with self._lock:
@@ -155,7 +228,7 @@ class AnswerGuard:
                 if now - p.t > self.within:
                     break
                 if p.hwnd not in mine:
-                    mine[p.hwnd] = bool(self.own.is_own(p.hwnd))
+                    mine[p.hwnd] = bool(self.own.is_own(p.hwnd, panel=False))
                 if mine[p.hwnd]:
                     aimed = p
                     break
@@ -163,15 +236,35 @@ class AnswerGuard:
                 return NO_PRESS
             if aimed.injected:
                 return INJECTED
+            if press is not None:
+                if page is None:
+                    return NOT_BOUND        # the page saw no press bound to what sent this
+                kind, age = page
+                if (kind != "any" and aimed.kind != kind) or now - aimed.t > age + SLACK:
+                    return NOT_BOUND        # the page's press is not the hook's latest press
             self.used = aimed.n             # this press has carried its one request
         return ""
 
     # -- the hooks (Windows)
 
     def start(self) -> bool:
-        """Set the hooks on a thread of their own. True when they took."""
+        """Set the hooks on a thread of their own, removing any set before. True when they took."""
         if sys.platform != "win32":
             return False
+        with self._start_lock:
+            self._stop_pump()
+            return self._start()
+
+    def _stop_pump(self) -> None:
+        if self._pump is None:
+            return
+        tid, _ = self._pump
+        self._pump = None
+        user32 = ctypes.WinDLL("user32")
+        user32.PostThreadMessageW.argtypes = (ctypes.c_uint32, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t)
+        user32.PostThreadMessageW(tid, WM_QUIT, 0, 0)        # its pump unhooks both and ends
+
+    def _start(self) -> bool:
         from ctypes import wintypes as w
         user32, kernel32 = ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32")
         LRESULT, WPARAM, LPARAM = ctypes.c_ssize_t, ctypes.c_size_t, ctypes.c_ssize_t
@@ -186,6 +279,8 @@ class AnswerGuard:
         user32.GetForegroundWindow.restype = ctypes.c_void_p
         user32.GetMessageW.argtypes = (ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint)
         kernel32.GetModuleHandleW.restype = ctypes.c_void_p
+        tick = kernel32.GetTickCount
+        tick.restype = ctypes.c_uint32
 
         class Key(ctypes.Structure):
             _fields_ = [("vkCode", ctypes.c_uint32), ("scanCode", ctypes.c_uint32), ("flags", ctypes.c_uint32),
@@ -195,40 +290,46 @@ class AnswerGuard:
             _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long), ("mouseData", ctypes.c_uint32),
                         ("flags", ctypes.c_uint32), ("time", ctypes.c_uint32), ("dwExtraInfo", ctypes.c_size_t)]
 
-        # Kept to a few calls: every click and key on the machine waits on these.
+        # Kept to a few calls: every click and key on the machine waits on these. The tick is the
+        # hook's own (GetTickCount), never the event's time field, which the sender of input sets.
         def on_key(code, message, data):
             if code == 0:
-                e = ctypes.cast(data, ctypes.POINTER(Key)).contents
-                self.saw(e.time)
+                self.saw(tick())
                 if message in KEYS:
+                    e = ctypes.cast(data, ctypes.POINTER(Key)).contents
                     self.record(e.flags & LLKHF_INJECTED, user32.GetForegroundWindow() or 0, "key")
             return user32.CallNextHookEx(None, code, message, data)
 
         def on_mouse(code, message, data):
             if code == 0:
-                e = ctypes.cast(data, ctypes.POINTER(Mouse)).contents
-                self.saw(e.time)
+                self.saw(tick())
                 if message in PRESSES:
+                    e = ctypes.cast(data, ctypes.POINTER(Mouse)).contents
                     self.record(e.flags & LLMHF_INJECTED, user32.WindowFromPoint(w.POINT(e.x, e.y)) or 0, "mouse")
             return user32.CallNextHookEx(None, code, message, data)
 
         procs = (HOOKPROC(on_key), HOOKPROC(on_mouse))
-        self._procs = self._procs + procs                    # kept alive for the callbacks (old ones too)
+        self._procs = self._procs[-4:] + procs               # kept alive for the callbacks (the last ones too)
         took, ok = threading.Event(), []
 
         def pump():
             module = kernel32.GetModuleHandleW(None)
             hooks = [user32.SetWindowsHookExW(kind, proc, module, 0) for kind, proc in zip((13, 14), procs)]
-            ok.append(all(hooks))                            # WH_KEYBOARD_LL, WH_MOUSE_LL
+            ok.append((kernel32.GetCurrentThreadId(), hooks) if all(hooks) else None)
             took.set()
             msg = ctypes.create_string_buffer(64)
-            while user32.GetMessageW(msg, None, 0, 0) > 0:
-                pass
+            if all(hooks):
+                while user32.GetMessageW(msg, None, 0, 0) > 0:
+                    pass
+            for h in hooks:
+                if h:
+                    user32.UnhookWindowsHookEx(h)
 
         threading.Thread(target=pump, name="answer-guard", daemon=True).start()
-        self.watching = took.wait(2) and ok == [True]
+        self.watching = took.wait(2) and bool(ok) and ok[0] is not None
         if self.watching:
-            self.saw(_tick())
+            self._pump = ok[0]
+            self.saw(self._tick())
         return self.watching
 
 

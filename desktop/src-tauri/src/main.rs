@@ -104,14 +104,34 @@ fn token_script(origin: &str, token: &str) -> String {
 
 /// WebView2's history and caches for the app's pages, removed at start: an older cuse put the
 /// token in URLs, and no page's address needs keeping. Missing files are fine.
-fn clear_traces(profile: &std::path::Path) {
+fn clear_traces(profile: &std::path::Path, log: Option<&std::path::Path>) {
     for f in ["History", "History-journal", "Visited Links", "Top Sites", "Top Sites-journal",
               "Network Action Predictor", "Network Action Predictor-journal", "Current Session",
               "Last Session", "Current Tabs", "Last Tabs", "Favicons", "Favicons-journal"] {
-        let _ = std::fs::remove_file(profile.join(f));
+        trace_gone(&profile.join(f), std::fs::remove_file(profile.join(f)), log);
     }
     for d in ["Cache", "Code Cache", "Sessions", "Sessions_Encrypted", "EdgeSessions", "Service Worker"] {
-        let _ = std::fs::remove_dir_all(profile.join(d));
+        trace_gone(&profile.join(d), std::fs::remove_dir_all(profile.join(d)), log);
+    }
+}
+
+/// A trace that could not be removed (in use, no access) is written to the shell's log
+/// (shell.log beside server.log) and to stderr; a missing one is fine.
+fn trace_gone(path: &std::path::Path, result: std::io::Result<()>, log: Option<&std::path::Path>) {
+    use std::io::Write;
+    if let Err(e) = result {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            let line = format!("cuse: could not remove {}: {e}\n", path.display());
+            eprint!("{line}");
+            if let Some(log) = log {
+                if let Some(dir) = log.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log) {
+                    let _ = f.write_all(line.as_bytes());
+                }
+            }
+        }
     }
 }
 
@@ -258,15 +278,20 @@ fn start_server(exe: PathBuf, log: PathBuf, version: &str) -> Result<(Child, u16
     let stdout = child.stdout.take().expect("piped stdout");
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
+        // After the ready line it keeps reading (and drops what it reads), so the server never
+        // blocks on a full pipe.
+        let mut ready = false;
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if ready {
+                continue;
+            }
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim()) {
                 if let (Some(port), Some(token)) = (v["port"].as_u64(), v["token"].as_str()) {
                     let _ = tx.send((port as u16, token.to_string()));
-                    break;
+                    ready = true;
                 }
             }
         }
-        // Keep reading so the server never blocks on a full pipe.
     });
     match rx.recv_timeout(READY_TIMEOUT) {
         Ok((port, token)) => Ok((child, port, token)),
@@ -304,7 +329,8 @@ fn main() {
 
             let origin = format!("http://127.0.0.1:{port}");
             if let Ok(dir) = app.path().app_local_data_dir() {
-                clear_traces(&dir.join("EBWebView").join("Default"));
+                let shell_log = app.path().app_log_dir().map(|d| d.join("shell.log")).ok();
+                clear_traces(&dir.join("EBWebView").join("Default"), shell_log.as_deref());
             }
             let url: Url = format!("{origin}/").parse()?;
             WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))

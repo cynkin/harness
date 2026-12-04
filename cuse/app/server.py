@@ -283,7 +283,7 @@ class Handler(BaseHTTPRequestHandler):
             fn, params = route
             body = self._body() if method in ("POST", "PUT") else {}
             guard = getattr(self.app, "answer_guard", None)
-            if guard is not None and (why := guard.refuse_request(method, url.path, body)):
+            if guard is not None and (why := guard.refuse_request(method, url.path, body, self.headers.get("X-Cuse-Press"))):
                 return self._error(409, why)    # app-v4.md, Safety: answers and gate writes need the person's press
             result = fn(self.app, body=body, query=query, **params)
             if isinstance(result, Raw):
