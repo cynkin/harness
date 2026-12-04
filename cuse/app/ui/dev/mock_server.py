@@ -142,10 +142,10 @@ def _assistant(s, text, model="deepseek:deepseek-flash", secs=1.4):
                "completion": random.randint(60, 400), "reasoning": random.randint(0, 200)})
 
 
-def _tool(s, name, args, content, ok=True, changed=None, secs=0.0):
+def _tool(s, name, args, content, ok=True, changed=None, secs=0.0, data=None):
     s["clock"] += secs + 0.05
     _ev(s, "tool", call_id=f"call_{len(s['events'])}", name=name, args=args, content=content, ok=ok,
-        changed=changed, seconds=secs, data={})
+        changed=changed, seconds=secs, data=data or {})
 
 
 def _plan(s, steps):
@@ -220,23 +220,28 @@ def build_done(sid, started):
     _assistant(s, "Writing the two books to travel.txt.")
     _tool(s, "list_dir", {"path": WORKDIR}, "<data>\nnotes.md\nreports\\\n</data>")
     _tool(s, "write_file", {"path": WORKDIR + r"\travel.txt", "content": "Cheapest: The Road to Little Dribbling - £23.21\nMost expensive: A Year in Provence - £56.88\n"},
-          "Wrote 96 characters to travel.txt.", changed=True, secs=0.01)
-    _ev(s, "change", n=1, tool="write_file", paths=[WORKDIR + r"\travel.txt"])
+          "Wrote 96 characters to travel.txt.", changed=True, secs=0.01,
+          data={"path": WORKDIR + r"\travel.txt", "replaced": False})     # a new file: no backup, so no change record
     _tool(s, "read_file", {"path": WORKDIR + r"\travel.txt"}, "Cheapest: The Road to Little Dribbling - £23.21\nMost expensive: A Year in Provence - £56.88")
     _tool(s, "shell_run", {"command": "Get-Content travel.txt | Measure-Object -Line", "shell": "powershell", "timeout": 60},
           "<data>\nexit 0\nLines\n-----\n    2\n</data>", secs=1.21)
     _tool(s, "find_files", {"path": WORKDIR, "pattern": "*.txt"}, "travel.txt")
     _tool(s, "search_text", {"path": WORKDIR, "pattern": "Provence"}, "travel.txt:2: Most expensive: A Year in Provence - £56.88")
-    _tool(s, "edit_file", {"path": WORKDIR + r"\travel.txt", "old": " - ", "new": ": "}, "Edited travel.txt (2 replacements).", changed=True)
-    _ev(s, "change", n=2, tool="edit_file", paths=[WORKDIR + r"\travel.txt"])
+    _ev(s, "change", n=1, tool="edit_file", paths=[WORKDIR + r"\travel.txt"])
+    _tool(s, "edit_file", {"path": WORKDIR + r"\travel.txt", "old": "Cheapest: The Road to Little Dribbling - £23.21",
+                           "new": "Cheapest: The Road to Little Dribbling: £23.21 (Bill Bryson)"}, "Edited travel.txt.", changed=True,
+          data={"path": WORKDIR + r"\travel.txt"})
+    _ev(s, "change", n=2, tool="edit_file", paths=[WORKDIR + r"\notes.md"])
+    _tool(s, "edit_file", {"path": WORKDIR + r"\notes.md", "old": "## Books\n", "new": "## Books\n- Travel: cheapest and dearest in travel.txt\n"},
+          "Edited notes.md.", changed=True, data={"path": WORKDIR + r"\notes.md"})
     _tool(s, "delegate", {"task": "Check the two prices on the product pages and report any difference.", "toolsets": ["browser"], "model": "helper"},
           "Both prices match the product pages.", secs=6.4)
     _tool(s, "skill_view", {"name": "price-check"}, "Open each shop's search, read the first result's price, write a table.")
     _ev(s, "compaction", stage=1, stubs={"7": "[browser_open result of 495 characters, shortened to save room]"})
     _plan(s, [("Open books.toscrape.com and go to Travel", "done"), ("Collect every Travel title and price", "done"),
               ("Find the cheapest and the most expensive", "done"), ("Write travel.txt", "done")])
-    s["changes"] = [{"n": 1, "tool": "write_file", "paths": [WORKDIR + r"\travel.txt"], "when": started + 30},
-                    {"n": 2, "tool": "edit_file", "paths": [WORKDIR + r"\travel.txt"], "when": started + 41}]
+    s["changes"] = [{"n": 1, "tool": "edit_file", "paths": [WORKDIR + r"\travel.txt"], "when": started + 41},
+                    {"n": 2, "tool": "edit_file", "paths": [WORKDIR + r"\notes.md"], "when": started + 43}]
     finish(s, "done", "Travel has 11 books. The cheapest is \"The Road to Little Dribbling\" at £23.21 and the most expensive is "
                       "\"A Year in Provence (Provence #1)\" at £56.88. Both are in travel.txt in your working folder.")
     return s
@@ -669,9 +674,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._err(404, "no such endpoint")
         key = (method, p[0])
         if p[0] == "sessions" and len(p) >= 3 and p[2] == "tasks":     # W21 board
-            if method == "GET" and len(p) == 3:
-                return self._send(200, MOCK_TASKS)
+            if method == "GET" and len(p) == 3:     # the running run's sub-agents; other runs have none
+                return self._send(200, MOCK_TASKS if p[1] == "20261114-172000-aa00" else [])
             if method == "POST" and len(p) == 5:
+                if p[4] == "cancel":
+                    for t in MOCK_TASKS:
+                        if str(t["id"]) == p[3] and t["state"] in ("queued", "running", "waiting", "blocked"):
+                            t["state"] = "cancelled"
                 return self._send(200, {"ok": True})
         if p[0] == "processes":          # processes the agent started (held-processes.md)
             if method == "GET":

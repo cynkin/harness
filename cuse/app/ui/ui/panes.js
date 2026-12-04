@@ -156,6 +156,7 @@ export function createPanes({ main, panes, render, defaults, aliases = {}, initi
   /** A module's body, or its one-sentence empty state when it says it has nothing to show. */
   function paint(id) {
     const p = known.get(id), body = bodyOf(id);
+    heads(id);
     if (p?.empty && p.isEmpty?.()) { if (!body.firstChild?.classList?.contains('pn-empty')) clear(body, h('p', { class: 'pn-empty' }, p.empty)); return; }
     if (body.firstChild?.classList?.contains('pn-empty')) clear(body);
     render(id, body);
@@ -183,7 +184,7 @@ export function createPanes({ main, panes, render, defaults, aliases = {}, initi
       const p = known.get(id), on = id === g.active, n = p.badge?.() || '';
       const t = h('button', { class: `pn-mtab${on ? ' on' : ''}`, type: 'button', role: 'tab', 'aria-selected': String(on), 'aria-controls': `pn-${id}`, tabindex: on ? '0' : '-1',
         title: `${p.title}: drag to move`, dataset: { id }, onclick: () => activate(id, true) },
-      h('span', { class: 'pn-mtab-name' }, p.title), n ? h('span', { class: 'pn-n' }, n) : null);
+      h('span', { class: 'pn-mtab-name' }, p.title), h('span', { class: 'pn-n', hidden: !n }, n));
       t.addEventListener('pointerdown', (ev) => pressTab(ev, id, t));
       t.addEventListener('keydown', (ev) => {
         const d = { ArrowLeft: -1, ArrowRight: 1 }[ev.key];
@@ -197,11 +198,24 @@ export function createPanes({ main, panes, render, defaults, aliases = {}, initi
     const p = known.get(g.active);
     const head = h('div', { class: 'pn-head', dataset: { id: g.active } },
       h('div', { class: 'pn-mtabs', role: 'tablist', 'aria-label': g.tabs.length > 1 ? 'Modules here' : p.title }, tabs),
+      h('div', { class: 'pn-tools' }, p.tools?.() || null),
       h('button', { class: 'pn-x', type: 'button', 'aria-label': `Hide ${p.title}`, title: `Hide ${p.title} (the Layout menu shows it again)`, onclick: () => close(g.active) }, icon('x')));
     // The empty part of the header drags the module that shows.
-    head.addEventListener('pointerdown', (ev) => { if (!ev.target.closest('.pn-mtab, .pn-x')) pressTab(ev, g.active, head); });
+    head.addEventListener('pointerdown', (ev) => { if (!ev.target.closest('.pn-mtab, .pn-x, .pn-tools > *')) pressTab(ev, g.active, head); });
     const body = h('div', { class: 'pn-body' }, bodyOf(g.active));
     return h('section', { class: 'pn-group', dataset: { side, ci: String(ci), gi: String(gi) }, style: `flex-grow:${g.grow}` }, head, body);
+  }
+
+  /** A module's count beside its name and, when it is the one showing, its header tools (Undo all, the Log's filter), redrawn in place. */
+  function heads(id) {
+    const p = known.get(id);
+    if (!p) return;
+    const n = p.badge?.() || '';
+    for (const c of root.querySelectorAll(`.pn-mtab[data-id="${CSS.escape(id)}"] > .pn-n`)) { c.textContent = n; c.hidden = !n; }
+    const slot = root.querySelector(`.pn-head[data-id="${CSS.escape(id)}"] > .pn-tools`);
+    if (!slot) return;
+    const t = p.tools?.() || null;
+    if (t ? slot.firstChild !== t || slot.childNodes.length !== 1 : slot.firstChild) clear(slot, t);
   }
 
   // --- changes (each finds its target again after the tab leaves, so indexes never go stale) ---
@@ -571,7 +585,7 @@ export function createPanes({ main, panes, render, defaults, aliases = {}, initi
     /** A layout read after the panes were built (the server's ui.layout): shown, not saved again. */
     adopt(l) { const c = clean(l); if (c) { layout = c; build(); onLayout?.(); } },
     shown: shownIds,
-    refresh(id) { for (const x of shownIds()) if (!id || x === id) paint(x); },
+    refresh(id) { for (const x of shownIds()) if (!id || x === id) paint(x); if (id && !shownIds().includes(id)) heads(id); },
     rebuild: build,
     body: bodyOf,
     /** The layout, for tests. */

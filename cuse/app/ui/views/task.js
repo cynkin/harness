@@ -3,7 +3,7 @@
 // anything waiting on the person at its top, then the thread (your requests and notes, the agent's
 // answers, what it is doing now), then the composer. Steps, Technical, Files, Progress and Details
 // are panes beside or below it (ui/panes.js). No new task starts here.
-import { h, clear, button, duration, money, count, isLive, toMs, liveSeconds, clockTime, clip, basename, shortModel } from '../dom.js';
+import { h, clear, button, duration, money, count, isLive, toMs, liveSeconds, clockTime, basename, shortModel } from '../dom.js';
 import { icon } from '../icons.js';
 import { state, set, on, run as runOf, currentSession, touch, modeLabel, memo, base, MODES, MODE_CHIP, promptGlyph } from '../store.js';
 import { createSelect } from '../ui/select.js';
@@ -18,20 +18,23 @@ import { toast, loadRun, refreshSessions, openSettings, togglePinnedSession, ope
 import { confirmSheet, openPreview, sheet } from './sheets.js';
 import {
   verdictOf, planOf, lastEnd, totals, act, stopCurrent, addCheckpoint, removeRun, exportRun, menuButton,
-  approvalCard, questionCard, termBlock, updateBlocks, tickBlocks, refreshContext, meterInfo, kTokens, skeleton, errorBox, fail, timeOf, taskName, copy,
+  approvalCard, questionCard, termBlock, updateBlocks, tickBlocks, refreshContext, skeleton, errorBox, fail, timeOf, taskName, copy,
 } from './run.js';
 import { stepsGroup, rowsFor, noteLine } from './steps.js';
-import { createTechnical, detailsParts } from './technical.js';
-import { drawFiles, hasFiles } from './files.js';
+import { detailsParts } from './technical.js';
+import {
+  drawCost, drawChanges, changesTools, changesCount, changesEmpty, drawBackground, bgCount, bgEmpty, pollProcs, createLog,
+  openCompact, openDetails, openFiles, openProcesses,
+} from './modules.js';
 import { renderHome, takeGlide } from './home.js';
 import { mountCapsule, drawCapsule, keyLabel, shortTime, doing } from './capsule.js';
 import { artifactCard } from './artifacts.js';
 import { createResearch, offerChip } from './research.js';
 
-// The workspace modules (app-v4.md, section 6), in the order of Ctrl+1…5. Job 6 builds their real
-// contents; until then each shows the nearest panel there was: Cost and context = the Context and
-// Details panels, Changes = Files, Background = the background tasks and the processes, Log =
-// Technical. Research (research-pane.md) and Progress stay dockable modules as before.
+// The workspace modules (app-v4.md, section 6), in the order of Ctrl+1…5, drawn by views/modules.js.
+// What the old panels had beyond them is in Ctrl+K: the run's files and outputs (Files), Run
+// details (Details), Compact the context, and every process cuse started (Processes). Research
+// (research-pane.md) and Progress stay dockable modules as before.
 const PANES = [
   { id: 'cost', title: 'Cost and context', key: 'Ctrl+1' },
   { id: 'changes', title: 'Changes', key: 'Ctrl+2', empty: 'Nothing changed yet.' },
@@ -93,7 +96,7 @@ export function mountTask(root) {
   el.conv = h('section', { class: 'conv', 'aria-label': 'Conversation', tabindex: '-1' }, el.attn, el.scroll, el.jump, el.dock.root);
   el.panes = createPanes({
     main: el.conv, defaults: DEFAULT_LAYOUT, aliases: ALIASES, persist: writeLayout,
-    panes: PANES.map((p) => ({ ...p, badge: BADGES[p.id], isEmpty: EMPTY[p.id] })),
+    panes: PANES.map((p) => ({ ...p, badge: BADGES[p.id], tools: TOOLS[p.id], isEmpty: EMPTY[p.id] })),
     render: renderPane, onLayout: renderToggles,
   });
   // The saved layout is the server's ui.layout (ui/layout_store.js); it arrives after the first paint.
@@ -106,24 +109,30 @@ export function mountTask(root) {
   on(['current', 'view'], (st, keys) => { if (!keys.has('current') && base() === lastPlace) return; lastPlace = base(); render(); });
   on(['tab'], () => reveal(state.tab));
   on(['research'], () => views.research?.refresh());     // a crawl's progress, the person's research
-  on(['techTab'], () => views.technical?.draw());
+  on(['techTab'], () => views.log?.draw());
   on(['events'], onEvents);
-  // A message being typed on a card is not wiped by the next live row.
-  on(['tasks'], () => { renderHead(); if (!document.activeElement?.classList.contains('board-msg')) el.panes.refresh('background'); });
+  // A message being typed to a sub-agent is not wiped by the next live row (modules.js checks).
+  on(['tasks'], () => { renderHead(); el.panes.refresh('background'); });
   on(['pending'], () => { renderAttention(); renderHead(); el.dock.update(); schedule(); });
-  on(['delta'], () => { renderStream(); views.technical?.stream(); renderHead(); });
+  on(['delta'], () => { renderStream(); views.log?.stream(); renderHead(); });
   on(['shell'], () => {
     updateBlocks(); schedule();
-    if (el.panes.shown().includes('log')) views.technical?.sync();
-    // A command sent to the background ends Background's empty state.
-    if (el.panes.body('background').firstChild?.classList?.contains('pn-empty') && !EMPTY.background()) el.panes.refresh('background');
+    if (el.panes.shown().includes('log')) views.log?.sync();
+    // A command sent to the background shows in Background (and ends its empty state).
+    el.panes.refresh('background');
   });
   on(['sessions', 'runstatus'], () => { renderHead(); el.dock.update(); schedule(); });
   on(['view', 'current'], renderStripVisibility);
-  on(['ctx'], () => { el.dock.update(); renderHead(); views.technical?.ctx(); el.panes.refresh('cost'); });
-  on(['changes'], () => { if (shown) { el.panes.refresh('changes'); el.panes.rebuild(); } });
+  on(['ctx'], () => { el.dock.update(); renderHead(); el.panes.refresh('cost'); });
+  on(['changes'], () => { if (shown) el.panes.refresh('changes'); });
   on(['info'], () => { if (base() === 'run' && !state.current) drawHome(); });
   setInterval(tickBlocks, 1000);
+  // Background's times tick each second, and its processes are asked for again every 2 s.
+  setInterval(() => {
+    if (!shown || runOf(shown).load !== 'ready') return;
+    if (el.panes.shown().includes('background')) pollProcs(() => el.panes.refresh('background'));
+    el.panes.refresh('background');
+  }, 1000);
   setInterval(() => { const s = currentSession(); if (s && shown && isLive(runOf(shown).status || s.status)) { pollHandover(); renderHead(); renderNowAge(); } }, 1000);
 }
 
@@ -154,7 +163,7 @@ function render() {
   if (!state.current) { shown = null; drawCapsule(null); el.dock.update(); return drawHome(); }
   if (shown !== state.current) {
     shown = state.current;
-    views.research?.destroy(); seenRes = 0;
+    views.research?.destroy(); views.log?.destroy(); seenRes = 0;
     views = {}; cardFor.clear(); liveTerms.clear();
     el.stream = null; el.jump.hidden = true; headSig = '';
     el.head.classList.remove('shown');
@@ -286,8 +295,8 @@ function capsuleOf(r, s, v, status, name, secs) {
     const last = tools[tools.length - 1];
     const text = live ? doing(live, {}) : last ? doing(last.name, last.args) : 'Starting';
     const glyph = summarize(live || last?.name || '', live ? {} : last?.args, '').icon;
-    const bg = (r.tasks || []).filter((t) => ['running', 'waiting', 'blocked'].includes(t.state)).length
-      + [...r.shells.values()].filter((sh) => sh.background && !sh.done).length;
+    // The same count as Background's header: sub-agents, background commands and processes still going.
+    const bg = bgCount(shown);
     return { kind: 'running', glyph, text, step: Math.max(1, tools.length + (live ? 1 : 0)), bg };
   }
   if (k === 'done' || k === 'unsure' || k === 'doubt') {
@@ -325,7 +334,12 @@ export function layoutCommands() {
   return [...PANES.map((p) => {
     const on = el.panes.isOpen(p.id);
     return [`${on ? 'Hide' : 'Show'} ${p.title}`, p.key ? p.key.replace('+', ' ') : '', () => (on ? el.panes.close(p.id) : el.panes.reveal(p.id, { focus: false }))];
-  }), ['Reset layout', '', () => el.panes.reset()]];
+  }), ['Reset layout', '', () => el.panes.reset()],
+  // What the old panels had beyond the modules (Files, Details, Context, Processes).
+  ['Show the run’s files and outputs', '', () => openFiles(shown)],
+  ['Show the run details', '', () => openDetails(shown)],
+  ['Compact the context', '', () => openCompact(shown)],
+  ['Show every process cuse started', '', () => openProcesses()]];
 }
 
 function renderStripVisibility() {
@@ -404,43 +418,8 @@ function handoverPill(status) {
       : h('button', { class: 'handover-btn', type: 'button', onclick: () => act('pause') }, 'Take over'));
 }
 
-// --- processes the agent started (GET /api/processes, held-processes.md) ---
-// Every task's, newest first: running ones with Stop (by pid, only ones cuse started); ended
-// ones folded below. The pane refreshes every 2 s while it shows.
-let procTimer = null;
-let procCount = null;              // rows in the last answer, for Background's empty state
-async function drawProcesses(body) {
-  let rows;
-  try { rows = await get('/api/processes'); procCount = rows.length; }
-  catch (e) {
-    clear(body, h('p', { class: 'empty small muted' }, e.status === 404 ? 'The list of processes needs a newer cuse server.' : `The processes could not be loaded. ${e.message}`));
-    return;
-  }
-  const goalOf = (sid) => state.sessions.find((s) => s.id === sid)?.goal || sid;
-  const running = rows.filter((p) => p.state === 'running');
-  const ended = rows.filter((p) => p.state !== 'running').slice(0, 20);
-  const row = (p) => h('li', { class: `proc-row st-${p.state}` },
-    h('div', { class: 'proc-main' },
-      h('code', { class: 'mono proc-cmd', title: p.command }, p.command || `pid ${p.pid}`),
-      h('span', { class: 'small muted proc-sub' }, `pid ${p.pid} · ${p.started ? clockTime(p.started * 1000) : ''} · ${clip(goalOf(p.session), 60)}`)),
-    p.state === 'running'
-      ? button('Stop', async (ev) => {
-        ev.currentTarget.disabled = true;
-        try { const res = await post(`/api/processes/${enc(p.pid)}/stop`); toast(res.message || (res.stopped ? 'Stopped.' : 'Not stopped.'), res.stopped ? '' : 'error'); }
-        catch (e) { toast(e.message, 'error'); }
-        drawProcesses(body);
-      }, { kind: 'quiet small' })
-      : h('span', { class: 'small muted' }, p.state));
-  clear(body, h('div', { class: 'procs' },
-    running.length ? h('ul', { class: 'proc-list' }, running.map(row)) : h('p', { class: 'empty small muted' }, 'No process the agent started is running.'),
-    ended.length ? h('details', { class: 'proc-ended' }, h('summary', { class: 'small muted' }, `Ended (${ended.length})`), h('ul', { class: 'proc-list' }, ended.map(row))) : null));
-  clearTimeout(procTimer);
-  procTimer = setTimeout(() => { if (el.panes.shown().includes('background') && body.isConnected) drawProcesses(body); }, 2000);
-}
+// --- background tasks (W21): loaded once per run for the capsule's count and Background ---
 
-// --- background tasks (W21): the board and the strip's count ---
-
-const TASK_STATES = ['queued', 'running', 'waiting', 'blocked', 'done', 'failed', 'cancelled'];
 const tasksLoading = new Set();
 async function loadTasks(id) {
   const r = runOf(id);
@@ -451,72 +430,21 @@ async function loadTasks(id) {
   if (id === shown) { renderHead(); el.panes.refresh('background'); }
 }
 
-/** "3 tasks: 1 running, 2 done", or "" when the session has none. */
-function tasksLine(list) {
-  if (!list?.length) return '';
-  const n = {};
-  for (const t of list) n[t.state] = (n[t.state] || 0) + 1;
-  const parts = TASK_STATES.filter((k) => n[k]).map((k) => `${n[k]} ${k === 'waiting' ? 'waiting for you' : k}`);
-  return `${list.length} task${list.length === 1 ? '' : 's'}: ${parts.join(', ')}`;
-}
+// --- modules (views/modules.js) ---
 
-function boardPane(id) {
-  const list = runOf(id).tasks;
-  if (list === null) return skeleton(3);
-  if (!list.length) return h('p', { class: 'empty small muted' }, 'No background tasks in this run.');
-  const cols = TASK_STATES.filter((k) => list.some((t) => t.state === k) || ['queued', 'running', 'done'].includes(k));
-  return h('div', { class: 'board' }, cols.map((k) => {
-    const mine = list.filter((t) => t.state === k);
-    return h('section', { class: `board-col st-${k}`, 'aria-label': k },
-      h('h3', { class: 'board-head' }, k === 'waiting' ? 'waiting for you' : k, h('span', { class: 'num muted' }, String(mine.length))),
-      mine.map((t) => taskCard(id, t)));
-  }));
-}
-
-function taskCard(sid, t) {
-  const live = ['running', 'waiting', 'blocked'].includes(t.state);
-  const result = String(t.result || '').trim().split('\n').filter(Boolean).pop() || '';
-  const claims = Array.isArray(t.claims) ? t.claims : t.claims ? [String(t.claims)] : [];
-  // Message: a small field opens in the card; Enter sends, Escape closes. The words reach the
-  // task as the person's own note.
-  const field = h('input', { class: 'input board-msg', type: 'text', placeholder: 'Message to this task', 'aria-label': `Message to ${t.title || 'the task'}`, hidden: true });
-  field.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Escape') { field.hidden = true; return; }
-    if (ev.key !== 'Enter' || !field.value.trim()) return;
-    const text = field.value.trim();
-    post(`/api/sessions/${enc(sid)}/tasks/${enc(t.id)}/message`, { text }).then(() => { field.value = ''; field.hidden = true; toast('Message sent to the task'); }, (e) => toast(e.message, 'error'));
-  });
-  const msg = () => { field.hidden = !field.hidden; if (!field.hidden) field.focus(); };
-  const cancel = () => post(`/api/sessions/${enc(sid)}/tasks/${enc(t.id)}/cancel`).then(() => toast('Cancelling the task'), (e) => toast(e.message, 'error'));
-  return h('article', { class: 'board-card' },
-    h('div', { class: 'board-card-top' }, h('span', { class: 'board-agent small muted' }, t.agent || 'agent'), t.steps != null ? h('span', { class: 'num small muted' }, `${t.steps} steps`) : null),
-    h('p', { class: 'board-title' }, t.title || `Task ${t.id}`),
-    claims.length ? h('p', { class: 'board-claims small mono muted', title: claims.join('\n') }, claims.join(', ')) : null,
-    result ? h('p', { class: 'board-result small' }, result) : null,
-    live ? h('div', { class: 'board-acts' }, button('Message', msg, { kind: 'quiet small' }), button('Cancel', cancel, { kind: 'quiet small' })) : null,
-    live ? field : null);
-}
-
-// --- modules ---
-
-// Background, until job 6 builds it: the run's background tasks, then the processes the agent started.
-function drawBackground(body) {
-  let board = body.querySelector(':scope > .bg-board'), procs = body.querySelector(':scope > .bg-procs');
-  if (!board || !procs) { board = h('div', { class: 'bg-board' }); procs = h('div', { class: 'bg-procs' }); clear(body, board, procs); }
-  clear(board, boardPane(shown));
-  drawProcesses(procs);
-}
-
-// The header's count beside a module's name, and when a module shows its one-sentence empty state.
-const BADGES = { changes: () => { const n = shown && runOf(shown).changes?.length; return n ? String(n) : ''; } };
+// The header's count beside a module's name, its header tools, and when it shows its one-sentence empty state.
+const BADGES = {
+  changes: () => { const n = changesCount(shown); return n ? String(n) : ''; },
+  background: () => { const n = bgCount(shown); return n ? String(n) : ''; },
+};
+const TOOLS = {
+  changes: () => changesTools(shown, () => el.panes.refresh('changes')),
+  log: () => views.log?.tools() || null,
+};
 const ready = () => !!shown && runOf(shown).load === 'ready';
 const EMPTY = {
-  changes: () => ready() && !hasFiles(runOf(shown)),
-  background: () => {
-    if (!ready()) return false;
-    const r = runOf(shown);
-    return Array.isArray(r.tasks) && !r.tasks.length && ![...r.shells.values()].some((sh) => sh.background) && procCount === 0;
-  },
+  changes: () => ready() && changesEmpty(shown),
+  background: () => ready() && bgEmpty(shown),
   log: () => ready() && !runOf(shown).events.length,
 };
 
@@ -525,25 +453,26 @@ function renderPane(id, body) {
   const r = runOf(shown);
   if (r.load !== 'ready') { clear(body, skeleton(4)); return; }
   const s = currentSession();
+  const again = () => el.panes.refresh(id);
   if (id === 'progress') clear(body, progressSection(r, s));
-  else if (id === 'cost') { const p = detailsParts(shown); clear(body, h('div', { class: 'ctx-pane' }, p.ctx, p.usage)); }
-  else if (id === 'background') drawBackground(body);
-  else if (id === 'changes') drawFiles(shown, body);
+  else if (id === 'cost') drawCost(shown, body);
+  else if (id === 'background') { loadTasks(shown); drawBackground(shown, body, again); }
+  else if (id === 'changes') drawChanges(shown, body, again);
   else if (id === 'research') {
     if (!views.research) views.research = createResearch(shown);
     if (body.firstChild !== views.research.root) clear(body, views.research.root);
     views.research.draw();
   }
   else if (id === 'log') {
-    if (!views.technical) views.technical = createTechnical(shown);
-    if (body.firstChild !== views.technical.root) clear(body, views.technical.root);
-    views.technical.draw();
+    if (!views.log) views.log = createLog(shown, again);
+    if (body.firstChild !== views.log.root) clear(body, views.log.root);
+    views.log.draw();
   }
 }
 
 function inspect(seq) {
   el.panes.reveal('log', { focus: false });
-  requestAnimationFrame(() => views.technical?.focus(seq));
+  requestAnimationFrame(() => views.log?.focus(seq));
 }
 
 let atBottom = true;
@@ -563,7 +492,7 @@ function onEvents() {
   let again = false;
   for (; seenCtx < r.events.length; seenCtx++) if (['end', 'compaction'].includes(r.events[seenCtx].type)) again = true;
   if (again) refreshContext(shown); else el.dock.update();
-  if (el.panes.shown().includes('log')) views.technical?.sync();
+  if (el.panes.shown().includes('log')) views.log?.sync();
   if (views.research) for (; seenRes < r.events.length; seenRes++) views.research.event(r.events[seenRes]);
   else seenRes = r.events.length;
   renderHead();
@@ -944,47 +873,11 @@ function hoverFacts(r, s) {
 }
 const modelOf = (r, s) => s?.model || [...r.events].reverse().find((e) => e.type === 'assistant' && e.model)?.model || '';
 
-// The Context pane: the instrument on top, then Drop and Compact.
+// /context in the composer: Cost and context's own view, in the thread.
 function contextPane() {
-  const m = meterInfo(shown);
-  // The pane's own Context section holds the figure; the header's ring is the at-a-glance one.
-  void m;
-  return h('div', { class: 'ctx-pane' }, detailsParts(shown).ctx);
-}
-
-// The context meter: a slim bar, used / limit and the percentage; calm under 60 %, amber to
-// 85 %, red above. The tooltip breaks the context down (GET /api/sessions/{sid}/context).
-// The loop shortens old long results past half the limit and compacts when it is full.
-const KIND_WORDS = { system: 'System prompt', tools: 'Tools', person: 'Your messages', reminders: 'Reminders', assistant: 'Agent replies', tool_results: 'Tool results', summaries: 'Summaries' };
-function ctxBreakdown(id) {
-  const c = runOf(id).ctxData || {};
-  const parts = c.by_kind || {};
-  const lines = Object.entries(parts).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${KIND_WORDS[k] || k}: ${kTokens(v)}`);
-  return [...lines, 'Old long results are shortened past 50 %; compacts at 100 %.'].join('\n');
-}
-function meter(m, compact = false) {
-  const p = Math.min(100, Math.max(0, m.pct));
-  const step = m.pct > 85 ? ' bad' : m.pct >= 60 ? ' warn' : '';
-  // A small ring and the percentage; the tokens and the breakdown are in the hover card.
-  const C = 2 * Math.PI * 6.5;
-  // Built node by node: no HTML strings in this code (test_live_shell_ui).
-  const NS = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(NS, 'svg');
-  for (const [k, v] of [['viewBox', '0 0 16 16'], ['width', '16'], ['height', '16'], ['aria-hidden', 'true']]) svg.setAttribute(k, v);
-  for (const [cls, dash] of [['ring-bg', null], ['ring-fg', `${(C * p / 100).toFixed(2)} ${C.toFixed(2)}`]]) {
-    const c = document.createElementNS(NS, 'circle');
-    for (const [k, v] of [['cx', '8'], ['cy', '8'], ['r', '6.5'], ['class', cls]]) c.setAttribute(k, v);
-    if (dash) { c.setAttribute('stroke-dasharray', dash); c.setAttribute('transform', 'rotate(-90 8 8)'); }
-    svg.append(c);
-  }
-  const btn = h('button', {
-    class: `ctx-meter ring${step}${compact ? ' slim' : ''}`, type: 'button', title: `Context\n${count(m.used)} of ${count(m.limit)} tokens (${Math.round(m.pct)} %)\n\n${ctxBreakdown(shown)}`,
-    'aria-label': `Context ${Math.round(m.pct)} percent full, ${count(m.used)} of ${count(m.limit)} tokens. Open the context view`,
-    onclick: () => el.panes.reveal('cost'),
-  }, h('span', { class: 'ctx-ring' }), h('span', { class: 'ctx-meter-text num' }, `${Math.round(m.pct)}%`),
-  compact ? null : h('span', { class: 'ctx-meter-sub num' }, `${kTokens(m.used)} of ${kTokens(m.limit)} tokens`));
-  btn.querySelector('.ctx-ring').append(svg);
-  return btn;
+  const body = h('div', { class: 'cmd-ctx' });
+  drawCost(shown, body);
+  return body;
 }
 
 // --- the composer: a note to a running task, or the next request in this task ---

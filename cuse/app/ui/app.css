@@ -2892,3 +2892,122 @@ html.pn-dragging .tip, html.pn-dragging .pn-x { display: none; }
 .menu-item.menu-check { padding-left: 10px; gap: 10px; }
 .menu-tick { flex: none; width: 16px; height: 16px; display: grid; place-items: center; color: var(--text); }
 .menu-tick .icon { width: 14px; height: 14px; }
+
+/* ==== v4 modules (docs/designs/app-v4.md, section 6; views/modules.js; the target is dev/reference.html) ====
+   Cost and context, Changes, Background and Log. One line per row; a row's action takes its
+   value's place on hover or focus. Greys only; amber and red only through the status dots. */
+
+/* the header's tools: Undo all, the Log's filter */
+.pn-tools { flex: none; display: flex; align-items: center; min-width: 0; }
+.pn-tools:empty { display: none; }
+.pn-mtabs:has(+ .pn-tools:not(:empty)) { flex: 0 1 auto; }
+.pn-head:has(> .pn-tools:not(:empty)) { justify-content: space-between; }
+.pn-head > .pn-tools:not(:empty) { margin-left: auto; }
+.mod-head-act { all: unset; box-sizing: border-box; height: 24px; padding: 0 8px; border-radius: var(--r-chip); font: 400 12px/16px var(--font-text); color: var(--text-2); cursor: pointer; }
+.mod-head-act:hover { color: var(--text); background: var(--select); }
+.mod-head-act:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
+
+/* shared rows */
+.mod-empty { margin: 0; padding: 4px 0; font: 400 13px/20px var(--font-text); color: var(--text-3); }
+.mod-note { margin: 0 0 8px; font: 400 12px/16px var(--font-text); color: var(--text-3); }
+.mod-list { display: flex; flex-direction: column; }
+.mod-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; min-height: 32px; padding: 0 8px; margin: 0 -8px;
+  border-radius: var(--r-chip); font: 400 13px/20px var(--font-mono); font-variant-numeric: tabular-nums; color: var(--text-2); }
+.mod-row[tabindex] { cursor: pointer; }
+.mod-row:hover, .mod-row:focus-within { background: var(--select); }
+.mod-row:hover .mod-name, .mod-row:focus-within .mod-name { color: var(--text); }
+.mod-row:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
+.mod-name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-2); }
+.mod-sub { display: block; font: 400 12px/16px var(--font-text); color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mod-val { grid-column: -2; grid-row: 1; justify-self: end; font: 400 12px/16px var(--font-mono); color: var(--text-3); white-space: nowrap; }
+.mod-act { grid-column: -2; grid-row: 1; justify-self: end; height: 22px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: var(--r-chip);
+  background: var(--bg); color: var(--text); font: 400 12px/16px var(--font-text); white-space: nowrap; cursor: pointer; opacity: 0; }
+.mod-row:hover > .mod-act, .mod-row:focus-within > .mod-act { opacity: 1; }
+.mod-row.has-act:hover > .mod-val, .mod-row.has-act:focus-within > .mod-val { opacity: 0; }
+.mod-act:hover:not(:disabled) { border-color: var(--text-3); }
+.mod-act:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
+.mod-act:disabled { color: var(--text-3); cursor: default; }
+.mod-row.gone .mod-name, .mod-row.gone:hover .mod-name { color: var(--text-3); }
+.mod-link { all: unset; cursor: pointer; font: 400 12px/16px var(--font-text); color: var(--text-3); border-radius: 4px; }
+.mod-link:hover { color: var(--text); }
+.mod-link:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+
+/* Cost and context: used / limit, the bar in the grey ramp, the legend largest first */
+.mc-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.mc-big { font: 400 17px/24px var(--font-mono); font-variant-numeric: tabular-nums; color: var(--text); }
+.mc-of { color: var(--text-3); }
+.mc-pct { font: 400 12px/16px var(--font-mono); color: var(--text-3); }
+.mc-bar { display: flex; gap: 1px; height: 8px; margin: 10px 0 12px; border-radius: 4px; overflow: hidden; background: var(--surface-1); box-shadow: inset 0 0 0 1px var(--line); }
+.mc-bar > i { display: block; height: 100%; flex: none; }
+.mc-bar .r1, .mc-sw.r1 { background: var(--ramp-1); }
+.mc-bar .r2, .mc-sw.r2 { background: var(--ramp-2); }
+.mc-bar .r3, .mc-sw.r3 { background: var(--ramp-3); }
+.mc-bar .r4, .mc-sw.r4 { background: var(--ramp-4); }
+.mc-bar .r5, .mc-sw.r5 { background: var(--ramp-5); }
+.mc-bar .r6, .mc-sw.r6 { background: var(--ramp-6); }
+.mc-legend { display: grid; grid-template-columns: 8px minmax(0, 1fr) auto; gap: 4px 8px; align-items: center; font: 400 12px/16px var(--font-text); color: var(--text-2); }
+.mc-sw { width: 8px; height: 8px; border-radius: 2px; }
+.mc-val { font-family: var(--font-mono); color: var(--text-3); text-align: right; font-variant-numeric: tabular-nums; }
+.mc-sub { display: flex; justify-content: space-between; gap: 8px; margin: 16px 0 6px; font: 400 12px/16px var(--font-text); color: var(--text-3); }
+.mc-sub.mc-h { margin-top: 12px; }
+.mc-res { min-height: 28px; font-size: 12px; line-height: 16px; }
+.mc-links { display: flex; gap: 16px; margin-top: 16px; }
+.cmd-ctx { padding-top: 4px; max-width: 360px; }
+
+/* Changes */
+.ch-row .mod-val { font-size: 12px; }
+
+/* Background: a status dot before each row */
+.bg-row { grid-template-columns: 8px minmax(0, 1fr) auto; gap: 10px; }
+.bg-row > .fdot:not(.run):not(.needs):not(.bad):not(.paused) { box-shadow: inset 0 0 0 1px var(--line-strong); }
+.bg-row.two { min-height: 44px; }
+.bg-list .mod-empty + * { margin-top: 0; }
+.mod-empty + .bg-list { margin-top: 8px; }
+.bg-detail { margin: 0 0 8px 18px; padding: 4px 0 4px 12px; border-left: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; font: 400 12px/16px var(--font-text); color: var(--text-2); }
+.bg-detail p { margin: 0; }
+.bg-detail .input { height: 28px; font-size: 12px; }
+
+/* Log: one mono line per event; chips that show their state; a line opens to its detail */
+.lg-bar { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.lg-top:not([hidden]) { padding-bottom: 8px; }
+.lg-top .lg-bar { flex-wrap: wrap; }
+.lg-chips { display: flex; gap: 4px; flex: none; }
+.lg-chip { all: unset; box-sizing: border-box; height: 24px; padding: 0 8px; display: inline-flex; align-items: center; border-radius: var(--r-chip);
+  border: 1px solid var(--line); font: 400 12px/16px var(--font-mono); color: var(--text-3); cursor: pointer; text-decoration: line-through; text-decoration-color: var(--text-3); }
+.lg-chip[aria-pressed="true"] { background: var(--select); border-color: var(--line-strong); color: var(--text); text-decoration: none; }
+.lg-chip:hover { color: var(--text); }
+.lg-chip:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
+.lg-find { flex: 1 1 160px; min-width: 96px; max-width: 200px; height: 24px; display: flex; align-items: center; gap: 6px; padding: 0 8px;
+  border: 1px solid var(--line-strong); border-radius: var(--r-chip); color: var(--text-3); }
+.lg-find .icon { width: 12px; height: 12px; flex: none; }
+.lg-find:focus-within { border-color: var(--text-3); }
+.lg-box { all: unset; flex: 1; min-width: 0; font: 400 12px/16px var(--font-text); color: var(--text); }
+.lg-box::placeholder { color: var(--text-3); }
+.lg-box::-webkit-search-cancel-button { display: none; }
+.lg-list { display: flex; flex-direction: column; font: 400 12px/20px var(--font-mono); }
+.lg-line { all: unset; box-sizing: border-box; width: 100%; display: grid; grid-template-columns: 64px 96px minmax(0, 1fr); gap: 12px; padding: 0 8px; margin: 0 -8px;
+  border-radius: 4px; white-space: nowrap; font: 400 12px/20px var(--font-mono); font-variant-numeric: tabular-nums; }
+button.lg-line { cursor: pointer; width: calc(100% + 16px); }
+button.lg-line:hover, button.lg-line[aria-expanded="true"] { background: var(--select); }
+button.lg-line:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
+.lg-t, .lg-k { color: var(--text-3); overflow: hidden; text-overflow: ellipsis; }
+.lg-k.bad { color: var(--bad); }
+.lg-x { overflow: hidden; text-overflow: ellipsis; color: var(--text-2); }
+.lg-row.flash > .lg-line { background: var(--select); }
+.lg-body { padding: 6px 0 12px 76px; display: flex; flex-direction: column; gap: 8px; white-space: normal; font-family: var(--font-text); }
+.lg-more:not(:empty) { padding-bottom: 6px; }
+.lg-live:not(:empty) { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.lg-stream:not([hidden]) { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 12px; margin-top: 4px; }
+.lg-stream pre { margin: 0; white-space: pre-wrap; font: 400 12px/20px var(--font-mono); color: var(--text-3); max-height: 120px; overflow: hidden; }
+.lg ~ .mod-empty, .lg .mod-empty { padding-top: 8px; }
+
+/* the diff sheet */
+.df-sum { margin: 0; font: 400 13px/20px var(--font-text); color: var(--text-2); }
+.df-hunk { display: flex; flex-direction: column; gap: 4px; }
+.df-at { margin: 0; font: 400 12px/16px var(--font-mono); color: var(--text-3); }
+.df-code { margin: 0; padding: 8px 0; border: 1px solid var(--line); border-radius: var(--r-chip); background: var(--surface-1); max-height: 48vh; overflow: auto;
+  font: 400 12px/20px var(--font-mono); white-space: pre; }
+.df-l { display: block; padding: 0 12px; color: var(--text-2); }
+.df-l.add { background: var(--select); color: var(--text); }
+.df-l.del { color: var(--text-3); text-decoration: line-through; text-decoration-color: var(--line-strong); }
+.mod-sheet.wide { width: min(760px, calc(100vw - 32px)); }
