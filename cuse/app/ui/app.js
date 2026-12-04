@@ -4,7 +4,7 @@ import { icon } from './icons.js';
 import { state, set, on, touch, save, load, run as runOf, currentSession, memo, base, promptGlyph } from './store.js';
 import { get, post, enc, hasToken, openStream } from './api.js';
 import { applyChunk, stripUnsafe } from './term.js';
-import { mountTask, showHome, focusComposer } from './views/task.js';
+import { mountTask, showHome, focusComposer, toggleModule } from './views/task.js';
 import { mountBrowserPane } from './views/pane.js';
 import { stopCurrent, errorBox } from './views/run.js';
 import { mountNav, loadWorkspaces } from './views/nav.js';
@@ -479,6 +479,8 @@ function onKey(ev) {
   if (ctrl && !ev.shiftKey && !ev.altKey && k === 'j') { ev.preventDefault(); nextNeedsYou(); return; }
   if (ev.key === '?' && !ctrl && !ev.altKey && !typing()) { ev.preventDefault(); openShortcuts(); return; }
   if (ctrl && ev.shiftKey && k === 'h') { ev.preventDefault(); openHarness(); return; }
+  // Ctrl+1…5 show or hide the workspace modules (app-v4.md, section 6). No other key used them.
+  if (ctrl && !ev.altKey && !ev.shiftKey && /^[1-5]$/.test(ev.key) && base() === 'run' && state.current) { ev.preventDefault(); toggleModule(+ev.key); return; }
   if (ctrl && k === 'n') { ev.preventDefault(); openNewTask(); }
   else if (ctrl && k === 'f') { ev.preventDefault(); openPalette(); }
   else if (ev.altKey && !ctrl && /^[1-9]$/.test(ev.key) && base() === 'run' && state.current) {

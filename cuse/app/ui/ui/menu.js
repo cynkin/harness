@@ -1,5 +1,5 @@
 // A menu under a button ("..." and other action menus). Items: [label, fn, cls?, {kbd, hint}?],
-// a Node, or '-' for a rule. Keyboard: Enter, Space or Down opens on the first item, Up on the last;
+// a Node, or '-' for a rule; {checked: true|false} makes an on/off item with a tick. Keyboard: Enter, Space or Down opens on the first item, Up on the last;
 // Up/Down/Home/End move; letters jump; Esc closes and returns focus; Tab closes.
 // Shortcuts show at the right of an item so the menu teaches them.
 import { place, layer, onOutside, typeahead, keyChips } from './pop.js';
@@ -26,7 +26,7 @@ export function createMenu(label, items, opts = {}) {
   }
   let pop = null, stop = null;
   const find = typeahead();
-  const entries = () => (pop ? [...pop.querySelectorAll('[role=menuitem]:not([aria-disabled="true"])')] : []);
+  const entries = () => (pop ? [...pop.querySelectorAll('[role^=menuitem]:not([aria-disabled="true"])')] : []);
 
   function open(at = 0) {
     if (pop) return;
@@ -42,7 +42,16 @@ export function createMenu(label, items, opts = {}) {
       const mi = document.createElement('button');
       mi.type = 'button';
       mi.className = `menu-item${cls ? ` ${cls}` : ''}`;
-      mi.setAttribute('role', 'menuitem');
+      // {checked}: an item that is on or off (the Layout menu's modules), with a tick slot at its left.
+      const check = typeof more.checked === 'boolean';
+      mi.setAttribute('role', check ? 'menuitemcheckbox' : 'menuitem');
+      if (check) {
+        mi.setAttribute('aria-checked', String(more.checked));
+        mi.classList.add('menu-check');
+        const tick = document.createElement('span'); tick.className = 'menu-tick'; tick.setAttribute('aria-hidden', 'true');
+        if (more.checked) tick.append(icon('check'));
+        mi.append(tick);
+      }
       mi.tabIndex = -1;
       const main = document.createElement('span'); main.className = 'menu-item-text';
       const t = document.createElement('span'); t.textContent = text; main.append(t);

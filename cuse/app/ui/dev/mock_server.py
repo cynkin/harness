@@ -82,6 +82,28 @@ STATE = {
 }
 SAVED_KEYS = {"deepseek"}
 EFFORT = {"driver": "medium", "strong": None, "checker": None, "helper": None}
+# The workspace layout (app-v4.md, section 6: the settings key ui.layout). Kept in a file under
+# work/ as the real server keeps it in cuse.toml, so it survives a restart of the mock too.
+UI_FILE = REPO / "work" / "mock-ui-layout.json"
+
+
+def ui_settings() -> dict:
+    try:
+        return {"layout": json.loads(UI_FILE.read_text(encoding="utf-8"))}
+    except (OSError, ValueError):
+        return {"layout": None}
+
+
+def save_ui(ui) -> None:
+    if not isinstance(ui, dict) or "layout" not in ui:
+        return
+    if ui["layout"] is None:
+        UI_FILE.unlink(missing_ok=True)
+    elif isinstance(ui["layout"], dict):
+        UI_FILE.parent.mkdir(parents=True, exist_ok=True)
+        UI_FILE.write_text(json.dumps(ui["layout"]), encoding="utf-8")
+
+
 MEMORY = {"content": "# Memory\n\n- The person's name is Sam; he/him.\n- Reports go to Documents\\Reports as .txt.\n"
                      "- Prefer the hidden browser unless a site needs a login.\n"}
 SKILLS = {
@@ -749,7 +771,9 @@ class Handler(BaseHTTPRequestHandler):
                         EFFORT[role] = level
                     elif role in EFFORT and level == "default":
                         EFFORT[role] = None
-            return self._send(200, {**STATE["config"], "effort": EFFORT})
+                if "ui" in body:
+                    save_ui(body["ui"])
+            return self._send(200, {**STATE["config"], "effort": EFFORT, "ui": ui_settings()})
         if p[0] == "keys" and len(p) == 2:
             pr = next((x for x in STATE["providers"] if x["name"] == p[1]), None)
             if not pr:
@@ -1035,7 +1059,10 @@ def main():
     ap.add_argument("--port", type=int, default=8770)
     ap.add_argument("--latency", type=float, default=0.0, help="seconds added to each API answer")
     ap.add_argument("--first-run", action="store_true", help="start with no keys saved")
+    ap.add_argument("--fresh-layout", action="store_true", help="forget the saved workspace layout (work/mock-ui-layout.json)")
     a = ap.parse_args()
+    if a.fresh_layout:
+        UI_FILE.unlink(missing_ok=True)
     seed()
     LATENCY[0] = a.latency
     if a.first_run:

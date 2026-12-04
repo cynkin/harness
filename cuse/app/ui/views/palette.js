@@ -9,6 +9,7 @@ import { openShortcuts } from '../ui/shortcuts.js';
 import { sheet, openDiagnostics } from './sheets.js';
 import { stopCurrent, exportRun, previewOf, kindOf, kindGlyph, KIND_WORD } from './run.js';
 import { keyChips } from '../ui/pop.js';
+import { layoutCommands } from './task.js';
 
 // The second line without the state word the coloured label already says.
 function previewRest(s) {
@@ -42,13 +43,8 @@ function commands() {
     ['Open Harness', 'Ctrl Shift H', () => openHarness()],
     ['Show or hide the task list', 'Ctrl B', () => togglePanel('left')],
     cur ? ['Write to the task', 'Alt 1', () => openTab('overview')] : null,
-    cur ? ['Show the progress', 'Alt 2', () => openTab('progress')] : null,
-    cur ? ['Show the files', 'Alt 3', () => openTab('files')] : null,
-    cur ? ['Show the technical view', 'Alt 4', () => openTab('technical')] : null,
-    cur ? ['Show the usage', 'Alt 5', () => openTab('usage')] : null,
-    cur ? ['Show the context', 'Alt 6', () => openTab('context')] : null,
-    cur ? ['Show the research pane: browser, searches, crawls, data', 'Alt 9', () => openTab('research')] : null,
-    cur ? ['Reset the pane layout', '', () => { try { localStorage.removeItem('cuse.panes'); } catch { /* storage may be off */ } location.reload(); }] : null,
+    // The workspace modules: show or hide each (Ctrl+1…5), and Reset layout (app-v4.md, section 6).
+    ...(cur ? layoutCommands() : []),
     ['Zoom in', 'Ctrl =', () => zoomBy(1)],
     ['Zoom out', 'Ctrl -', () => zoomBy(-1)],
     ['Reset zoom', 'Ctrl 0', () => zoomBy(0)],

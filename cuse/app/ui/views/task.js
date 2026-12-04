@@ -9,6 +9,7 @@ import { state, set, on, run as runOf, currentSession, touch, modeLabel, memo, b
 import { createSelect } from '../ui/select.js';
 import { slashMenu, attachments } from '../ui/compose.js';
 import { createPanes } from '../ui/panes.js';
+import { readLayout, writeLayout } from '../ui/layout_store.js';
 import { md } from '../ui/markdown.js';
 import { openShortcuts } from '../ui/shortcuts.js';
 import { get, post, enc } from '../api.js';
@@ -27,22 +28,28 @@ import { mountCapsule, drawCapsule, keyLabel, shortTime, doing } from './capsule
 import { artifactCard } from './artifacts.js';
 import { createResearch, offerChip } from './research.js';
 
-// The side panes, and the tab names the rest of the app uses for them (state.tab, Alt+digits).
+// The workspace modules (app-v4.md, section 6), in the order of Ctrl+1…5. Job 6 builds their real
+// contents; until then each shows the nearest panel there was: Cost and context = the Context and
+// Details panels, Changes = Files, Background = the background tasks and the processes, Log =
+// Technical. Research (research-pane.md) and Progress stay dockable modules as before.
 const PANES = [
-  { id: 'progress', title: 'Progress', icon: 'list', key: 'Alt+2' },
-  { id: 'files', title: 'Files', icon: 'file', key: 'Alt+3' },
-  { id: 'technical', title: 'Technical', icon: 'terminal', key: 'Alt+4' },
-  { id: 'usage', title: 'Details', icon: 'gauge', key: 'Alt+5' },
-  { id: 'context', title: 'Context', icon: 'layers', key: 'Alt+6' },
-  { id: 'board', title: 'Board', icon: 'branch', key: 'Alt+7' },
-  { id: 'processes', title: 'Processes', icon: 'cpu', key: 'Alt+8' },
-  { id: 'research', title: 'Research', icon: 'research', key: 'Alt+9' },     // research-pane.md
+  { id: 'cost', title: 'Cost and context', key: 'Ctrl+1' },
+  { id: 'changes', title: 'Changes', key: 'Ctrl+2', empty: 'Nothing changed yet.' },
+  { id: 'background', title: 'Background', key: 'Ctrl+3', empty: 'Nothing running in the background.' },
+  { id: 'log', title: 'Log', key: 'Ctrl+4', home: 'bottom', empty: 'The run’s events appear here as it works.' },
+  { id: 'research', title: 'Research', key: 'Ctrl+5' },
+  { id: 'progress', title: 'Progress' },
 ];
+// The app's tab names (state.tab, Alt+digits) and the older pane names, as modules. A layout saved
+// with the older names keeps its arrangement under the new ones.
+const ALIASES = { files: 'changes', usage: 'cost', context: 'cost', details: 'cost', technical: 'log', board: 'background', processes: 'background' };
 // The steps live in the conversation now, so "activity" means the thread.
-export const TAB_PANE = { technical: 'technical', files: 'files', progress: 'progress', usage: 'usage', context: 'context', board: 'board', processes: 'processes', details: 'usage', research: 'research' };
+export const TAB_PANE = { ...ALIASES, progress: 'progress', research: 'research', cost: 'cost', changes: 'changes', background: 'background', log: 'log' };
+// One right column, 340 px: Cost and context above; Changes below, with Background as a tab beside it.
 const DEFAULT_LAYOUT = {
-  right: { size: 360, groups: [{ tabs: ['progress', 'files', 'usage', 'context', 'technical'], active: 'progress', grow: 1 }] },
-  bottom: { size: 260, groups: [] },
+  left: { size: 340, cols: [] },
+  right: { size: 340, cols: [{ grow: 1, groups: [{ tabs: ['cost'], active: 'cost', grow: 1 }, { tabs: ['changes', 'background'], active: 'changes', grow: 1 }] }] },
+  bottom: { size: 256, cols: [] },
 };
 const EFFORTS = [
   ['', 'Default', 'What Settings says for this model'],
@@ -78,17 +85,19 @@ export function mountTask(root) {
   el.scroll = h('div', { class: 'conv-scroll', onscroll: onScroll }, el.titleBox, el.thread);
   mountCapsule(document.getElementById('capsule'), document.getElementById('cap-layer'), {
     onJump: () => { el.scroll.scrollTo({ top: el.scroll.scrollHeight, behavior: calm() ? 'auto' : 'smooth' }); },
-    onBackground: () => el.panes.reveal('board'),
+    onBackground: () => el.panes.reveal('background'),
     onChange: () => { headSig = ''; renderHead(); },
   });
   el.jump = h('button', { class: 'jump', type: 'button', hidden: true, onclick: () => { el.scroll.scrollTop = el.scroll.scrollHeight; } }, icon('arrowDown'), h('span', null, 'Jump to latest'));
   el.dock = dock();
   el.conv = h('section', { class: 'conv', 'aria-label': 'Conversation', tabindex: '-1' }, el.attn, el.scroll, el.jump, el.dock.root);
   el.panes = createPanes({
-    main: el.conv, defaults: DEFAULT_LAYOUT,
-    panes: PANES.map((p) => (p.id === 'files' ? { ...p, badge: () => { const n = shown && runOf(shown).changes?.length; return n ? String(n) : ''; } } : p)),
+    main: el.conv, defaults: DEFAULT_LAYOUT, aliases: ALIASES, persist: writeLayout,
+    panes: PANES.map((p) => ({ ...p, badge: BADGES[p.id], isEmpty: EMPTY[p.id] })),
     render: renderPane, onLayout: renderToggles,
   });
+  // The saved layout is the server's ui.layout (ui/layout_store.js); it arrives after the first paint.
+  readLayout().then((l) => { if (l) el.panes.adopt(l); });
   el.live = h('div', { class: 'sr-only', 'aria-live': 'polite', 'aria-atomic': 'true' });
   el.ws = h('section', { class: 'ws', 'aria-label': 'Task' }, el.panes.root);
   root.append(el.home, el.ws, el.live);
@@ -100,14 +109,19 @@ export function mountTask(root) {
   on(['techTab'], () => views.technical?.draw());
   on(['events'], onEvents);
   // A message being typed on a card is not wiped by the next live row.
-  on(['tasks'], () => { renderHead(); if (!document.activeElement?.classList.contains('board-msg')) el.panes.refresh('board'); });
+  on(['tasks'], () => { renderHead(); if (!document.activeElement?.classList.contains('board-msg')) el.panes.refresh('background'); });
   on(['pending'], () => { renderAttention(); renderHead(); el.dock.update(); schedule(); });
   on(['delta'], () => { renderStream(); views.technical?.stream(); renderHead(); });
-  on(['shell'], () => { updateBlocks(); schedule(); if (el.panes.shown().includes('technical')) views.technical?.sync(); });
+  on(['shell'], () => {
+    updateBlocks(); schedule();
+    if (el.panes.shown().includes('log')) views.technical?.sync();
+    // A command sent to the background ends Background's empty state.
+    if (el.panes.body('background').firstChild?.classList?.contains('pn-empty') && !EMPTY.background()) el.panes.refresh('background');
+  });
   on(['sessions', 'runstatus'], () => { renderHead(); el.dock.update(); schedule(); });
   on(['view', 'current'], renderStripVisibility);
-  on(['ctx'], () => { el.dock.update(); renderHead(); views.technical?.ctx(); el.panes.refresh('context'); });
-  on(['changes'], () => { if (shown) { el.panes.refresh('files'); el.panes.rebuild(); } });
+  on(['ctx'], () => { el.dock.update(); renderHead(); views.technical?.ctx(); el.panes.refresh('cost'); });
+  on(['changes'], () => { if (shown) { el.panes.refresh('changes'); el.panes.rebuild(); } });
   on(['info'], () => { if (base() === 'run' && !state.current) drawHome(); });
   setInterval(tickBlocks, 1000);
   setInterval(() => { const s = currentSession(); if (s && shown && isLive(runOf(shown).status || s.status)) { pollHandover(); renderHead(); renderNowAge(); } }, 1000);
@@ -285,16 +299,33 @@ function capsuleOf(r, s, v, status, name, secs) {
 
 const iconBtn = (ic, label, fn, cls = '') => h('button', { class: `strip-btn ${cls}`.trim(), type: 'button', 'aria-label': label.replace(/ \(.*\)$/, ''), title: label, onclick: fn }, icon(ic));
 
-// The one Layout button (app-v4.md, section 2; the eight pane icons are gone): a menu that shows
-// or hides each pane, with its key, and resets the layout. Job 5 turns the panes into modules.
+// The one Layout button (app-v4.md, sections 2 and 6): every module with a tick when it is in the
+// layout (choosing it shows or hides it), its key, and Reset layout.
 function renderToggles() {
   if (!el.toggles) return;
-  const shownNow = el.panes ? el.panes.shown() : [];
   const items = [...PANES.map((p) => {
-    const on = shownNow.includes(p.id);
-    return [`${on ? 'Hide' : 'Show'} ${p.title}`, () => (on ? el.panes.close(p.id) : el.panes.reveal(p.id, { focus: false })), on ? 'on' : '', { kbd: p.key }];
-  }), '-', ['Reset the layout', () => el.panes.reset()]];
-  clear(el.toggles, menuButton('Layout', items, { iconOnly: true, icon: 'layout', title: 'Layout: show or hide panes' }));
+    const on = !!el.panes?.isOpen(p.id);
+    const hint = on && el.panes.isFolded(p.id) ? 'Folded away while the window is this narrow' : '';
+    return [p.title, () => (on ? el.panes.close(p.id) : el.panes.reveal(p.id, { focus: false })), '', { kbd: p.key, checked: on, hint }];
+  }), '-', ['Reset layout', () => el.panes.reset()]];
+  clear(el.toggles, menuButton('Layout', items, { iconOnly: true, icon: 'layout', title: 'Layout: show or hide modules' }));
+}
+
+/** Ctrl+1…5: the nth module shows (or comes to the front of its group), or hides when it shows. */
+export function toggleModule(n) {
+  const p = PANES.filter((x) => x.key)[n - 1];
+  if (!p || !shown || !el.panes) return;
+  if (el.panes.isOpen(p.id) && !el.panes.shown().includes(p.id)) el.panes.reveal(p.id, { focus: false });
+  else el.panes.toggle(p.id);
+}
+
+/** The modules for the command palette (Ctrl+K): show or hide each, and Reset layout. */
+export function layoutCommands() {
+  if (!el.panes || !shown) return [];
+  return [...PANES.map((p) => {
+    const on = el.panes.isOpen(p.id);
+    return [`${on ? 'Hide' : 'Show'} ${p.title}`, p.key ? p.key.replace('+', ' ') : '', () => (on ? el.panes.close(p.id) : el.panes.reveal(p.id, { focus: false }))];
+  }), ['Reset layout', '', () => el.panes.reset()]];
 }
 
 function renderStripVisibility() {
@@ -377,9 +408,10 @@ function handoverPill(status) {
 // Every task's, newest first: running ones with Stop (by pid, only ones cuse started); ended
 // ones folded below. The pane refreshes every 2 s while it shows.
 let procTimer = null;
+let procCount = null;              // rows in the last answer, for Background's empty state
 async function drawProcesses(body) {
   let rows;
-  try { rows = await get('/api/processes'); }
+  try { rows = await get('/api/processes'); procCount = rows.length; }
   catch (e) {
     clear(body, h('p', { class: 'empty small muted' }, e.status === 404 ? 'The list of processes needs a newer cuse server.' : `The processes could not be loaded. ${e.message}`));
     return;
@@ -403,7 +435,7 @@ async function drawProcesses(body) {
     running.length ? h('ul', { class: 'proc-list' }, running.map(row)) : h('p', { class: 'empty small muted' }, 'No process the agent started is running.'),
     ended.length ? h('details', { class: 'proc-ended' }, h('summary', { class: 'small muted' }, `Ended (${ended.length})`), h('ul', { class: 'proc-list' }, ended.map(row))) : null));
   clearTimeout(procTimer);
-  procTimer = setTimeout(() => { if (el.panes.shown().includes('processes') && body.isConnected) drawProcesses(body); }, 2000);
+  procTimer = setTimeout(() => { if (el.panes.shown().includes('background') && body.isConnected) drawProcesses(body); }, 2000);
 }
 
 // --- background tasks (W21): the board and the strip's count ---
@@ -416,7 +448,7 @@ async function loadTasks(id) {
   tasksLoading.add(id);
   try { r.tasks = await get(`/api/sessions/${enc(id)}/tasks`); } catch { r.tasks = []; }
   tasksLoading.delete(id);
-  if (id === shown) { renderHead(); el.panes.refresh('board'); }
+  if (id === shown) { renderHead(); el.panes.refresh('background'); }
 }
 
 /** "3 tasks: 1 running, 2 done", or "" when the session has none. */
@@ -465,7 +497,28 @@ function taskCard(sid, t) {
     live ? field : null);
 }
 
-// --- panes ---
+// --- modules ---
+
+// Background, until job 6 builds it: the run's background tasks, then the processes the agent started.
+function drawBackground(body) {
+  let board = body.querySelector(':scope > .bg-board'), procs = body.querySelector(':scope > .bg-procs');
+  if (!board || !procs) { board = h('div', { class: 'bg-board' }); procs = h('div', { class: 'bg-procs' }); clear(body, board, procs); }
+  clear(board, boardPane(shown));
+  drawProcesses(procs);
+}
+
+// The header's count beside a module's name, and when a module shows its one-sentence empty state.
+const BADGES = { changes: () => { const n = shown && runOf(shown).changes?.length; return n ? String(n) : ''; } };
+const ready = () => !!shown && runOf(shown).load === 'ready';
+const EMPTY = {
+  changes: () => ready() && !hasFiles(runOf(shown)),
+  background: () => {
+    if (!ready()) return false;
+    const r = runOf(shown);
+    return Array.isArray(r.tasks) && !r.tasks.length && ![...r.shells.values()].some((sh) => sh.background) && procCount === 0;
+  },
+  log: () => ready() && !runOf(shown).events.length,
+};
 
 function renderPane(id, body) {
   if (!shown) { clear(body); return; }
@@ -473,17 +526,15 @@ function renderPane(id, body) {
   if (r.load !== 'ready') { clear(body, skeleton(4)); return; }
   const s = currentSession();
   if (id === 'progress') clear(body, progressSection(r, s));
-  else if (id === 'usage') clear(body, detailsParts(shown).usage);
-  else if (id === 'context') clear(body, contextPane());
-  else if (id === 'board') clear(body, boardPane(shown));
-  else if (id === 'processes') drawProcesses(body);
-  else if (id === 'files') drawFiles(shown, body);
+  else if (id === 'cost') { const p = detailsParts(shown); clear(body, h('div', { class: 'ctx-pane' }, p.ctx, p.usage)); }
+  else if (id === 'background') drawBackground(body);
+  else if (id === 'changes') drawFiles(shown, body);
   else if (id === 'research') {
     if (!views.research) views.research = createResearch(shown);
     if (body.firstChild !== views.research.root) clear(body, views.research.root);
     views.research.draw();
   }
-  else if (id === 'technical') {
+  else if (id === 'log') {
     if (!views.technical) views.technical = createTechnical(shown);
     if (body.firstChild !== views.technical.root) clear(body, views.technical.root);
     views.technical.draw();
@@ -491,7 +542,7 @@ function renderPane(id, body) {
 }
 
 function inspect(seq) {
-  el.panes.reveal('technical', { focus: false });
+  el.panes.reveal('log', { focus: false });
   requestAnimationFrame(() => views.technical?.focus(seq));
 }
 
@@ -512,7 +563,7 @@ function onEvents() {
   let again = false;
   for (; seenCtx < r.events.length; seenCtx++) if (['end', 'compaction'].includes(r.events[seenCtx].type)) again = true;
   if (again) refreshContext(shown); else el.dock.update();
-  if (el.panes.shown().includes('technical')) views.technical?.sync();
+  if (el.panes.shown().includes('log')) views.technical?.sync();
   if (views.research) for (; seenRes < r.events.length; seenRes++) views.research.event(r.events[seenRes]);
   else seenRes = r.events.length;
   renderHead();
@@ -528,7 +579,7 @@ function schedule() {
     queued = false;
     if (!shown || runOf(shown).load !== 'ready') return;
     renderThread();
-    el.panes.refresh('progress'); el.panes.refresh('usage');
+    el.panes.refresh('progress'); el.panes.refresh('cost');
   });
 }
 
@@ -929,7 +980,7 @@ function meter(m, compact = false) {
   const btn = h('button', {
     class: `ctx-meter ring${step}${compact ? ' slim' : ''}`, type: 'button', title: `Context\n${count(m.used)} of ${count(m.limit)} tokens (${Math.round(m.pct)} %)\n\n${ctxBreakdown(shown)}`,
     'aria-label': `Context ${Math.round(m.pct)} percent full, ${count(m.used)} of ${count(m.limit)} tokens. Open the context view`,
-    onclick: () => el.panes.reveal('context'),
+    onclick: () => el.panes.reveal('cost'),
   }, h('span', { class: 'ctx-ring' }), h('span', { class: 'ctx-meter-text num' }, `${Math.round(m.pct)}%`),
   compact ? null : h('span', { class: 'ctx-meter-sub num' }, `${kTokens(m.used)} of ${kTokens(m.limit)} tokens`));
   btn.querySelector('.ctx-ring').append(svg);

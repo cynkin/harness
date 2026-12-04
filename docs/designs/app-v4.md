@@ -289,6 +289,9 @@ its body brings cuse to the front. It closes when the request is answered anywhe
    screens in `docs/screens/app-v4-job4/`).* Prompt lines, step groups, done and failed endings,
    composer, glyph setting.
 5. **Workspace engine (Opus).** Docking, tabs, splits, snapping, limits, `ui.layout` persistence.
+   *Built 4 Dec (`ui/panes.js`, `ui/layout_store.js`; screens in `docs/screens/app-v4-job5/`).
+   Side docks fold away (left first) when the window cannot fit them. Server side of `ui.layout`
+   (`store.py`) pending; until then the layout stays in browser storage.*
 6. **Modules (Sonnet, one job each).** Cost and context, Changes, Background, Log. The Screen
    module is its own job (Opus): it moves `views/pane.js` into the docks, shares the frame stream
    with the capsule, and adds the stage and the FLIP moves. No change to `cuse/app/pane.py`.

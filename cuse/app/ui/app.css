@@ -2196,15 +2196,8 @@ h1, h2, h3 { font-family: var(--display); letter-spacing: -.005em; }
 .attach-tile .attach-x { top: 5px; right: 5px; width: 20px; height: 20px; }
 .attach-chips[hidden] { display: none; }
 .attach-chips { margin: 0; }
-/* Stacked panes take their full height; only the column scrolls (one scrollbar). */
-.pn-col:has(> .pn-group ~ .pn-group) > .pn-group { flex: none !important; height: auto; min-height: 0; }
-.pn-col:has(> .pn-group ~ .pn-group) > .pn-gsplit { display: none; }
-.pn-col:has(> .pn-group ~ .pn-group) .pn-body,
-.pn-col:has(> .pn-group ~ .pn-group) .pn-pane,
-.pn-col:has(> .pn-group ~ .pn-group) .pn-body { flex: none; }
-.pn-col:has(> .pn-group ~ .pn-group) .pn-pane, .pn-col:has(> .pn-group ~ .pn-group) .pn-pane * { max-height: none; overflow-y: visible; }
-.pn-col:has(> .pn-group ~ .pn-group) .pn-pane pre, .pn-col:has(> .pn-group ~ .pn-group) .pn-pane .term-out { overflow-x: auto; }
-.pn-col:has(> .pn-group ~ .pn-group) .pn-pane { position: static; inset: auto; height: auto; }
+/* (Stacked panes used to take their natural height here; in v4 groups share a column by their
+   splitters, see "v4 workspace" at the end.) */
 
 /* Updates: a dismissable banner, or a screen over everything for a required update. */
 .upd-banner { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 60; display: flex; align-items: center; gap: 10px; max-width: min(720px, calc(100vw - 32px)); padding: 8px 8px 8px 14px; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--bg-raised); box-shadow: var(--shadow); font-size: 13px; }
@@ -2826,3 +2819,76 @@ html.desktop-chrome:not(.chrome-preview) .fbar, html.desktop-chrome:not(.chrome-
 .glyph-opt:hover { color: var(--text); }
 .glyph-opt.on { background: var(--select); border-color: var(--text); color: var(--text); }
 .glyph-opt:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+
+/* ==== v4 workspace (docs/designs/app-v4.md, section 6; the target is dev/reference.html?state=docked) ====
+   Three docks around the conversation: left, right, below. Each module has a 32 px header (its
+   name in 12 px --text-2; the header is the drag handle) over its body. Sizes come from
+   ui/panes.js, which keeps the conversation at 560 px and each module at 280 px. */
+.pn-root { background: var(--bg); }
+.pn-mainwrap { min-width: 0; }
+.pn-dock { background: var(--bg); }
+.pn-root > .pn-dock.pn-left { width: var(--pn-left, 340px); flex: none; }
+.pn-root > .pn-dock.pn-right, .pn-root > .pn-dock.pn-right.pn-row { width: var(--pn-right, 340px); flex: none; }
+.pn-mainwrap > .pn-dock.pn-bottom { height: min(var(--pn-bottom, 256px), 60%); flex: none; }
+.pn-root > .pn-folded { display: none; }
+.pn-dock .pn-col { min-width: 0; overflow: hidden; display: flex; flex-direction: column; }
+.pn-dock .pn-col > .pn-group { flex: 1 1 0; min-height: 120px; border-top: 0; }
+.pn-col > .pn-group + .pn-group, .pn-col > .pn-gsplit + .pn-group { border-top: 0; }
+.pn-dock .pn-gsplit { display: block; }
+.pn-body { flex: 1; min-height: 0; position: relative; }
+.pn-pane { position: absolute; inset: 0; overflow: auto; padding: 12px 16px 16px;
+  /* content that scrolls on fades out over the last 16 px instead of being cut at the splitter */
+  -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 16px), transparent); mask-image: linear-gradient(to bottom, black calc(100% - 16px), transparent); }
+.pn-pane:has(> .rs) { padding: 0; overflow: hidden; -webkit-mask-image: none; mask-image: none; }
+
+/* splitters: a hairline with a wider grip; --line-strong while held */
+.pn-split, .pn-gsplit { background: var(--line); }
+.pn-split-left { width: 1px; cursor: col-resize; }
+.pn-split:hover, .pn-split:focus-visible, .pn-gsplit:hover, .pn-gsplit:focus-visible,
+.pn-resizing .pn-split:hover, .pn-resizing .pn-gsplit:hover { background: var(--text-3); }
+.pn-split:focus-visible, .pn-gsplit:focus-visible { outline: none; }
+
+/* the header: the modules here as tabs, each a drag handle */
+.pn-head { flex: none; height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 16px; border-bottom: 0; cursor: grab; user-select: none; touch-action: none; }
+.pn-mtabs { flex: 1; min-width: 0; display: flex; align-items: stretch; gap: 16px; height: 32px; overflow: hidden; }
+.pn-mtab { all: unset; box-sizing: border-box; position: relative; flex: none; display: inline-flex; align-items: center; gap: 6px; height: 32px; max-width: 100%;
+  font: 400 12px/16px var(--font-text); color: var(--text-2); cursor: grab; touch-action: none; white-space: nowrap; }
+.pn-mtab-name { overflow: hidden; text-overflow: ellipsis; }
+.pn-mtab:hover { color: var(--text); }
+.pn-mtabs:has(> .pn-mtab + .pn-mtab) .pn-mtab.on { color: var(--text); }
+.pn-mtabs:has(> .pn-mtab + .pn-mtab) .pn-mtab.on::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 1px; background: var(--text); }
+.pn-mtab:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; border-radius: var(--r-chip); }
+.pn-n { font: 400 12px/16px var(--font-mono); color: var(--text-3); font-variant-numeric: tabular-nums; }
+.pn-head .pn-x { flex: none; width: 24px; height: 24px; margin: 0; display: grid; place-items: center; border-radius: var(--r-chip); color: var(--text-3); opacity: 0;
+  transition: opacity var(--dur-snappy) var(--spring-snappy); }
+.pn-group:hover .pn-x, .pn-head .pn-x:focus-visible { opacity: 1; }
+.pn-head .pn-x:hover { background: var(--select); color: var(--text); }
+.pn-head .pn-x .icon { width: 12px; height: 12px; }
+.pn-empty { margin: 0; padding: 4px 0; font: 400 13px/20px var(--font-text); color: var(--text-3); }
+
+/* arranging: the dragged module, the conversation's edges, the target under the pointer */
+.pn-ghost { position: fixed; left: 0; top: 0; z-index: 96; pointer-events: none; display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px;
+  background: var(--surface-3); color: var(--text); border: 1px solid var(--line-strong); border-radius: var(--r-chip); box-shadow: none;
+  font: 400 12px/16px var(--font-text); }
+.pn-edge, .pn-target { position: fixed; z-index: 94; pointer-events: none; box-sizing: border-box; border-radius: var(--r-card); }
+.pn-edge { border: 1.5px dashed var(--text-3); }
+.pn-edge.refused { border-color: var(--line-strong); }
+.pn-edge.refused.hot { border-color: var(--text-3); }
+.pn-edge-label.hot .pn-target-label { color: var(--text); border-color: var(--text-3); }
+.pn-target { z-index: 95; border: 1.5px dashed var(--text-2); display: grid; place-items: center; text-align: center;
+  transition: left var(--dur-snappy) var(--spring-snappy), top var(--dur-snappy) var(--spring-snappy), width var(--dur-snappy) var(--spring-snappy), height var(--dur-snappy) var(--spring-snappy); }
+.pn-target.refused { border-color: var(--line-strong); }
+.pn-target-label { display: inline-flex; flex-direction: column; align-items: center; gap: 2px; padding: 4px 10px; background: var(--bg); color: var(--text);
+  border: 1px solid var(--line-strong); border-radius: var(--r-chip); font: 400 12px/16px var(--font-text); }
+.pn-target.refused .pn-target-label { color: var(--text-3); border-color: var(--line); }
+.pn-target-sub { color: var(--text-3); }
+.pn-edge-label { position: fixed; z-index: 95; pointer-events: none; }
+.pn-edge-label .pn-target-label { align-items: flex-start; padding: 6px 10px; background: var(--surface-3); color: var(--text-2); }
+html.pn-dragging, html.pn-dragging * { cursor: grabbing !important; user-select: none; }
+html.reduce-motion .pn-target { transition: none; }
+html.pn-dragging .tip, html.pn-dragging .pn-x { display: none; }
+
+/* the Layout menu: a tick slot before each module */
+.menu-item.menu-check { padding-left: 10px; gap: 10px; }
+.menu-tick { flex: none; width: 16px; height: 16px; display: grid; place-items: center; color: var(--text); }
+.menu-tick .icon { width: 14px; height: 14px; }
