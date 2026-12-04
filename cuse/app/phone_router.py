@@ -231,6 +231,8 @@ CLASSES: dict[tuple[str, str], object] = {
     ("POST", "/api/sign_ins"): PASSWORD,
     ("DELETE", "/api/sign_ins/{sid}"): PASSWORD,
     ("PUT", "/api/policy"): PASSWORD,
+    # Free mode and the injection defences (free-mode.md): set only at this PC, never from a phone.
+    ("PUT", "/api/policy/free"): LAPTOP_ONLY,
     ("PUT", "/api/settings"): PASSWORD,
     ("PUT", "/api/limits"): PASSWORD,
     ("POST", "/api/trust"): PASSWORD,

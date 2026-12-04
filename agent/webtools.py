@@ -126,10 +126,20 @@ def read(source, base):
     return title, _text(body)[:_limit("web.read_chars")], links[:_limit("web.max_links")]
 
 
-def download(url, path, log=print, timeout=60):
+def download(url, path, log=print, timeout=60, refuse=None):
     """Save the file at `url` as `path`, a file not there yet. Returns
     (True, "saved N MB") or (False, why): a page instead of a file (its text
-    and links, to find the real link in), a name already taken, a failure."""
+    and links, to find the real link in), a name already taken, a failure.
+    `refuse`: address -> a reason not to go there, or "" (the harness's [sites] blocked);
+    a redirect to such an address is not followed, and nothing is written."""
+    from urllib.parse import urljoin
+
+    def guard(r, *a, **k):
+        if refuse and getattr(r, "is_redirect", False):
+            why = refuse(urljoin(r.url, r.headers.get("Location") or ""))
+            if why:
+                raise requests.RequestException(why)
+        return r
     path = Path(path)
     if path.exists():
         return False, f"{path} is there already: never overwritten. Choose a new name"
@@ -137,7 +147,10 @@ def download(url, path, log=print, timeout=60):
     if part.exists():
         return False, f"{part} is there already: choose a new name"
     try:
-        with requests.get(url, headers=UA, stream=True, timeout=(15, timeout), allow_redirects=True) as r:
+        with requests.get(url, headers=UA, stream=True, timeout=(15, timeout), allow_redirects=True,
+                          hooks={"response": guard}) as r:
+            if refuse and (why := refuse(r.url)):
+                raise requests.RequestException(why)
             r.raise_for_status()
             kind = r.headers.get("Content-Type", "")
             if "text/html" in kind and not path.suffix.lower() in (".html", ".htm"):

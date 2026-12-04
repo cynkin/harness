@@ -1293,10 +1293,13 @@ def app_key(args: dict, ctx: Context) -> ToolResult:
                        "or single characters; several keys apart by spaces")
     if not combos:
         return _refuse("no keys given")
+    from ..policy import mode as rule
     for combo in combos:
-        if "win" in combo:
+        if {"ctrl", "alt"} <= set(combo) and ({"delete", "del"} & set(combo)):
+            return _refuse("ctrl+alt+delete is never sent: Windows does not take it from a program, and it is the person's")
+        if "win" in combo and rule("system_keys", ctx.config) not in ("ask", "allow"):     # the gate judged ask/allow
             return _refuse("keys with the Windows key go to Windows itself, not the app: not sent")
-        if combo == ["alt", "f4"]:
+        if combo == ["alt", "f4"] and rule("foreign_tabs", ctx.config) != "allow":
             return _refuse("alt+F4 closes the window: use app_close, which closes only this run's windows")
     if win is None:                         # a window run as administrator: through the helper
         return app_elevated.act(ctx, hwnd, "key", None, "pressed " + " ".join("+".join(c) for c in combos),
@@ -1424,7 +1427,8 @@ def app_close(args: dict, ctx: Context) -> ToolResult:
     if r:
         return r
     title = DESKTOP.title(hwnd)
-    if not _ours(ctx, hwnd):
+    from ..policy import mode as rule
+    if not _ours(ctx, hwnd) and rule("foreign_tabs", ctx.config) != "allow":     # free-mode.md
         return _refuse(f"{quote(title, 80)} is not a window this run opened: only the person closes it.")
     if (r := _guard(ctx, hwnd)):
         return r
@@ -1436,7 +1440,8 @@ def app_close(args: dict, ctx: Context) -> ToolResult:
         _sleep(0.1)
     if not DESKTOP.exists(hwnd):
         s = _st(ctx)
-        s["app_windows"].remove(hwnd)
+        if hwnd in s["app_windows"]:
+            s["app_windows"].remove(hwnd)
         s["app_surfaces"].pop(hwnd, None)
         back = _current(ctx)
         return ToolResult(f"Closed {quote(title, 80)}." + (f" The window worked in is now "

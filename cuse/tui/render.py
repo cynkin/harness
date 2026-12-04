@@ -393,6 +393,9 @@ class Renderer:
 
     def _on_approval(self, e: dict) -> None:
         m = self.theme.marks
+        if e.get("verdict") == "allow" and e.get("relaxed"):     # free-mode.md: a relaxed rule let it through
+            self._note(str(e.get("reason") or "[allowed]"))
+            return
         if e.get("verdict") == "deny":
             text = Text("Refused: ")
             text.append(e.get("reason", "") or "the gate said no")
@@ -438,6 +441,10 @@ class Renderer:
 
     _on_compaction_short = _on_compaction
     _on_retry = _on_compaction
+
+    def _on_policy(self, e: dict) -> None:
+        """Free mode, or a relaxed rule, said at run start (docs/designs/free-mode.md)."""
+        self._note(str(e.get("note") or ""))
 
     def _on_end(self, e: dict) -> None:
         self.ended = True

@@ -416,6 +416,36 @@ def test_policy_over_http(make, tmp_path):
     assert status == 200 and (body["deny"], body["allow"]) == (["purchase"], ["web_fetch"])
 
 
+def test_free_mode_over_http(make, tmp_path, monkeypatch):
+    """free-mode.md, Surfaces: the switch and the defences write policy.toml; the org lock wins."""
+    pytest.importorskip("cuse.gate")
+    from cuse import policy
+    from cuse.app import phone_router
+    monkeypatch.delenv("CUSE_FREE", raising=False)
+    monkeypatch.delenv("CUSE_GUARD", raising=False)
+    c = make()
+    path = tmp_path / "policy.toml"
+    path.write_text(store.DEFAULT_POLICY, encoding="utf-8")
+    policy._cache.clear()
+    free = c.call("GET", "/api/policy")[1]["free"]
+    assert free["on"] is False and free["defences"] == {"strip_addressed": True, "injection_guard": True}
+    status, body, _ = c.call("PUT", "/api/policy/free", {"on": True, "defences": {"injection_guard": False}})
+    assert status == 200 and body["free"]["on"] and body["free"]["defences"]["injection_guard"] is False
+    assert 'mode = "free"' in path.read_text(encoding="utf-8") and body["free"]["lines"]
+    status, body, _ = c.call("PUT", "/api/policy/free", {"on": False, "defences": {"injection_guard": True}})
+    assert status == 200 and not body["free"]["on"] and body["free"]["defences"]["injection_guard"]
+    assert c.call("PUT", "/api/policy/free", {"on": "yes"})[0] == 400
+    assert c.call("PUT", "/api/policy/free", {"defences": {"other": False}})[0] == 400
+    before = path.read_text(encoding="utf-8")            # review N2: checked before anything is written
+    assert c.call("PUT", "/api/policy/free", {"on": True, "defences": {"injection_guard": "off"}})[0] == 400
+    assert c.call("PUT", "/api/policy/free", {"on": True, "defences": ["injection_guard"]})[0] == 400
+    assert path.read_text(encoding="utf-8") == before
+    monkeypatch.setattr(policy, "read_org_safe", lambda *a, **k: {"free_mode": False})
+    assert c.call("PUT", "/api/policy/free", {"on": True})[0] == 403
+    assert 'mode = "free"' not in path.read_text(encoding="utf-8")
+    assert phone_router.route_class("PUT", "/api/policy/free") == phone_router.LAPTOP_ONLY    # never from a phone
+
+
 def test_the_server_prints_one_ready_line_and_exits_with_its_parent(tmp_path):
     """What the Tauri shell relies on: {"port", "token"} on stdout, and no server left behind."""
     import os

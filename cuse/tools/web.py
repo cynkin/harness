@@ -59,9 +59,21 @@ def _fetch(url: str) -> tuple[str, str, str, list]:
     """(kind, title, text, links): kind is "page", "text" or the content type of a file."""
     import requests
     from agent import webtools
+    from urllib.parse import urljoin
+
+    from .. import gate
     source, base, refused = None, url, False
+
+    def no_blocked_redirect(r, *a, **k):
+        """[sites] blocked (free-mode.md): a redirect to a blocked site is not followed."""
+        where = urljoin(getattr(r, "url", "") or url, (getattr(r, "headers", None) or {}).get("Location") or "")
+        if getattr(r, "is_redirect", False) and gate.blocked_in(where, limits.current()):
+            raise requests.RequestException(f"{url} redirects to {where}, a site on [sites] blocked in policy.toml")
+        return r
     try:
-        r = requests.get(url, headers=webtools.UA, timeout=20)
+        r = requests.get(url, headers=webtools.UA, timeout=20, hooks={"response": no_blocked_redirect})
+        if gate.blocked_in(str(getattr(r, "url", "") or ""), limits.current()):
+            raise requests.RequestException(f"{url} landed on {r.url}, a site on [sites] blocked in policy.toml")
         r.raise_for_status()
         kind = (r.headers.get("Content-Type") or "").split(";")[0].strip().lower()
         if kind and "html" not in kind and not kind.startswith("text/") and "json" not in kind \
@@ -189,7 +201,12 @@ def download(args: dict, ctx: Context) -> ToolResult:
     # webtools never writes over a file; when the gate let an overwrite through, the file comes
     # down beside it first and takes its place only when whole.
     into = p.with_name(f"{p.name}.{uuid.uuid4().hex[:8]}.new") if replacing else p
-    ok, message = webtools.download(url, into, log=lambda line: None)
+    from .. import gate
+
+    def refuse(where: str) -> str:              # [sites] blocked: the gate judged only `url`
+        site = gate.blocked_in(where, ctx.config)
+        return f"it goes on to {site}, which is on [sites] blocked in policy.toml" if site else ""
+    ok, message = webtools.download(url, into, log=lambda line: None, refuse=refuse)
     if not ok:
         return ToolResult(message.replace(str(into), str(p)), ok=False)
     if replacing:

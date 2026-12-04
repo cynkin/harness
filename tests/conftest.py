@@ -61,7 +61,9 @@ def no_advisor(monkeypatch):
     monkeypatch.setenv("CUSE_ADVISOR", "off")
     monkeypatch.setenv("CUSE_LEDGER", "0")      # no test writes the run ledger
     monkeypatch.setenv("CUSE_WEBSEARCH", "off")
-    monkeypatch.setenv("CUSE_GUARD", "0")           # its tests turn it on
+    monkeypatch.delenv("CUSE_GUARD", raising=False)  # policy.toml [defences] decides (free-mode.md)
+    for name in ("CUSE_FREE", "CUSE_POLICY_PIN"):     # nor a bench main() an earlier test ran
+        monkeypatch.delenv(name, raising=False)
     # Nor this machine's .env: no model host is reached, and the local text
     # model is in the advisor's order as its tests expect (config.LOCAL_TEXT).
     from agent import config

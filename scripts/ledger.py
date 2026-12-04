@@ -3,6 +3,9 @@
     python scripts/ledger.py            the last 20 runs, and the totals
     python scripts/ledger.py --all      every run
     python scripts/ledger.py --stuck    each run's moves that did not work, too
+    python scripts/ledger.py --relaxed  only the harness actions a relaxed rule let through
+                                        (free mode, an [approval] allow, an unattended yes;
+                                        docs/designs/free-mode.md), from runs/sessions
 """
 import argparse
 import json
@@ -15,7 +18,18 @@ from agent import ledger, prices  # noqa: E402
 ap = argparse.ArgumentParser()
 ap.add_argument("--all", action="store_true")
 ap.add_argument("--stuck", action="store_true")
+ap.add_argument("--relaxed", action="store_true")
 args = ap.parse_args()
+
+if args.relaxed:
+    from cuse import policy  # noqa: E402
+    from cuse.config import ROOT  # noqa: E402
+    found = policy.relaxed_actions(ROOT / "runs" / "sessions", 0 if args.all else 20)
+    print(f"{len(found)} actions let through by a relaxed rule" + ("" if args.all else " (the last 20 sessions)"))
+    for a in found:
+        by = "; ".join(f"{r.get('kind')} = {r.get('mode')} by {r.get('by')}" for r in a["relaxed"])
+        print(f"{a['session']} #{a['seq']}  {a['tool']}  [{by}]  {a['reason'][:100]}")
+    sys.exit(0)
 
 rows = []
 if ledger.LEDGER.exists():

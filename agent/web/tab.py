@@ -392,19 +392,23 @@ class Tab(Dom):
         self.settle()
         return True
 
-    def open_tabs(self):
+    def open_tabs(self, every=False):
         """The tabs this run has worked in and that are still open, as
-        Page.open_tabs lists them. The person's other tabs are never listed."""
+        Page.open_tabs lists them. The person's other tabs are never listed,
+        unless every=True (foreign_tabs = "allow", free-mode.md)."""
         rows = {t["id"]: t for t in self.link.call("tabs")}
+        order = list(self.worked) + ([t for t in rows if t not in self.worked] if every else [])
         return [{"id": t, "title": rows[t]["title"], "url": rows[t]["url"],
                  "here": t == self.tab, "ours": t in self.opened}
-                for t in self.worked if t in rows]
+                for t in order if t in rows]
 
-    def switch_tab(self, tab):
-        """Work in another tab of this run's, brought to the front."""
+    def switch_tab(self, tab, every=False):
+        """Work in another tab of this run's (any tab, with every=True), brought to the front."""
         row = next((t for t in self.link.call("tabs") if t["id"] == tab), None)
-        if row is None or tab not in self.worked:
+        if row is None or (tab not in self.worked and not every):
             return False
+        if tab not in self.worked:
+            self.worked.append(tab)
         self.tab, self.window_id = tab, row["windowId"]
         self.known |= {t["id"] for t in self.link.call("tabs")}     # as Page.switch_tab
         self.hwnd = None                    # found again from its title
@@ -412,16 +416,18 @@ class Tab(Dom):
         self.settle()
         return True
 
-    def close_tab(self):
-        """Close the tab worked in now, if this run opened it, and go on in the
-        tab before it, as Page.close_tab does."""
-        rest = [t for t in self.open_tabs() if not t["here"]]
-        if not rest or self.tab not in self.opened:
+    def close_tab(self, every=False):
+        """Close the tab worked in now, if this run opened it (any tab, with every=True), and
+        go on in the tab before it, as Page.close_tab does."""
+        rest = [t for t in self.open_tabs(every) if not t["here"]]
+        if not rest or (self.tab not in self.opened and not every):
             return False
         self.link.call("close", tab=self.tab)
-        self.opened.remove(self.tab)
-        self.worked.remove(self.tab)
-        return self.switch_tab(rest[-1]["id"])
+        if self.tab in self.opened:
+            self.opened.remove(self.tab)
+        if self.tab in self.worked:
+            self.worked.remove(self.tab)
+        return self.switch_tab(rest[-1]["id"], every)
 
     # A window this run opened, as the engine's SWITCH_WINDOW and CLOSE_WINDOW see it.
     def is_open(self):

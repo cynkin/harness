@@ -55,6 +55,10 @@ def show(event: dict) -> None:
             print(f"       {_short(event.get('content', ''), 220)}")
     elif kind == "reminder":
         print(f"  !! {_short(event.get('content', ''), 200)}")
+    elif kind == "policy":
+        print(f"  !! {event.get('note', '')}")
+    elif kind == "approval" and event.get("relaxed") and event.get("answer", "once") != "no":
+        print(f"  ++ {event.get('tool')}: {_short(event.get('reason', ''), 140)}")
     elif kind == "approval" and event.get("verdict") != "allow":
         print(f"  ?? {event.get('tool')} [{event.get('kind')}] {event.get('verdict')} -> {event.get('answer', '')}: {_short(event.get('reason', ''), 120)}")
     elif kind == "verify":

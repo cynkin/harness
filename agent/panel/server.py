@@ -122,10 +122,15 @@ class Hub:
 def policy_view():
     """What the Approvals tab shows, read from the file afresh."""
     from .. import policy
+    from cuse import policy as rules
     now = policy.load()
+    got = rules.settings(policy.path())
     return {"modes": {k: policy._mode(now, k) for k in policy.KINDS}, "kinds": policy.KINDS,
             "words": now["approval_words"], "apps": now["apps"]["ask_before_opening"],
-            "file": str(policy.path())}
+            "file": str(policy.path()),
+            # free-mode.md: the Free mode switch and the two defences
+            "free": got.free, "free_by": got.free_by, "refused": got.refused,
+            "defences": dict(got.defences), "lines": got.lines()}
 
 
 def handler(hub):
@@ -226,6 +231,10 @@ def handler(hub):
                     policy.set_mode(body["kind"], body["mode"])
                 if "apps" in body:
                     policy.set_apps(body["apps"])
+                if "free" in body:                 # the panel is this PC's own window (free-mode.md)
+                    policy.set_free(bool(body["free"]))
+                if "defence" in body:
+                    policy.set_defence(str(body["defence"]), bool(body.get("on")))
             except (ValueError, OSError) as e:
                 return self._json({"error": str(e)}, 400)
             self._json(policy_view())

@@ -269,6 +269,12 @@ def run(goal: str, *, config: Config | None = None, approver=None, session: Sess
                   config=config, cancel=cancel or threading.Event(), state=state,
                   gate=gate, approver=approver, depth=depth)
     if follow_up is not None:
+        # The secrets in it are held before anything reads it: the acceptance helper, the advisor,
+        # hooks and the log see placeholders (free-mode.md; review S3). A forked sub-agent's task
+        # is a model's words: held out of the log, but never the person's.
+        hold_it = getattr(session, "hold_model" if fork_of is not None else "hold_person", None)
+        if callable(hold_it):
+            follow_up = hold_it(follow_up)
         ctx.state["request"] = follow_up.strip()
     if fork_of is not None:
         ctx.state["forked"] = True
@@ -631,6 +637,18 @@ class Run:
             return False
         return bot_checks.may_solve(state, switch, bot_checks.org_locks()) == ""
 
+    def say_policy(self) -> None:
+        """Free mode is loud (free-mode.md): at a run's start, one event says it is on, which
+        kinds are relaxed and whether a defence is off. Nothing when nothing is."""
+        from . import policy
+        try:
+            lines = policy.settings(getattr(self.ctx.config, "policy_path", None)).lines()
+        except Exception:               # noqa: BLE001  (a line that cannot be made never stops a run)
+            lines = []
+        if lines:
+            self.session.append("policy", note=" ".join(lines),
+                                free=policy.settings(getattr(self.ctx.config, "policy_path", None)).free)
+
     def begin(self, extra: str) -> None:
         """A new run writes the fixed prefix; a resumed one gets its plan and notes back; a
         follow-up gets them too, then the person's new request at the end of the history (the
@@ -643,6 +661,8 @@ class Run:
             solve = self.bot_checks()
             if solve:
                 extra = "\n\n".join(p for p in (extra.strip(), prompts.BOT_CHECKS) if p)
+            if self.ctx.depth == 0:
+                self.say_policy()
             self.session.append("system", content=prompts.SYSTEM)
             if solve:
                 self.session.append("bot_checks", on=True)
@@ -1435,7 +1455,10 @@ class Run:
         if self.reviewer is None:
             return None
         turn = acceptance.current(acceptance.load(self.session.dir))
-        if not turn or " ".join(str(turn.get("request") or "").split()) != " ".join(request.split()):
+        from .held import scrub             # both sides with the person's secrets held (review S3)
+        kept = getattr(self.session, "held", None)
+        if not turn or " ".join(scrub(str(turn.get("request") or ""), kept).split()) != \
+                " ".join(scrub(request, kept).split()):
             return None
         return turn
 

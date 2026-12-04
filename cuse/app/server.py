@@ -1600,12 +1600,43 @@ def delete_skill(app, name, **_):
 
 
 POLICY_NOTE = ("These are the rules in policy.toml [harness], with the saved \"always\" answers. "
-               "The older [sites], [apps] and [approval] tables belong to the retired engine; the harness does not use them.")
+               "The harness also reads the mode line, [approval], [defences], [run], [sites] blocked and "
+               "[apps] (docs/designs/free-mode.md).")
 
 
 @route("GET", "/api/policy")
 def get_policy(app, **_):
-    return {**store.policy(app.config().policy_path), "note": POLICY_NOTE}
+    from .. import policy
+    got = policy.settings(app.config().policy_path)
+    return {**store.policy(app.config().policy_path), "note": POLICY_NOTE,
+            # free-mode.md: the switch, the defences, and what is relaxed
+            "free": {"on": got.free, "by": got.free_by, "refused": got.refused,
+                     "defences": dict(got.defences), "relaxed": got.relaxed(), "lines": got.lines()}}
+
+
+@route("PUT", "/api/policy/free")
+def put_policy_free(app, body, **_):
+    """Free mode on or off, and the two injection defences (docs/designs/free-mode.md). Laptop
+    only (phone_router). Writes policy.toml as the panel does, keeping every other line."""
+    from agent import policy as legacy
+    from .. import policy
+    path = app.config().policy_path
+    # Everything is checked before anything is written (review N2).
+    if "on" in body and not isinstance(body["on"], bool):
+        raise ApiError(400, "on must be true or false.")
+    defences = body.get("defences") or {}
+    if not isinstance(defences, dict):
+        raise ApiError(400, "defences must be an object of true/false switches.")
+    for name, on in defences.items():
+        if name not in policy.DEFENCES or not isinstance(on, bool):
+            raise ApiError(400, f"No defence {name!r}, or not true/false.")
+    if body.get("on") is True and policy.read_org_safe().get("free_mode") is False:
+        raise ApiError(403, "Your organization's policy keeps free mode off.")
+    if "on" in body:
+        legacy.set_free(body["on"], path)
+    for name, on in defences.items():
+        legacy.set_defence(name, on, path)
+    return get_policy(app)
 
 
 @route("PUT", "/api/policy")

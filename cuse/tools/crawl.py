@@ -45,10 +45,27 @@ def settings(args: dict, config) -> dict:
 
 
 def crawl_job(start: str, opts: dict, *, control=None, cancel=None, on_progress=None, crawl_id: str = "",
-              by: str = "run", get=None) -> dict:
+              by: str = "run", get=None, config=None) -> dict:
     """Run one crawl and return its record (the `data.crawl` of the tool, page texts under
     "_texts"). Shared by the tool and the person's crawls in the app."""
     from agent.web import scrape
+
+    from .. import gate
+    base = get or scrape.http_get
+    config = config if config is not None else limits.current()
+
+    def guarded(url, *a, **k):
+        """[sites] blocked (free-mode.md): a link to a blocked site is not followed, and a page
+        that lands on one is dropped (the gate judged only the start address)."""
+        if gate.blocked_in(url, config):
+            return {"url": url, "code": None, "type": "", "text": None,
+                    "error": "on [sites] blocked in policy.toml: not read"}
+        got = base(url, *a, **k)
+        if isinstance(got, dict) and gate.blocked_in(str(got.get("url") or ""), config):
+            return {"url": url, "code": None, "type": "", "text": None,
+                    "error": "it went on to a site on [sites] blocked in policy.toml: not read"}
+        return got
+    get = guarded
     crawl_id = crawl_id or uuid.uuid4().hex[:8]
     head = {"id": crawl_id, "by": by, "start": start, "scope": scrape.site(start) if opts["same_site"] else "",
             "max_pages": opts["max_pages"], "depth": opts["depth"], "delay": opts["delay"],
@@ -87,7 +104,7 @@ def web_crawl(args: dict, ctx: Context) -> ToolResult:
         crawls[crawl_id] = control
     report = ctx.state.get("on_research")
     try:
-        record = crawl_job(start, opts, control=control, cancel=ctx.cancel, crawl_id=crawl_id,
+        record = crawl_job(start, opts, control=control, cancel=ctx.cancel, crawl_id=crawl_id, config=ctx.config,
                            on_progress=report if callable(report) else None)
     finally:
         if crawls is not None:
@@ -133,7 +150,10 @@ def _page(url: str, ctx_config) -> tuple:
     (as web_fetch does)."""
     from agent import webtools
     from agent.web import scrape
+    from .. import gate
     got = scrape.http_get(url)
+    if gate.blocked_in(str(got.get("url") or ""), ctx_config if ctx_config is not None else limits.current()):
+        return None, "it went on to a site on [sites] blocked in policy.toml: not read"
     if got.get("error"):
         return None, got["error"]
     if (got.get("code") or 0) >= 400:

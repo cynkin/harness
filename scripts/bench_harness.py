@@ -470,6 +470,27 @@ def merge(first, second):
                    usage, second.session_id, second.verified)
 
 
+def pin_policy(free: bool) -> str:
+    """The policy the bench runs under (free-mode.md, review N5): the defaults, whatever policy.toml
+    or .env say (only [sites] blocked is read), or free mode with --policy-free. Returns a line
+    for the report."""
+    import os
+
+    from agent import policy as legacy
+    from cuse import policy
+    if free:
+        os.environ.pop("CUSE_POLICY_PIN", None)
+        os.environ["CUSE_FREE"] = "1"
+    else:
+        os.environ["CUSE_POLICY_PIN"] = "default"
+    policy._cache.clear()
+    legacy.POLICY.clear()
+    legacy.POLICY.update(legacy.load())          # the device layer reads it once, at import
+    from cuse import config as config_module
+    got = policy.settings(config_module.load().policy_path)
+    return "; ".join(got.lines()) or "the default policy (pinned: policy.toml's rule settings and CUSE_FREE are not read)"
+
+
 def run_task(task: Task, workdir: Path, args, rep: int) -> dict:
     from cuse import config as config_module
     from cuse import loop
@@ -654,6 +675,8 @@ def main(argv=None) -> int:
     ap.add_argument("--no-replay", action="store_true", help="offer no replay macros (to measure what they save)")
     ap.add_argument("--run-code", action="store_true", help="offer run_code (programs that call tools) to the driver")
     ap.add_argument("--no-review", action="store_true", help="no acceptance list and no review of finish")
+    ap.add_argument("--policy-free", action="store_true",
+                    help="run in free mode (docs/designs/free-mode.md); without it the bench pins the default policy")
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--seed-check", action=argparse.BooleanOptionalAction, default=True,
                     help="refuse to run when a new browser profile cannot be seeded (default on)")
@@ -679,12 +702,14 @@ def main(argv=None) -> int:
               "do not start a browser to make one.", file=sys.stderr)
         return 2
 
+    policy_line = pin_policy(args.policy_free)
     stamp =datetime.now().strftime("%Y%m%d-%H%M%S")
     out = OUT / stamp
     out.mkdir(parents=True, exist_ok=True)
     results = out / "results.jsonl"
     rows, spent = [], 0.0
     print(f"bench {stamp}: {len(tasks)} tasks x {args.repeat}, browser {args.browser}, results in {results}")
+    print(f"policy: {policy_line}")
     for rep in range(1, args.repeat + 1):
         for task in tasks:
             if spent > args.max_cost:

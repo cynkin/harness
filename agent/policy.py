@@ -14,7 +14,11 @@ yes are made from it, unless the file gives its own [words].
 
 Read once, at import. A missing file or entry keeps the default below, which
 is what cuse did before the file: the file changes nothing until it is edited.
-The lines that are never a choice stay in the code (policy.toml says which).
+
+Free mode (docs/designs/free-mode.md): cuse/policy.py is the one reader of the
+rule settings (`mode`, [approval] modes, [defences], [run]); load() asks it
+whether the free preset is on and, when it is, starts from FREE, so explicit
+keys in the file still win. Both modules read the same file: the home's.
 """
 import os
 import re
@@ -36,7 +40,12 @@ DEFAULTS = {
                        "enpass", "credentialuibroker"]},
     # What cuse does before each kind of consequential action (MODES).
     "approval": {"purchase": "ask", "message": "goal", "delete": "ask", "account": "ask",
-                 "risky_apps": "ask", "apps": "allow", "system": "ask", "files": "goal"},
+                 "risky_apps": "ask", "apps": "allow", "system": "ask", "files": "goal",
+                 # free-mode.md: the harness's other rules, read by cuse/policy.py
+                 "install": "ask", "download": "goal", "off_site": "goal", "real_folders": "goal",
+                 "local_files": "ask", "unasked": "ask", "by_sight": "goal", "script_input": "ask",
+                 "password": "goal", "secrets": "block", "captcha": "ask", "system_keys": "block",
+                 "foreign_tabs": "block"},
     # The words on a control that make a click that kind.
     "approval_words": {
         "purchase": ["purchase", "buy", "pay", "checkout", "place order"],
@@ -62,6 +71,16 @@ DEFAULTS = {
 }
 KIND_OPS = {"click": "CLICK", "fill": "TYPE_TEXT", "select": "SELECT"}
 
+
+def _free_preset():
+    """The free preset (free-mode.md): every [approval] kind allow, no risky-app list, the old
+    engine's limits off. The file's own tables go over it."""
+    data = {k: (dict(v) if isinstance(v, dict) else list(v)) for k, v in DEFAULTS.items()}
+    data["approval"] = {k: "allow" for k in DEFAULTS["approval"]}
+    data["apps"]["ask_before_opening"] = []
+    data["limits"].update(navigate=0, advisor=0, run_seconds=0, tokens=0, dollars=0)
+    return data
+
 # allow: unasked; goal: unasked when the goal says it, else asked; ask: always
 # asked; block: never done, not even offered.
 MODES = ("allow", "goal", "ask", "block")
@@ -76,22 +95,46 @@ KINDS = {
     "system": "Shell: as administrator, scheduled tasks, closing programs",
     "files": "Shell: move, rename, copy, new files, start a program",
 }
+try:                                    # the harness's rule kinds (free-mode.md), one list for every panel
+    from cuse.policy import RULE_KINDS as _RULES
+    for _k, (_d, _text) in _RULES.items():
+        KINDS.setdefault(_k, _text)
+except Exception:                       # noqa: BLE001  (the device layer works without the harness)
+    pass
 # The kinds whose words are on controls; the rest are apps and shell commands.
 WORD_KINDS = ("purchase", "message", "delete", "account")
 
 
 def path():
-    return Path(os.getenv("CUSE_POLICY") or Path(__file__).resolve().parent.parent / "policy.toml")
+    """CUSE_POLICY, else the home's policy.toml, the file the harness's gate reads (cuse.config.ROOT)."""
+    if os.getenv("CUSE_POLICY"):
+        return Path(os.environ["CUSE_POLICY"])
+    try:
+        from cuse.config import ROOT
+        return ROOT / "policy.toml"
+    except Exception:                   # noqa: BLE001
+        return Path(__file__).resolve().parent.parent / "policy.toml"
+
+
+def free(file=None):
+    """Is the free preset on for this file (cuse/policy.py decides, the organization's lock too)?"""
+    try:
+        from cuse import policy as rules
+        return rules.settings(Path(file or path())).free
+    except Exception:                   # noqa: BLE001  (unreadable: the defaults)
+        return False
 
 
 def load(file=None):
     """The policy: DEFAULTS, with what `file` sets over them, table by table."""
-    data = {k: (dict(v) if isinstance(v, dict) else list(v)) for k, v in DEFAULTS.items()}
+    data = _free_preset() if free(file) else {k: (dict(v) if isinstance(v, dict) else list(v)) for k, v in DEFAULTS.items()}
     try:
         with open(file or path(), "rb") as f:
             read = tomllib.load(f)
     except FileNotFoundError:
         read = {}
+    if os.getenv("CUSE_POLICY_PIN") == "default":     # the bench's pinned defaults (cuse/policy.py)
+        read.pop("approval", None)
     for key, value in read.items():
         if isinstance(data.get(key), dict) and isinstance(value, dict):
             data[key].update(value)
@@ -201,6 +244,33 @@ def set_apps(names, file=None):
     names = list(dict.fromkeys(" ".join(n.lower().split()) for n in names if n and n.strip()))
     _write_key("ask_before_opening", "[" + ", ".join(f'"{n}"' for n in names) + "]", "apps", file)
     POLICY["apps"]["ask_before_opening"] = names
+
+
+def set_free(on, file=None):
+    """The Free mode switch: mode = "free" or "default" above the first table, and this run."""
+    target = Path(file or path())
+    text = target.read_text(encoding="utf-8") if target.exists() else ""
+    line = 'mode = "free"' if on else 'mode = "default"'
+    first = re.search(r"^\[", text, re.M)
+    at = first.start() if first else len(text)
+    head, rest = text[:at], text[at:]
+    found = re.compile(r'^mode[ \t]*=[ \t]*"[^"\n]*"', re.M)
+    if found.search(head):
+        head = found.sub(line, head, count=1)
+    else:
+        head = head + line + "   # default | free (docs/designs/free-mode.md)\n\n"
+    target.write_text(head + rest, encoding="utf-8")
+    if file is None or Path(file) == path():
+        POLICY.clear()
+        POLICY.update(load())
+
+
+def set_defence(name, on, file=None):
+    """[defences] `name` = true | false in the file."""
+    from cuse.policy import DEFENCES
+    if name not in DEFENCES:
+        raise ValueError(f"no defence {name}")
+    _write_key(name, "true" if on else "false", "defences", file)
 
 
 def allows(op):

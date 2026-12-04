@@ -78,6 +78,9 @@ class Decision:
     source: str = ""                # the policy layer whose rule decided (cuse.policy.SOURCES), or ""
     rule: str = ""                  # that rule's text
     where: str = ""                 # "file:line" of that rule
+    # Every kind of the call when it is asked (free-mode.md): the unattended yes looks at all of
+    # them, not only the one that names the decision.
+    kinds: tuple = field(default=(), compare=False)
 
 
 @dataclass

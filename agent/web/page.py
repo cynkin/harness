@@ -638,19 +638,21 @@ class Page(Dom):
             detail["value"] = self._frame_run(frame, "value", control["id"])
         return True, detail
 
-    def open_tabs(self):
+    def open_tabs(self, every=False):
         """The tabs this run has worked in and that are still open, in order:
         [{"id", "title", "url", "here", "ours"}]. The person's other tabs are
-        never listed: a run has no business in their mail."""
+        never listed: a run has no business in their mail. every=True (policy.toml
+        [approval] foreign_tabs = "allow", free-mode.md): every tab of the browser."""
         rows = {t["targetId"]: t for t in self.cdp.call("Target.getTargets")["targetInfos"]
                 if t["type"] == "page"}
+        order = list(self.worked) + ([t for t in rows if t not in self.worked] if every else [])
         return [{"id": t, "title": rows[t]["title"], "url": rows[t]["url"],
                  "here": t == self.target, "ours": t in self.opened}
-                for t in self.worked if t in rows]
+                for t in order if t in rows]
 
-    def switch_tab(self, target):
-        """Work in another tab of this run's."""
-        if target not in {t["id"] for t in self.open_tabs()}:
+    def switch_tab(self, target, every=False):
+        """Work in another tab of this run's (any tab, with every=True)."""
+        if target not in {t["id"] for t in self.open_tabs(every)}:
             return False
         self._attach(target, own=False)
         # Tabs opened since this page was last worked in (by a later plan
@@ -660,17 +662,19 @@ class Page(Dom):
         self.settle()
         return True
 
-    def close_tab(self):
-        """Close the tab worked in now, if this run opened it, and go on in the
-        tab before it. False for the person's own tab, or the only one."""
-        tabs = self.open_tabs()
+    def close_tab(self, every=False):
+        """Close the tab worked in now, if this run opened it (any tab, with every=True), and
+        go on in the tab before it. False for the person's own tab, or the only one."""
+        tabs = self.open_tabs(every)
         rest = [t for t in tabs if not t["here"]]
-        if not rest or self.target not in self.opened:
+        if not rest or (self.target not in self.opened and not every):
             return False
         closing = self.target
         self.cdp.call("Target.closeTarget", targetId=closing)
-        self.opened.remove(closing)
-        self.worked.remove(closing)
+        if closing in self.opened:
+            self.opened.remove(closing)
+        if closing in self.worked:
+            self.worked.remove(closing)
         self.session = None                 # its session went with it
         self._attach(rest[-1]["id"], own=False)
         self.settle()

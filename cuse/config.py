@@ -48,6 +48,9 @@ DEFAULT_LIMITS = {
     "bot_checks": 0,       # captcha.md: 1 = every run solves CAPTCHAs and bot checks itself (Settings switch)
 }
 DEFAULT_LIMIT_BY = "cost"
+# The run budgets free mode turns off when cuse.toml does not write them; the dollar cap stays
+# (the owner, 24 Nov: the one guard). docs/designs/free-mode.md.
+FREE_LIMITS = ("steps", "seconds", "tokens")
 DEFAULT_COST = 2.00                             # USD per run, when [limits] cost is not written
 # Values every older app wrote into cuse.toml as its defaults: load maps them to the new default
 # (a different number is the person's own choice and stays). Only the [limits] table, never profiles.
@@ -102,7 +105,8 @@ class Config:
     # [manifest] (computer-use-next.md 8): a reviewed capability ceiling fixed for the run, or None
     # for today's behaviour. cuse.gate.manifest_from reads it; the gate refuses what lies outside.
     manifest: dict | None = None
-    policy_path: Path = ROOT / "policy.toml"
+    # CUSE_POLICY names another file; agent/policy.py reads the same one (free-mode.md, review N3).
+    policy_path: Path = field(default_factory=lambda: Path(os.getenv("CUSE_POLICY") or ROOT / "policy.toml"))
     root: Path = ROOT
 
     def chain(self, role: str) -> list[str]:
@@ -267,6 +271,16 @@ def _load_home(path: Path | None = None) -> Config:
         value = cfg.limits.get(name)
         if isinstance(value, int) and not isinstance(value, bool) and value in table:
             cfg.limits[name] = table[value]
+    try:                                              # free mode lifts the run budgets (free-mode.md)
+        from . import policy
+        policy.migrate(cfg.policy_path)               # once: old [approval] default lines stop pinning
+        if policy.settings(cfg.policy_path).free:
+            written = flatten(data.get("limits")) if isinstance(data.get("limits"), dict) else {}
+            for name in FREE_LIMITS:
+                if name not in written:
+                    cfg.limits[name] = 0
+    except Exception:  # noqa: BLE001  (an unreadable policy keeps the limits)
+        pass
     cfg.toolsets = list(data.get("toolsets", DEFAULT_TOOLSETS))
     cfg.mode = data.get("mode", "ask")
     cfg.memory = bool(data.get("memory", True))

@@ -560,7 +560,15 @@ async function loadPolicy() {
 function renderRules() {
   const p = S.policy;
   if (!p || !p.modes) return;
-  $("rules").innerHTML = Object.keys(p.kinds).map((kind) => {
+  // Free mode and the defences (docs/designs/free-mode.md): one switch, two defences that stay on.
+  const sw = (id, on, label, note) => `<label class="rule" style="display:flex;gap:8px;align-items:center">
+      <input type="checkbox" data-sw="${id}" ${on ? "checked" : ""}><span class="rule-name">${esc(label)}</span>
+      <span class="rule-words">${esc(note)}</span></label>`;
+  const head = sw("free", p.free, "Free mode", p.free ? "On (" + (p.free_by || "policy.toml") + "): every rule below is Allow unless set by hand"
+      : (p.refused || "Every rule Allow; the defences below stay on"))
+    + Object.entries(p.defences || {}).map(([d, on]) => sw("d:" + d, on, d === "strip_addressed"
+      ? "Cut page text addressed to AI agents" : "Trace page text that leaves the PC", on ? "On" : "Off: a page can give the agent orders")).join("");
+  $("rules").innerHTML = head + Object.keys(p.kinds).map((kind) => {
     const [name, words] = p.kinds[kind].split(/:\s(.+)/);
     const k = KIND[kind] || { icon: "shield" };
     const mode = p.modes[kind], at = MODES.findIndex(([m]) => m === mode);
@@ -572,6 +580,11 @@ function renderRules() {
       </div></div>`;
   }).join("");
   $("rules").querySelectorAll(".seg button").forEach((b) => (b.onclick = () => setMode(b.closest(".rule"), b.dataset.mode)));
+  $("rules").querySelectorAll("input[data-sw]").forEach((i) => (i.onchange = async () => {
+    const id = i.dataset.sw;
+    const got = await post("/policy", id === "free" ? { free: i.checked } : { defence: id.slice(2), on: i.checked });
+    if (got.modes) { S.policy = got; renderRules(); }
+  }));
   $("appChips").innerHTML = p.apps.map((a) =>
     `<span class="app-chip">${esc(a)}<button title="Take ${esc(a)} off the list" data-app="${esc(a)}"><svg><use href="#i-close"/></svg></button></span>`).join("");
   $("appChips").querySelectorAll("button").forEach((b) => (b.onclick = () => saveApps(p.apps.filter((a) => a !== b.dataset.app))));

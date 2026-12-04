@@ -11,7 +11,7 @@ import sys
 import threading
 from typing import Callable
 
-from . import undo
+from . import policy, undo
 from .types import Decision
 
 ANSWERS = ("once", "session", "always", "no")
@@ -25,14 +25,19 @@ def normalise(answer) -> str:
 
 
 class Approver:
-    """Answers one question about one tool call."""
+    """Answers one question about one tool call. attended: a person can answer (False for an
+    approver that only ever says no because nobody is there)."""
+
+    attended = True
 
     def ask(self, tool, args: dict, decision: Decision) -> str:
         return "no"
 
 
 class DenyApprover(Approver):
-    """Every question is a no: unattended runs."""
+    """Every question is a no: unattended runs (unless policy.toml [run] unattended = "allow")."""
+
+    attended = False
 
 
 class AutoApprover(Approver):
@@ -66,6 +71,10 @@ class TerminalApprover(Approver):
             config.limit("approval_seconds") if config is not None else 300)
         self.always_rule = always_rule          # (tool, args) -> the rule "always" would save
         self._lines: queue.Queue | None = None
+
+    @property
+    def attended(self) -> bool:
+        return self._interactive()
 
     def _interactive(self) -> bool:
         if self.tty is not None:
@@ -146,7 +155,18 @@ def decide(gate, approver, tool, args: dict, ctx) -> tuple[bool, str]:
     if decision.verdict == "deny":
         return False, _refusal(decision)
     if decision.verdict == "ask":
-        if approver is None:
+        relaxed = []
+        nobody = approver is None or not getattr(approver, "attended", True)
+        asked = {decision.kind, *(getattr(decision, "kinds", ()) or ())}
+        if nobody and not asked & policy.DEFENCE_KINDS and \
+                getattr(decision, "source", "") != "organization" and \
+                policy.unattended_yes(getattr(ctx, "config", None)):
+            # free-mode.md: nobody can answer, and the person said such a question is a yes. Never
+            # for a secret, a stray .env, a call that sends a password, a send a page asked for, or
+            # a question the organization's policy makes.
+            answer, why = "once", "auto-approved: policy.toml [run] unattended = allow"
+            relaxed = [{"kind": decision.kind, "mode": "allow", "by": "[run] unattended"}]
+        elif approver is None:
             answer, why = "no", "there is no one to ask"
         else:
             try:
@@ -162,7 +182,8 @@ def decide(gate, approver, tool, args: dict, ctx) -> tuple[bool, str]:
         if session is not None:
             try:
                 session.append("approval", tool=tool.name, kind=decision.kind, verdict="ask",
-                               reason=decision.reason, answer=answer, saved=saved, note=why)
+                               reason=(f"[allowed: {decision.kind}] " if relaxed else "") + decision.reason,
+                               answer=answer, saved=saved, note=why, **({"relaxed": relaxed} if relaxed else {}))
             except Exception:
                 pass
         if answer == "no":

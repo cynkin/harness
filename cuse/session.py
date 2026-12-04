@@ -44,12 +44,24 @@ class Session:
         self._events: list[dict] = list(events or [])
         self._lock = threading.Lock()
         self.listener = None            # called with each new event (the CLI shows progress with it)
+        # Secrets of the person's request, placeholder -> value (cuse/held.py). Only in memory:
+        # every event is written with them replaced, so no log line or model request has one.
+        self.held: dict[str, str] = {}
+        # The placeholders the person supplied. Only these count as the person's secret at the
+        # gate; a value a model wrote (a sub-agent's task, a forked task) is held but not given.
+        self.given: set[str] = set()
 
     @classmethod
-    def new(cls, goal: str, root: Path = Path("runs/sessions"), workdir: Path | str | None = None, **extra) -> "Session":
+    def new(cls, goal: str, root: Path = Path("runs/sessions"), workdir: Path | str | None = None,
+            held: dict[str, str] | None = None, given=None, context: str = "", **extra) -> "Session":
         """A fresh session. Ids sort by the time they were made. `workdir` goes in the start
         event, so `cuse -c` can find the newest session of a working folder. `extra` fields go in
-        the start event too (`scheduled="<id>"` for a scheduled run)."""
+        the start event too (`scheduled="<id>"` for a scheduled run).
+
+        `held` and `given`: a parent's held secrets and which of them the person supplied
+        (cuse/held.py), for a sub-agent's session. With `held`, the goal is a model's words: a
+        secret in it is held (kept out of the log) but never given. `context`: the
+        parent's request, which may name the site the task is for."""
         global _last_stamp
         with _stamp_lock:               # strictly increasing within this process, even in one microsecond
             micros = _last_stamp = max(time.time_ns() // 1000, _last_stamp + 1)
@@ -57,6 +69,13 @@ class Session:
                + f"-{micros % 1_000_000:06d}-{secrets.token_hex(2)}")
         session = cls(sid, Path(root) / sid)
         session.dir.mkdir(parents=True, exist_ok=False)
+        from .held import hold
+        if held is None:                # the person's request
+            goal, session.held = hold(goal)
+            session.given = set(session.held)
+        else:                           # a model's words, with the parent's secrets
+            goal, session.held = hold(goal, held, context=context)
+            session.given = set(given or ()) & set(held)
         session.append("start", goal=goal, **({"workdir": str(Path(workdir).resolve())} if workdir else {}), **extra)
         return session
 
@@ -111,6 +130,7 @@ class Session:
         if start and keep[0].get("type") == "start":
             keep[0] = {**keep[0], **start}
         fork = Session.new(self.goal, root=self.dir.parent)
+        fork.held, fork.given = dict(self.held), set(self.given)
         lines = [json.dumps(e, ensure_ascii=False, default=str) for e in keep]
         (fork.dir / "events.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
         fork._events = [json.loads(line) for line in lines]
@@ -121,8 +141,29 @@ class Session:
     def goal(self) -> str:
         return next((e["goal"] for e in self._events if e["type"] == "start"), "")
 
+    def hold_person(self, text: str) -> str:
+        """`text`, the person's own words, with its secrets held (cuse/held.py) and given: they
+        count as the person's at the gate."""
+        from .held import hold
+        before = set(self.held)
+        text, self.held = hold(text, self.held, context=self.goal)
+        self.given |= set(self.held) - before
+        return text
+
+    def hold_model(self, text: str) -> str:
+        """`text`, a model's words (a forked sub-agent's task): its secrets are kept out of the
+        log, but never count as the person's."""
+        from .held import hold
+        text, self.held = hold(text, self.held, context=self.goal)
+        return text
+
     def append(self, type: str, **fields) -> dict:
         """Write one event as one JSON line and return it as it will read back."""
+        if fields.get("from_person") and isinstance(fields.get("content"), str):
+            fields["content"] = self.hold_person(fields["content"])   # a note the person sends
+        if self.held:
+            from .held import scrub
+            fields = scrub(fields, self.held)
         with self._lock:
             event = {"seq": len(self._events), "t": round(time.time(), 3), "type": type, **fields}
             line = json.dumps(event, ensure_ascii=False, default=str)

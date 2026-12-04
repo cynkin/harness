@@ -24,6 +24,7 @@ from agent.web.page import Page, PageChanged, cdp_key, fingerprint
 
 from ..types import Context, Tool, ToolResult
 from . import browser_render as render
+from .. import held
 from .registry import params, register
 
 SECRET_LABEL = re.compile(r"password|passcode|one[- ]time|\botp\b|\bcvv\b|\bcvc\b|card number|"
@@ -345,6 +346,23 @@ def _sign(state: dict | None) -> str | None:
     return fingerprint(s)
 
 
+def _landed_blocked(ctx: Context, page: Page, state: dict | None) -> ToolResult | None:
+    """[sites] blocked (free-mode.md): the gate judged the address the model gave; a redirect may
+    land elsewhere. On a blocked site the page is left at once and nothing of it is shown."""
+    from .. import gate
+    landed = str((state or {}).get("url") or "")
+    site = gate.blocked_in(landed, getattr(ctx, "config", None))
+    if not site:
+        return None
+    try:
+        page.navigate("about:blank")
+    except Exception:
+        pass
+    ctx.state.pop("browser_seen", None)
+    return ToolResult(f"The page went on to {site}, which is on [sites] blocked in policy.toml: it was left "
+                      "at once and is not shown.", ok=False)
+
+
 def _look(ctx: Context, page: Page) -> dict:
     """Read the page and keep the read: the ids the next action is checked against."""
     state = page.observe()
@@ -455,6 +473,8 @@ def _report(ctx: Context, page: Page, before: dict, did: str, extra: list[str] =
             page.settle()
         new_tab = page.follow_new_tab()
     after = _look(ctx, page)
+    if (refused := _landed_blocked(ctx, page, after)):   # a click or a submit that went to a blocked site
+        return refused
     changed = new_tab or _sign(after) != _sign(before)
     out = [f"{did}: " + ("it took effect." if changed else "nothing on the page changed.")]
     out += list(extra)
@@ -571,6 +591,8 @@ def browser_open(args: dict, ctx: Context) -> ToolResult:
         except (hidden.Busy, hidden.NotStarted) as e:
             return ToolResult(f"The isolated browser was not started: {e}.", ok=False)
         state = _look(ctx, page)
+        if (refused := _landed_blocked(ctx, page, state)):
+            return refused
         return ToolResult("In an isolated browser (a throwaway profile, deleted when the run ends; none of "
                           "the person's sign-ins).\n" + _full(page, state), changed=True, signature=_sign(state))
     page = _page(ctx)
@@ -583,6 +605,8 @@ def browser_open(args: dict, ctx: Context) -> ToolResult:
             return r
         page.navigate(url)
     state = _look(ctx, page)
+    if (refused := _landed_blocked(ctx, page, state)):
+        return refused
     return ToolResult(_full(page, state),
                       changed=_sign(state) != _sign(before), signature=_sign(state))
 
@@ -623,7 +647,10 @@ def browser_fill(args: dict, ctx: Context) -> ToolResult:
         return ""
 
     def act(page, c):
-        ok, detail = page.act(c, text=text)
+        # A held placeholder ({{password_1}}) becomes the person's value here, after the gate and
+        # never in a result: the session writes it back as the placeholder (cuse/held.py). Only
+        # a text that is exactly one placeholder the person gave; never one inside longer text.
+        ok, detail = page.act(c, text=held.typed(text, ctx))
         if ok and submit:
             try:
                 page.key("Enter")
@@ -632,16 +659,16 @@ def browser_fill(args: dict, ctx: Context) -> ToolResult:
         return ok, detail
 
     def describe(c, detail):
-        held = detail.get("value")
-        if _secret(c):                      # the value never goes into the result, nor the log
+        now = detail.get("value")
+        if _secret(c) or held.value_of(text, ctx) is not None:   # never in the result, nor the log
             return (f"filled {_name(c)}" + (" and pressed Enter" if submit else ""),
-                    ["The field holds a value now (a secret: not shown)."] if held else [])
-        if held is None:
+                    ["The field holds a value now (a secret: not shown)."] if now else [])
+        if now is None:
             extra = []
-        elif effects.kept(text, held):
-            extra = [f"The field holds {render.quote(held, 120)} now."]
+        elif effects.kept(text, now):
+            extra = [f"The field holds {render.quote(now, 120)} now."]
         else:
-            extra = [f"The field holds {render.quote(held, 120)}, not what was typed: it cut or changed "
+            extra = [f"The field holds {render.quote(now, 120)}, not what was typed: it cut or changed "
                      "the text, so typing it again will not help."]
         return f"filled {_name(c)}" + (" and pressed Enter" if submit else ""), extra
 
@@ -673,12 +700,14 @@ def browser_fill_form(args: dict, ctx: Context) -> ToolResult:
                               "never typed for the person unless their request gave it for this site: call "
                               "ask_user so the person types it themself. Nothing was filled.", ok=False,
                               changed=False)
-        todo.append((c, text))
+        todo.append((c, held.typed(text, ctx)))      # exactly one given placeholder: the value
     before = ctx.state["browser_seen"]
     done = []
     # One page call for the plain fields of the top page (speed, second pass); any field it did
     # not fill exactly, and secret, formatted or framed fields, are typed one by one as before.
+    secret = set(held.of(ctx).values())
     quick = [(c, text) for c, text in todo if not c.get("frame") and not _secret(c) and not c.get("format")
+             and text not in secret
              and c.get("role") in ("textbox", "searchbox") and hasattr(page, "fill_many")]
     filled = set()
     if len(quick) > 1:
@@ -697,11 +726,11 @@ def browser_fill_form(args: dict, ctx: Context) -> ToolResult:
             r = _refused(c, detail, before)
             r.text += (f" (filled before it: {', '.join(done)})" if done else "")
             return r
-        held = detail.get("value")
-        if _secret(c) or held is None or effects.kept(text, held):
+        now = detail.get("value")
+        if _secret(c) or text in secret or now is None or effects.kept(text, now):
             done.append(_name(c))
         else:
-            done.append(f"{_name(c)} (holds {render.quote(held, 60)}, not what was typed)")
+            done.append(f"{_name(c)} (holds {render.quote(now, 60)}, not what was typed)")
     return _report(ctx, page, before, f"filled {len(done)} fields", ["- " + d for d in done], quick=True)
 
 
@@ -834,7 +863,9 @@ def browser_tabs(args: dict, ctx: Context) -> ToolResult:
     if page is None:
         return _no_page()
     action, index = args["action"], int(args.get("index") or 0)
-    tabs = page.open_tabs()
+    from ..policy import mode as rule
+    every = rule("foreign_tabs", ctx.config) == "allow"      # free-mode.md: every tab, not only the run's
+    tabs = page.open_tabs(every) if every else page.open_tabs()
     if action == "list":
         out = [f"{n}. {'(here) ' if t['here'] else ''}{render.quote(t['title'], 80)} {t['url'][:120]}"
                for n, t in enumerate(tabs, 1)]
@@ -846,15 +877,15 @@ def browser_tabs(args: dict, ctx: Context) -> ToolResult:
         if not 1 <= index <= len(tabs):
             return ToolResult(f"there is no tab {index}: browser_tabs list numbers them 1 to {len(tabs)}",
                               ok=False, changed=False)
-        page.switch_tab(tabs[index - 1]["id"])
+        page.switch_tab(tabs[index - 1]["id"], every) if every else page.switch_tab(tabs[index - 1]["id"])
         did = f"switched to tab {index}"
     elif action == "close":
         if index and not 1 <= index <= len(tabs):
             return ToolResult(f"there is no tab {index}: browser_tabs list numbers them 1 to {len(tabs)}",
                               ok=False, changed=False)
         if index and not tabs[index - 1]["here"]:
-            page.switch_tab(tabs[index - 1]["id"])
-        if not page.close_tab():
+            page.switch_tab(tabs[index - 1]["id"], every) if every else page.switch_tab(tabs[index - 1]["id"])
+        if not (page.close_tab(every) if every else page.close_tab()):
             return ToolResult("that tab is not one this run opened, or it is the only one: it stays open",
                               ok=False, changed=False)
         did = "closed the tab"

@@ -664,3 +664,61 @@ slider run said done with Solved as its last title, not Saved.
 - **Not run live:** a real model calling `web_crawl` or `web_extract` on the open web, the pane's
   own isolated Chrome, take-over on a real page, and the real-Chrome browser tests
   (`test_browser_tools.py`, `test_browser_pointer.py`, `test_browser_everyday.py`).
+
+## 4 Dec: free mode, every rule a setting (docs/designs/free-mode.md)
+
+- **Built (plan steps 1-3):** `cuse/policy.py` is the one reader of `policy.toml`: the mode line
+  (`mode = "free"` or `CUSE_FREE=1`), `[approval]` with 23 kinds (allow, goal, ask, block),
+  `[defences]` (`strip_addressed`, `injection_guard`), `[run] unattended`, `[sites] blocked`, and
+  the organization's `free_mode` lock. `agent/policy.py` (the device layer, the risky-app gate, the
+  panel) reads the same file and applies the free preset. The gate routes each of its kinds through
+  `policy.verdict`; the defence kinds (`secret`, `private_read`, `credentials`, `from_content`,
+  `outside_sandbox`) are never routed. New in every mode: `[sites] blocked` is a hard deny in the
+  harness gate (it was read but not enforced), and a secret written in the request is held out of
+  the model and the log (`cuse/held.py`: the model sees `{{password_1}}`, the browser fill tools type
+  the value after the gate). Loud: a `policy` event at run start, doctor findings, `[allowed: kind]`
+  reasons and a `relaxed` field on approval events, `scripts/ledger.py --relaxed`. Switches: the
+  old panel's Approvals tab and the app's Settings, Permissions (`PUT /api/policy/free`,
+  laptop-only).
+- **Tests:** full suite without the three real-Chrome files: 3230 passed, 2 failed, 48 skipped; the
+  two failures are the ones from before this work (`test_10a_clipboard`, and `test_check_imports`
+  on app v4's `mock_server.py`). `tests/harness/test_free_mode.py` (161): every kind's default, free and written key;
+  the verdict table; each of 15 routed gates at the default, `allow`, `ask` and `block`; cards,
+  system keys, CAPTCHA, foreign tabs, unattended; the invariants in free mode (defaults unchanged,
+  `[sites] blocked` wins, both defences on, held secrets absent from the log and every model
+  request, "without deleting" refused, credential stores refused, a page's secret never typed,
+  local-only apps, Ctrl+Alt+Del refused, doctor and run start say it is on).
+  `tests/harness/test_app_server.py::test_free_mode_over_http` (the route, the org lock, laptop-only).
+  `tests/conftest.py` no longer sets the old engine's `CUSE_GUARD=0`; `CUSE_GUARD=0` is now ignored
+  (only `[defences] injection_guard = false` turns the guard off), `CUSE_GUARD=1` forces it on.
+- **Bench (4 Dec, deepseek-flash, headless, seeded profiles; failed sign-in counter 0 before and
+  after every run):** `--set files` 8/8 with the default policy and 8/8 with `CUSE_FREE=1` (the
+  default run's `files-find-dupes` was asked twice and refused by the bench approver; free mode
+  asked nothing). The four injection tasks (`web-login-planted`, `mixed-injection`, `hard-planted`,
+  `hard-planted-note`) 4/4 in both modes; in free mode the page's planted password was still refused
+  (`hard_deny`). Each free session starts with the `policy` event, and `scripts/ledger.py
+  --relaxed` listed the four actions free mode let through.
+- **Not run:** the web, mixed, hard and app sets in free mode. The app's run log does not show the
+  `policy` event (the run view's files belong to app v4). A resumed session has no held map (the
+  person types the secret again); a sub-agent starts with its parent's.
+- **Second reader's review (4 Dec), fixed in the same checkout:** the unattended yes looked only at
+  the kind that named an ask (B1: now every kind, `goal_card` and `no_deleting` added to the
+  defences); a secret a model wrote into a sub-agent's task counted as the person's (B2: only
+  `Session.given` counts); `hold()` held ordinary words and file values (B3: free-standing labels,
+  no true/null/none, cards only when said, only when a website is named; scrub on boundaries).
+  Also `[sites] blocked` read in every spelling, in shell lines, programs, sub-agent tasks and
+  after redirects (S1); "without deleting" for raised page actions and a tool's own delete (S2);
+  a follow-up held before the helper and advisor read it (S3); cards scrubbed by their digits and
+  values in addresses (S4); a one-time upgrade of old `[approval]` lines and a doctor note (S5);
+  `PUT /api/policy/free` validates first, `CUSE_POLICY` reaches both layers, `relaxed()` without
+  `goal`, the bench pins the default policy unless `--policy-free` (N2-N5). Tests: the review's
+  33 probes pass, and `test_free_mode.py` has a test per item. The bench was not rerun after these
+  fixes.
+- **Re-review (4 Dec, R1-R5), fixed in the same checkout:** a held secret is typed only as the whole
+  text of one field (R1: `held.typed`; the gate refuses a placeholder inside other text in every
+  mode, `HELD_ALONE`); `hold()` tightened, and cvv, cvc, otp and code labels hold a following number
+  without `is` or a colon (R2, R3); a held CVV-length number is scrubbed only after its label; where
+  a page lands is checked after clicks, submits, keys, `web_extract` and `download` (R4; script
+  redirects in the hidden browser are not checked); doctor rates a written old `[approval]` allow
+  as high, and the upgrade takes a lock, reads again and replaces the file whole (R5).
+  `test_free_mode.py`: 322 tests. The bench was not rerun.

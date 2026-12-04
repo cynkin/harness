@@ -30,7 +30,7 @@ from urllib.request import url2pathname
 from agent import commands
 from agent.hands import risk
 
-from . import platform_paths, policy
+from . import held, platform_paths, policy
 from .types import Decision
 
 # ---------------------------------------------------------------- kinds, as data
@@ -60,13 +60,29 @@ DEFAULT = {
                                 # screen tools' window checks
     "from_content": "ask",      # text that came from a page or a private file is leaving the PC, or a
                                 # page supplied where it goes (docs/designs/core-next.md, B)
+    # Added only when policy.toml lets them through (free-mode.md); refused by code otherwise.
+    "goal_card": "ask",         # card details the person held in the request, on the site it names
+    "system_key": "ask",        # a key with the Windows key, in app_key or screen_key
 }
+# The gate's kinds -> policy.toml's rule kinds (cuse/policy.py RULE_KINDS, free-mode.md). A kind not
+# here is a defence and keeps its verdict in every mode: secret, private_read, credentials,
+# from_content, outside_sandbox.
+KIND_RULE = {"purchase": "purchase", "message": "message", "delete": "delete", "account": "account",
+             "system": "system", "overwrite": "files", "install": "install", "download": "download",
+             "leave_site": "off_site", "outside_workdir": "real_folders", "outside_read": "real_folders",
+             "local_file": "local_files", "unasked_change": "unasked", "by_sight": "by_sight",
+             "synthetic_input": "script_input", "goal_secret": "password", "goal_card": "secrets",
+             "system_key": "system_keys"}
+# "Find duplicates ... without deleting anything": a delete a setting would allow is refused.
+NO_DELETING = commands.NO_DELETING
+SYSTEM_KEY = re.compile(r"(?:^|[\s+,])(?:win|windows|lwin|rwin|cmd|super|meta)(?=$|[\s+,])", re.I)
+KEY_TOOLS = ("app_key", "screen_key")
 KINDS = ("purchase", "message", "delete", "overwrite", "account", "install", "system", "leave_site",
          "download", "local_file", "outside_workdir", "outside_read", "private_read", "credentials",
          "package")
 # Which kind names the decision when a call is several (a shell line that deletes and copies).
-SEVERITY = ["secret", "goal_secret", "outside_sandbox", "system", "install", "credentials", "delete", "purchase", "account",
-            "private_read", "from_content", "unasked_change", "synthetic_input", "message", "outside_workdir", "outside_read",
+SEVERITY = ["secret", "goal_card", "goal_secret", "outside_sandbox", "system", "install", "credentials", "delete", "purchase", "account",
+            "private_read", "from_content", "unasked_change", "synthetic_input", "system_key", "message", "outside_workdir", "outside_read",
             "overwrite", "local_file", "by_sight", "leave_site", "download", "package", "create", "read", ""]
 RANK = {"allow": 0, "ask": 1, "deny": 2}
 # Kinds a rule this conversation adds (/allow) never allows; they stay asked or refused.
@@ -1002,6 +1018,8 @@ class Call:
     secret_host: str = ""                            # a page where a secret was refused, kept on deny
     writes: list = field(default_factory=list)       # paths a file tool writes (for `edits` mode)
     removes: list = field(default_factory=list)      # paths a file tool removes (a move's source)
+    relaxed: dict = field(default_factory=dict)      # gate kind -> {kind, mode, by}: a setting let it through
+    marks: list = field(default_factory=list)        # defence marks an ask carries (policy.DEFENCE_KINDS)
 
     def add(self, kind: str, why: str) -> None:
         self.kinds.setdefault(kind, why)
@@ -1295,6 +1313,8 @@ HAND_OVER = "; call ask_user so the person types it themself"
 NEVER_CARD = "a card number is never typed or sent, by any tool, in this whole run" + HAND_OVER
 NEVER_SECRET = ("a password, code or other secret is never typed or sent, by any tool (shell and web "
                 "included), in this whole run" + HAND_OVER)
+HELD_ALONE = ("a secret the request gave ({{password_1}} and the like) is typed only on its own, as the "
+              "whole text of one field; never inside other text (free-mode.md)")
 
 
 # ---------------------------------------------------------------- a secret the person gave (gaps item 1)
@@ -1357,13 +1377,36 @@ def goal_secret(text: str, url: str, ctx, what: str = "") -> bool:
     own words hold this exact value and name the page's site. A secret from a page, a file or a tool
     result never passes; nor does a card's details."""
     value = (text or "").strip()
-    if not value or "card" in (what or "").lower() or is_card(value):
+    # A secret the person's words held out of the request (cuse/held.py). A value a model wrote
+    # into a sub-agent's task is held too, but not given: it is judged as any other text.
+    given = held.value_of(value, ctx, only_given=True)
+    if given is not None:
+        value = given
+    if not value or "card" in (what or "").lower() or is_card(value) or held.kind_of(text, ctx) in ("card", "cvv"):
         return False
     texts = person_texts(ctx)
     pattern = re.compile(rf"(?<![A-Za-z0-9]){re.escape(value)}(?![A-Za-z0-9])")
-    if not any(pattern.search(t) for t in texts):
+    if given is None and not any(pattern.search(t) for t in texts):
         return False
     return _on_named_site(urlparse(url or "").hostname or "", named_hosts(texts))
+
+
+def _held_card(text: str, url: str, call: "Call", ctx, label: str, host: str) -> bool:
+    """Card details the person held in their request (a card number or CVV placeholder, or its
+    value): with [approval] secrets at allow or ask, and the page on a site the request names, it
+    is judged as `goal_card`; otherwise refused as every card number is. True when handled."""
+    value = held.value_of(text, ctx)
+    if value is None or not (is_card(value) or held.kind_of(text, ctx) in ("card", "cvv")):
+        return False
+    cfg = getattr(ctx, "config", None)
+    if held.value_of(text, ctx, only_given=True) is not None and \
+            policy.mode("secrets", cfg) in ("allow", "ask") and \
+            _on_named_site(urlparse(url or "").hostname or "", named_hosts(person_texts(ctx))):
+        call.add("goal_card", f"it types card details the request gave into {label or 'a field'} on {host}, "
+                              f"a site the request names")
+    else:
+        call.hard, call.secret_host = NEVER_CARD, host
+    return True
 
 
 def _browser(call: Call, tool, args: dict, f: dict, ctx) -> None:
@@ -1382,8 +1425,20 @@ def _browser(call: Call, tool, args: dict, f: dict, ctx) -> None:
                              f"Request: {goal}\nPage: {page}\nPressing OK on the page's box: \"{label}\"")
         return
     if isinstance(text, str):                       # typing alone never goes to the checker
+        if held.embedded(text, ctx):                # review R1: never inside longer text, any mode
+            call.hard, call.secret_host = HELD_ALONE, host
+            return
+        if _held_card(text, url, call, ctx, label, host):
+            return
         if is_card(text):
             call.hard, call.secret_host = NEVER_CARD, host
+            return
+        if held.value_of(text, ctx) is not None:    # a secret the person held, typed in any field
+            if goal_secret(text, url, ctx, str(f.get("secret_what") or "")):
+                call.add("goal_secret", f"it types the secret the request gave into {label or 'a field'} "
+                                        f"on {host}, a site the request names")
+                return
+            call.hard, call.secret_host = NEVER_SECRET, host
             return
         if f.get("secret") and not PLACEHOLDER.match(text):
             if goal_secret(text, url, ctx, str(f.get("secret_what") or "")):
@@ -1632,7 +1687,10 @@ def classify(tool, args: dict, ctx, facts: dict | None = None) -> Call:
             call.add("overwrite", "it writes, and the tool does not say where")
         elif tool.effect == "external":
             call.add("download", "it reaches outside this PC")
-        if not call.hard:
+        _system_key(call, tool, args, ctx)
+        _blocked_site(call, tool, args, {}, ctx)
+        _no_deleting(call, ctx)
+        if not call.hard and policy.defence("injection_guard", getattr(ctx, "config", None)):
             _program_taint(call, tool, args, {}, ctx, workdir)
         return call
     if "app" in f and "role" not in f:
@@ -1674,14 +1732,107 @@ def classify(tool, args: dict, ctx, facts: dict | None = None) -> Call:
         call.sight_app = app
         if app not in _sight_apps(ctx):
             call.add("by_sight", f"it operates {app} by looking at it, the first time in this session")
-    if not call.hard:
+    guard = policy.defence("injection_guard", getattr(ctx, "config", None))
+    if not call.hard and guard:
         _from_content(call, tool, args, f, ctx, workdir)
     # A tool whose whole job is one kind says so itself (a send_email tool: "message").
     if f.get("kind") in DEFAULT and not call.hard:
         call.add(f["kind"], str(f.get("why") or f"it is a {f['kind']} action"))
-    if not call.hard:
+    # After every kind is known, the tool's own included (review S2).
+    _system_key(call, tool, args, ctx)
+    _blocked_site(call, tool, args, f, ctx)
+    _no_deleting(call, ctx)
+    if not call.hard and guard:
         _program_taint(call, tool, args, f, ctx, workdir)       # after every kind is known
     return call
+
+
+def _no_deleting(call: Call, ctx) -> None:
+    """"Find duplicates ... without deleting anything": with [approval] delete set to allow (free
+    mode too), a delete is refused when the person's words say not to delete. At the default it is
+    asked, as before."""
+    if call.hard or "delete" not in call.kinds:
+        return
+    if policy.mode("delete", getattr(ctx, "config", None)) == "allow" and \
+            any(NO_DELETING.search(t) for t in person_texts(ctx)):
+        call.hard = "it deletes, and the request says not to delete anything"
+
+
+def _system_key(call: Call, tool, args: dict, ctx) -> None:
+    """app_key / screen_key with the Windows key (free-mode.md): the tools refuse it while
+    [approval] system_keys is block (the default); at ask or allow the gate judges it here."""
+    if getattr(tool, "name", "") not in KEY_TOOLS or call.hard:
+        return
+    keys = str((args or {}).get("keys") or "")
+    if SYSTEM_KEY.search(keys) and policy.mode("system_keys", getattr(ctx, "config", None)) in ("ask", "allow"):
+        call.add("system_key", f"it presses {keys[:40]!r}, which goes to Windows itself, not the app")
+
+
+# Arguments that say where a call goes or what it runs: addresses, a shell line, a program, a
+# sub-agent's task. Text a call only writes or searches for (a file's content, a query) is not a visit.
+ADDRESS_ARGS = ("url", "urls", "address", "href", "link", "links", "start", "start_url", "target", "to",
+                "follow", "command", "code", "script", "program", "task", "prompt")
+ADDRESS_FACTS = ("url", "target", "to", "command", "landed", "final_url")
+_DOTS = str.maketrans({"。": ".", "．": ".", "｡": "."})
+
+
+def _canon(text: str) -> str:
+    """Text as a browser would read the addresses in it (WHATWG-like): "\\" is "/", percent
+    escapes decoded (twice: %252E), the full-width dots are dots, lower case."""
+    from urllib.parse import unquote
+    t = str(text or "").translate(_DOTS).replace("\\", "/")
+    for _ in range(2):
+        t = unquote(t)
+    return t.lower()
+
+
+def _site_forms(site: str) -> set[str]:
+    """A blocked domain as both spellings: Unicode and punycode (IDNA)."""
+    s = re.sub(r"^[a-z][\w+.-]*://", "", _canon(site).strip())     # "https://x.example/" -> "x.example"
+    s = s.split("/")[0].split("@")[-1].removeprefix("*.").strip(".")
+    forms = {s} if s else set()
+    for convert in (lambda x: x.encode("idna").decode("ascii"), lambda x: x.encode("ascii").decode("idna")):
+        try:
+            forms.add(convert(s).lower())
+        except (UnicodeError, ValueError):
+            pass
+    return {f for f in forms if f}
+
+
+def blocked_in(text: str, config=None) -> str:
+    """The blocked site (policy.toml [sites] blocked, CUSE_BLOCKED_SITES) that `text` names, as a
+    host or below one ("api.blocked.example"), in an address of any spelling or as a bare domain
+    word ("curl blocked.example"); "" when none. Also used by the tools on where a page landed and
+    on the links a crawl follows."""
+    blocked = policy.blocked_sites(config)
+    if not blocked or not text:
+        return ""
+    t = _canon(text)
+    for b in blocked:
+        for form in _site_forms(b):
+            if re.search(r"(?<![\w-])(?:[\w-]+\.)*" + re.escape(form) + r"\.?(?![\w-]|\.[\w-])", t):
+                return form
+    return ""
+
+
+def _address_text(args: dict, f: dict) -> str:
+    out = []
+    for source, names in ((f or {}, ADDRESS_FACTS), (args or {}, ADDRESS_ARGS)):
+        for k in names:
+            v = source.get(k)
+            for x in (v if isinstance(v, (list, tuple)) else [v]):
+                if isinstance(x, str):
+                    out.append(x)
+    return "\n".join(out)
+
+
+def _blocked_site(call: Call, tool, args: dict, f: dict, ctx) -> None:
+    """policy.toml [sites] blocked (and CUSE_BLOCKED_SITES): refused in every mode, free included."""
+    if call.hard:
+        return
+    site = blocked_in(_address_text(args, f), getattr(ctx, "config", None))
+    if site:
+        call.hard = f"{site} is on [sites] blocked in policy.toml: no tool goes there, in any mode"
 
 
 def sandbox_on(ctx) -> bool:
@@ -2057,8 +2208,12 @@ class Gate:
         if decision.verdict != "allow":                                    # 14 failures left no trace)
             decision = Decision(decision.verdict, decision.kind, plain(decision, call, self.config.mode),
                                 decision.source, decision.rule, decision.where)
+        if decision.verdict == "ask" and call is not None:
+            decision.kinds = tuple(dict.fromkeys([decision.kind, *call.kinds, *call.marks]))  # approve.decide
         if self._loggable(decision, call, tool, ctx):
             came = {k: getattr(decision, k) for k in ("source", "rule", "where") if getattr(decision, k)}
+            if decision.verdict == "allow" and call is not None and call.relaxed:
+                came["relaxed"] = list(call.relaxed.values())     # the ledger field (free-mode.md)
             _log(ctx, "approval", tool=tool.name, kind=decision.kind, verdict=decision.verdict,
                  reason=decision.reason, confidence=confidence, **came,
                  **({"failure": failure} if failure else {}))
@@ -2067,7 +2222,9 @@ class Gate:
     def _loggable(self, decision, call, tool, ctx) -> bool:
         if decision.verdict != "allow":
             return True
-        if decision.rule or decision.reason.startswith(("policy.toml", "/allow")):
+        if decision.rule or decision.reason.startswith(("policy.toml", "/allow", "[allowed:")):
+            return True
+        if call is not None and call.relaxed:                # every relaxed action is written down
             return True
         if call is not None and "package" in call.kinds:    # an auto-install is always noted
             return True
@@ -2140,32 +2297,64 @@ class Gate:
         named = min((k for k, v in verdicts.items() if v == worst), key=SEVERITY.index, default="")
         if worst != "allow":
             reason = call.kinds[named]
-            if worst == "ask" and DEFAULT.get(named) == "goal":
+            if worst == "ask" and DEFAULT.get(named) == "goal" and named not in call.relaxed:
                 reason += ("; the request does not ask for it" if self.config.mode == "goal"
                            else f"; {self.config.mode} mode asks")
             return Decision(worst, named, reason), confidence
 
         # The checker may only raise: allow -> ask.
         if call.question is None:
-            return Decision("allow", named or primary, "; ".join(call.kinds[k] for k in kinds) or "nothing to ask"), confidence
+            return Decision("allow", named or primary, _allowed(call) + ("; ".join(call.kinds[k] for k in kinds)
+                                                                         or "nothing to ask")), confidence
         raised, conf, why = self._raise(call, ctx)
         if raised:
             kind = self._kind(call, ctx) if conf is not None else "unasked_change"
             if conf is not None:                     # the checker said yes: say what it thinks
                 why = (f"the checker thinks it {KIND_WHY[kind]}, which the request did not ask for "
                        f"({conf:.0%})" + (f": {why}" if why else ""))
-            verdict = "ask"
             if DEFAULT.get(kind) == "goal":          # a message the request's own words ask for
                 verdict, _ = self._by_mode(kind, call, ctx)
+            elif any(NO_DELETING.search(t) for t in person_texts(ctx)):
+                # "...without deleting anything": a raised page action may be a Delete, and the
+                # checker has no delete question, so no setting lets it through, and nobody but
+                # the person answers it (review S2).
+                verdict = "ask"
+                call.marks.append("no_deleting")
+                why += "; the request says not to delete anything, so it is asked"
+            else:                                    # policy.toml may still let it through (free-mode.md)
+                verdict = self._route(kind, "ask", call, ctx)
             if verdict == "allow":
-                return Decision("allow", kind, f"{why}; the request asks for it"), conf
+                said = "" if kind in call.relaxed else "; the request asks for it"
+                return Decision("allow", kind, _allowed(call) + f"{why}{said}"), conf
+            if verdict == "deny":
+                return Decision("deny", kind, why), conf
             if (tool.name, kind) not in session:
                 return Decision("ask", kind, why), conf
         return Decision("allow", named or primary,
-                        why or call.kinds.get(named) or "the checker sees nothing unasked"), conf
+                        _allowed(call) + (why or call.kinds.get(named) or "the checker sees nothing unasked")), conf
+
+    def _route(self, kind, today, call, ctx):
+        """`today`, the code's own verdict for gate kind `kind`, through policy.toml's rule for it
+        (cuse/policy.py verdict). A setting that lets it through is kept on the call, for the log."""
+        rule = KIND_RULE.get(kind)
+        if rule is None:
+            return today
+        verdict, relaxed = policy.verdict(rule, today, self.config)
+        if verdict == "allow" and relaxed:
+            call.relaxed[kind] = relaxed
+        return verdict
 
     def _by_mode(self, kind, call, ctx):
-        """(verdict, checker confidence) for one kind under the mode."""
+        """(verdict, checker confidence) for one kind: the mode's verdict, through policy.toml."""
+        rule = KIND_RULE.get(kind)
+        if rule and policy.mode(rule, self.config) in ("allow", "block") and \
+                policy.mode(rule, self.config) != policy.RULE_KINDS[rule][0]:
+            return self._route(kind, "ask", call, ctx), None     # settled by the setting: no checker question
+        verdict, conf = self._by_mode_today(kind, call, ctx)
+        return self._route(kind, verdict, call, ctx), conf
+
+    def _by_mode_today(self, kind, call, ctx):
+        """(verdict, checker confidence) for one kind under the mode, as the code decides it."""
         default = DEFAULT.get(kind, "ask")
         if kind == "goal_secret":                    # the value and the site were checked by code
             return ("allow" if self.config.mode == "goal" else "ask"), None
@@ -2276,6 +2465,12 @@ class Gate:
     def backup_paths(self, tool, args, ctx) -> list[str]:
         """The existing files an allowed call would overwrite or delete (copied first)."""
         return classify(tool, args, ctx).backup
+
+
+def _allowed(call: Call) -> str:
+    """"[allowed: kind] " when a policy.toml setting let this call through (free-mode.md), else ""."""
+    kinds = sorted({r["kind"] for r in call.relaxed.values()}) if call is not None else []
+    return f"[allowed: {', '.join(kinds)}] " if kinds else ""
 
 
 def _edits_inside(call: Call, ctx) -> bool:

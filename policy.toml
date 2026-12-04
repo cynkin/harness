@@ -1,15 +1,30 @@
 # cuse's policy: what a run may do, in one file (cua's permission policies).
 #
-# Read once when cuse starts (agent/policy.py). A missing file, or a missing
-# entry, keeps cuse's own default: what is written below. CUSE_POLICY names
-# another file. The lines that are never a choice stay in the code, whatever
-# this file says: no password or code is typed, no CAPTCHA is worked, page text
-# addressed to AI agents is cut, a local-only app is never sent anywhere.
+# Read when cuse starts (cuse/policy.py for the rules, agent/policy.py for the
+# rest). A missing file, or a missing entry, keeps cuse's own default: what is
+# written below, or commented out below. CUSE_POLICY names another file.
+#
+# Every rule of the harness is a setting here (docs/designs/free-mode.md). Left
+# as shipped, cuse behaves as it always did. `mode = "free"` (or CUSE_FREE=1 in
+# .env) turns every [approval] kind to "allow", empties the risky-app list and
+# lets unattended runs say yes; a key written below still wins over it. Free
+# mode is loud: run start and `cuse doctor` say it is on.
+#
+# Whatever this file says, these hold in every mode: the hard-deny list in
+# cuse/gate.py (disks, administrator, security software, programs stopped by
+# name), saved logins and credential stores are never read, a secret or card
+# number that came from a page or a file is never typed, [sites] blocked wins,
+# a local-only app is never sent to a hosted model, Ctrl+Alt+Del is never sent,
+# and a secret in your request is held out of every model request and log (the
+# model types a placeholder such as {{password_1}}; cuse types the value).
+# Your organization's file can keep free mode off ([locks] free_mode = false).
+
+mode = "default"   # default | free
 
 [sites]
-# Websites a run may use, as site names ("booking.com"). Empty: any site the
-# start page or the goal names. `blocked` always wins. CUSE_ALLOWED_SITES and
-# CUSE_BLOCKED_SITES in .env add to these.
+# Websites a run may never use, as site names ("example.com"): refused in every
+# mode, free included, by every tool. CUSE_BLOCKED_SITES in .env adds to them.
+# `allowed` is read only by the retired engine.
 allowed = []
 blocked = []
 
@@ -17,41 +32,71 @@ blocked = []
 # The risky apps: opened only after the person's yes, even when the goal names
 # them. Every other app, browsers included, opens unasked (the owner, 27 Sept).
 # WhatsApp, File Explorer, coding IDEs, Settings, and apps that run elevated or
-# change the machine. Whole words of the app's name.
-ask_before_opening = [
-    "whatsapp",
-    "file explorer",
-    "visual studio", "code", "claude", "cursor", "pycharm", "intellij", "android studio", "windsurf", "cloudfare",
-    "settings", "control panel", "registry editor", "task manager", "services",
-    "device manager", "disk management", "computer management", "group policy",
-]
+# change the machine. Whole words of the app's name. Free mode empties the list;
+# uncomment it to keep it in free mode too.
+# ask_before_opening = [
+#     "whatsapp",
+#     "file explorer",
+#     "visual studio", "code", "claude", "cursor", "pycharm", "intellij", "android studio", "windsurf", "cloudfare",
+#     "settings", "control panel", "registry editor", "task manager", "services",
+#     "device manager", "disk management", "computer management", "group policy",
+# ]
 # Apps whose windows are never read into a request to a hosted model: the run
-# stops rather than send them. Process names, without .exe.
+# stops rather than send them. Process names, without .exe. Free mode does not
+# change this: a password manager's window never leaves the PC.
 local_only = ["keepass", "keepassxc", "bitwarden", "1password", "lastpass", "dashlane",
               "enpass", "credentialuibroker"]
 
 [approval]
-# What cuse does before each kind of consequential action. One of:
-#   "allow"  go ahead unasked
-#   "goal"   go ahead when the goal says it in its own words ("send the email"); ask otherwise
-#   "ask"    always ask (in the cuse panel, or the terminal without one)
-#   "block"  never; the control is not even offered
-# The cuse panel's Approvals tab edits these lines. Whatever they say, no card
-# number or one-time code is typed and the person's own folders stay append-only.
-purchase = "ask"      # buy, pay, purchase, checkout, place order
-message = "goal"      # send, submit, post, publish, confirm
-delete = "ask"        # delete, remove, overwrite, format; shell deletes and overwrites
-account = "ask"       # passwords, 2FA, sign out, log out, reset, revoke, deactivate, disable
-risky_apps = "ask"    # opening an app on [apps] ask_before_opening
-apps = "allow"        # opening any other app, browsers included
-system = "ask"        # shell: as administrator, scheduled tasks, closing programs
-files = "goal"        # shell: move, rename, copy, new files, start a program
+# What cuse does before each kind of action. One of:
+#   "allow"  go ahead unasked (written down in the run's log as [allowed: kind])
+#   "goal"   as cuse does by default: the request's own words are the yes in
+#            goal mode; money, deletes, installs and accounts are still asked
+#   "ask"    always ask (the app, the panel, or the terminal)
+#   "block"  never
+# The lines below are the defaults, commented out so that `mode = "free"`
+# applies to them. Uncomment a line to fix that kind in every mode.
+# purchase = "ask"       # buy, pay, purchase, checkout, place order
+# message = "goal"       # send, submit, post, publish
+# delete = "ask"         # deleting files; shell deletes ("without deleting" in your words is always refused)
+# account = "ask"        # passwords, 2FA, sign out, log out, reset, revoke, deactivate
+# system = "ask"         # shell: changes to Windows, scheduled tasks, closing programs
+# files = "goal"         # changing, moving or renaming files that exist
+# risky_apps = "ask"     # opening an app on [apps] ask_before_opening
+# apps = "allow"         # opening any other app, browsers included
+# install = "ask"        # machine-wide installs (winget, msiexec, apt...); pip/npm libraries are always allowed
+# download = "goal"      # saving a file from the web
+# off_site = "goal"      # following a link to a site the request did not name
+# real_folders = "goal"  # reading or writing your own folders outside the work folder
+# local_files = "ask"    # opening a file outside the work folder in the browser
+# unasked = "ask"        # a click or command the checker thinks you did not ask for (consent boxes too)
+# by_sight = "goal"      # the first action in an app worked by looking (asked in ask mode only)
+# script_input = "ask"   # a script that moves the pointer or presses keys itself
+# password = "goal"      # typing a password or code you gave in the request, on the site it names
+# secrets = "block"      # typing card details you gave in the request, on the site it names
+# captcha = "ask"        # CAPTCHAs and bot checks: "ask" hands them to you, "allow" lets the agent solve them
+# system_keys = "block"  # keys with the Windows key
+# foreign_tabs = "block" # listing, switching to and closing tabs and windows the run did not open
+#                          ("ask" is "block" here: only the tool knows whose tab it is)
 
-# [approval_words]
-# The words on a control that make a click each kind; these are cuse's own.
-# purchase = ["purchase", "buy", "pay", "checkout", "place order"]
+[defences]
+# Prompt-injection defences. They stop a web page from giving the agent orders;
+# they never restrict you. Free mode leaves both on; only a line here turns one off.
+strip_addressed = true   # cut page text addressed to AI agents before the model reads it
+injection_guard = true   # trace page text that would leave the PC, or a page that picks where data goes
+                         # (CUSE_GUARD=1 in .env forces it on; CUSE_GUARD=0 is ignored)
+
+[run]
+# "refuse": a question nobody can answer (a scheduled run, no terminal) is a no.
+# "allow": it is a yes, written down as auto-approved; never for a secret, a
+# stray .env, a call that sends a password, or a send a page asked for.
+# Free mode sets "allow" unless this line is uncommented.
+# unattended = "refuse"
 
 [limits]
+# The retired engine's limits. The harness's limits are in cuse.toml [limits] (the app's
+# Settings, Limits); free mode turns its steps, seconds and tokens off unless written there,
+# and keeps its dollar cap.
 navigate = 2        # addresses the advisor may write for one run
 advisor = 3         # times a run may ask the advisor for a move
 run_seconds = 600   # the most one run may take; 0: no limit beyond its steps
@@ -117,7 +162,7 @@ links_per_page = 3    # links followed from a page that did not answer
 #                      "browser_click(www.example.com Add to cart)"   (host, then the label)
 # The glob is matched, ignoring case, against the command, the path, the url or "host label".
 # An allow on a shell line must match each of its commands (`a; b`, `a && b`, `a | b`).
-# Whatever these say, the hard-deny list in cuse/gate.py stays: no disk is wiped, nothing runs
+# Whatever these say (free mode too), the hard-deny list in cuse/gate.py stays: no disk is wiped, nothing runs
 # as administrator, no key or .env is written, no secret or card number is typed, no program
 # is stopped by name. An "always" answer is appended below as [[harness.allowed]].
 deny = []

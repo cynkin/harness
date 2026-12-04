@@ -766,10 +766,13 @@ def screen_key(args: dict, ctx: Context) -> ToolResult:
         return _refuse(f"{e}: use key names like Enter, Escape, Tab, Down, ctrl+a; several apart by spaces.")
     if not combos:
         return _refuse("no keys given.")
+    from ..policy import mode as rule
     for combo in combos:
-        if "win" in combo:
+        if {"ctrl", "alt"} <= set(combo) and ({"delete", "del"} & set(combo)):
+            return _refuse("ctrl+alt+delete is never sent: Windows does not take it from a program, and it is the person's.")
+        if "win" in combo and rule("system_keys", ctx.config) not in ("ask", "allow"):     # the gate judged ask/allow
             return _refuse("keys with the Windows key go to Windows itself, not the app: not sent.")
-        if combo == ["alt", "f4"]:
+        if combo == ["alt", "f4"] and rule("foreign_tabs", ctx.config) != "allow":
             return _refuse("alt+F4 closes the window: use app_close, which closes only this run's windows.")
     shot = _st(ctx).get("shot")
     if shot is None:

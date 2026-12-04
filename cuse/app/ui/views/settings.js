@@ -3,9 +3,9 @@ import { createSelect } from '../ui/select.js';
 import { segmented } from '../ui/segmented.js';
 import { h, clear, button, iconButton, copyText } from '../dom.js';
 import { icon } from '../icons.js';
-import { state, set, on, MODES } from '../store.js';
+import { state, set, on, MODES, GLYPHS } from '../store.js';
 import { get, put, post, del, enc } from '../api.js';
-import { toast, refreshInfo, closeSettings, setTheme, setReduceMotion } from '../app.js';
+import { toast, refreshInfo, closeSettings, setTheme, setReduceMotion, setGlyph } from '../app.js';
 import { skeleton, errorBox } from './run.js';
 import { showResult, openDiagnostics } from './sheets.js';
 import { qrMatrix } from '../vendor/qrcode.js';
@@ -85,6 +85,7 @@ const LOCK_WORDS = {
   project_trust: (v) => v ? 'Project hooks and servers may be trusted' : 'Project hooks and servers may not be trusted',
   remote: (v) => v ? 'Remote access allowed' : 'Remote access off', security_auto: (v) => v ? 'Sign-ins may be handled' : 'Sign-ins may not be handled by the agent',
   admin_helper: (v) => v ? 'Administrator helper allowed' : 'Administrator helper off',
+  free_mode: (v) => v ? 'Free mode may be turned on' : 'Free mode is kept off',
   unreadable: () => 'The organization file could not be read, so the safest choice is used',
 };
 
@@ -203,6 +204,7 @@ async function permissions() {
   el.page.append(section('Mode', radios, cap ? orgNote() : null, h('div', { class: 'row' }, button('Save mode', () => {
     const v = radios.querySelector('input:checked')?.value; if (v) saveSettings({ mode: v }, 'Mode');
   }, { kind: 'primary' }))));
+  freeMode();
   const rules = h('div', null, skeleton(4));
   el.page.append(section('Rules', h('p', { class: 'small muted' }, 'One rule per line, as kind: pattern — for example “site: *.bank.*” or “shell: Remove-Item *”. Never allow wins over the others.'), rules));
   let policy;
@@ -216,6 +218,42 @@ async function permissions() {
     const body = {}; for (const k of Object.keys(editors)) body[k] = editors[k].values();
     try { await put('/api/policy', body); toast('Rules saved.'); } catch (e) { fail(e); }
   }, { kind: 'primary' })));
+}
+
+// Free mode (docs/designs/free-mode.md): one switch sets every rule in policy.toml to allow; a rule
+// written there by hand still wins. The two injection defences stay on unless turned off here.
+// Laptop only: PUT /api/policy/free is never reachable from a phone.
+const DEFENCE_TEXT = {
+  strip_addressed: ['Cut page text addressed to AI agents', 'A page cannot give the agent orders in its text.'],
+  injection_guard: ['Trace page text that leaves this PC', 'Asks before page text is sent on, or a page picks where your data goes.'],
+};
+async function freeMode() {
+  const slot = h('div', null, skeleton(2));
+  el.page.append(section('Free mode', slot));
+  let p;
+  try { p = (await get('/api/policy')).free; }
+  catch (e) { return clear(slot, errorBox(`Free mode could not be loaded. ${e.message}`, () => render())); }
+  if (!p) return clear(slot, h('p', { class: 'small muted' }, 'This version of cuse has no free mode.'));
+  const org = locks().free_mode === false;
+  const save = async (body, what) => {
+    try { await put('/api/policy/free', body); toast(`${what} saved.`); render(); } catch (e) { fail(e); }
+  };
+  const sw = h('input', { type: 'checkbox', role: 'switch', class: 'switch', checked: p.on, disabled: org || p.by === 'CUSE_FREE',
+    'aria-label': 'Free mode', onchange: (ev) => save({ on: ev.target.checked }, 'Free mode') });
+  const rows = Object.entries(p.defences || {}).map(([name, on]) => {
+    const [label, hint] = DEFENCE_TEXT[name] || [name, ''];
+    const box = h('input', { type: 'checkbox', role: 'switch', class: 'switch', checked: on, 'aria-label': label,
+      onchange: (ev) => save({ defences: { [name]: ev.target.checked } }, label) });
+    return field(label, box, on ? hint : 'Off: a web page can give the agent orders.');
+  });
+  clear(slot,
+    field('Free mode', sw, p.on
+      ? `On (${p.by}). Every rule is allow unless policy.toml sets it by hand; unattended runs say yes. Secrets stay held, saved logins are never read, blocked sites stay blocked.`
+      : (p.refused || 'Off. On: purchases, messages, deletes, installs and the rest go ahead without asking, and each is written in the run log.')),
+    org ? orgNote() : null,
+    p.by === 'CUSE_FREE' ? h('p', { class: 'small muted' }, 'Set by CUSE_FREE=1 in .env; remove it there to turn free mode off.') : null,
+    (p.relaxed || []).length ? h('p', { class: 'small muted' }, `Relaxed now: ${p.relaxed.join(', ')}.`) : null,
+    ...rows);
 }
 
 function ruleList(items, label) {
@@ -501,6 +539,14 @@ function appearance() {
   el.page.append(section('Colour theme',
     h('p', { class: 'muted' }, 'Light, dark, or follow Windows. Your choice is saved on this device.'),
     picker),
+  section('Prompt glyph',
+    h('p', { class: 'muted' }, 'The mark before your words in a conversation and in the box you type in. Saved on this device.'),
+    h('div', { class: 'glyph-pick', role: 'radiogroup', 'aria-label': 'Prompt glyph' }, GLYPHS.map(([value, label]) =>
+      h('button', {
+        class: `glyph-opt${state.glyph === value ? ' on' : ''}`, type: 'button', role: 'radio', 'data-glyph-value': value,
+        'aria-checked': String(state.glyph === value), 'aria-label': value === 'none' ? 'No glyph' : `Glyph ${label}`,
+        onclick: () => { setGlyph(value); render(); },
+      }, h('span', { class: value === 'none' ? '' : 'mono' }, label))))),
   section('Motion', h('label', { class: 'check' },
     h('input', { type: 'checkbox', role: 'switch', class: 'switch', checked: !!state.reduceMotion, onchange: (ev) => setReduceMotion(ev.target.checked) }),
     h('span', null, 'Reduce motion')),

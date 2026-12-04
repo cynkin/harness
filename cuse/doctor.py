@@ -67,6 +67,54 @@ def goal_mode(config) -> list[Finding]:
     return []
 
 
+# ---- 2b. free mode and relaxed rules (docs/designs/free-mode.md): loud, every time ----------------
+
+def free_mode(config) -> list[Finding]:
+    """Free mode on, each relaxed rule, each defence off, and values the file has wrong."""
+    from . import policy
+    try:
+        got = policy.settings(getattr(config, "policy_path", None))
+    except Exception as e:  # noqa: BLE001
+        return [Finding("medium", f"policy.toml's rules could not be read ({type(e).__name__})",
+                        "check policy.toml")]
+    out = []
+    path = getattr(config, "policy_path", "policy.toml")
+    if got.free:
+        out.append(Finding("high", f"free mode is on ({got.free_by}): every rule is allow unless policy.toml "
+                                   f"writes it otherwise, and unattended runs say yes",
+                           f'set mode = "default" in {path}' + (" and remove CUSE_FREE from .env"
+                                                                  if got.free_by == "CUSE_FREE" else "")))
+    elif got.refused:
+        out.append(Finding("low", got.refused, "nothing to do: the organization decides"))
+    for kind in got.relaxed():
+        # A written allow on one of the old engine's kinds may predate free mode: the old panel
+        # wrote it for the old engine, and since 4 Dec it opens the harness gate too (review R5).
+        old = got.source.get(kind) == "policy.toml" and kind in policy.OLD_APPROVAL_DEFAULTS
+        out.append(Finding("high" if old or kind in DANGEROUS or kind in ("secrets", "password") else "medium",
+                           f"[approval] {kind} = {got.mode(kind)} ({got.source.get(kind)}): "
+                           f"{policy.RULE_KINDS[kind][1].lower()} goes ahead unasked"
+                           + ("; a line the old engine's panel may have written, which since 4 Dec "
+                              "decides the harness gate too" if old else ""),
+                           f"set {kind} = \"{policy.RULE_KINDS[kind][0]}\" in [approval] of {path}"))
+    pinned = [k for k, src in got.source.items() if src == "policy.toml" and k not in got.relaxed()]
+    if pinned:      # review S5: lines the old panel may have written now decide the harness gate
+        out.append(Finding("low", f"[approval] writes {', '.join(f'{k} = {got.mode(k)}' for k in pinned)}: since "
+                                  "4 Dec these lines decide the harness gate too, and in free mode they win "
+                                  "over the preset",
+                           f"keep them if you meant them; otherwise delete them from [approval] of {path}"))
+    for name, on in got.defences.items():
+        if not on:
+            out.append(Finding("high", f"the injection defence {name} is off ({got.defences_by.get(name)}): "
+                                       "a web page can give the agent orders",
+                               f"set {name} = true in [defences] of {path}"))
+    if got.unattended == "allow":
+        out.append(Finding("high", f"[run] unattended = allow ({got.unattended_by}): a question nobody can "
+                                   "answer is a yes", f'set unattended = "refuse" in [run] of {path}'))
+    for p in got.problems:
+        out.append(Finding("low", f"policy.toml: {p}; the default is used", f"correct it in {path}"))
+    return out
+
+
 # ---- 3. a model key in a plain file on an installed copy -----------------------------------------
 
 def plain_keys(config) -> list[Finding]:
@@ -345,7 +393,7 @@ def missing_tools(config) -> list[Finding]:
 
 def security(config, *, temp: Path | None = None, browser_lines: list[str] | None = None) -> list[Finding]:
     """Every security finding, worst first. Read-only."""
-    out = (allow_rules(config) + goal_mode(config) + plain_keys(config) + debug_port(config, browser_lines)
+    out = (allow_rules(config) + free_mode(config) + goal_mode(config) + plain_keys(config) + debug_port(config, browser_lines)
            + unseeded_profiles(config, temp) + writable_commands(config) + schedule_yes(config)
            + home_writable(config) + missing_tools(config))
     order = {"high": 0, "medium": 1, "low": 2}

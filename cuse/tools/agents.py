@@ -121,7 +121,10 @@ def _child_session(ctx: Context, task: str, kind: str, agent: str):
     with _lock:
         n = ctx.state["delegate_count"] = ctx.state.get("delegate_count", 0) + 1
     session = Session.new(task, root=ctx.session.dir.parent, workdir=ctx.workdir, parent=ctx.session.id,
-                          parent_n=n, kind=kind, agent=agent)
+                          parent_n=n, kind=kind, agent=agent,
+                          held=dict(getattr(ctx.session, "held", None) or {}),     # the person's secrets,
+                          given=set(getattr(ctx.session, "given", None) or ()),  # as placeholders
+                          context=str(getattr(ctx.session, "goal", "") or ""))
     ctx.session.append("child", session=session.id, n=n, goal=task[:200], kind=kind)
     return n, session
 
