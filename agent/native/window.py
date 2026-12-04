@@ -43,7 +43,7 @@ from PIL import ImageGrab
 
 from .. import clipboard, commands, config, marks, ollama, primitives, timing, vision
 from ..web.page import PageChanged
-from . import bulk, msaa, ocr
+from . import bulk, msaa, ocr, own
 
 
 def _limit(key: str):
@@ -417,6 +417,11 @@ class Window:
 
     def __init__(self, pid, bring_to_front=True, anchor=None, only_anchor=None, quiet_read=False,
                  patterns_first=False):
+        # cuse's own windows (its approval, its panel, its main window) are never read or acted on
+        # (docs/designs/app-v4.md, Safety): no Window is made for them, so no UI Automation
+        # pattern, posted message or key of this class can reach them.
+        if own.own_pid(pid) or (anchor and own.is_own(anchor)):
+            raise own.OwnWindow()
         self.pid = pid
         self.bring_to_front = bring_to_front
         self.background = config.BACKGROUND_INPUT

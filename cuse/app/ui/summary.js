@@ -81,6 +81,20 @@ export function summarize(name, args, content, data) {
   return s;
 }
 
+/** An approval card's title: what kind of thing is asked, in plain words (the card in the run
+ * and the floating approval, app-v4.md section 7). `s` is summarize()'s result. */
+export function askTitle(tool, s) {
+  const t = String(tool || '');
+  if (/shell|command|powershell|cmd/.test(t)) return 'Run a command?';
+  if (/delete|remove/.test(t)) return 'Delete this?';
+  if (/write|edit|move|copy|file/.test(t)) return 'Change a file?';
+  if (/download/.test(t)) return 'Download this?';
+  if (/browser|web|page|click|type/.test(t)) return 'Act in the browser?';
+  if (/app|window|uia/.test(t)) return 'Act in an app?';
+  if (/send|mail|message|post/.test(t)) return 'Send this?';
+  return `${(s?.text || t.replace(/_/g, ' ')).replace(/\.$/, '')}?`;
+}
+
 function summarizeBare(name, args, content) {
   const row = TABLE[name];
   const a = args && typeof args === 'object' ? args : {};

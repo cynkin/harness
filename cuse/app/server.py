@@ -112,6 +112,7 @@ class App:
         self.devices = None                         # paired phones and the remote listener (remote.for_app)
         self.remote = None
         self.telegram = None                        # the Telegram channel (channels.for_app), off by default
+        self.answer_guard = None                    # answer_guard.for_app() in the real app (app-v4.md, Safety)
 
     def config(self):
         return self.runs.config()
@@ -279,6 +280,9 @@ class Handler(BaseHTTPRequestHandler):
             if route is None:
                 return self._error(404, f"No such route: {method} {url.path}")
             fn, params = route
+            guard = getattr(self.app, "answer_guard", None)
+            if fn is answer and guard is not None and (why := guard.refuse()):
+                return self._error(409, why)    # app-v4.md, Safety: only the person's own press answers
             body = self._body() if method in ("POST", "PUT") else {}
             result = fn(self.app, body=body, query=query, **params)
             if isinstance(result, Raw):

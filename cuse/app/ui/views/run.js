@@ -1,11 +1,12 @@
 // Run primitives shared by the workspace views (docs/designs/app-v3.md): the command block,
 // approval and question cards, the run's verdict in words, and the run actions.
 import { createMenu } from '../ui/menu.js';
+import { byHand } from '../ui/gesture.js';
 import { h, button, iconButton, duration, count, STATUS, isLive, copyText, clockTime, toMs } from '../dom.js';
 import { icon } from '../icons.js';
 import { state, set, run as runOf, currentSession, touch } from '../store.js';
 import { get, post, del, enc } from '../api.js';
-import { summarize } from '../summary.js';
+import { summarize, askTitle } from '../summary.js';
 import { toast, loadRun, refreshSessions } from '../app.js';
 import { confirmSheet } from './sheets.js';
 import { parseSgr, promptFor, storedOutput, stripUnsafe } from '../term.js';
@@ -365,7 +366,8 @@ export function approvalCard(q) {
   const toggle = h('button', { class: 'link', type: 'button', 'aria-expanded': 'false', onclick: () => { details.hidden = !details.hidden; toggle.setAttribute('aria-expanded', String(!details.hidden)); } }, 'Show the exact action');
   // One answer per card: the buttons lock on the first click (a double click cannot send two),
   // and unlock if the answer fails to reach the server.
-  const pick = (a) => {
+  const pick = (a, btn) => {
+    if (!byHand(btn)) return;        // only the person's own press answers (app-v4.md, Safety)
     const btns = [...actions.querySelectorAll('button')];
     if (btns.some((b) => b.disabled)) return;
     btns.forEach((b) => { b.disabled = true; });
@@ -374,7 +376,7 @@ export function approvalCard(q) {
   // "Always" only where the gate would save it (q.always is false for an organization's or a
   // project's rule, and kinds no rule may allow). Each answer keeps its own key.
   const actions = h('div', { class: 'card-actions' }, CHOICES.map(([a, label], i) => a === 'always' && q.always === false ? null :
-    h('button', { class: `btn ${i === 0 ? 'primary' : ''} ${a === 'no' ? 'deny' : ''}`, type: 'button', onclick: () => pick(a), 'aria-keyshortcuts': String(i + 1) },
+    h('button', { class: `btn ${i === 0 ? 'primary' : ''} ${a === 'no' ? 'deny' : ''}`, type: 'button', onclick: (ev) => pick(a, ev.currentTarget), 'aria-keyshortcuts': String(i + 1) },
       h('kbd', null, String(i + 1)), h('span', null, label))));
   // Compact, in the run's flow: a plain title, the reason as one line, the exact subject in a
   // code block clamped to three lines ("Show all"), then the answers in one row. The amber
@@ -392,19 +394,6 @@ export function approvalCard(q) {
     details,
     actions,
     secs ? h('p', { class: 'card-timeout' }, `No answer in ${duration(secs)} counts as don't allow.`) : null);
-}
-
-// The card's title: what kind of thing is asked, in plain words.
-function askTitle(tool, s) {
-  const t = String(tool || '');
-  if (/shell|command|powershell|cmd/.test(t)) return 'Run a command?';
-  if (/delete|remove/.test(t)) return 'Delete this?';
-  if (/write|edit|move|copy|file/.test(t)) return 'Change a file?';
-  if (/download/.test(t)) return 'Download this?';
-  if (/browser|web|page|click|type/.test(t)) return 'Act in the browser?';
-  if (/app|window|uia/.test(t)) return 'Act in an app?';
-  if (/send|mail|message|post/.test(t)) return 'Send this?';
-  return `${(s?.text || t.replace(/_/g, ' ')).replace(/\.$/, '')}?`;
 }
 
 export function questionCard(q) {

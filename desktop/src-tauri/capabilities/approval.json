@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "approval",
+  "description": "The floating approval (docs/designs/app-v4.md, section 7): it tells the shell when it has a request to show and asks it to bring the main window to the front. Nothing else; it answers only through the server's POST /api/requests/{rid}.",
+  "windows": ["approval"],
+  "remote": { "urls": ["http://127.0.0.1:*"] },
+  "permissions": [
+    "core:event:allow-emit"
+  ]
+}

@@ -3,7 +3,8 @@
 // window on http://127.0.0.1:<port>/?token=<token>. The window has no Windows frame: the page
 // draws its own title bar, and its only Tauri IPC is capabilities/main.json (move, minimize,
 // maximize, close its own window). It may navigate only within that origin; other links open
-// in the default browser.
+// in the default browser. A second, hidden window is the floating approval (build_overlay); its
+// only IPC is capabilities/approval.json (two events).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::io::{BufRead, BufReader};
@@ -58,6 +59,134 @@ fn install_on_request(handle: tauri::AppHandle) {
                 Err(e) => error_box(&format!("The update could not be checked: {e}")),
             }
         });
+    });
+}
+
+// The floating approval (docs/designs/app-v4.md, section 7 and Safety). A second window, made
+// hidden at start so it can show within 300 ms: overlay.html from the same server, 360 x 120,
+// always on top, out of the taskbar and Alt+Tab, never activated (WS_EX_NOACTIVATE: a key the
+// person is typing elsewhere never lands in it), and left out of screen captures
+// (WDA_EXCLUDEFROMCAPTURE: the agent's screenshots never show it to aim at). Its page says
+// "cuse-overlay-want" true while a run has an open request; it is shown while that is so and the
+// main window is not in front, and hidden otherwise. "cuse-overlay-front" (a click on the card's
+// body) brings the main window to the front. Answers go from the page to POST /api/requests/{rid},
+// as from the main window: this shell never answers anything.
+const OVERLAY: &str = "approval";
+const OVERLAY_W: f64 = 360.0;
+const OVERLAY_H: f64 = 120.0;
+const OVERLAY_GAP: f64 = 16.0;
+
+#[derive(Default)]
+struct OverlayState {
+    wants: bool,
+    main_focused: bool,
+    shown: bool,
+}
+
+struct Overlay(Mutex<OverlayState>);
+
+fn hwnd_of(w: &tauri::WebviewWindow) -> Option<windows_sys::Win32::Foundation::HWND> {
+    w.hwnd().ok().map(|h| h.0 as windows_sys::Win32::Foundation::HWND)
+}
+
+fn build_overlay(app: &tauri::App, origin: &str, token: &str, port: u16)
+                 -> Result<(), Box<dyn std::error::Error>> {
+    let url: Url = format!("{origin}/overlay.html?token={token}").parse()?;
+    let w = WebviewWindowBuilder::new(app, OVERLAY, WebviewUrl::External(url))
+        .title("cuse approval")
+        .inner_size(OVERLAY_W, OVERLAY_H)
+        .resizable(false)
+        .maximizable(false)
+        .minimizable(false)
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .visible(false)
+        .focused(false)
+        .content_protected(true)
+        .on_navigation(move |u: &Url| {
+            u.scheme() == "http" && u.host_str() == Some("127.0.0.1") && u.port() == Some(port)
+        })
+        .build()?;
+    if let Some(h) = hwnd_of(&w) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+            WS_EX_TOPMOST,
+        };
+        unsafe {
+            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+            SetWindowLongPtrW(h, GWL_EXSTYLE,
+                              ex | (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST) as isize);
+        }
+    }
+    Ok(())
+}
+
+/// Show the overlay at the bottom right of the work area of the screen the main window is on,
+/// on top, without activating it.
+fn show_overlay(handle: &tauri::AppHandle) {
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO,
+                                            MONITOR_DEFAULTTONEAREST};
+    use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE,
+                                                      SWP_SHOWWINDOW};
+    let (Some(main), Some(ov)) = (handle.get_webview_window("main"), handle.get_webview_window(OVERLAY)) else {
+        return;
+    };
+    let (Some(mh), Some(oh)) = (hwnd_of(&main), hwnd_of(&ov)) else { return };
+    unsafe {
+        let mon = MonitorFromWindow(mh, MONITOR_DEFAULTTONEAREST);
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(mon, &mut info) == 0 {
+            return;
+        }
+        let dpi = match GetDpiForWindow(mh) { 0 => 96, d => d } as f64 / 96.0;
+        let (w, h, gap) = ((OVERLAY_W * dpi).round() as i32, (OVERLAY_H * dpi).round() as i32,
+                           (OVERLAY_GAP * dpi).round() as i32);
+        let work = info.rcWork;
+        SetWindowPos(oh, HWND_TOPMOST, work.right - w - gap, work.bottom - h - gap, w, h,
+                     SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
+}
+
+fn sync_overlay(handle: &tauri::AppHandle) {
+    let state = handle.state::<Overlay>();
+    let mut s = state.0.lock().unwrap();
+    let show = s.wants && !s.main_focused;
+    if show && !s.shown {
+        show_overlay(handle);
+    } else if !show && s.shown {
+        if let Some(ov) = handle.get_webview_window(OVERLAY) {
+            let _ = ov.hide();
+        }
+    }
+    s.shown = show;
+}
+
+fn bring_main_to_front(handle: &tauri::AppHandle) {
+    if let Some(w) = handle.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+fn overlay_events(handle: tauri::AppHandle) {
+    use tauri::Listener;
+    let h = handle.clone();
+    handle.listen("cuse-overlay-want", move |event| {
+        let wants = serde_json::from_str::<serde_json::Value>(event.payload())
+            .map(|v| v.as_bool().unwrap_or(false))
+            .unwrap_or(false);
+        h.state::<Overlay>().0.lock().unwrap().wants = wants;
+        let h2 = h.clone();
+        let _ = h.run_on_main_thread(move || sync_overlay(&h2));
+    });
+    let h = handle.clone();
+    handle.listen("cuse-overlay-front", move |_| {
+        let h2 = h.clone();
+        let _ = h.run_on_main_thread(move || bring_main_to_front(&h2));
     });
 }
 
@@ -132,6 +261,7 @@ fn main() {
             }
         }))
         .manage(Server(Mutex::new(None)))
+        .manage(Overlay(Mutex::new(OverlayState { main_focused: true, ..Default::default() })))
         .setup(|app| {
             let exe = app.path().resource_dir()?.join("server").join("cuse-server.exe");
             let log = app.path().app_log_dir()?.join("server.log");
@@ -162,6 +292,12 @@ fn main() {
                     same
                 })
                 .build()?;
+            // The floating approval: if it cannot be made, cuse still runs, and requests are
+            // answered in the main window as before.
+            if let Err(e) = build_overlay(app, &origin, &token, port) {
+                eprintln!("cuse: the floating approval could not be made: {e}");
+            }
+            overlay_events(app.handle().clone());
             // Without a real public key yet the updater stays off; the app itself still starts.
             if app.handle().plugin(tauri_plugin_updater::Builder::new().build()).is_ok() {
                 install_on_request(app.handle().clone());
@@ -173,10 +309,27 @@ fn main() {
 
     // The window's close (its own title bar's X, Alt+F4) quits cuse: there is no tray icon, so a
     // hidden window would leave cuse.exe and its server running with no way to quit.
+    // The floating approval is never closed (Alt+F4 cannot reach it without the focus, but if it
+    // does): it hides, and shows again on the next request.
     app.run(|handle, event| match event {
+        RunEvent::WindowEvent { label, event: tauri::WindowEvent::CloseRequested { api, .. }, .. }
+            if label == OVERLAY =>
+        {
+            api.prevent_close();
+            if let Some(ov) = handle.get_webview_window(OVERLAY) {
+                let _ = ov.hide();
+            }
+            handle.state::<Overlay>().0.lock().unwrap().shown = false;
+        }
         RunEvent::WindowEvent { event: tauri::WindowEvent::CloseRequested { .. }, .. } => {
             kill(&mut handle.state::<Server>().0.lock().unwrap());
             handle.exit(0);
+        }
+        RunEvent::WindowEvent { label, event: tauri::WindowEvent::Focused(focused), .. }
+            if label == "main" =>
+        {
+            handle.state::<Overlay>().0.lock().unwrap().main_focused = focused;
+            sync_overlay(handle);
         }
         RunEvent::Exit => kill(&mut handle.state::<Server>().0.lock().unwrap()),
         _ => {}

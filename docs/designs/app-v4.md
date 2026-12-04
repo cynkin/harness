@@ -252,6 +252,24 @@ Tauri window (360×120, bottom right of the screen the window is on) shows the s
 appears within 300 ms with `--spring-bouncy`. Answering there answers the request; clicking
 its body brings cuse to the front. It closes when the request is answered anywhere.
 
+*Built 4 Dec (job 7).* How it works:
+- The shell (`desktop/src-tauri/src/main.rs`) makes the window hidden at start, so showing it
+  costs no WebView start: label `approval`, title "cuse approval", `overlay.html` from the same
+  server, always on top, out of the taskbar, `WS_EX_NOACTIVATE` (it never takes the focus, so a
+  key typed elsewhere never lands in it; it has no keyboard answers: keys work in the main
+  window) and content-protected (left out of screen captures, the agent's screenshots included).
+- The page (`ui/overlay.js`) follows `/api/stream` itself and emits `cuse-overlay-want` true while
+  any run has an open request. The shell shows the window (bottom right of the work area of the
+  monitor the main window is on, 16 px in, `SWP_NOACTIVATE`) while that is true **and the main
+  window is not focused**, and hides it otherwise: it also hides when cuse comes to the front and
+  shows again if cuse loses the focus with a request still open. A click on the body emits
+  `cuse-overlay-front`. Its only IPC is `capabilities/approval.json` (emit events).
+- The card: amber dot, the card's title, the exact target in one mono line, Allow once / Allow
+  for this run / No (no Always). A question shows its first line and up to three short options as
+  buttons, else "Answer in cuse"; "Don't answer" either way. More than one request: "+n".
+- `?preview=approval|question|choices` draws a sample with no server (screens in
+  `docs/screens/app-v4-job7/`). The development window (pywebview) has no overlay.
+
 ## Safety
 
 - The overlay answers only through `POST /api/requests/{rid}`, exactly as the card does today.
@@ -260,6 +278,38 @@ its body brings cuse to the front. It closes when the request is answered anywhe
   must not be able to click its own approval. If `agent/native` does not already refuse cuse's
   own windows, it must, and this job is tier 1 (Fable), reviewed before commit.
 - With no one to answer, the answer stays no, as today.
+
+**Self-input refusal, as built (job 7).** The design above named only the target refusal; the
+rest was designed in job 7. Four layers, each enough for some routes, none relied on alone:
+1. **The device layer refuses cuse's windows** (`agent/native/own.py`). A cuse window is one whose
+   top-level window (or its owner) belongs to the server process, a process it claimed (the shell,
+   `--parent-pid`, kept in `CUSE_OWN_PIDS` for the helpers it starts), the cuse panel, or a
+   WebView2 process one of those started; or whose title is exactly cuse's (a belt). Refused
+   before anything is sent: every pyautogui press at a point on one (or where the pointer is), keys
+   and typing and raw moves while one is in front (`type_text`, `send_scan_chord`, `move_relative`,
+   pyautogui keys), `primitives.reach`, posted clicks and UI Automation at a point
+   (`native/posted.py`), any `native.Window` for one, the app tools' `_guard`; and they are left out
+   of `Desktop.top_windows` (app_list, the screen tools). A bare move is let through (it presses
+   nothing).
+2. **The overlay is out of screen capture** and never activated, so the agent cannot see it to aim
+   at, and keys cannot reach it.
+3. **The server takes a window's answer only after the person's own press**
+   (`cuse/app/answer_guard.py`, the real app only: `__main__.guard_answers`). Low-level hooks record
+   each button and key press, whether Windows marked it injected, and its window. `POST
+   /api/requests/{rid}` from a window is refused (409, the request stays open) unless, among the
+   presses on a cuse window in the last 3 s, the latest is not injected, and the agent's own input
+   is not being sent at that moment (`own.busy()`). So a script the agent runs that sends keys or
+   clicks (injected), posts messages or drives UI Automation (no press at all) cannot answer. Hooks
+   that fail to start refuse every window answer (fail closed: no answer is no). Phone and
+   Telegram answers do not pass here (their own proof). Cost: input from assistive programs that
+   inject it (on-screen keyboard, voice control) is refused too; such a person answers from the
+   phone.
+4. **The page answers only a press on that button** (`ui/ui/gesture.js`, the overlay and the run's
+   approval card): a trusted `pointerdown` on the button in the last 1.5 s, or a trusted key (1–4,
+   Enter, Space) outside a text field. A UI Automation Invoke arrives as a bare click and does
+   nothing.
+Not covered: the terminal interface's approvals (out of scope here), and the agent learning the
+server's token (it lives only in memory and in the shell's pipe).
 - Undo in Changes uses the existing `POST /api/sessions/{id}/undo`; it asks before undoing more
   than one change.
 
@@ -299,6 +349,8 @@ its body brings cuse to the front. It closes when the request is answered anywhe
    module is its own job (Opus): it moves `views/pane.js` into the docks, shares the frame stream
    with the capsule, and adds the stage and the FLIP moves. No change to `cuse/app/pane.py`.
 7. **Floating approval (Fable).** The Tauri window and the self-input refusal (Safety).
+   *Built 4 Dec: Python, page and tests run; the shell passes `cargo check` but was not built
+   or run as an app. Test: `tests/harness/test_floating_approval.py`.*
 8. **Clean-up (Haiku, then Sonnet).** Delete dead CSS and views; `ui_token_lint.py --all`
    reports zero raw values outside `tokens.css`.
 
