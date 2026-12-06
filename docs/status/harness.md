@@ -746,3 +746,8 @@ slider run said done with Solved as its last title, not Saved.
   the 375 px phone width, and the built installer. JetBrains Mono is the site's Latin subset: other
   scripts and some symbols fall back to Cascadia Mono.
 - **Decided (6 Dec):** Frames is the default; Steps stays an option in Settings > Appearance > Style.
+- **Rail layout, to try (6 Dec, section 4b):** Settings > Appearance > Layout switches Sidebar and
+  Rail (`cuse.layout`). Rail folds the sidebar into a row of task tabs, sets the title at 44 px and
+  puts step rows on a rail with square nodes. Shot in every mock state, dark and light, Steps and
+  Frames (`shoot.py --layouts rail`). Not checked in a desktop window (the window buttons move to
+  the tab row there). In Rail, pin and remove are not on the tabs (Ctrl K and the task's menu).

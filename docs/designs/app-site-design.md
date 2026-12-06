@@ -89,6 +89,24 @@ kept as an option, and the CSS treats any value but `steps` as Frames.
   state marks are small squares (as the site's lists). The primary button is cream (dark) or ink
   (light) tinted 14 % violet, as on the site.
 
+### 4b. The Rail layout, to try (owner, 6 Dec)
+
+After keeping v4's layout the owner asked to try the Rail mockup (`mockups/app-2/`, "Rail") as an
+option. `html[data-layout="rail"]`, chosen in Settings > Appearance > Layout, applied before first
+paint by `theme.js` (key `cuse.layout`); default `sidebar` (v4). Windows narrower than 760 px keep
+the sidebar. Rail changes only CSS over the same views:
+
+- The sidebar folds into one 52 px row across the top: the mark and wordmark, the tasks as pill
+  tabs (status dot and name; the row scrolls sideways; dates, group names, pin and remove are
+  hidden, Ctrl K still finds every task), New task, search, and Plugins, Scheduled, Settings and
+  the profile as icons. In a desktop window the row is the drag region and the window buttons sit
+  at its right.
+- The task's large title uses the site's oversized type (44 px, tracked -0.045 em, up to three
+  lines).
+- Step rows sit on a rail: a square node on the line for each step, grey when done, violet for the
+  step running now.
+- The bar with the capsule, the conversation, the modules and every behaviour are unchanged.
+
 ### 5. Violet in the app
 
 Focus rings, text selection, links, the prompt glyph, the composer caret, the running dot (still
@@ -122,7 +140,7 @@ redesigned separately.
 2. The sidebar shows the logo and the Silkscreen wordmark; the window icon is the new mark.
 3. The New task screen has the grid and trail behind it only, and the run plays once per app
    start, then stays still; reduced motion shows the still.
-4. Frames is the default; Settings > Appearance switches to Steps and back live, kept across
+4. Frames is the default; Settings > Appearance switches to Steps and back, and Sidebar and Rail, live, kept across
    restarts, no flash on start.
 5. Every state is screenshotted dark and light in both styles with `ui-check` (empty, running,
    needs you, paused, done, failed, long, docked, Screen live, Settings), and text meets AA.

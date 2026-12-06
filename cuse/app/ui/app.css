@@ -3136,3 +3136,61 @@ input, textarea, [contenteditable="true"] { caret-color: var(--violet); }
 :root:not([data-frame="steps"]) .cap-card .card-head::before { border-radius: 1px; box-shadow: 0 0 0 3px var(--needs-soft); }
 :root:not([data-frame="steps"]) .pn-dock { padding: 8px; gap: 8px; }
 :root:not([data-frame="steps"]) .pn-dock .pn-group { border: 1px solid var(--line-strong); border-radius: var(--r-frame); overflow: hidden; background: var(--bg); }
+
+/* --- Rail layout (docs/designs/app-site-design.md, section 4b): html[data-layout="rail"] ---
+   The sidebar folds into one row of task tabs across the top; the title is oversized; step rows
+   sit on a rail with square nodes. CSS only, over the same views. Narrow windows keep the sidebar. */
+[data-layout-value="sidebar"] .frame-swatch { flex-direction: row; }
+[data-layout-value="sidebar"] .frame-swatch i:nth-child(1) { width: 26%; background: var(--surface-2); }
+[data-layout-value="sidebar"] .frame-swatch i:nth-child(2) { background: var(--select); }
+[data-layout-value="rail"] .frame-swatch { flex-direction: column; gap: 4px; }
+[data-layout-value="rail"] .frame-swatch i:nth-child(1) { width: 100%; flex: 0 0 6px; background: var(--surface-2); }
+[data-layout-value="rail"] .frame-swatch i:nth-child(2) { width: 100%; background: var(--select); }
+
+@media (min-width: 760px) {
+  :root[data-layout="rail"] { --rail-h: 52px; }
+  :root[data-layout="rail"] .frame,
+  :root[data-layout="rail"] .app:not(.left-open) .frame { grid-template-columns: minmax(0, 1fr); grid-template-rows: var(--rail-h) minmax(0, 1fr); }
+  :root[data-layout="rail"] .sb { flex-direction: row; align-items: center; gap: 8px; height: var(--rail-h); min-width: 0; padding: 0 12px 0 20px;
+    background: var(--bg); border-right: 0; border-bottom: 1px solid var(--line); }
+  :root[data-layout="rail"] .app:not(.left-open) .sb { display: flex; }
+  :root[data-layout="rail"] .sb-top { display: contents; }
+  :root[data-layout="rail"] .sb-word { order: 0; flex: none; margin-right: 12px; }
+  :root[data-layout="rail"] .sb-list { order: 1; flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; padding: 0; overflow-x: auto; overflow-y: hidden;
+    -webkit-mask-image: linear-gradient(to right, black calc(100% - 32px), transparent); mask-image: linear-gradient(to right, black calc(100% - 32px), transparent); }
+  :root[data-layout="rail"] .sb-group { display: contents; }
+  :root[data-layout="rail"] .sb-ws, :root[data-layout="rail"] .sb-d, :root[data-layout="rail"] .sb-acts,
+  :root[data-layout="rail"] .tcol-resize, :root[data-layout="rail"] .sb-new .fkbd, :root[data-layout="rail"] .sb-foot-row > span,
+  :root[data-layout="rail"] .sb-me-name { display: none !important; }
+  :root[data-layout="rail"] .sb-row { flex: none; }
+  :root[data-layout="rail"] .sb-main { grid-template-columns: 8px auto; gap: 8px; height: 32px; max-width: 220px; padding: 0 14px 0 12px; border-radius: var(--r-pill); }
+  :root[data-layout="rail"] .sb-row:not(:has(.fdot.run, .fdot.needs, .fdot.bad, .fdot.paused)) .sb-main { grid-template-columns: auto; }
+  :root[data-layout="rail"] .sb-row:not(:has(.fdot.run, .fdot.needs, .fdot.bad, .fdot.paused)) .fdot { display: none; }
+  :root[data-layout="rail"] .sb-row.on .sb-main { background: var(--surface-2); }
+  :root[data-layout="rail"] .sb-new { order: 2; flex: none; margin: 0; height: 32px; padding: 0 12px; border-radius: var(--r-pill); }
+  :root[data-layout="rail"] .sb-search { order: 3; flex: none; }
+  :root[data-layout="rail"] .sb-foot { order: 4; flex: none; display: flex; gap: 2px; padding: 0; border-top: 0; }
+  :root[data-layout="rail"] .sb-foot-row { width: 32px; padding: 0; justify-content: center; }
+  :root[data-layout="rail"] .sb-empty { white-space: nowrap; }
+  /* in a desktop window the row is the window's frame: drag it; the window buttons sit at its right */
+  html.desktop-chrome:not(.chrome-preview)[data-layout="rail"] .sb { -webkit-app-region: drag; app-region: drag; }
+  html.desktop-chrome[data-layout="rail"] .sb button, html.desktop-chrome[data-layout="rail"] .sb-list { -webkit-app-region: no-drag; app-region: no-drag; }
+  html.desktop-chrome[data-layout="rail"] .sb { padding-right: 150px; }
+  :root[data-layout="rail"] .fbar .window-controls { position: fixed; top: 0; right: 0; z-index: 40; height: var(--rail-h); }
+  :root[data-layout="rail"] .fbar .window-control { height: var(--rail-h); }
+
+  /* the title in the site's oversized type */
+  :root[data-layout="rail"] .ftitle { font-size: 44px; line-height: 46px; letter-spacing: -.045em; }
+  :root[data-layout="rail"] .ftitle .ftitle-btn > span { -webkit-line-clamp: 3; }
+  :root[data-layout="rail"] .ftitle-box { margin-bottom: 32px; }
+
+  /* steps on a rail: a square node on the line per step; violet for the one running now */
+  :root[data-layout="rail"] .thread .srows { border-left-color: var(--line-strong); }
+  :root[data-layout="rail"] .thread .srow { position: relative; }
+  :root[data-layout="rail"] .thread .srows:not(.flat) > .srow:not(.say):not(.earlier)::before { content: ""; position: absolute; left: -17px; top: 6px; width: 9px; height: 9px; background: var(--line-strong); }
+  :root[data-layout="rail"] .thread .srows:not(.flat) > .srow.now::before { background: var(--violet); }
+}
+@media (min-width: 760px) {
+  /* New task in Rail: the bar has nothing to show, so it takes no room (the window buttons stay, fixed) */
+  :root[data-layout="rail"] .col:has(.ec-scroll:not([hidden])) .fbar { height: 0; padding: 0; border-bottom: 0; overflow: visible; }
+}

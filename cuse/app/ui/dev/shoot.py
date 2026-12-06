@@ -3,7 +3,7 @@ a fresh profile), each page at a fixed size, saved as PNG.
 
     python cuse/app/ui/dev/shoot.py OUT_DIR name=URL [name=URL ...]      any pages
     python cuse/app/ui/dev/shoot.py OUT_DIR --app http://127.0.0.1:8770/?token=dev
-           [--states empty,running,...] [--themes dark,light] [--frames steps,frames]
+           [--states empty,running,...] [--themes dark,light] [--frames steps,frames] [--layouts sidebar,rail]
 
 `--app` drives the mock server (dev/mock_server.py) through every state in STATES, in each theme
 and frame style (docs/designs/app-site-design.md), named <state>-<theme>-<frame>.png.
@@ -77,6 +77,7 @@ def main():
     ap.add_argument("--states", default=",".join(STATES))
     ap.add_argument("--themes", default="dark,light")
     ap.add_argument("--frames", default="steps,frames")
+    ap.add_argument("--layouts", default="sidebar")
     ap.add_argument("--size", default="1280x800")
     ap.add_argument("--scale", type=float, default=1)
     ap.add_argument("--wait", type=float, default=2)
@@ -86,9 +87,12 @@ def main():
         for state in a.states.split(","):
             for theme in a.themes.split(","):
                 for frame in a.frames.split(","):
-                    look = (f"document.documentElement.dataset.theme = '{theme}';"
-                            f"document.documentElement.dataset.frame = '{frame}';")
-                    shots.append((f"{state}-{theme}-{frame}", a.app, look + STATES[state]))
+                    for layout in a.layouts.split(","):
+                        look = (f"document.documentElement.dataset.theme = '{theme}';"
+                                f"document.documentElement.dataset.frame = '{frame}';"
+                                f"document.documentElement.dataset.layout = '{layout}';")
+                        name = f"{state}-{theme}-{frame}" + ("" if layout == "sidebar" else f"-{layout}")
+                        shots.append((name, a.app, look + STATES[state]))
     shoot(a.out, shots, a.size, a.scale, a.wait)
 
 

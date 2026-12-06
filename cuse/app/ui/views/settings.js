@@ -5,7 +5,7 @@ import { h, clear, button, iconButton, copyText } from '../dom.js';
 import { icon } from '../icons.js';
 import { state, set, on, MODES, GLYPHS } from '../store.js';
 import { get, put, post, del, enc } from '../api.js';
-import { toast, refreshInfo, closeSettings, setTheme, setFrame, setReduceMotion, setGlyph } from '../app.js';
+import { toast, refreshInfo, closeSettings, setTheme, setFrame, setLayout, setReduceMotion, setGlyph } from '../app.js';
 import { skeleton, errorBox } from './run.js';
 import { showResult, openDiagnostics } from './sheets.js';
 import { qrMatrix } from '../vendor/qrcode.js';
@@ -547,6 +547,16 @@ function appearance() {
     ].map(([value, title, detail]) => h('button', {
       class: `theme-card${state.frame === value ? ' on' : ''}`, type: 'button', role: 'radio', 'data-frame-value': value,
       'aria-checked': String(state.frame === value), onclick: () => { setFrame(value); render(); },
+    }, h('span', { class: 'frame-swatch', 'aria-hidden': 'true' }, h('i'), h('i')),
+    h('span', { class: 'theme-copy' }, h('strong', null, title), h('span', { class: 'small muted' }, detail)))))),
+  section('Layout',
+    h('p', { class: 'muted' }, 'Where your tasks live: a list down the left, or tabs across the top. Saved on this device.'),
+    h('div', { class: 'theme-cards frame-cards', role: 'radiogroup', 'aria-label': 'Layout' }, [
+      ['sidebar', 'Sidebar', 'Tasks in a list on the left'],
+      ['rail', 'Rail', 'Tasks as tabs on top, a large title, steps on a line'],
+    ].map(([value, title, detail]) => h('button', {
+      class: `theme-card${state.layout === value ? ' on' : ''}`, type: 'button', role: 'radio', 'data-layout-value': value,
+      'aria-checked': String(state.layout === value), onclick: () => { setLayout(value); render(); },
     }, h('span', { class: 'frame-swatch', 'aria-hidden': 'true' }, h('i'), h('i')),
     h('span', { class: 'theme-copy' }, h('strong', null, title), h('span', { class: 'small muted' }, detail)))))),
   section('Prompt glyph',
