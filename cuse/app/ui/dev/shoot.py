@@ -37,6 +37,8 @@ STATES = {
     "long": OPEN % json.dumps("Go through every"),
     "failed": OPEN % json.dumps("Fix the failing"),
     "settings": SETTINGS,
+    "settings-permissions": SETTINGS.replace("'Appearance'", "'Permissions'"),
+    "settings-limits": SETTINGS.replace("'Appearance'", "'Limits'"),
     # Scheduled (docs/designs/scheduled-app.md): the open schedule, the form, and the empty place.
     "scheduled": SCHED % "0",
     "scheduled-new": SCHED % "0" + "await new Promise((r) => setTimeout(r, 400));"
