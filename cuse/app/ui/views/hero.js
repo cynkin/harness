@@ -258,8 +258,11 @@ let t0 = 0, playing = false, raf = 0;
 const show = ms => { reset(); take.render(ms); };
 const tick = ts => { if (!svg.isConnected) { playing = false; return; } let ms = Math.max(0, ts - t0); if (ms >= take.T) { ms = take.T; playing = false; } show(ms); if (playing) raf = requestAnimationFrame(tick); };
 function play() { cancelAnimationFrame(raf); if (REDUCED) { show(take.T); return; } playing = true; t0 = performance.now(); show(0); raf = requestAnimationFrame(tick); }
-// Text is measured, so the run starts only once the element is in the page.
-const attached = () => new Promise((ok) => { const wait = () => (svg.isConnected ? ok() : requestAnimationFrame(wait)); wait(); });
+// Text is measured, so the run starts only once the element is laid out: in the page and shown.
+// At launch the screen is drawn under html.booting (display: none): measured then, every width
+// was 0 and the word collapsed into a heap until a later redraw (fixed 6 Dec).
+const shown = () => svg.isConnected && svg.getBoundingClientRect().width > 0;
+const attached = () => new Promise((ok) => { const wait = () => (shown() ? ok() : requestAnimationFrame(wait)); wait(); });
 attached().then(() => Promise.all(FACE.map(s => document.fonts.load(`${s.weight} ${s.size}px "${s.family}"`, WORD)))).catch(() => {}).then(() => document.fonts.ready).then(() => {
   if (!svg.isConnected) return;
   measure(); buildChunks();

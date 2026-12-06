@@ -1,6 +1,6 @@
 // The sidebar (docs/designs/app-v4.md, section 2): the wordmark and search at the top, New task,
 // the tasks grouped by workspace (one line each: a status dot, the name, the date), and Plugins,
-// Scheduled, Settings and the profile in the footer. 260 px, Ctrl+B hides it. Back and Forward
+// Scheduled and Settings in the footer (the profile row was removed 6 Dec: it only opened Settings). 260 px, Ctrl+B hides it. Back and Forward
 // (Alt+Left and Alt+Right), Harness (Ctrl+Shift+H) and Help (?) stay on their keys and in Ctrl+K.
 import { h, clear, iconButton, shortDate, STATUS, isLive } from '../dom.js';
 import { icon, logo } from '../icons.js';
@@ -31,7 +31,6 @@ export function mountNav(column, barStart) {
     icon('plus'), h('span', null, 'New task'), kbd('Ctrl N'));
   const foot = (ic, label, fn, title) => h('button', { class: 'sb-foot-row', type: 'button', onclick: fn, title: title || label }, icon(ic), h('span', null, label));
   el.settings = foot('sliders', 'Settings', () => openSettings(), 'Settings (Ctrl+,)');
-  el.me = h('button', { class: 'sb-foot-row sb-me', type: 'button', title: 'Your profile and this PC (Settings › About)', onclick: () => openSettings('about') });
   clear(column,
     h('div', { class: 'sb-top pywebview-drag-region', 'data-tauri-drag-region': '' },
       h('span', { class: 'sb-word', 'data-tauri-drag-region': '' }, logo(), h('span', null, 'cuse')),
@@ -42,8 +41,7 @@ export function mountNav(column, barStart) {
     h('div', { class: 'sb-foot' },
       foot('grid4', 'Plugins', () => openSettings('plugins')),
       foot('clock', 'Scheduled', () => openScheduled(), 'Tasks that run on a schedule'),
-      el.settings,
-      el.me));
+      el.settings));
   // The sidebar resizes from its right edge; the width is kept on this device.
   const saved = (() => { try { return parseInt(localStorage.getItem('cuse.leftW'), 10); } catch { return 0; } })();
   if (saved >= 200 && saved <= 520) document.documentElement.style.setProperty('--left-w', `${saved}px`);
@@ -65,12 +63,6 @@ export function mountNav(column, barStart) {
   // With the sidebar hidden (Ctrl+B), the bar's left end brings it back.
   el.show = h('button', { class: 'fbar-btn', type: 'button', 'aria-label': 'Show the sidebar', title: 'Show the sidebar (Ctrl+B)', 'aria-keyshortcuts': 'Control+B', onclick: () => togglePanel('left') }, icon('panelLeft'));
   clear(barStart, el.show);
-  const drawMe = () => {
-    const name = state.info?.user || 'You';
-    const initials = name.split(/[\s._-]+/).filter(Boolean).slice(0, 1).map((x) => x[0].toUpperCase()).join('') || 'Y';
-    clear(el.me, h('span', { class: 'sb-avatar', 'aria-hidden': 'true' }, initials), h('span', { class: 'sb-me-name' }, name));
-  };
-  on(['info'], drawMe); drawMe();
   on(['workspaces'], schedule);
   on(['sessions', 'sessionsStatus', 'current', 'view', 'pinnedSessions', 'pending', 'events', 'runstatus'], schedule);
   on(['view', 'current', 'panels'], renderPlace);
