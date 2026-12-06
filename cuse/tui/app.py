@@ -79,10 +79,11 @@ class Settings:
 
     def __init__(self, folder: Path | None):
         self.path = Path(folder) / "settings.json" if folder else None
-        self.data = {"theme": theme_module.DEFAULT, "appearance": "auto", "banner": True, "intro": True}
+        self.data = {"theme": theme_module.DEFAULT, "appearance": "auto", "banner": True, "intro": True,
+                     "scale": 1}
         try:
             if self.path and self.path.is_file():
-                self.data.update(json.loads(self.path.read_text(encoding="utf-8")))
+                self.data.update(json.loads(self.path.read_text(encoding="utf-8-sig")))   # a BOM too
         except (OSError, ValueError):
             pass
 
@@ -116,6 +117,7 @@ class Conversation:
             enable_vt()
             console = Console(highlight=False, legacy_windows=False, soft_wrap=False)
         self.console = console
+        self.terminal = console                   # the real terminal; console is the log's in the window
         self.theme = theme_module.make(theme or self.settings.get("theme"), console.encoding,
                                        self.settings.get("appearance", "auto"))
         console.push_theme(self.theme.rich())
@@ -140,6 +142,10 @@ class Conversation:
         self.tasks: dict = {}                     # background task id -> state, for the status line
         self.attached: list = []                  # !command results for the next message (bang.py)
         self._drawn_width = 0                     # the width the window prompt was last drawn at
+        self.screen = None                        # the full-screen window while it is up (screen.py)
+        self.full_screen: bool | None = None      # None: full screen whenever the output is a terminal
+        self._shell_stop: threading.Event | None = None   # stops a !command (Ctrl+C in the window)
+        self._shell_busy = False
 
     # ---- drawing ---------------------------------------------------------------------------
 
@@ -170,10 +176,12 @@ class Conversation:
         if appearance:
             self.settings.set("appearance", appearance)
         self.console.pop_theme()
-        self.theme = theme_module.make(name, self.console.encoding, self.settings.get("appearance", "auto"))
+        self.theme = theme_module.make(name, self.terminal.encoding, self.settings.get("appearance", "auto"))
         self.console.push_theme(self.theme.rich())
         self.renderer.theme = self.theme
         self.settings.set("theme", self.theme.name)
+        if self.screen is not None:               # the whole log and header again, in the new colours
+            self.screen.theme_changed()
 
     def set_verbose(self, on: bool) -> None:
         self.verbose = self.renderer.verbose = on
@@ -231,6 +239,8 @@ class Conversation:
         return window_module.message(self.theme, width, shell)
 
     def _width(self) -> int:
+        if self.screen is not None:
+            return self.screen.columns()
         try:
             from prompt_toolkit.application.current import get_app
             return get_app().output.get_size().columns
@@ -240,6 +250,9 @@ class Conversation:
     def _status(self):
         """The window's status line, under a blank line: mode, model, effort, agents."""
         from prompt_toolkit.formatted_text import FormattedText
+        return FormattedText([("", "\n"), *self._status_frags()])
+
+    def _status_frags(self, scrolled: int = 0) -> list:
         chain = self.cfg.chain("driver") if hasattr(self.cfg, "chain") else []
         effort = getattr(self, "effort", None)
         if not effort and hasattr(self.cfg, "effort_of"):
@@ -250,8 +263,8 @@ class Conversation:
             agents=window_module.agents_label(self.tasks) + (
                 f"{' │ ' if self.theme.unicode else ' | '}{len(self.attached)} shell output"
                 f"{'' if len(self.attached) == 1 else 's'} attached" if self.attached else ""),
-            running=self.running)
-        return FormattedText([("", "\n"), *frags])
+            running=self.running, scrolled=scrolled)
+        return frags
 
     def _on_task(self, row: dict) -> None:
         """A background task changed (tasks.Board.on_task): the status line's agent count."""
@@ -304,6 +317,18 @@ class Conversation:
 
     def _run_message(self):
         """The spinner line, then the input marker."""
+        return [*self._run_rows(), ("", "\n"), *self._run_marker()]
+
+    def _run_marker(self) -> list:
+        """The input marker during a run: `1-4 ›` for an approval, `answer ›` for a question."""
+        run, m = self._run, self.theme.marks
+        waiting = run["approver"].waiting() if run else None
+        marker = {"approval": "1-4 ", "question": "answer "}.get(waiting or "", "")
+        return [(self.theme.ptk("accent.b"), f"{marker}{m['prompt']} ")]
+
+    def _run_rows(self) -> list:
+        """The spinner line, the running command's last lines and the offered rows (no newline
+        after the last)."""
         r, m = self.renderer, self.theme.marks
         spin = m["spin"][int(time.monotonic() * 6) % len(m["spin"])]
         doing, right = r.status()
@@ -312,23 +337,23 @@ class Conversation:
         r.waiting = bool(waiting)
         if run and run["stopping"]:
             doing = "Stopping"
-        try:
-            from prompt_toolkit.application.current import get_app
-            width = get_app().output.get_size().columns
-        except Exception:
-            width = 80
+        width = self._width() if self.screen is not None else 80
+        if self.screen is None:
+            try:
+                from prompt_toolkit.application.current import get_app
+                width = get_app().output.get_size().columns
+            except Exception:
+                pass
         left = f"  {spin} {doing} {m['ellipsis']}"
         room = width - len(left) - len(right) - 3
         if room < 1:
             left = left[: max(8, width - len(right) - 6)] + m["ellipsis"]
             room = max(1, width - len(left) - len(right) - 3)
         accent, muted = self.theme.ptk("accent.b"), self.theme.ptk("muted")
-        marker = {"approval": "1-4 ", "question": "answer "}.get(waiting or "", "")
-        tail = [(muted, f"      {line}\n") for line in r.shell_tail(width)]
+        tail = [(muted, f"\n      {line}") for line in r.shell_tail(width)]
         choice = self._choice()
-        rows = [*choice.fragments(self.theme), ("", "\n")] if choice is not None else []
-        return [(accent, left[:4]), ("", left[4:]), ("", " " * room), (muted, right), ("", "\n"), *tail,
-                *rows, (accent, f"{marker}{m['prompt']} ")]
+        rows = [("", "\n"), *choice.fragments(self.theme)] if choice is not None else []
+        return [(accent, left[:4]), ("", left[4:]), ("", " " * room), (muted, right), *tail, *rows]
 
     def _choice(self):
         """The open approval's or question's rows as a picker.Choice, kept while it is open."""
@@ -437,6 +462,9 @@ class Conversation:
 
     def _wake(self) -> None:
         """From the run thread: the run is over, end the input line."""
+        if self.screen is not None:
+            self.screen.put(_DONE)
+            return
         p = self._run_prompt
         app = getattr(p, "app", None)
         loop_ = getattr(app, "loop", None)
@@ -455,6 +483,9 @@ class Conversation:
             pass
 
     def _invalidate(self) -> None:
+        if self.screen is not None:
+            self.screen.invalidate()
+            return
         app = getattr(self._run_prompt, "app", None)
         try:
             if app is not None and app.is_running:
@@ -524,10 +555,15 @@ class Conversation:
         left = False
         with self._patched():
             thread.start()
-            prompt = self.run_prompt()
+            if self.screen is not None:
+                read = self.screen.read
+                threading.Thread(target=self._tick, args=(done,), daemon=True, name="cuse-spinner").start()
+            else:
+                prompt = self.run_prompt()
+                read = lambda: prompt.prompt(pre_run=lambda: done.is_set() and self._exit_run_prompt())  # noqa: E731
             while not done.is_set():
                 try:
-                    got = prompt.prompt(pre_run=lambda: done.is_set() and self._exit_run_prompt())
+                    got = read()
                 except KeyboardInterrupt:
                     got = _STOP if not self._run["stopping"] else _LEAVE
                 except EOFError:
@@ -589,8 +625,13 @@ class Conversation:
         self.say(Text.assemble((f"{m['prompt']} ", "accent"), (text.strip(), ""),
                                (f"  {m['sep']} note for the next step", "muted")), indent=2)
 
+    def _tick(self, done: threading.Event) -> None:
+        """The window's spinner and clock while a run goes (the run prompt's refresh_interval)."""
+        while not done.wait(0.12):
+            self._invalidate()
+
     def _patched(self):
-        if not self.patch:
+        if not self.patch or self.screen is not None:
             import contextlib
             return contextlib.nullcontext()
         from prompt_toolkit.patch_stdout import patch_stdout
@@ -618,21 +659,65 @@ class Conversation:
         used = len(console.render_lines(header, pad=False))
         console.print("\n" * max(0, console.height - used - window_module.PROMPT_ROWS - window_module.MENU_ROWS + 1), end="")
 
+    def _use_screen(self) -> bool:
+        if self.full_screen is not None:
+            return self.full_screen
+        return bool(self.terminal.is_terminal and self.pt_input is None and self.pt_output is None)
+
     def converse(self, first: str | None = None, *, window: bool = False, history: bool = False) -> int:
+        if window and self._use_screen():
+            return self.converse_screen(first, history=history)
         if window:
             self.start_window()
         else:
             self.print_banner(intro=True)
+        return self._talk(first, history, lambda: self.idle_prompt().prompt())
+
+    def converse_screen(self, first: str | None = None, *, history: bool = False) -> int:
+        """The full-screen window (cli-site-design.md, "Full screen"): the hero run plays on the
+        alternate screen, then one application holds the screen and this conversation runs on a
+        thread of its own."""
+        from rich.console import Console as RichConsole
+        from .screen import LogConsole, Screen
+        self.window = True
+        term = self.terminal
+        if term.is_terminal and self.pt_output is None:
+            term.file.write("\x1b[?1049h\x1b[H\x1b[2J")      # the alternate screen, for the run too
+            term.file.flush()
+            if self.show_banner and intro_module.should_play(term, self.theme, self.settings.get("intro", True)):
+                try:
+                    intro_module.play(term, self.theme)
+                except Exception:
+                    pass                                    # never let the intro stop a start
+        screen = Screen(self, pt_input=self.pt_input, pt_output=self.pt_output)
+        log = LogConsole(screen, self.theme.rich())
+        self.screen, self.console, self.renderer.console = screen, log, log
+        try:
+            return screen.run(lambda: self._talk(first, history, self._screen_read))
+        finally:
+            self.screen, self.console, self.renderer.console = None, term, term
+            if term.is_terminal and self.pt_output is None and isinstance(term, RichConsole):
+                term.file.write("\x1b[?1049l")
+                term.file.flush()
+
+    def _screen_read(self) -> str:
+        """The next typed line in the window; stale run markers are passed over."""
+        self.screen.refresh_header()
+        while True:
+            got = self.screen.read()
+            if isinstance(got, str):
+                return got
+
+    def _talk(self, first, history: bool, read) -> int:
         if history:
             commands.dispatch(self, "/history")
         if first:
             self.echo(first)
             if self.run(first) == "left":
                 return 0
-        prompt = self.idle_prompt()
         while True:
             try:
-                text = prompt.prompt()
+                text = read()
             except KeyboardInterrupt:
                 now = time.monotonic()
                 if now - self._ctrl_c < 3:
@@ -667,7 +752,11 @@ class Conversation:
             self.say("Type a command after ! to run it in the shell.", "warn")
             return None
         m = self.theme.marks
-        result = bang.run(command, self.workdir)
+        self._shell_stop, self._shell_busy = threading.Event(), True
+        try:
+            result = bang.run(command, self.workdir, stop=self._shell_stop)
+        finally:
+            self._shell_busy = False
         shown, hidden = result.tail()
         if hidden:
             self.say(f"{m['ellipsis']} {hidden} lines above", indent=4)

@@ -128,6 +128,8 @@ def pick(conv, title: str, items: list[str], metas: list[str] | None = None, cur
     from prompt_toolkit.layout.controls import FormattedTextControl
 
     choice = Choice(list(items), list(metas or []), max(0, min(current, len(items) - 1)), multi)
+    if getattr(conv, "screen", None) is not None:      # full screen: above the caret line
+        return conv.screen.pick(title, choice, multi)
     theme = conv.theme
 
     def text():

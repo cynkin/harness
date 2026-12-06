@@ -152,8 +152,9 @@ setup) carried over: a grey suggestion, a block caret, word jumps, a menu while 
     the window's), and `/copy` copies the last answer.
   - `cuse "goal"` (one-shot) and anything not on a terminal keep the plain scrolling output.
 - **The start.** The hero run plays in the header's place at full size (5 rows, "The hero run"),
-  then the header takes its size (`/scale`, below): at scale 1 the run shrinks into the small
-  mark. A key skips it.
+  then the header takes its size (`/scale`, below). A key skips it. (Built: the run plays on the
+  alternate screen, then the window opens with its header; the shrink into the small mark is not
+  animated yet.)
 - **Painting the background.** The cuse theme with an appearance chosen (`/theme cuse dark`,
   `/theme cuse light`) paints the window in the site's background (`#0c0a0e` / `#fbf7f2`) and
   text colour, so the choice shows on any terminal; `cuse auto` and the older themes keep the

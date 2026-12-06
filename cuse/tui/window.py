@@ -31,9 +31,10 @@ def agents_label(tasks: dict) -> str:
 
 
 def status(theme: Theme, width: int, *, mode: str, model: str, effort: str, agents: str,
-           running: bool = False) -> list[tuple[str, str]]:
+           running: bool = False, scrolled: int = 0) -> list[tuple[str, str]]:
     """The status line as prompt_toolkit fragments: the mode as a filled tab, model │ effort │
-    agents, the keys on the right. Narrow: the tab and the model only."""
+    agents, the keys on the right. Narrow: the tab and the model only. scrolled: the log's rows
+    under the view while it is scrolled up (full screen), said in place of the keys."""
     uni = theme.unicode
     bar = " │ " if uni else " | "
     tab_style = f"reverse {theme.ptk('accent.b')}".strip() if theme.colours() else "reverse bold"
@@ -44,6 +45,8 @@ def status(theme: Theme, width: int, *, mode: str, model: str, effort: str, agen
         left += [(muted, f"{bar}effort {effort}{bar}{agents}")]
     keys = ("Esc stops  Ctrl+C twice leaves" if running else
             ("→ accepts  ↑ history  /help" if uni else "-> accepts  Up history  /help"))
+    if scrolled:
+        keys = f"{'↑' if uni else '^'} {scrolled} line{'' if scrolled == 1 else 's'} {'·' if uni else '-'} Ctrl+End"
     used = sum(len(t) for _, t in left)
     if width >= 80 and used + len(keys) + 2 <= width:
         left += [("", " " * (width - used - len(keys) - 1)), (muted, keys)]
@@ -97,12 +100,20 @@ def follow_resize(app, drawn_width) -> None:
     app._on_resize = on_resize
 
 
-def style(theme: Theme):
+def style(theme: Theme, bg: str | None = None):
     """prompt_toolkit styles for the placeholder, the suggestion, the menu and the status line
-    (its default is reverse video; here it is drawn plain)."""
+    (its default is reverse video; here it is drawn plain). bg: the painted background
+    ("bg:#0c0a0e"), which the menu then takes in place of the terminal's own."""
     from prompt_toolkit.styles import Style
     muted, accent = theme.ptk("muted") or "fg:ansibrightblack", theme.ptk("accent.b") or "bold"
-    return Style.from_dict({
+    rules = _style_rules(muted, accent)
+    if bg:
+        rules = {k: v.replace("bg:default", bg) for k, v in rules.items()}
+    return Style.from_dict(rules)
+
+
+def _style_rules(muted: str, accent: str) -> dict:
+    return {
         "placeholder": muted,
         "auto-suggestion": muted,
         "bottom-toolbar": "noreverse",
@@ -114,7 +125,7 @@ def style(theme: Theme):
         "completion-menu.meta.completion.current": f"bg:default {muted}",
         "scrollbar.background": "bg:default",
         "scrollbar.button": "bg:default",
-    })
+    }
 
 
 def next_word(text: str) -> str:

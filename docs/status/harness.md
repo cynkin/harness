@@ -757,5 +757,20 @@ slider run said done with Solved as its last title, not Saved.
   input area erases the rows Windows Terminal re-wrapped. Tests: `test_tui_window.py` (12). Live in
   the ConPTY: `!`, the pickers, a narrowing resize (`design-system/mockups/cli-window-4/`).
   Untested: the resize fix in a real Windows Terminal (the ConPTY does not re-wrap as it does).
+  Third round (7 Dec, `cli-site-design.md` "Full screen"): `cuse/tui/screen.py`, one
+  prompt_toolkit application on the alternate screen for the whole conversation (the conversation
+  on its own thread, reading lines from the window): header pinned at the top, the log between,
+  the run's spinner rows or a picked list, the rule, the caret line, the status line pinned to the
+  last row. The log keeps rich renderables (`LogConsole`), drawn again on resize and on a theme
+  change; wheel, PgUp/PgDn, Ctrl+Home/End scroll it, the status line says `↑ n lines · Ctrl+End`
+  while scrolled up. `/theme cuse dark|light` paints the window in the site's colours (`auto` and
+  the older themes keep the terminal's). `/scale 1|2|3` (the small mark, the wordmark, double);
+  `/copy` copies the last answer (`agent/clipboard.py`). `!command` stops on Ctrl+C off the main
+  thread (`bang.run(stop=)`). The terminal settings file may carry a BOM. Not done: the hero run
+  does not animate into the small mark; it plays, then the window opens. Tests:
+  `test_tui_screen.py` (5, one a whole conversation through the screen: run, approval, /copy,
+  /scale, /theme, /history picked, `!`, scrolling, /clear); full suite run. Live: the real window
+  in Windows Terminal, dark and light (scale 2), `docs/screens/cli-window/`. Untested live: a
+  model run in the full-screen window (the shots used a throwaway home with no real key).
   The Claude Code hooks now run through `.claude/hooks/py.sh`, which finds a real Python (this
   checkout's or the main checkout's `.venv`, then `py -3`) instead of the Store's `python3` alias.

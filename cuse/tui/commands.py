@@ -257,6 +257,8 @@ def c_clear(conv, arg):
     conv.console.clear()
     conv.session = None
     conv.renderer.plan = None
+    if getattr(conv, "screen", None) is not None:
+        return                                  # full screen: the header is pinned, the log is empty
     if getattr(conv, "window", False):
         from .banner import window_header
         conv.console.print(window_header(conv.info(), conv.theme, conv.console.width))
@@ -846,6 +848,41 @@ def c_effort(conv, arg):
     conv.say(Text.assemble(("effort ", "muted"), (word, "accent"), (" from the next request", "muted")))
 
 
+def c_scale(conv, arg):
+    """The window header's size: 1 the small mark, 2 the pixel wordmark, 3 at double size."""
+    from .banner import SCALES
+    word = arg.strip()
+    if not word:
+        conv.say(Text.assemble(("scale ", "muted"), (str(conv.settings.get("scale", 1)), "accent"),
+                               ("  (1 small mark, 2 wordmark, 3 double)", "muted")))
+        return
+    if not word.isdigit() or int(word) not in SCALES:
+        conv.say("Scale is 1, 2 or 3.", "warn")
+        return
+    conv.settings.set("scale", int(word))
+    if getattr(conv, "screen", None) is not None:
+        conv.screen.refresh_header()
+    conv.say(Text.assemble(("scale ", "muted"), (word, "accent")))
+
+
+def c_copy(conv, arg):
+    """Copy the last answer to the clipboard (agent/clipboard.py)."""
+    answer = getattr(conv.renderer, "last_answer", "")
+    if not answer:
+        conv.say("No answer to copy yet.", "warn")
+        return
+    try:
+        from agent import clipboard
+        ok = clipboard.write(answer)
+    except Exception as e:                      # not on Windows, or the clipboard is held
+        conv.say(f"Could not copy: {type(e).__name__}.", "warn")
+        return
+    if ok:
+        conv.say(f"Copied the last answer ({len(answer)} characters).")
+    else:
+        conv.say("Could not copy: the clipboard is busy.", "warn")
+
+
 def c_exit(conv, arg):
     return "exit"
 
@@ -881,6 +918,8 @@ COMMANDS = {
     "theme": ("cuse [auto|dark|light]|amber|ink|red|purple|neon-red|neon-purple|neon-green|mono",
               "the colours", c_theme),
     "intro": ("on|off", "the run played on the start screen", c_intro),
+    "scale": ("1|2|3", "the window header's size", c_scale),
+    "copy": ("", "copy the last answer", c_copy),
     "key": ("[provider]", "add or replace an API key", c_key),
     "doctor": ("[security]", "check keys, models, browser, Ollama; security: the setup's risks", c_doctor),
     "schedule": ("", "the scheduled runs (read-only)", c_schedule),

@@ -50,7 +50,24 @@ def which_shell() -> str:
     return "powershell" if os.name == "nt" else "bash"
 
 
-def run(command: str, cwd: Path, timeout: float = TIMEOUT) -> Result:
+def _wait(proc, stdin, timeout: float, stop) -> tuple:
+    """proc.communicate, but given up when `stop` (a threading.Event) is set: the full-screen
+    window runs the command off the main thread, where Ctrl+C does not reach."""
+    if stop is None:
+        return proc.communicate(stdin, timeout=timeout)
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            return proc.communicate(stdin, timeout=0.2)
+        except subprocess.TimeoutExpired:
+            stdin = None                       # sent once; a second communicate may not send it
+            if stop.is_set():
+                raise KeyboardInterrupt
+            if time.monotonic() > deadline:
+                raise
+
+
+def run(command: str, cwd: Path, timeout: float = TIMEOUT, stop=None) -> Result:
     from ..tools.shell import _argv, _kill_tree, clean
     shell = which_shell()
     start = time.monotonic()
@@ -65,7 +82,7 @@ def run(command: str, cwd: Path, timeout: float = TIMEOUT) -> Result:
     except OSError as e:
         return Result(command, shell, 1, f"could not start {shell}: {e}", 0.0)
     try:
-        out, _ = proc.communicate(stdin, timeout=timeout)
+        out, _ = _wait(proc, stdin, timeout, stop)
         code = proc.returncode
     except (KeyboardInterrupt, subprocess.TimeoutExpired):
         _kill_tree(proc.pid)

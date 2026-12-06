@@ -196,12 +196,36 @@ def small_mark() -> list[str]:
     return ["".join(half.get(pair, " ") for pair in zip(rows[r], rows[r + 1])) for r in range(0, 6, 2)]
 
 
-def window_header(info: Info, theme: Theme, width: int):
-    """The window's header (cli-site-design.md, "The window"): the small mark with the name and
-    version, the model and mode, the working folder beside it. Narrow or ASCII: one line."""
+SCALES = (1, 2, 3)
+
+
+def mark_rows(scale: int = 1, unicode: bool = True) -> list[str]:
+    """The header's mark at /scale `scale`: 1 the small half-block mark (3 rows), 2 the pixel
+    wordmark (5 rows), 3 the wordmark at double size (10 rows, 4 columns a pixel)."""
+    if scale <= 1:
+        return small_mark()
+    if scale == 2:
+        return wordmark_rows(unicode)
+    on = "████" if unicode else "####"
+    rows = ["".join(on if p == "#" else "    " for p in row) for row in pixels()]
+    return [r for row in rows for r in (row, row)]
+
+
+def fit_scale(scale: int, width: int) -> int:
+    """The largest scale up to `scale` whose mark leaves the info 30 columns beside it."""
+    for s in range(max(1, min(int(scale or 1), 3)), 0, -1):
+        if len(mark_rows(s)[0]) + 3 + 4 + 30 <= width or s == 1:
+            return s
+    return 1
+
+
+def window_header(info: Info, theme: Theme, width: int, scale: int = 1):
+    """The window's header (cli-site-design.md, "The window"): the mark at its /scale with the
+    name and version, the model and mode, the working folder beside it. Narrow or ASCII: one line."""
     if width < NARROW or not theme.unicode:
         return Padding(header(info, theme), (1, 0, 1, 2))
-    room = max(12, min(width, MAX_WIDTH) - 19 - 3 - 4)
+    marks = mark_rows(fit_scale(scale, width))
+    room = max(12, min(width, MAX_WIDTH + len(marks[0]) - 19) - len(marks[0]) - 3 - 4)
     e = theme.marks["ellipsis"]
     sep = " · " if theme.unicode else " - "
     rows = [Text.assemble(("cuse", "bold"), (f"  {info.version}", "muted")),
@@ -210,7 +234,8 @@ def window_header(info: Info, theme: Theme, width: int):
     g = Table.grid(padding=(0, 3))
     g.add_column(no_wrap=True)
     g.add_column(no_wrap=True, overflow="ellipsis")
-    for m, r in zip(small_mark(), rows):
+    rows += [Text("")] * (len(marks) - len(rows))
+    for m, r in zip(marks, rows):
         g.add_row(Text(m, style="mark"), r)
     return Padding(g, (1, 0, 1, 2))
 
