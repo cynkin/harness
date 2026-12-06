@@ -745,4 +745,4 @@ slider run said done with Solved as its last title, not Saved.
 - **Not checked:** the Screen module live and on the stage, a paused task (the mock has none),
   the 375 px phone width, and the built installer. JetBrains Mono is the site's Latin subset: other
   scripts and some symbols fall back to Cascadia Mono.
-- **Open:** the owner picks Steps or Frames; then the other style and the switch are removed.
+- **Decided (6 Dec):** Frames is the default; Steps stays an option in Settings > Appearance > Style.

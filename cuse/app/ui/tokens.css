@@ -2,7 +2,7 @@
    approved website look), under the app's own names (docs/designs/app-site-design.md, section 1;
    the structure is app-v4.md's). Every colour, font, easing and duration of the app lives here.
    Loaded before app.css. Theme: no data-theme follows the system, data-theme="light" and
-   data-theme="dark" force one. Frame style: html[data-frame="frames"] (section 4), else Steps. */
+   data-theme="dark" force one. Frame style (section 4): Frames by default, html[data-frame="steps"] for Steps. */
 
 /* Fonts: both SIL Open Font License, shipped with the app (no network). */
 @font-face { font-family: "JetBrains Mono"; src: url(fonts/JetBrainsMono.woff2) format("woff2"); font-weight: 100 800; font-display: block; }
@@ -107,14 +107,14 @@
   --shadow-float: 0 0 0 1px var(--line-strong), 0 24px 64px rgba(6, 4, 8, .7);
 }
 
-/* The primary button (section 4). Steps: violet softened toward the page. Frames: the text
-   colour tinted with violet, as the website's main button. */
+/* The primary button (section 4). Steps: violet softened toward the page. Frames (the default):
+   the text colour tinted with violet, as the website's main button. */
 :root {
   --primary: color-mix(in srgb, var(--violet) 82%, var(--bg));
   --primary-hover: var(--violet);
   --on-primary: var(--bg);
 }
-:root[data-frame="frames"] {
+:root:not([data-frame="steps"]) {
   --primary: color-mix(in srgb, var(--text) 86%, var(--violet));
   --primary-hover: color-mix(in srgb, var(--text) 72%, var(--violet));
 }

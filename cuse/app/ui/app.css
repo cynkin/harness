@@ -3051,8 +3051,8 @@ html.reduce-motion .sc-caret { animation: none; }
 
 /* ==== The site's look (docs/designs/app-site-design.md) ====
    The design system's palette, JetBrains Mono, the Silkscreen wordmark, violet for cuse itself
-   (focus, selection, links, the running state, the primary button) and two frame styles to compare:
-   Steps (default) and Frames (html[data-frame="frames"]). Tokens only. */
+   (focus, selection, links, the running state, the primary button) and two frame styles:
+   Frames (the default) and Steps (html[data-frame="steps"]). Tokens only. */
 
 body { font-size: 13px; }
 ::selection { background: var(--violet-soft); color: var(--text); }
@@ -3112,27 +3112,27 @@ input, textarea, [contenteditable="true"] { caret-color: var(--violet); }
 .frame-card-steps .frame-swatch i, [data-frame-value="steps"] .frame-swatch i { background: var(--surface-2); }
 [data-frame-value="frames"] .frame-swatch i { box-shadow: inset 0 0 0 1px var(--line-strong); border-radius: 6px; }
 
-/* --- Steps (default): depth by surface steps, no outlines --- */
-:root:not([data-frame="frames"]) .sb { background: var(--surface-1); border-right-color: transparent; }
-:root:not([data-frame="frames"]) .pn-dock { background: var(--surface-1); }
-:root:not([data-frame="frames"]) .ec-composer,
-:root:not([data-frame="frames"]) .conv .dock-box { border-color: transparent; }
-:root:not([data-frame="frames"]) .ec-composer.focused,
-:root:not([data-frame="frames"]) .conv .dock-box:focus-within { border-color: var(--line-strong); }
-:root:not([data-frame="frames"]) .cap-card { background: var(--surface-2); }
+/* --- Steps: depth by surface steps, no outlines --- */
+:root[data-frame="steps"] .sb { background: var(--surface-1); border-right-color: transparent; }
+:root[data-frame="steps"] .pn-dock { background: var(--surface-1); }
+:root[data-frame="steps"] .ec-composer,
+:root[data-frame="steps"] .conv .dock-box { border-color: transparent; }
+:root[data-frame="steps"] .ec-composer.focused,
+:root[data-frame="steps"] .conv .dock-box:focus-within { border-color: var(--line-strong); }
+:root[data-frame="steps"] .cap-card { background: var(--surface-2); }
 
-/* --- Frames: the site's hairline frames, pills, square state marks --- */
-:root[data-frame="frames"] .ec-composer,
-:root[data-frame="frames"] .conv .dock-box { background: var(--bg); border-color: var(--line-strong); border-radius: var(--r-frame); }
-:root[data-frame="frames"] .ec-composer.focused,
-:root[data-frame="frames"] .conv .dock-box:focus-within { border-color: var(--text-3); }
-:root[data-frame="frames"] .ec-send { border-radius: var(--r-pill); }
-:root[data-frame="frames"] .cap-card { background: var(--bg); border-radius: var(--r-frame); box-shadow: 0 0 0 1px var(--line-strong), 0 24px 64px var(--scrim); }
-:root[data-frame="frames"] .cap { background: var(--bg); }
-:root[data-frame="frames"] .btn,
-:root[data-frame="frames"] .cap-card .card.ask .card-actions .btn { border-radius: var(--r-pill); }
-:root[data-frame="frames"] .cap-card .card.ask .card-actions .btn:not(.primary) { background: transparent; }
-:root[data-frame="frames"] .fdot { border-radius: 1px; }
-:root[data-frame="frames"] .cap-card .card-head::before { border-radius: 1px; box-shadow: 0 0 0 3px var(--needs-soft); }
-:root[data-frame="frames"] .pn-dock { padding: 8px; gap: 8px; }
-:root[data-frame="frames"] .pn-dock .pn-group { border: 1px solid var(--line-strong); border-radius: var(--r-frame); overflow: hidden; background: var(--bg); }
+/* --- Frames (the default): the site's hairline frames, pills, square state marks --- */
+:root:not([data-frame="steps"]) .ec-composer,
+:root:not([data-frame="steps"]) .conv .dock-box { background: var(--bg); border-color: var(--line-strong); border-radius: var(--r-frame); }
+:root:not([data-frame="steps"]) .ec-composer.focused,
+:root:not([data-frame="steps"]) .conv .dock-box:focus-within { border-color: var(--text-3); }
+:root:not([data-frame="steps"]) .ec-send { border-radius: var(--r-pill); }
+:root:not([data-frame="steps"]) .cap-card { background: var(--bg); border-radius: var(--r-frame); box-shadow: 0 0 0 1px var(--line-strong), 0 24px 64px var(--scrim); }
+:root:not([data-frame="steps"]) .cap { background: var(--bg); }
+:root:not([data-frame="steps"]) .btn,
+:root:not([data-frame="steps"]) .cap-card .card.ask .card-actions .btn { border-radius: var(--r-pill); }
+:root:not([data-frame="steps"]) .cap-card .card.ask .card-actions .btn:not(.primary) { background: transparent; }
+:root:not([data-frame="steps"]) .fdot { border-radius: 1px; }
+:root:not([data-frame="steps"]) .cap-card .card-head::before { border-radius: 1px; box-shadow: 0 0 0 3px var(--needs-soft); }
+:root:not([data-frame="steps"]) .pn-dock { padding: 8px; gap: 8px; }
+:root:not([data-frame="steps"]) .pn-dock .pn-group { border: 1px solid var(--line-strong); border-radius: var(--r-frame); overflow: hidden; background: var(--bg); }

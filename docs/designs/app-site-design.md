@@ -17,7 +17,7 @@ Sources: `design-system/TASTE.md`, `design-system/CLAUDE.md`, `design-system/tok
 | New task screen | The type-to-pixel run plays once when the app opens, then the pixel wordmark stays still. Never replayed by a click |
 | Violet | As on the website (focus, selection, links, the running state, the prompt glyph) and also the primary button, without emphasis |
 | Default theme | Follow Windows, as before |
-| Mockup | Build both A "Steps" and B "Frames"; the owner compares them in the app and then picks one |
+| Mockup | Build both A "Steps" and B "Frames"; after comparing, Frames is the default and Steps stays as an option |
 | Layout | Free to change; three layouts were mocked (`mockups/app-2/`: Rail, Stage, Board). The owner kept v4's layout |
 
 ## What changes from v4
@@ -75,11 +75,11 @@ Radii, springs and durations are unchanged (the site took them from the app).
   question under it stays the screen's heading.
 - The composer, chips and options are unchanged in behaviour.
 
-### 4. Two frame styles, for the owner to compare
+### 4. Two frame styles: Frames by default, Steps as an option
 
 `html[data-frame]`, chosen in Settings > Appearance > Style and applied before first paint by
-`theme.js` (key `cuse.frame`). Default `steps`. Once the owner picks, the other style and the
-switch are removed (a follow-up commit; this design is then edited to one style).
+`theme.js` (key `cuse.frame`). The default is `frames` (the owner's choice, 6 Dec); `steps` is
+kept as an option, and the CSS treats any value but `steps` as Frames.
 
 - **Steps** (mockup A): v4's structure. Depth by surface steps; no outlines around the composer
   and cards. Status dots are round. The primary button is solid violet softened toward the page
@@ -122,7 +122,8 @@ redesigned separately.
 2. The sidebar shows the logo and the Silkscreen wordmark; the window icon is the new mark.
 3. The New task screen has the grid and trail behind it only, and the run plays once per app
    start, then stays still; reduced motion shows the still.
-4. Settings > Appearance switches Steps and Frames live, kept across restarts, no flash on start.
+4. Frames is the default; Settings > Appearance switches to Steps and back live, kept across
+   restarts, no flash on start.
 5. Every state is screenshotted dark and light in both styles with `ui-check` (empty, running,
    needs you, paused, done, failed, long, docked, Screen live, Settings), and text meets AA.
 6. `python -m pytest -q` passes; the design-system skill and `app-v4.md` point here.

@@ -213,7 +213,7 @@ export function togglePinnedSession(id) {
 
 /** The frame style (docs/designs/app-site-design.md, section 4): 'steps' or 'frames'. */
 export function setFrame(frame) {
-  const f = frame === 'frames' ? 'frames' : 'steps';
+  const f = frame === 'steps' ? 'steps' : 'frames';
   set({ frame: f });
   save('cuse.frame', f);
   document.documentElement.dataset.frame = f;

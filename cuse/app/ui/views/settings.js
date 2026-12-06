@@ -540,10 +540,10 @@ function appearance() {
     h('p', { class: 'muted' }, 'Light, dark, or follow Windows. Your choice is saved on this device.'),
     picker),
   section('Style',
-    h('p', { class: 'muted' }, 'Two ways to set panels apart, to compare before one is kept. Saved on this device.'),
+    h('p', { class: 'muted' }, 'How panels are set apart. Saved on this device.'),
     h('div', { class: 'theme-cards frame-cards', role: 'radiogroup', 'aria-label': 'Style' }, [
-      ['steps', 'Steps', 'Panels on slightly lighter surfaces, no outlines'],
       ['frames', 'Frames', 'Thin rounded frames, as on the website'],
+      ['steps', 'Steps', 'Panels on slightly lighter surfaces, no outlines'],
     ].map(([value, title, detail]) => h('button', {
       class: `theme-card${state.frame === value ? ' on' : ''}`, type: 'button', role: 'radio', 'data-frame-value': value,
       'aria-checked': String(state.frame === value), onclick: () => { setFrame(value); render(); },
