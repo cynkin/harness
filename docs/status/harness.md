@@ -751,3 +751,25 @@ slider run said done with Solved as its last title, not Saved.
   puts step rows on a rail with square nodes. Shot in every mock state, dark and light, Steps and
   Frames (`shoot.py --layouts rail`). Not checked in a desktop window (the window buttons move to
   the tab row there). In Rail, pin and remove are not on the tabs (Ctrl K and the task's menu).
+- **Fixed (6 Dec):** the start-screen run drew a heap of letters at launch (it measured text under
+  `html.booting`, where widths are 0; it now waits until laid out). The profile row in the sidebar
+  footer is gone (it only opened Settings).
+
+## 6 Dec 2026: scheduled tasks in the app (`docs/designs/scheduled-app.md`)
+
+- **Built:** Scheduled is a place of its own (`views/scheduled.js`): the list with on/off switches,
+  how each repeats, its mode, workspace, last result (amber when it refused something) and next
+  run; the open schedule with Run now, Edit, Turn off, Delete and its past runs; the New/Edit form
+  (Once, Hourly, Daily, Weekdays, Weekly with a day; mode never goal; workspace; active hours;
+  battery; first-run preview); the empty page with three ideas; one switch to pause all scheduled
+  runs. New task has a Schedule link that opens the form with the typed goal, mode and workspace.
+  Server: `POST/PUT/DELETE /api/schedules`, `POST /api/schedules/{id}/enabled`,
+  `GET/PUT /api/schedule-pause`; the list gains `when`, `next` and `last`. All new routes are
+  laptop-only in the phone router. `cuse/schedule.py`: `add(run_at=, day=)`, `update`, `next_run`;
+  weekly schedules name their day (Windows now gets `/d`; before, it ran on the weekday it was made).
+- **Checked:** `tests/harness/test_schedule_app.py` (functions, routes, phone classes; no system
+  task); the whole flow in the mock (create weekly, edit to once, off, pause, delete, Run now, the
+  New task link); screenshots of list, form and empty in dark and light, Frames and Steps
+  (`design-system/mockups/app-3/built/`).
+- **Not checked:** a real Windows task made from the app (the routes call the same `install` the
+  CLI uses, which is tested), and the CLI has no `--day` yet (weekly from the CLI is Monday).

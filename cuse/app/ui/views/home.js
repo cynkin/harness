@@ -13,6 +13,7 @@ import { loadWorkspaces } from './nav.js';
 import { createSelect } from '../ui/select.js';
 import { pixelGrid } from '../ui/grid.js';
 import { hero } from './hero.js';
+import { openScheduled } from './scheduled.js';
 
 const select_ = (...a) => select(...a);
 
@@ -196,7 +197,10 @@ export function renderHome(root, goal = null) {
     box,
     h('div', { class: 'ec-under' },
       h('span', { class: 'ec-ws' }, h('span', null, 'In'), wsSlot), folderLine,
-      h('span', { class: 'ec-attach' }, att.button, att.input), moreBtn),
+      h('span', { class: 'ec-attach' }, att.button, att.input), moreBtn,
+      // Schedule: the same words as a repeating job (docs/designs/scheduled-app.md).
+      button('Schedule', () => openScheduled('new', { goal: goalEl.value.trim(), mode: mode.value, workdir: chosenFolder() }),
+        { kind: 'quiet ec-schedule', icon: 'clock', title: 'Run this on a schedule instead' })),
     wsForm,
     err,
     more));

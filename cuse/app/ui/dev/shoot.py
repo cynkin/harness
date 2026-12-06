@@ -25,6 +25,8 @@ OPEN = "[...document.querySelectorAll('.sb-main')].find((b) => b.textContent.inc
 SETTINGS = ("document.querySelector('.sb-foot-row[title^=\"Settings\"]')?.click();"
             "await new Promise((r) => setTimeout(r, 500));"
             "[...document.querySelectorAll('button, a')].find((b) => b.textContent.trim() === 'Appearance')?.click();")
+SCHED = ("await fetch('/dev/schedules?empty=%s&token=dev');"
+         "document.querySelector('.sb-foot-row[title^=\"Tasks that run\"]')?.click();")
 # The app's states, by what the mock serves. Each is code run after the page loaded.
 STATES = {
     "empty": "sessionStorage.setItem('cuse.hero-played', '1'); document.querySelector('.sb-new').click();",
@@ -35,6 +37,11 @@ STATES = {
     "long": OPEN % json.dumps("Go through every"),
     "failed": OPEN % json.dumps("Fix the failing"),
     "settings": SETTINGS,
+    # Scheduled (docs/designs/scheduled-app.md): the open schedule, the form, and the empty place.
+    "scheduled": SCHED % "0",
+    "scheduled-new": SCHED % "0" + "await new Promise((r) => setTimeout(r, 400));"
+                     "[...document.querySelectorAll('.sched .btn')].find((b) => b.textContent.trim() === 'New')?.click();",
+    "scheduled-empty": SCHED % "1",
 }
 
 

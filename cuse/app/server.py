@@ -494,14 +494,83 @@ def _marked(rows: list[dict]) -> list[dict]:
 
 @route("GET", "/api/schedules")
 def schedules(app, **_):
-    """The schedules in <home>/schedules.toml (read-only), each with whether its system task exists."""
+    """The schedules in <home>/schedules.toml, each with whether its system task exists, its next
+    start (`next`, local time or None) and its newest run (`last`: id, status, refused, or None)."""
     from .. import schedule
     root = app.config().root
     try:
         installed = schedule.installed()
     except Exception:
         installed = set()
-    return [{**s, "installed": s["id"] in installed} for s in schedule.load(root)]
+    try:
+        last = schedule.last_runs(app.runs.root)
+    except Exception:
+        last = {}
+    stopped = schedule.paused(root)
+    return [{**s, "installed": s["id"] in installed, "when": schedule.when(s), "last": last.get(s["id"]),
+             "next": None if stopped else schedule.next_run(s)} for s in schedule.load(root)]
+
+
+# Making and changing schedules: the app only (docs/designs/scheduled-app.md). The phone router
+# keeps these at the laptop; a phone reads the list above and nothing more.
+SCHEDULE_SYSTEM = True              # tests set False: no real system task
+
+
+def _schedule_call(fn):
+    from .. import schedule
+    try:
+        return fn(schedule)
+    except schedule.ScheduleError as e:
+        raise ApiError(404 if str(e).startswith("There is no schedule") else 400, str(e)) from None
+
+
+def _schedule_fields(body) -> dict:
+    from .. import schedule
+    return {k: body[k] for k in schedule.EDITABLE if k in body}
+
+
+@route("POST", "/api/schedules")
+def add_schedule(app, body, **_):
+    cfg = app.config()
+    root = cfg.root
+    f = _schedule_fields(body)
+    f["workdir"] = f.get("workdir") or str(app.runs.workdir(cfg))     # the app's folder, not the server's cwd
+    sid = _schedule_call(lambda sc: sc.add(root, f.pop("goal", ""), system=SCHEDULE_SYSTEM, **f))
+    return 201, {"id": sid}
+
+
+@route("PUT", "/api/schedules/{sid}")
+def edit_schedule(app, body, sid, **_):
+    root = app.config().root
+    return _schedule_call(lambda sc: sc.update(root, sid, _schedule_fields(body), system=SCHEDULE_SYSTEM))
+
+
+@route("DELETE", "/api/schedules/{sid}")
+def delete_schedule(app, sid, **_):
+    root = app.config().root
+    _schedule_call(lambda sc: sc.remove(root, sid, system=SCHEDULE_SYSTEM))
+    return {"ok": True}
+
+
+@route("POST", "/api/schedules/{sid}/enabled")
+def enable_schedule(app, body, sid, **_):
+    root = app.config().root
+    _schedule_call(lambda sc: sc.set_enabled(root, sid, bool(body.get("on"))))
+    return {"ok": True}
+
+
+@route("GET", "/api/schedule-pause")
+def schedule_pause(app, **_):
+    from .. import schedule
+    return {"paused": schedule.paused(app.config().root)}
+
+
+@route("PUT", "/api/schedule-pause")
+def set_schedule_pause(app, body, **_):
+    from .. import schedule
+    root = app.config().root
+    (schedule.pause if body.get("paused") else schedule.resume)(root)
+    return {"paused": schedule.paused(root)}
 
 
 def _not_blocked(app):

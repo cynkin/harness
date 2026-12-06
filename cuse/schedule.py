@@ -23,11 +23,12 @@ from pathlib import Path
 from . import limits
 
 EVERY = ("day", "weekday", "week", "hour")
+DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")   # the day of a weekly schedule (6 Dec)
 SCHEDULE_MODES = ("plan", "ask", "edits")          # never "goal": nobody is there to read the goal's yes
 ID = re.compile(r"^[0-9a-f]{6}$")
 HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 FIELDS = ("id", "goal", "every", "at", "mode", "workdir", "toolsets", "active_from", "active_to",
-          "skip_on_battery", "enabled", "run_at", "chain", "parent")
+          "skip_on_battery", "enabled", "run_at", "chain", "parent", "day")
 MAX_CHAIN = 24                  # self-set runs (schedule_next) in a row; the 25th is refused
 PAUSE_FILE = "schedules.paused"
 IN_SCHEDULED_RUN = False        # True inside `cuse run-scheduled` (its own process)
@@ -165,6 +166,11 @@ def validate(s: dict) -> dict:
            "toolsets": [t for t in (s.get("toolsets") or []) if t] or None,
            "active_from": s.get("active_from") or None, "active_to": s.get("active_to") or None,
            "skip_on_battery": bool(s.get("skip_on_battery")), "enabled": s.get("enabled", True) is not False}
+    if every == "week":
+        day = str(s.get("day") or "mon").lower()[:3]
+        if day not in DAYS:
+            raise ScheduleError("The day must be one of " + ", ".join(DAYS) + ".")
+        out["day"] = day
     if every == "once":
         out["run_at"] = run_at
         out["chain"] = int(s.get("chain") or 0)
@@ -174,11 +180,13 @@ def validate(s: dict) -> dict:
 
 def add(root, goal: str, *, every: str = "day", at: str | None = None, mode: str = "ask",
         workdir=None, toolsets=None, active_from=None, active_to=None,
-        skip_on_battery: bool = False, enabled: bool = True, system: bool = True) -> str:
-    """Store a schedule and make its system task; returns its id. The task first: no entry without it."""
+        skip_on_battery: bool = False, enabled: bool = True, run_at=None, day=None,
+        system: bool = True) -> str:
+    """Store a schedule and make its system task; returns its id. The task first: no entry without it.
+    `run_at` (local ISO time) with every="once"; `day` (mon..sun) with every="week"."""
     s = validate({"goal": goal, "every": every, "at": at, "mode": mode, "workdir": workdir,
                   "toolsets": toolsets, "active_from": active_from, "active_to": active_to,
-                  "skip_on_battery": skip_on_battery, "enabled": enabled})
+                  "skip_on_battery": skip_on_battery, "enabled": enabled, "run_at": run_at, "day": day})
     existing = load(root)
     taken = {x.get("id") for x in existing}
     s["id"] = next(i for i in (secrets.token_hex(3) for _ in range(100)) if i not in taken)
@@ -221,6 +229,57 @@ def remove(root, sid: str, *, system: bool = True) -> None:
     save(root, [s for s in schedules if s.get("id") != sid])
 
 
+EDITABLE = ("goal", "every", "at", "mode", "workdir", "toolsets", "active_from", "active_to",
+            "skip_on_battery", "enabled", "run_at", "day")
+
+
+def update(root, sid: str, fields: dict, *, system: bool = True) -> dict:
+    """Change a schedule in place (the app's Edit): the same checks as add, the id kept, its system
+    task replaced. Fields not given keep their value; a one-time run keeps its chain and parent."""
+    schedules = load(root)
+    for i, old in enumerate(schedules):
+        if old.get("id") == sid:
+            merged = {**old, **{k: v for k, v in fields.items() if k in EDITABLE}}
+            if merged.get("every") != "once":
+                merged.pop("run_at", None)
+            s = validate(merged)
+            s["id"] = sid
+            if system and ID.match(sid):
+                install(s)          # /f and the unit files replace the old task of the same name
+            schedules[i] = s
+            save(root, schedules)
+            return s
+    raise ScheduleError(f"There is no schedule {sid}.")
+
+
+def next_run(s: dict, now: dt.datetime | None = None) -> str | None:
+    """The next time the system task starts this schedule (local, minutes), or None when it is off
+    or a one-time run is past. Active hours are left to the run itself (it skips outside them)."""
+    now = (now or dt.datetime.now()).replace(second=0, microsecond=0)
+    if s.get("enabled") is False:
+        return None
+    every = s.get("every") or "day"
+    if every == "once":
+        try:
+            t = dt.datetime.fromisoformat(str(s.get("run_at")))
+        except ValueError:
+            return None
+        return t.isoformat(timespec="minutes") if t > now else None
+    if every == "hour":
+        return (now.replace(minute=0) + dt.timedelta(hours=1)).isoformat(timespec="minutes")
+    try:
+        h, m = (int(x) for x in str(s.get("at")).split(":"))
+    except ValueError:
+        return None
+    days = {"day": range(7), "weekday": range(5),
+            "week": [DAYS.index(s.get("day") or "mon") if (s.get("day") or "mon") in DAYS else 0]}[every]
+    for ahead in range(8):
+        t = (now + dt.timedelta(days=ahead)).replace(hour=h, minute=m)
+        if t > now and t.weekday() in days:
+            return t.isoformat(timespec="minutes")
+    return None
+
+
 def set_enabled(root, sid: str, on: bool) -> None:
     schedules = load(root)
     for s in schedules:
@@ -235,6 +294,9 @@ def when(s: dict) -> str:
     if s.get("every") == "once":
         return f"once, {str(s.get('run_at', '')).replace('T', ' ')}"
     text = {"day": "every day", "weekday": "weekdays", "week": "weekly", "hour": "every hour"}[s.get("every", "day")]
+    if s.get("every") == "week":
+        text = "every " + {"mon": "Monday", "tue": "Tuesday", "wed": "Wednesday", "thu": "Thursday",
+                           "fri": "Friday", "sat": "Saturday", "sun": "Sunday"}.get(s.get("day") or "mon", "Monday")
     text += f" at {s['at']}" if s.get("at") else ""
     if s.get("active_from"):
         text += f", {s['active_from']}-{s['active_to']}"
@@ -307,7 +369,7 @@ def windows_create(s: dict, cmd: str) -> list[str]:
         return ["schtasks", "/create", "/tn", f"cuse-{s['id']}", "/sc", "ONCE", "/sd", format_short_date(d.date(), short_date_format()),
                 "/st", s["at"], "/tr", cmd, "/f"]
     sc = {"day": ["/sc", "DAILY"], "weekday": ["/sc", "WEEKLY", "/d", "MON,TUE,WED,THU,FRI"],
-          "week": ["/sc", "WEEKLY"], "hour": ["/sc", "HOURLY", "/mo", "1"]}[s["every"]]
+          "week": ["/sc", "WEEKLY", "/d", (s.get("day") or "mon").upper()], "hour": ["/sc", "HOURLY", "/mo", "1"]}[s["every"]]
     st = ["/st", s["at"]] if s.get("at") else []
     return ["schtasks", "/create", "/tn", f"cuse-{s['id']}", *sc, *st, "/tr", cmd, "/f"]
 
@@ -321,7 +383,7 @@ def on_calendar(s: dict) -> str:
         return dt.datetime.fromisoformat(s["run_at"]).strftime("%Y-%m-%d %H:%M:00")
     if s["every"] == "hour":
         return "hourly"
-    days = {"day": "", "weekday": "Mon..Fri ", "week": "Mon "}[s["every"]]
+    days = {"day": "", "weekday": "Mon..Fri ", "week": (s.get("day") or "mon").capitalize() + " "}[s["every"]]
     return f"{days}*-*-* {s['at']}:00"
 
 
@@ -344,7 +406,7 @@ def cron_line(s: dict, cmd: str) -> str:
         spec = "0 * * * *"
     else:
         h, m = (int(x) for x in s["at"].split(":"))
-        spec = f"{m} {h} * * " + {"day": "*", "weekday": "1-5", "week": "1"}[s["every"]]
+        spec = f"{m} {h} * * " + {"day": "*", "weekday": "1-5", "week": str((DAYS.index(s.get("day") or "mon") + 1) % 7)}[s["every"]]
     return f"{spec} {cmd} # cuse-{s['id']}"
 
 

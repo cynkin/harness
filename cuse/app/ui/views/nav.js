@@ -8,9 +8,9 @@ import { state, set, on, base } from '../store.js';
 import { openNewTask, openSettings, refreshSessions, togglePinnedSession, togglePanel, openTask } from '../app.js';
 import { skeleton, errorBox, armedButton, removeRun, kindOf, taskName } from './run.js';
 import { openPalette } from './palette.js';
-import { sheet } from './sheets.js';
 import { zoomOf } from '../ui/pop.js';
 import { get } from '../api.js';
+import { openScheduled } from './scheduled.js';
 
 let el = {};
 
@@ -31,6 +31,9 @@ export function mountNav(column, barStart) {
     icon('plus'), h('span', null, 'New task'), kbd('Ctrl N'));
   const foot = (ic, label, fn, title) => h('button', { class: 'sb-foot-row', type: 'button', onclick: fn, title: title || label }, icon(ic), h('span', null, label));
   el.settings = foot('sliders', 'Settings', () => openSettings(), 'Settings (Ctrl+,)');
+  el.sched = foot('clock', 'Scheduled', () => openScheduled(), 'Tasks that run on a schedule');
+  el.schedCount = h('span', { class: 'sb-count', 'aria-hidden': 'true' });
+  el.sched.append(el.schedCount);
   clear(column,
     h('div', { class: 'sb-top pywebview-drag-region', 'data-tauri-drag-region': '' },
       h('span', { class: 'sb-word', 'data-tauri-drag-region': '' }, logo(), h('span', null, 'cuse')),
@@ -40,7 +43,7 @@ export function mountNav(column, barStart) {
     el.list,
     h('div', { class: 'sb-foot' },
       foot('grid4', 'Plugins', () => openSettings('plugins')),
-      foot('clock', 'Scheduled', () => openScheduled(), 'Tasks that run on a schedule'),
+      el.sched,
       el.settings));
   // The sidebar resizes from its right edge; the width is kept on this device.
   const saved = (() => { try { return parseInt(localStorage.getItem('cuse.leftW'), 10); } catch { return 0; } })();
@@ -66,6 +69,7 @@ export function mountNav(column, barStart) {
   on(['workspaces'], schedule);
   on(['sessions', 'sessionsStatus', 'current', 'view', 'pinnedSessions', 'pending', 'events', 'runstatus'], schedule);
   on(['view', 'current', 'panels'], renderPlace);
+  on(['schedules'], () => { el.schedCount.textContent = state.schedules.length ? String(state.schedules.length) : ''; });
   renderPlace();
   loadWorkspaces();
 }
@@ -77,6 +81,8 @@ function renderPlace() {
   el.newTask.classList.toggle('on', home);
   el.newTask.setAttribute('aria-current', home ? 'page' : 'false');
   el.settings.classList.toggle('on', state.view === 'settings');
+  el.sched.classList.toggle('on', base() === 'scheduled');
+  el.sched.setAttribute('aria-current', base() === 'scheduled' ? 'page' : 'false');
   el.show.hidden = !!state.panels.left;
 }
 
@@ -124,20 +130,6 @@ function row(s) {
     h('span', { class: 'sb-d' }, shortDate(s.started)),
     h('span', { class: 'sr-only' }, `, ${word}`)),
     actions);
-}
-
-/** Scheduled: the schedules in <home>/schedules.toml, read-only; made with `cuse schedule add`. */
-export async function openScheduled() {
-  const body = h('div', { class: 'sched-list' }, skeleton(3));
-  sheet({ label: 'Scheduled', cls: 'sched-sheet', body: h('div', null, h('h2', { class: 'sheet-title' }, 'Scheduled'), body) });
-  let rows;
-  try { rows = await get('/api/schedules'); } catch (e) { clear(body, errorBox(`Schedules could not be loaded. ${e.message}`)); return; }
-  if (!rows.length) { clear(body, h('p', { class: 'empty' }, 'Nothing is scheduled. Add one in a terminal: ', h('code', null, 'cuse schedule add'), '.')); return; }
-  clear(body, rows.map((s) => h('div', { class: 'sched-row' },
-    h('span', { class: 'sched-icon', 'aria-hidden': 'true' }, icon('clock')),
-    h('div', { class: 'sched-main' }, h('div', { class: 'sched-goal' }, s.goal || s.id),
-      h('div', { class: 'small muted' }, [`every ${s.every || 'day'}`, s.at ? `at ${s.at}` : '', s.workdir ? `in ${String(s.workdir).split(/[\\/]/).filter(Boolean).pop()}` : '', s.mode || ''].filter(Boolean).join(' · '))),
-    h('span', { class: `chip-state ${s.installed ? 'st-on' : 'st-off'}` }, s.installed ? 'On' : 'Not installed'))));
 }
 
 /** A folder as one comparable text: slashes one way, no trailing one, case folded (Windows). */

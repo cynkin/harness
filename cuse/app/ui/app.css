@@ -2066,11 +2066,6 @@ h1, h2, h3 { font-family: var(--display); letter-spacing: -.005em; }
 .trow-fail .icon { width: 11px; height: 11px; }
 .trow.k-stop .trow-preview-text { color: var(--text-3); }
 
-/* Scheduled */
-.sched-list { display: grid; gap: 8px; padding: 4px 0; min-width: min(560px, 80vw); }
-.sched-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }
-.sched-icon .icon { width: 16px; height: 16px; color: var(--text-2); }
-.sched-goal { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sheet-title { font: 600 16px/1.2 var(--display); margin: 0 0 12px; }
 
 /* Attachments: "+" to add; pictures show themselves; documents show their type and name. */
@@ -2147,7 +2142,7 @@ h1, h2, h3 { font-family: var(--display); letter-spacing: -.005em; }
 .pn-head-name > span { overflow: hidden; text-overflow: ellipsis; }
 .pn-dragging .pn-head { cursor: grabbing; }
 /* Every overlay has the same surface as Settings. */
-.sheet, .sheet.palette, .sched-sheet { background: var(--bg); }
+.sheet, .sheet.palette { background: var(--bg); }
 /* The task's send button: round and steady, like New task's. */
 .dock-send, .dock-send:not(.primary) { width: 32px; height: 32px; border-radius: 50%; background: var(--bg-hover); color: var(--text-3); border: 0; box-shadow: none; transform: none; transition: background-color var(--m-fast, 150ms) ease; }
 .dock-send.live, .dock-send.live:hover, .dock-send.live:active { background: var(--accent); color: var(--accent-text); }
@@ -3194,3 +3189,63 @@ input, textarea, [contenteditable="true"] { caret-color: var(--violet); }
   /* New task in Rail: the bar has nothing to show, so it takes no room (the window buttons stay, fixed) */
   :root[data-layout="rail"] .col:has(.ec-scroll:not([hidden])) .fbar { height: 0; padding: 0; border-bottom: 0; overflow: visible; }
 }
+
+/* Scheduled, a place of its own (docs/designs/scheduled-app.md): the list left, the open one right. */
+.sched { position: absolute; z-index: 4; inset: 0; display: grid; grid-template-columns: minmax(300px, 380px) minmax(0, 1fr); min-height: 0; overflow: hidden; background: var(--bg); }
+.sd-left { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 16px; min-height: 0; padding: 24px 16px 16px 20px; border-right: 1px solid var(--line); }
+.sd-head { display: flex; align-items: center; gap: 8px; }
+.sd-head h1 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: var(--track-title); }
+.sd-sp { flex: 1; }
+.sd-list { display: grid; gap: 8px; align-content: start; overflow-y: auto; min-height: 0; padding: 2px; }
+.sd-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--surface-1); transition: border-color var(--m-fast), background var(--m-fast); }
+.sd-item:hover { border-color: var(--line-strong); }
+.sd-item.on { border-color: var(--violet); }
+.sd-item.off .sd-pick { opacity: .6; }
+.sd-pick { display: grid; gap: 6px; min-width: 0; text-align: left; color: var(--text); }
+.sd-pick b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sd-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; color: var(--text-2); font-size: 12px; }
+.sd-when { color: var(--text); }
+.sd-st { display: inline-flex; align-items: center; gap: 6px; }
+.sd-st.needs, .sd-run .needs { color: var(--needs); }
+.sd-st.bad, .sd-run .bad { color: var(--bad); }
+.sd-dot { width: 8px; height: 8px; flex: none; border-radius: 1px; background: var(--text-3); }
+.sd-dot.needs { background: var(--needs); }
+.sd-dot.bad { background: var(--bad); }
+.sd-pause { display: flex; align-items: center; gap: 10px; padding-top: 12px; border-top: 1px solid var(--line); color: var(--text-2); font-size: 12px; cursor: pointer; }
+.sd-scroll { min-width: 0; overflow-y: auto; }
+.sd-right { display: grid; gap: 22px; align-content: start; max-width: 760px; padding: 32px 40px 56px; }
+.sd-big { margin: 0; max-width: 30ch; font-size: 26px; line-height: 1.15; font-weight: 600; letter-spacing: var(--track-title); }
+.sd-facts { display: flex; flex-wrap: wrap; gap: 8px 40px; color: var(--text-2); font-size: 12px; }
+.sd-facts b { display: block; color: var(--text); font-size: 14px; font-weight: 600; }
+.sd-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.sd-runs { display: grid; }
+.sd-runs h3 { margin: 0 0 6px; color: var(--text-3); font-size: 12px; font-weight: 500; }
+.sd-run { display: grid; grid-template-columns: 16px 150px minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 9px 4px; border-top: 1px solid var(--line); color: var(--text-2); font-size: 12px; text-align: left; }
+.sd-run:hover { color: var(--text); background: var(--bg-hover); }
+.sd-run .icon { width: 14px; height: 14px; color: var(--text-3); }
+.sd-empty { display: grid; gap: 16px; justify-items: start; }
+.sd-empty .muted { max-width: 62ch; margin: 0; }
+.sd-ideas { display: flex; flex-wrap: wrap; gap: 8px; }
+.sd-idea { padding: 6px 12px; border: 1px solid var(--line); border-radius: var(--r-pill); color: var(--text-2); font-size: 12px; text-align: left; }
+.sd-idea:hover { border-color: var(--line-strong); color: var(--text); }
+.sd-form { display: grid; gap: 18px; }
+.sd-field { display: grid; gap: 6px; align-content: start; }
+.sd-field > .segmented { justify-self: start; }
+.sd-label { color: var(--text-2); font-size: 12px; }
+.sd-goal { min-height: 84px; padding: 12px 14px; font-size: 14px; line-height: 1.5; resize: vertical; }
+.sd-row { display: flex; flex-wrap: wrap; gap: 16px; align-items: end; }
+.sd-time { width: auto; height: 32px; }
+.sd-note { display: flex; gap: 10px; align-items: flex-start; margin: 0; padding: 10px 12px; border-radius: var(--r-chip); background: var(--needs-soft); color: var(--text-2); font-size: 12px; }
+.sd-note-dot { width: 8px; height: 8px; flex: none; margin-top: 4px; border-radius: 1px; background: var(--needs); }
+.sd-checks { display: flex; flex-wrap: wrap; gap: 10px 28px; }
+.sd-check { display: inline-flex; align-items: center; gap: 8px; color: var(--text-2); font-size: 12px; }
+.sd-check .sd-time { height: 28px; }
+.sd-first { color: var(--text-2); font-size: 12px; }
+.sd-first b { color: var(--text); font-weight: 600; }
+.sb-count { margin-left: auto; color: var(--text-3); font-size: 11px; font-variant-numeric: tabular-nums; }
+.ec-under .ec-schedule { height: auto; padding: 0; border: 0; gap: 6px; font: inherit; color: var(--text-3); background: none; }
+.ec-under .ec-schedule:hover { color: var(--text); background: none; }
+.ec-schedule .icon { width: 14px; height: 14px; }
+:root:not([data-frame="steps"]) .sd-item { background: var(--bg); border-color: var(--line-strong); border-radius: var(--r-frame); }
+:root:not([data-frame="steps"]) .sd-item.on { border-color: var(--violet); }
+@media (max-width: 860px) { .sched { grid-template-columns: minmax(0, 1fr); } .sd-left { border-right: 0; } .sd-right { padding: 24px 20px; } }

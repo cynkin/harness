@@ -243,6 +243,13 @@ CLASSES: dict[tuple[str, str], object] = {
     ("POST", "/api/presets"): PASSWORD,
     # --- the laptop's own: never from the phone
     ("POST", "/api/pick-folder"): LAPTOP_ONLY,
+    # Making and changing schedules: at the laptop only (scheduled-app.md); a phone reads the list.
+    ("POST", "/api/schedules"): LAPTOP_ONLY,
+    ("PUT", "/api/schedules/{sid}"): LAPTOP_ONLY,
+    ("DELETE", "/api/schedules/{sid}"): LAPTOP_ONLY,
+    ("POST", "/api/schedules/{sid}/enabled"): LAPTOP_ONLY,
+    ("GET", "/api/schedule-pause"): LAPTOP_ONLY,
+    ("PUT", "/api/schedule-pause"): LAPTOP_ONLY,
     ("POST", "/api/reveal"): LAPTOP_ONLY,
 }
 

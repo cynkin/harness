@@ -29,6 +29,10 @@ REPO = UI.parents[2]
 if str(REPO) not in sys.path:        # the research pane's mock uses the real digest (cuse.app.research)
     sys.path.insert(0, str(REPO))
 import mock_research  # noqa: E402  (beside this file)
+import tempfile  # noqa: E402
+from cuse import schedule as SCHED  # noqa: E402  (the real schedule file, never a system task)
+SCHED_ROOT = Path(tempfile.mkdtemp(prefix="cuse-mock-schedules-"))
+SCHED_EMPTY = [False]       # /dev/schedules?empty=1: the empty Scheduled place, for screenshots
 MOD = sys.modules[__name__]
 TOKEN = "dev"
 WORKDIR = r"C:\Users\you\AppData\Roaming\cuse\work"
@@ -555,7 +559,28 @@ def context_reply(s):
 
 def meta(s):
     return {k: s[k] for k in ("id", "goal", "status", "started", "ended", "steps", "seconds", "cost", "verified",
-                              "mode", "workdir", "toolsets", "model")} | {"paused_seconds": s.get("paused_seconds", 0)}
+                              "mode", "workdir", "toolsets", "model")} | {"paused_seconds": s.get("paused_seconds", 0),
+                                                                          "scheduled": s.get("scheduled")}
+
+
+def seed_schedules(now):
+    """Three schedules (docs/designs/scheduled-app.md) and a few past runs of the first two."""
+    day = 86400
+    a = SCHED.add(SCHED_ROOT, "Summarise yesterday's downloads into downloads.md.", every="day", at="08:00",
+                  mode="ask", workdir=WORKDIR, system=False)
+    b = SCHED.add(SCHED_ROOT, "Check the website for broken links and list them in links.txt.", every="week",
+                  day="mon", at="09:00", mode="plan", workdir=WORKSPACES[1]["folder"], system=False)
+    SCHED.add(SCHED_ROOT, "Back up the Reports folder to the D: drive.", every="weekday", at="18:30", mode="edits",
+              workdir=WORKDIR, skip_on_battery=True, active_from="09:00", active_to="20:00", system=False)
+    for i, (status, answer) in enumerate((("done", "downloads.md lists 6 new files."),
+                                          ("done", "downloads.md lists 2 new files."),
+                                          ("done", "downloads.md lists 11 new files."))):
+        r = build_short(f"2026111{4 - i}-080000-sa0{i}", now - (i + 1) * day + 600, "Summarise yesterday's downloads into downloads.md.", status, answer)
+        r["scheduled"] = a
+    r = build_short("20261110-090000-sb00", now - 4 * day, "Check the website for broken links and list them in links.txt.",
+                    "done", "Plan only: a run would read 41 pages and write links.txt; nothing was changed.")
+    r["scheduled"] = b
+    r["refused"] = "Writing links.txt needs a yes; nobody was there, so it was refused."
 
 
 def seed():
@@ -587,6 +612,7 @@ def seed():
     run = new_session("20261114-172000-aa00", goal, now - 4, status="running")
     run["clock"] = now
     replay(run, script or synthetic_script(goal), pace=3.0)
+    seed_schedules(now)
     mock_research.seed(MOD, now)        # a finished research run and a live crawl (docs/designs/research-pane.md)
 
 
@@ -652,6 +678,9 @@ class Handler(BaseHTTPRequestHandler):
             # GET /dev/latency?s=1.5&token=dev: slow every API answer, to watch the first load.
             LATENCY[0] = max(0.0, min(10.0, float(qs.get("s", ["0"])[0] or 0)))
             return self._send(200, json.dumps({"latency": LATENCY[0]}).encode(), "application/json")
+        if parts == ["schedules"] and path.startswith("/dev/"):
+            SCHED_EMPTY[0] = qs.get("empty", ["0"])[0] == "1"
+            return self._send(200, json.dumps({"empty": SCHED_EMPTY[0]}).encode(), "application/json")
         time.sleep(0.05 + (LATENCY[0] if parts != ["stream"] else 0))
         if parts == ["stream"] and method == "GET":
             return self.stream()
@@ -760,10 +789,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True})
         if key == ("GET", "state"):
             return self._send(200, STATE)
-        if key == ("GET", "schedules"):
-            return self._send(200, [{"id": "a1b2c3", "goal": "Summarise yesterday's downloads", "every": "day",
-                                     "at": "08:00", "mode": "ask", "workdir": WORKDIR, "enabled": True,
-                                     "skip_on_battery": False, "installed": True}])
+        if p[0] in ("schedules", "schedule-pause"):
+            return self.schedules(method, p, body)
         if p[0] == "sessions":
             return self.sessions(method, p[1:], qs, body)
         if key == ("POST", "requests") and len(p) == 2:
@@ -894,6 +921,39 @@ class Handler(BaseHTTPRequestHandler):
         if p == ["runs"]:
             return self._send(200, {"runs": [], "note": note})
         return self._err(404, "No such bench run.")
+
+    def schedules(self, method, p, body):
+        """As cuse/app/server.py's schedule routes, on the real schedule file in a temp folder."""
+        if p == ["schedule-pause"]:
+            if method == "PUT":
+                (SCHED.pause if body.get("paused") else SCHED.resume)(SCHED_ROOT)
+            return self._send(200, {"paused": SCHED.paused(SCHED_ROOT)})
+        try:
+            if method == "GET" and len(p) == 1:
+                if SCHED_EMPTY[0]:
+                    return self._send(200, [])
+                runs = sorted((x for x in SESSIONS.values() if x.get("scheduled")), key=lambda x: -x["started"])
+                last = {}
+                for x in runs:
+                    last.setdefault(x["scheduled"], {"id": x["id"], "status": x["status"], "refused": bool(x.get("refused"))})
+                stopped = SCHED.paused(SCHED_ROOT)
+                return self._send(200, [{**x, "installed": True, "when": SCHED.when(x), "last": last.get(x["id"]),
+                                         "next": None if stopped else SCHED.next_run(x)} for x in SCHED.load(SCHED_ROOT)])
+            f = {k: body[k] for k in SCHED.EDITABLE if k in body}
+            if method == "POST" and len(p) == 1:
+                f["workdir"] = f.get("workdir") or WORKDIR
+                return self._send(201, {"id": SCHED.add(SCHED_ROOT, f.pop("goal", ""), system=False, **f)})
+            if method == "PUT" and len(p) == 2:
+                return self._send(200, SCHED.update(SCHED_ROOT, p[1], f, system=False))
+            if method == "DELETE" and len(p) == 2:
+                SCHED.remove(SCHED_ROOT, p[1], system=False)
+                return self._send(200, {"ok": True})
+            if method == "POST" and p[2:] == ["enabled"]:
+                SCHED.set_enabled(SCHED_ROOT, p[1], bool(body.get("on")))
+                return self._send(200, {"ok": True})
+        except SCHED.ScheduleError as e:
+            return self._err(404 if str(e).startswith("There is no schedule") else 400, str(e))
+        return self._err(404, "no such endpoint")
 
     def sessions(self, method, p, qs, body):
         if not p:
