@@ -66,21 +66,32 @@ light ones.
 
 ## The hero run (the intro)
 
-A terminal version of the website hero (`briefs/hero-type-to-pixel.html`, "Box dragged"), about
-3.5 s, drawn in place over the 7 rows the wordmark occupies, at 30 frames a second:
+A terminal version of the website hero (`briefs/hero-type-to-pixel.html`, "Box dragged"), drawn
+over the 7 rows the wordmark occupies, at 30 frames a second, with the website's own timings
+(scaled to about 4.3 s) and eases. Rebuilt in the third round: the first version typed `cuse` in
+four small cells and then a scan line wiped in a much bigger pixel word, so the type-to-pixel
+moment, the point of the hero, did not read. Now, as on the site, the word is the same size in
+both faces and the letters switch face where they stand:
 
-1. A crosshair `┼` with a cell readout appears and makes two hops to the box's corner.
-2. It drags a violet selection box with `▪` corner handles and a size readout.
-3. A violet caret; `cuse` is typed letter by letter.
-4. Select all: the word turns to inverse violet.
-5. Set font: a violet scan line sweeps left to right and leaves the pixel wordmark behind it,
-   with a few chunks breaking through ahead of it.
-6. The box snaps tight around the word, then goes; the still wordmark remains.
+1. A faint grid of dots appears (muted), a crosshair `┼` with its cell readout fades in and
+   makes two quick hops to the box's corner.
+2. It presses and drags the selection box open to the opposite corner: dashed and marching
+   while dragged, with the size readout at its corner (the readout of the crosshair steps aside);
+   on release the box goes solid and its `▪` handles appear.
+3. It hops into the box and clicks (a ring opens and fades); a blinking block caret appears.
+4. `cuse` is typed letter by letter in the "type" face: a light outline face drawn with box
+   lines (`╭─╴ │ ╰`), 5 rows tall, the same size as the pixel letters.
+5. Select all: the word's band turns to inverse violet.
+6. Set font: all four letters switch to the pixel face at once while still selected, with
+   pixel chunks flickering over the word for a moment; then the selection lets go, left to
+   right.
+7. The box springs tight around the word (one cell of overshoot), then it, its handles and the
+   grid go; the still wordmark remains.
 
 Beside it, the agent's log is written line by line in the muted grey (`› screenshot()`,
 `› move_to(…)`, `› drag_to(…)`, `› click(…)`, `› type("cuse")`, `› select_all()`,
-`› set_font("Silkscreen")`, `› done` in violet); it is cleared at the end so the still banner is
-exactly the A Stage screen.
+`› set_font("Silkscreen")`, `› done` in violet); as on the site only the newest five lines show,
+older ones scroll out; the newest is violet until the fade. It is cleared at the end.
 
 Plays on every interactive start (`cuse` with no goal), and only when all hold: output is a
 terminal at least 80 columns wide, the theme draws Unicode, `NO_COLOR` and `TERM=dumb` are not
@@ -126,15 +137,31 @@ setup) carried over: a grey suggestion, a block caret, word jumps, a menu while 
  ▐ask▌ deepseek-chat │ effort medium │ no agents        → accepts  ↑ history  /help
 ```
 
-- **The start.** The screen is cleared, the hero run plays at full size at the top (above,
-  "The hero run"), then the screen is cleared again and the small header is drawn ("big run,
-  then shrink"). When the run cannot play, the header is drawn at once. Blank lines then put the
-  prompt near the bottom of the window, leaving the menu's rows free so opening it does not
-  push the header away; the log grows up from there like a shell's. The status line is always
-  the window's last line (prompt_toolkit keeps its toolbar there).
-- **The menu's rows.** prompt_toolkit keeps rows free for the menu whenever it completes while
-  typing, which would leave a gap above the status line; here it completes while typing only
-  when a `/` command or an `@` path is being typed, and keeps 4 rows.
+- **Full screen** (third round, the owner's choice): the window is the terminal's whole screen
+  (the alternate screen, as vim or htop), laid out top to bottom: the header, pinned; the log,
+  which scrolls; the run's spinner rows and any list being picked; the rule and the caret line;
+  a blank row; the status line, pinned to the last row. Nothing moves when the window is resized
+  or the log is cleared, and there is nothing above the header or below the status line.
+  - The log starts under the header and grows down; past the window it keeps the newest lines in
+    view. The mouse wheel, `PgUp`/`PgDn` and `Ctrl+Home`/`Ctrl+End` scroll it; while scrolled up
+    the status line says so (`↑ 12 lines · Ctrl+End`), and new output does not pull it back.
+  - Everything printed to the log is kept as what was printed (rich renderables), not as text,
+    so a resize or a theme change draws the whole log again at the new width and in the new
+    colours.
+  - The terminal's own scrollback is not used: text is selected with `Shift`+drag (the mouse is
+    the window's), and `/copy` copies the last answer.
+  - `cuse "goal"` (one-shot) and anything not on a terminal keep the plain scrolling output.
+- **The start.** The hero run plays in the header's place at full size (5 rows, "The hero run"),
+  then the header takes its size (`/scale`, below): at scale 1 the run shrinks into the small
+  mark. A key skips it.
+- **Painting the background.** The cuse theme with an appearance chosen (`/theme cuse dark`,
+  `/theme cuse light`) paints the window in the site's background (`#0c0a0e` / `#fbf7f2`) and
+  text colour, so the choice shows on any terminal; `cuse auto` and the older themes keep the
+  terminal's own colours.
+- **The menu.** The completion menu floats over the log just above the caret line.
+- **`/scale 1|2|3`** (kept in the terminal settings): the header's size. 1, the small half-block
+  mark (3 rows); 2, the 5-row pixel wordmark; 3, the wordmark at double size (10 rows). The
+  font is the terminal's (Windows Terminal: `Ctrl+=`/`Ctrl+-`), which a program cannot set.
 - **No past tasks on the start screen.** `/history` lists them, numbered; `/history n` carries
   task n on. `cuse -c` opens the window carrying on the newest task of the folder; `cuse -r`
   (`--resume` with no id) opens it with the `/history` list shown.
@@ -194,11 +221,10 @@ as a note. It is not the agent's call, so the gate does not see it (the person t
 
 ### Resizing
 
-prompt_toolkit redraws the input area when the window size changes (it polls every 0.5 s). A
-terminal that re-wraps text on resize (Windows Terminal) breaks a full-width line over two rows,
-and the redraw then left the old rule behind. The rule stops one column short of the width, and
-on a resize the redraw first moves up over the rows the re-wrap added (`window.follow_resize`).
-The log above keeps the width it was printed at.
+In full screen the whole window is drawn again at the new size (prompt_toolkit polls the size
+every 0.5 s); the log is laid out again at the new width. (The inline drawing before it left the
+old rule behind when Windows Terminal re-wrapped it; that path, still used off the full screen,
+keeps the fix: the rule stops one column short and the redraw moves up over the re-wrapped rows.)
 
 ### Done when (the window)
 
@@ -212,6 +238,11 @@ The log above keeps the width it was printed at.
 - `/history`, `/model`, `/theme`, `/mode`, `/effort`, the agent's options and approvals are picked
   with the arrow keys; `!command` runs, shows its output and attaches it to the next message;
   narrowing or widening the window leaves one input area, not a stale one.
+- Full screen: the header and the status line stay put through resizes, `/clear` and a long log;
+  the log scrolls with the wheel and the keys; a theme change redraws the log in its colours;
+  `/theme cuse light` on a dark terminal paints the window light; `/scale` 1 to 3 changes the
+  header; `/copy` copies the last answer.
+- The hero run reads as on the website: same-size letters switching face one by one.
 - Tests: the small mark, the header, the status line, `/history`, the launcher's command line,
   the picker, picking an approval and a question's options, `!` attached, the re-wrap count;
   the full suite passes. Screenshots of the real window in a dark and a light scheme.

@@ -101,10 +101,25 @@ def test_intro_frames():
     for ms in range(0, intro.END + 1, 50):
         lines = intro.frame(ms, th, 80)
         assert len(lines) == intro.ROWS and all(l.cell_len <= 80 for l in lines)
-    first = "\n".join(l.plain for l in intro.frame(100, th, 80))
-    assert "┼" in first and "› screenshot()" in first
-    typing = "\n".join(l.plain for l in intro.frame(1700, th, 80))
-    assert "cu" in typing and "▪" in typing and "type(\"cuse\")" in typing
+    def at(site_ms):
+        return "\n".join(l.plain for l in intro.frame(site_ms * intro.SPEED, th, 80))
+
+    first = at(320)
+    assert "┼" in first and "› screenshot()" in first and "·" in first      # crosshair on the dot grid
+    dragging = at(1600)
+    assert "──  ──" in dragging and "▪" not in dragging                    # dashed while dragged
+    typing = at(intro.KEY0 + intro.KEY + 10)
+    assert "╭──────╴" in typing and "│      │" in typing and "█" in typing  # c, u, the block caret
+    assert "▪" in typing and "type(\"cuse\")" in typing
+    # All four letters switch to pixels at once, while still highlighted.
+    before, after = intro.frame((intro.SW - 130) * intro.SPEED, th, 80), at(intro.SW + 200)
+    assert "██" not in "".join(l.plain for l in before) and "╰──────╯" in "".join(l.plain for l in before)
+    assert "╭" not in after and after.count("██") > 20
+    hi = intro.frame((intro.SW + 10) * intro.SPEED, th, 80)
+    sel = intro.styles(th)["selected"]
+    assert all(any(span.style == sel for span in hi[r].spans) for r in range(1, 6))
+    log = at(intro.CLK + 1200).splitlines()
+    assert sum("›" in l for l in log) == intro.LOG_LINES                  # the newest five lines
     last = [l.plain for l in intro.still(th, 80)]
     assert last[1:6] == ["  " + row.rstrip() for row in banner.WORDMARK]
     assert not last[0].strip() and not last[6].strip()          # box and log gone
