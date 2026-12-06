@@ -8,7 +8,7 @@ from cuse.config import Config
 from cuse.gate import harness_files
 from cuse.vault import Refused
 
-ENTRY = {"id": "a1", "origin": "https://accounts.example.com", "user": "owner@example.com",
+ENTRY = {"id": "a1", "origin": "https://accounts.example.com", "user": "robin@example.com",
          "password": "hunter2-Zq", "totp": "JBSWY3DPEHPK3PXP", "subdomains": False}
 ON = {"security_auto": True, "visible": True}
 
@@ -82,7 +82,7 @@ def test_a_password_goes_only_into_a_password_field_of_its_own_site():
     top = "https://accounts.example.com/login"
     assert vault.secret_for(ENTRY, "password", top, "", "password", ON, browser="own") == "hunter2-Zq"
     assert vault.secret_for(ENTRY, "password", top, top, "password", ON, browser="own") == "hunter2-Zq"
-    assert vault.secret_for(ENTRY, "user", top, "", "email", ON, browser="own") == "owner@example.com"
+    assert vault.secret_for(ENTRY, "user", top, "", "email", ON, browser="own") == "robin@example.com"
     for args, said in [
         (("password", "https://accounts.example.com.evil.net/login", "", "password"), "this page is on accounts.example.com.evil.net"),
         (("password", "http://accounts.example.com/login", "", "password"), "not on https"),
@@ -125,21 +125,21 @@ def test_the_code_generator_matches_the_standard():
 def test_nothing_shown_holds_a_secret():
     for shown in (vault.public(ENTRY), vault.for_model(ENTRY)):
         assert "hunter2" not in str(shown) and "JBSWY" not in str(shown)
-    assert vault.for_model(ENTRY) == {"site": "accounts.example.com", "user": "l...@example.com", "has_code": True}
+    assert vault.for_model(ENTRY) == {"site": "accounts.example.com", "user": "r...@example.com", "has_code": True}
     assert vault.mask_user("admin") == "a..." and vault.mask_user("") == "..."
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="the vault is protected by Windows")
 def test_the_store_round_trip(tmp_path):
-    made = vault.add(tmp_path, "https://Accounts.Example.com/login", " owner@example.com ", "hunter2-Zq", "jbsw y3dp ehpk 3pxp")
+    made = vault.add(tmp_path, "https://Accounts.Example.com/login", " robin@example.com ", "hunter2-Zq", "jbsw y3dp ehpk 3pxp")
     assert made["origin"] == "https://accounts.example.com" and made["has_code"] and "password" not in made
     assert b"hunter2" not in (tmp_path / vault.FILE).read_bytes()
     vault.add(tmp_path, "https://accounts.example.com", "other@example.com", "pw2")
-    assert [e["user"] for e in vault.listing(tmp_path)] == ["owner@example.com", "other@example.com"]
+    assert [e["user"] for e in vault.listing(tmp_path)] == ["robin@example.com", "other@example.com"]
     url = "https://accounts.example.com/login"
     assert vault.find(tmp_path, url) is None                                    # two accounts: the model must pick
     assert vault.find(tmp_path, url, "o...@example.com")["password"] == "pw2"
-    assert vault.choices(tmp_path, url)[0] == {"site": "accounts.example.com", "user": "l...@example.com", "has_code": True}
+    assert vault.choices(tmp_path, url)[0] == {"site": "accounts.example.com", "user": "r...@example.com", "has_code": True}
     assert vault.find(tmp_path, "https://evil.net/") is None and vault.choices(tmp_path, "nonsense") == []
     assert vault.remove(tmp_path, made["id"]) and not vault.remove(tmp_path, made["id"])
     assert vault.find(tmp_path, url)["user"] == "other@example.com"

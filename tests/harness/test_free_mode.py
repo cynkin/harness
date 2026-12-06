@@ -414,6 +414,8 @@ def test_ctrl_alt_del_is_refused_in_free_mode_too(tmp_path):
 @pytest.mark.parametrize("setting,on", [(None, False), ("ask", False), ("block", False), ("allow", True)])
 def test_captcha(tmp_path, setting, on):
     cfg = Config(policy_path=write(tmp_path / "p.toml", approval={"captcha": setting} if setting else None))
+    if not bot_checks.AVAILABLE:         # the public edition never solves (public-export.md)
+        pytest.skip("no bot-check solving in this edition")
     assert bot_checks.switch_on(cfg) is on
 
 
