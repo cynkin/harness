@@ -84,43 +84,63 @@ EXEMPT = {
 }
 
 
+# The only routes an "any:" press (a dialog's answer: gesture.js confirmByHand, afterDialog) may
+# carry: removing a paired device after "Remove …?", and adding the workspace the folder dialog
+# just gave. Never a write that widens the gate.
+ANY_OK = {("DELETE", "/api/devices/{did}"), ("POST", "/api/workspaces")}
+
+
 def _route(method: str, path: str):
-    """(pattern, class) of the server's route for this request, or None."""
+    """(pattern, params) of the server's route for this request, or None."""
     from . import server
-    from .phone_router import route_class
     found = server.ROUTES.match_full(method, path)
     if found is None:
         return None
-    _, _, pattern = found
-    return pattern, route_class(method, pattern)
+    _, params, pattern = found
+    return pattern, params
 
 
 def guarded(method: str, pattern: str) -> bool:
-    """Does a write to this route need the person's press (whatever its body)?"""
-    from .phone_router import OPEN
+    """Does a write to this route need the person's press whatever its body? (Routes the phone
+    judges per request are decided by needs_press from the body.)"""
+    from .phone_router import OPEN, route_class
     if method == "GET":
         return False
     if (method, pattern) == ("POST", "/api/requests/{rid}"):
         return True
     if (method, pattern) in EXEMPT:
         return False
-    from .phone_router import route_class
     cls = route_class(method, pattern)
     return not callable(cls) and cls != OPEN        # "password" or "laptop"
 
 
-def needs_press(method: str, path: str, body) -> bool:
+def needs_press(method: str, path: str, body, app=None) -> bool:
     if method == "GET":
         return False
     found = _route(method, path)
     if found is None:
         return False                                # no such route: 404 anyway
-    pattern, _ = found
+    pattern, params = found
+    from .phone_router import OPEN, route_class
+    cls = route_class(method, pattern)
+    if callable(cls) and (method, pattern) != ("POST", "/api/requests/{rid}"):
+        # Starting, resuming or following up a run, adding a workspace, branching from a prompt:
+        # the phone's own judgment of this very body (the admin or sign-ins tick, goal mode, a
+        # folder outside the workspaces, a run that kept such options). Anything but open is guarded.
+        try:
+            return cls(app, body if isinstance(body, dict) else {}, None, None, params) != OPEN
+        except Exception:  # noqa: BLE001  (cannot tell: guard it)
+            return True
     if not guarded(method, pattern):
         return False
     if pattern == "/api/settings" and isinstance(body, dict) and body and set(body) <= {"ui"}:
         return False                                # the page saving its own layout
     return True
+
+
+def any_ok(method: str, path: str) -> bool:
+    found = _route(method, path)
+    return found is not None and (method, found[0]) in ANY_OK
 
 
 def parse_press(header) -> tuple[str, float] | None:
@@ -190,12 +210,15 @@ class AnswerGuard:
 
     # -- the decision
 
-    def refuse_request(self, method: str, path: str, body, press=None) -> str:
+    def refuse_request(self, method: str, path: str, body, press=None, app=None) -> str:
         """"" when the request may go on; else why not, for the person. `press` is the page's
         X-Cuse-Press header ("" or None when it sent none)."""
-        if not needs_press(method, path, body):
+        if not needs_press(method, path, body, app):
             return ""
-        return self.refuse(press or "")
+        press = press or ""
+        if press.startswith("any:") and not any_ok(method, path):
+            return NOT_BOUND                        # a dialog's answer carries no gate change
+        return self.refuse(press)
 
     def hooks_lost(self) -> bool:
         """Did Windows see input the hooks did not (they were dropped)?"""

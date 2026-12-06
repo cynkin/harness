@@ -311,10 +311,17 @@ alone:
      yet (`/api/policy/free` from the free-mode branch included: it lands as "laptop"). Not
      guarded, each with why (`EXEMPT`): the folder dialog, Show in Explorer, and the research
      pane's own view and search. A test fails when a "password" or "laptop" write is neither
-     guarded nor exempt.
+     guarded nor exempt. The routes the phone judges per request (starting, resuming or following
+     up a run, adding a workspace, branching from a prompt) are guarded when the phone's own class
+     function (`_starts_with_risk`, `_workspace_class`, `_from_prompt_class`), called on this very
+     body, says anything but open: the administrator or sign-ins tick, goal mode, a folder outside
+     the workspaces, a run that kept such options. A plain start stays free (third review, S6).
    - *The page's press*: the page sends a guarded write only with the `X-Cuse-Press` header
      ("mouse:<ms>" or "key:<ms>"), which `api.js` adds to every write a handler sends while the
-     press that ran it is live (layer 4). No header, no write.
+     press that ran it is live (layer 4). No header, no write. "any:<ms>" (the answer in a dialog
+     the press opened) is taken only for removing a device (`DELETE /api/devices/{did}` after
+     "Remove …?") and adding the workspace the folder dialog gave (`ANY_OK`); never for a write
+     that widens the gate.
    - *The hooks' press*: low-level hooks record each button and key press, whether Windows marked
      it injected, and its window. Among the presses on a cuse window in the last 3 s, the latest
      must be of the page's kind, no older than the page says (plus 1 s for delivery), not injected,
@@ -336,22 +343,40 @@ alone:
      `agent_acting`).
    - Cost: input from assistive programs that inject it (on-screen keyboard, voice control) is
      refused too; such a person answers from the phone.
-4. **The page binds each press to one control** (`ui/ui/gesture.js`). A press is a trusted
-   `pointerdown` on the control (or inside it, or on its label), a trusted Enter, Space, arrow,
-   Home, End or Page key on the focused control (never a text box, never the page itself), or the
-   app's own key handler arming that very control inside a trusted keydown (`armKey`: keys 1–4 on
-   the run's card, Ctrl+Enter in a question's box, Enter in "Other…"). The trusted click, change or
-   submit that follows on that control makes the press live for the handler it runs; a trusted
-   click, change or input with no bound press (a UI Automation Invoke, Toggle or value set; the
-   person typing in another box) kills it. So when the person types in the chat box or clicks
-   elsewhere and a script Invokes Save at that moment, Save's write carries no press. The page's
-   own synthetic events (a custom select's change) leave it as it is. The answer cards also check
-   `byHand(button)` (once per press); the overlay is pointer only. A `confirm` dialog's yes (device
-   removal) is the press its write carries (`confirmByHand`). A field a program changed (an input or
-   change with no key, paste, input method or press on it) spoils every write while it is on
-   screen (the header says "tampered" and the server refuses); an answer box a program filled is
-   emptied, also when its value was set with no event at all (`guardField`, checked before
-   sending), and a choice a program ticked is undone.
+4. **The page binds each press to one control, where it cannot have been steered**
+   (`ui/ui/gesture.js`; third review). A press is:
+   - a trusted `pointerdown` on the control (or inside it, or on its label), only after the pointer
+     rested on that control for 300 ms, with the control's box (`getBoundingClientRect`) where it
+     was when the pointer came onto it, and the window (`screenX`, `screenY`, size) not moved,
+     resized, shown or focused in the last 600 ms (polled every 100 ms and checked at each press).
+     A program that slides the overlay, a card or the window under a still pointer gets nothing
+     from the next click. The shell also puts the overlay back the moment it is moved or resized
+     (`repin_overlay` on `WindowEvent::Moved` and `Resized`);
+   - or the app's own key handler arming that very control inside a trusted keydown (`armKey`:
+     keys 1–4 on the run's card, Ctrl+Enter in a question's box or to send from a prompt, Enter in
+     "Other…", the composer and the goal box), and only while the focus is where the person put
+     it: a focus move neither the page's own `focus()` nor a pointer press (within 300 ms) made
+     (UI Automation SetFocus, a window switch) stops keys counting until the next pointer press.
+     Enter and Space on a focused button never count: a program could move the focus onto Allow
+     and let the person's Enter through. The custom lists (`ui/select.js`) pick by a bound press
+     on the option, or by Enter or Space while keys count.
+   The trusted click, change or submit that follows on that control makes the press live for the
+   handler it runs; a trusted click, change or input with no bound press (a UI Automation Invoke,
+   Toggle or value set; the person typing in another box) kills it. A native `<select>`'s change
+   never makes a press live (its list is a window of its own where no press is seen); guarded
+   settings use the custom list and are sent only by an explicit Save. So when the person types in
+   the chat box or clicks elsewhere and a script Invokes Save at that moment, Save's write carries
+   no press. The page's own synthetic events (a custom select's change) leave it as it is. The
+   answer cards also check `byHand(button)` (once per press); the overlay is pointer only. A
+   `confirm` dialog's yes (device removal) is the press its write carries (`confirmByHand`).
+   *Fields*: every field keeps the value the page set (the value, checked and selectedIndex
+   setters are wrapped) or the person's own typing or press made. When a write is sent, every
+   field in the sending control's section, card, form or dialog must still hold that value (one
+   never touched: its default value); one a program changed, with an event or with none
+   (UI Automation's SetValue), makes the header "tampered" and the server refuses. The limits,
+   which stage an edit and repaint, put back a change the person did not make (`editedByHand`).
+   An answer box a program filled is emptied (`guardField`), and a choice a program ticked is
+   undone.
 5. **The token is in no URL** (fixed after the first review). WebView2 writes every address it
    opens to its History and Cache on disk, where any program the agent runs could read it. The
    shell opens `http://127.0.0.1:<port>/` and `/overlay.html` with no query; an initialization
@@ -369,15 +394,17 @@ Not covered:
 - The agent reading the token from the server's or the shell's memory, or from the development
   window's URL (the pywebview window still uses `?token=`; it is for development only).
 - The agent setting WebView2's environment variables (remote debugging) for the shell's next start.
-- Telegram: the agent driving it through its own browser (CDP) or UI Automation sends no input, so
-  neither its input tools nor the hooks see it. Telegram still never takes "always" or "this run",
+- Telegram driven through the agent's own browser (CDP) or UI Automation: no input is sent, so
+  `injected_recently` (and the agent's input tools) do not catch it, and such a "No" or a plain yes
+  for a kind that is not risky goes through. Telegram still never takes "always" or "this run",
   nor any risky kind.
-- Starting, resuming or following up a run with the administrator or sign-ins tick or goal mode,
-  adding a workspace, and branching from a prompt are judged per request on the phone and are not
-  guarded at the window: they widen no rule of the gate, whose approvals still need the press.
-- A program setting a field's value through UI Automation without any DOM event leaves no trace on
-  the page, except in the answer boxes (checked before sending). Settings fields so set would be
-  sent by the person's own Save.
+- Keyboard messages a program posts to the page's window (`PostMessage` of WM_KEYDOWN) reach no
+  hook; the keys rule above (focus where the person put it, no Enter or Space on buttons) is all
+  that stands there.
+- Costs to keyboard users: Enter and Space on a focused button no longer answer or save (click,
+  or keys 1–4 and Ctrl+Enter); after a window switch or a Tab move, keys count again only after a
+  click in the window; a press needs the pointer to rest 300 ms on the control, and none counts
+  for 600 ms after the window moved or showed (a quick click right after is refused; press again).
 - With "Allow administrator commands", the admin helper could install a virtual input driver whose
   input Windows does not mark injected. The gate asks before such an install; the guard cannot
   tell it apart.

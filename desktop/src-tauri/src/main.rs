@@ -84,6 +84,7 @@ struct OverlayState {
     wants: bool,
     main_focused: bool,
     shown: bool,
+    pinned: Option<(i32, i32, i32, i32)>, // where the shell put it (x, y, w, h): it stays there
 }
 
 struct Overlay(Mutex<OverlayState>);
@@ -171,29 +172,54 @@ fn build_overlay(app: &tauri::App, origin: &str, token: &str, port: u16)
 
 /// Show the overlay at the bottom right of the work area of the screen the main window is on,
 /// on top, without activating it.
-fn show_overlay(handle: &tauri::AppHandle) {
+fn show_overlay(handle: &tauri::AppHandle) -> Option<(i32, i32, i32, i32)> {
     use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO,
                                             MONITOR_DEFAULTTONEAREST};
     use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
     use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE,
                                                       SWP_SHOWWINDOW};
     let (Some(main), Some(ov)) = (handle.get_webview_window("main"), handle.get_webview_window(OVERLAY)) else {
-        return;
+        return None;
     };
-    let (Some(mh), Some(oh)) = (hwnd_of(&main), hwnd_of(&ov)) else { return };
+    let (Some(mh), Some(oh)) = (hwnd_of(&main), hwnd_of(&ov)) else { return None };
     unsafe {
         let mon = MonitorFromWindow(mh, MONITOR_DEFAULTTONEAREST);
         let mut info: MONITORINFO = std::mem::zeroed();
         info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
         if GetMonitorInfoW(mon, &mut info) == 0 {
-            return;
+            return None;
         }
         let dpi = match GetDpiForWindow(mh) { 0 => 96, d => d } as f64 / 96.0;
         let (w, h, gap) = ((OVERLAY_W * dpi).round() as i32, (OVERLAY_H * dpi).round() as i32,
                            (OVERLAY_GAP * dpi).round() as i32);
         let work = info.rcWork;
-        SetWindowPos(oh, HWND_TOPMOST, work.right - w - gap, work.bottom - h - gap, w, h,
-                     SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        let (x, y) = (work.right - w - gap, work.bottom - h - gap);
+        SetWindowPos(oh, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        Some((x, y, w, h))
+    }
+}
+
+/// The overlay was moved or resized by someone else (a program could slide it under the pointer
+/// so the person's next click lands on Allow): put it back where the shell placed it. The page
+/// also takes no press for a moment after any move (ui/ui/gesture.js).
+fn repin_overlay(handle: &tauri::AppHandle, now: (i32, i32, i32, i32)) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE};
+    let pinned = {
+        let state = handle.state::<Overlay>();
+        let s = state.0.lock().unwrap();
+        if !s.shown {
+            return;
+        }
+        s.pinned
+    };
+    let Some(p) = pinned else { return };
+    if p == now {
+        return;
+    }
+    if let Some(oh) = handle.get_webview_window(OVERLAY).as_ref().and_then(hwnd_of) {
+        unsafe {
+            SetWindowPos(oh, HWND_TOPMOST, p.0, p.1, p.2, p.3, SWP_NOACTIVATE);
+        }
     }
 }
 
@@ -202,7 +228,7 @@ fn sync_overlay(handle: &tauri::AppHandle) {
     let mut s = state.0.lock().unwrap();
     let show = s.wants && !s.main_focused;
     if show && !s.shown {
-        show_overlay(handle);
+        s.pinned = show_overlay(handle);
     } else if !show && s.shown {
         if let Some(ov) = handle.get_webview_window(OVERLAY) {
             let _ = ov.hide();
@@ -377,6 +403,15 @@ fn main() {
                 let _ = ov.hide();
             }
             handle.state::<Overlay>().0.lock().unwrap().shown = false;
+        }
+        RunEvent::WindowEvent { label, event: tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_), .. }
+            if label == OVERLAY =>
+        {
+            if let Some(ov) = handle.get_webview_window(OVERLAY) {
+                if let (Ok(p), Ok(z)) = (ov.outer_position(), ov.outer_size()) {
+                    repin_overlay(handle, (p.x, p.y, z.width as i32, z.height as i32));
+                }
+            }
         }
         RunEvent::WindowEvent { event: tauri::WindowEvent::CloseRequested { .. }, .. } => {
             kill(&mut handle.state::<Server>().0.lock().unwrap());

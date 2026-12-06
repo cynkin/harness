@@ -9,7 +9,7 @@ import { toast, refreshInfo, closeSettings, setTheme, setReduceMotion } from '..
 import { skeleton, errorBox } from './run.js';
 import { showResult, openDiagnostics } from './sheets.js';
 import { qrMatrix } from '../vendor/qrcode.js';
-import { confirmByHand } from '../ui/gesture.js';
+import { confirmByHand, editedByHand } from '../ui/gesture.js';
 
 const SECTIONS = [
   ['models', 'Models and keys', 'cpu'], ['permissions', 'Permissions', 'shield'], ['signins', 'Sign-ins', 'key'], ['devices', 'Devices', 'globe'], ['channels', 'Channels', 'send'], ['trust', 'Trust', 'shield'], ['limits', 'Limits', 'gauge'],
@@ -312,17 +312,21 @@ async function limits() {
     const v = valueOf(l);
     if (l.unit === 'switch') {
       return h('input', { type: 'checkbox', role: 'switch', class: 'switch', checked: Number(v) !== 0, 'aria-label': l.text,
-        onchange: (ev) => change(l, ev.target.checked ? 1 : 0) });
+        onchange: (ev) => (editedByHand(ev.target) ? change(l, ev.target.checked ? 1 : 0) : paint()) });
     }
     if (l.unit === 'choice') {
-      return h('select', { class: 'input', 'aria-label': l.text, onchange: (ev) => change(l, ev.target.value) },
-        l.choices.map((c) => h('option', { value: c, selected: c === v }, c)));
+      // Not a native <select>: its list is a separate window the page cannot see a press in, so a
+      // program's pick could ride the person's opening click (gesture.js). Saved by Save only.
+      const pick = createSelect(l.text, l.choices.map((c) => [String(c), String(c)]), String(v), { cls: 'input' });
+      pick.addEventListener('change', () => change(l, pick.value));
+      return pick;
     }
     const isFloat = l.type === 'float';
     return h('input', { class: 'input num', type: 'number', min: '0', step: isFloat ? 'any' : '1', value: String(v), 'aria-label': l.text,
       onchange: (ev) => {
         const n = isFloat ? parseFloat(ev.target.value) : parseInt(ev.target.value, 10);
-        if (Number.isNaN(n)) { ev.target.value = String(valueOf(l)); return; }
+        // A program's change is put back, never staged (staging repaints it as the page's own value).
+        if (Number.isNaN(n) || !editedByHand(ev.target)) { ev.target.value = String(valueOf(l)); return; }
         change(l, n);
       } });
   };

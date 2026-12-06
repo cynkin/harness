@@ -440,6 +440,55 @@ def test_which_requests_need_the_persons_press():
         assert not need(method, path, {}), (method, path)
 
 
+def test_a_start_the_phone_would_ask_the_password_for_needs_the_persons_press(tmp_path):
+    """S6 of the third review: starting, resuming or following up a run, adding a workspace and
+    branching from a prompt are judged by the phone's own class function on this very body. A
+    plain start stays free; the admin or sign-ins tick, goal mode, a folder outside the workspaces
+    or a run that kept such options needs the press."""
+    h = Harness(tmp_path)
+    app = App(h.runs, h.hub, token="t", dev=True, ui=UI)
+    need = lambda m, p, b: answer_guard.needs_press(m, p, b, app)   # noqa: E731
+    assert not need("POST", "/api/sessions", {"goal": "tidy the notes"})
+    assert not need("POST", "/api/sessions/s1/follow_up", {"text": "and the rest"})
+    assert not need("POST", "/api/sessions/s1/from-prompt", {"index": 0})
+    for body in ({"goal": "x", "admin": True}, {"goal": "x", "sign_ins": True}, {"goal": "x", "mode": "goal"},
+                 {"goal": "x", "workdir": str(tmp_path / "elsewhere")}):
+        assert need("POST", "/api/sessions", body), body
+        assert need("POST", "/api/sessions/s1/resume", body), body
+    assert need("POST", "/api/workspaces", {"folder": str(tmp_path / "elsewhere")})
+    app.runs._options = lambda sid: {"admin": True}                  # the run kept the admin tick
+    assert need("POST", "/api/sessions/s1/follow_up", {"text": "go on"})
+    assert need("POST", "/api/sessions/s1/from-prompt", {"index": 0})
+    app.runs._options = lambda sid: 1 / 0                            # cannot tell: the phone's own answer
+    assert not need("POST", "/api/sessions/s1/follow_up", {"text": "go on"})
+
+
+def test_a_dialogs_answer_carries_no_gate_change(served):
+    """The nit of the third review: an "any:" press (a confirm or folder dialog's answer) is taken
+    only for removing a device and adding the workspace the dialog gave."""
+    g = AnswerGuard(own=FakeOwn(mine={7}))
+    g.watching = True
+    g.record(False, 7, "mouse")
+    assert g.refuse_request("PUT", "/api/limits", {}, "any:0") == answer_guard.NOT_BOUND
+    assert g.refuse_request("PUT", "/api/settings", {"autonomy": "free"}, "any:0") == answer_guard.NOT_BOUND
+    assert g.refuse_request("POST", "/api/requests/r1", {"answer": "always"}, "any:0") == answer_guard.NOT_BOUND
+    assert g.refuse_request("DELETE", "/api/devices/d1", {}, "any:0") == ""
+    g.record(False, 7, "mouse")                              # one press, one request
+    assert g.refuse_request("POST", "/api/workspaces", {"folder": "C:/nowhere/x"}, "any:0", served) == ""
+    g.record(False, 7, "mouse")
+    assert g.refuse_request("PUT", "/api/limits", {}, "mouse:0") == ""
+
+
+def test_the_guarded_start_is_refused_over_http_without_a_press(served):
+    g = AnswerGuard(own=FakeOwn(mine={7}))
+    g.watching = True
+    served.answer_guard = g
+    status, data = call(served, "POST", "/api/sessions", {"goal": "x", "admin": True})
+    assert status == 409 and json.loads(data)["error"] == answer_guard.NO_PRESS
+    status, data = call(served, "POST", "/api/workspaces", {"folder": "C:/nowhere/at/all"})
+    assert status == 409
+
+
 def test_every_write_the_phone_may_not_make_freely_is_guarded_at_the_window():
     """The window's guarded list is the phone's: every write whose phone class is "password" or
     "laptop" (every /api/devices* route included) needs the person's press, except the few in
@@ -751,6 +800,8 @@ def test_the_shell_makes_the_overlay_as_designed():
                  "MonitorFromWindow(mh", '"{origin}/overlay.html"', '"cuse-overlay-want"', '"cuse-overlay-front"',
                  "tauri::WindowEvent::Focused", "api.prevent_close()"):
         assert must in rs, must
+    # B2: a program that moves the overlay (under the person's pointer) sees it put back at once.
+    assert "fn repin_overlay(" in rs and "WindowEvent::Moved(_)" in rs and "s.pinned = show_overlay(" in rs
     # The token is in no URL: an initialization script hands it over, the server refuses it in a
     # query, and WebView2's history and cache are cleared at start.
     code = "\n".join(line.split("//")[0] for line in rs.splitlines())
@@ -780,23 +831,26 @@ def run_node(tmp_path, script):
 def test_gesture_answers_only_after_a_trusted_press_on_that_button(tmp_path):
     (tmp_path / "gesture.mjs").write_text((UI / "ui" / "gesture.js").read_text(encoding="utf-8"), encoding="utf-8")
     out = run_node(tmp_path, """
-import { makeGesture, WITHIN } from './gesture.mjs';
-let t = 1000;
+import { makeGesture, WITHIN, DWELL, SETTLE } from './gesture.mjs';
+let t = 1000, where = [0, 0, 800, 600];
 const listeners = {};
 const target = { addEventListener: (k, f) => { (listeners[k] ||= []).push(f); } };
-const fire = (k, ev) => listeners[k].forEach((f) => f(ev));
+const fire = (k, ev) => (listeners[k] || []).forEach((f) => f({ isTrusted: true, ...ev, type: k }));
 const node = (tag, kids = []) => ({ tagName: tag, contains(o) { return o === this || kids.includes(o); } });
-const g = makeGesture(target, () => t);
+const g = makeGesture(target, () => t, () => where);
+t += SETTLE;
 const label = node('SPAN');
 const yes = node('BUTTON', [label]), other = node('BUTTON'), box = node('TEXTAREA');
 const key = (extra = {}) => ({ isTrusted: true, type: 'keydown', repeat: false, ...extra });
+const rest = (el, ms = DWELL) => { fire('pointerover', { target: el }); t += ms; };
+const down = (el, extra = {}) => fire('pointerdown', { target: el, ...extra });
 const out = [];
 out.push(g.byHand(yes));                                             // 0 a bare click: Invoke
-fire('pointerdown', { isTrusted: false, target: yes }); out.push(g.byHand(yes));   // 1 a page's own event
-fire('pointerdown', { isTrusted: true, target: other }); out.push(g.byHand(yes));  // 2 pressed elsewhere
-fire('pointerdown', { isTrusted: true, target: label }); out.push(g.byHand(yes));  // 3 the person's press
+rest(yes); down(yes, { isTrusted: false }); out.push(g.byHand(yes)); // 1 a page's own event
+rest(other); down(other); out.push(g.byHand(yes));                   // 2 pressed elsewhere
+rest(label); down(label); out.push(g.byHand(yes));                   // 3 the person's press
 out.push(g.byHand(yes));                                             // 4 the same press again: used
-fire('pointerdown', { isTrusted: true, target: yes }); t += WITHIN + 1; out.push(g.byHand(yes));  // 5 too long ago
+rest(yes); down(yes); t += WITHIN + 1; out.push(g.byHand(yes));      // 5 too long ago
 g.armKey(key(), yes); out.push(g.byHand(other));                     // 6 a key armed one button: not another
 out.push(g.byHand(yes));                                             // 7 ...but that one, once
 out.push(g.byHand(yes));                                             // 8 not twice
@@ -804,11 +858,29 @@ g.armKey(key(), yes); out.push(g.byHand(yes, { keys: false }));      // 9 the ov
 g.armKey(key({ isTrusted: false }), yes); out.push(g.byHand(yes));   // 10 a page's own key
 g.armKey(key({ repeat: true }), yes); out.push(g.byHand(yes));       // 11 a held key
 g.armKey(key(), box); out.push(g.byHand(box));                       // 12 Ctrl+Enter in a question's box
-fire('pointerdown', { isTrusted: true, target: yes });
+rest(yes); down(yes);
 g.armKey(key({ isTrusted: false }), other); out.push(g.byHand(yes)); // 13 an untrusted key clears the press
+// B2: the control must not come to the pointer.
+rest(other, 0); rest(yes, DWELL - 50); down(yes); out.push(g.byHand(yes));           // 14 the pointer came onto it just now
+rest(yes); where = [40, 0, 800, 600]; down(yes); out.push(g.byHand(yes));   // 15 window slid under a still pointer
+t += SETTLE; down(yes); out.push(g.byHand(yes));                     // 16 still: the rest began elsewhere
+rest(yes); down(yes); out.push(g.byHand(yes));                       // 17 a fresh rest where it is now
+const slid = { tagName: 'BUTTON', r: { left: 0, top: 0, width: 80, height: 30 },
+  contains(o) { return o === this; }, getBoundingClientRect() { return this.r; } };
+rest(slid); slid.r = { left: 0, top: 200, width: 80, height: 30 }; down(slid); out.push(g.byHand(slid));  // 18 moved card
+rest(slid); down(slid); out.push(g.byHand(slid));                    // 19 rested on it where it is
+// B1: SetFocus onto Allow, then the person's Enter (or any key) counts for nothing.
+t += 1000; fire('focusin', { target: yes }); out.push(g.keysOk());   // 20 a focus move no press or page code made
+g.armKey(key({ key: 'Enter' }), yes); out.push(g.byHand(yes));       // 21 ...so the key arms nothing
+fire('keydown', { key: 'Enter', target: yes }); fire('click', { target: yes }); out.push(g.byHand(yes)); // 22 Enter on a button
+rest(box); down(box); t += 1000;
+g.pageFocusing(() => fire('focusin', { target: box })); g.armKey(key(), box); out.push(g.byHand(box));   // 23 the page's own focus()
+fire('blur', { target }); g.armKey(key(), box); out.push(g.byHand(box));   // 24 the window lost the focus
 console.log(JSON.stringify(out));
 """)
-    assert out == [False, False, False, True, False, False, False, True, False, False, False, False, True, False]
+    assert out == [False, False, False, True, False, False, False, True, False, False, False, False, True, False,
+                   False, False, False, True, False, True,
+                   False, False, False, True, False]
 
 
 @pytest.mark.skipif(not NODE, reason="node is not installed")
@@ -818,10 +890,12 @@ def test_a_write_carries_a_press_only_from_the_control_the_person_pressed(tmp_pa
     spoils every write while it is on screen; an answer box a program filled is emptied."""
     (tmp_path / "gesture.mjs").write_text((UI / "ui" / "gesture.js").read_text(encoding="utf-8"), encoding="utf-8")
     out = run_node(tmp_path, """
-import { makeGesture, WITHIN } from './gesture.mjs';
+import { makeGesture, WITHIN, DWELL } from './gesture.mjs';
 let t = 1000;
 const listeners = {};
-const target = { addEventListener: (k, f) => { (listeners[k] ||= []).push(f); } };
+const fields = [];
+const target = { addEventListener: (k, f) => { (listeners[k] ||= []).push(f); },
+  document: { querySelectorAll: () => fields.filter((f) => f.isConnected) } };
 const fire = (k, ev) => (listeners[k] || []).forEach((f) => f({ isTrusted: true, ...ev, type: k }));
 const el = (tagName, kids = [], extra = {}) => {
   const n = { tagName, kids, isConnected: true, value: '', type: extra.type, own: {},
@@ -831,12 +905,15 @@ const el = (tagName, kids = [], extra = {}) => {
     emit(k, ev) { fire(k, { target: this, ...ev }); (this.own[k] || []).forEach((f) => f({ isTrusted: true, ...ev, type: k, target: this })); } };
   return n;
 };
-const g = makeGesture(target, () => t);
+const g = makeGesture(target, () => t, () => [0, 0, 800, 600]);
 const span = el('SPAN');
 const save = el('BUTTON', [span]), x = el('BUTTON'), chat = el('TEXTAREA'), card = el('SECTION', [save]);
 const body = el('BODY', [card, x, chat]);
 const out = {};
-const press = (b, inner = b) => { fire('pointerdown', { target: inner }); fire('click', { target: b }); };
+const press = (b, inner = b) => {
+  fire('pointerover', { target: inner }); t += DWELL;
+  fire('pointerdown', { target: inner }); fire('click', { target: b });
+};
 
 press(save, span); out.bound = g.pressHeader();                         // the person clicked Save
 t += 10; fire('click', { target: save }); out.invokeAfterOwn = g.pressHeader();   // a 2nd click, no press: Invoke
@@ -850,10 +927,29 @@ t += WITHIN + 1; out.stale = g.pressHeader();
 press(save); out.confirmYes = (g.confirmByHand('sure?', () => true), g.pressHeader());
 out.confirmNoPress = (t += WITHIN + 1, g.confirmByHand('sure?', () => true), g.pressHeader());
 
-const field = el('INPUT', [], { type: 'text' });
-field.emit('keydown', { key: 'a' }); field.emit('input', {}); out.typed = g.pressHeader();
-t += 5000; field.emit('input', {}); press(save); out.tampered = g.pressHeader();   // a program set it
+const field = el('INPUT', [], { type: 'text' }); fields.push(field);
+field.emit('keydown', { key: 'a' }); field.value = 'a'; field.emit('input', {}); press(save); out.typed = g.pressHeader();
+t += 5000; field.value = 'b'; field.emit('input', {}); press(save); out.tampered = g.pressHeader();   // a program set it
+g.forgive(field); press(save); out.forgiven = g.pressHeader();
+// S5: UI Automation's ValuePattern.SetValue with no event at all: caught at Save by the value.
+field.value = 'silent'; press(save); out.silentSet = g.pressHeader();
+g.forgive(field);
+const shown = el('INPUT', [], { type: 'number' }); shown.defaultValue = '5'; shown.value = '5'; fields.push(shown);
+press(save); out.pageValue = g.pressHeader();                          // as the page drew it
+shown.value = '900'; press(save); out.silentOnDrawn = g.pressHeader();  // never typed: compared with what was drawn
+shown.isConnected = false;
 field.isConnected = false; press(save); out.goneAgain = g.pressHeader();
+// A field a program changed (with a trusted change event) is not the person's edit: a handler that
+// stages and repaints asks editedByHand first.
+const n = el('INPUT', [], { type: 'number' }); fields.push(n);
+n.emit('keydown', { key: '7' }); n.value = '7'; n.emit('input', {}); n.emit('change', {}); out.handEdit = g.editedByHand(n);
+t += 5000; n.value = '0'; n.emit('change', {}); out.programEdit = g.editedByHand(n);
+n.isConnected = false;
+// B3: the person's click opens a list, a program picks in it: nothing is sent.
+const native = el('SELECT'); native.options = []; press(native);
+native.value = 'free'; fire('change', { target: native }); out.nativePick = g.pressHeader();
+const trigger = el('BUTTON'), opt = el('DIV', [], { role: 'option' });     // ui/select.js: the list is not in the button
+press(trigger); fire('click', { target: opt }); out.customPick = [g.byHand(opt), g.pressHeader()];
 
 const box = el('TEXTAREA'); let cleared = 0;
 g.guardField(box, () => cleared++);
@@ -866,9 +962,12 @@ console.log(JSON.stringify(out));
     assert out["bound"] == "mouse:0"
     assert out["invokeAfterOwn"] == "mouse:10"     # the same press, still within its moment: that is the person's Save
     assert out["raceOther"] == "" and out["raceTyping"] == "" and out["pressOnCard"] == "" and out["scrollKey"] == ""
-    assert out["enterOnSave"] == "key:0" and out["pagesOwnEvent"] == "mouse:0" and out["stale"] == ""
+    assert out["enterOnSave"] == "" and out["pagesOwnEvent"] == "mouse:0" and out["stale"] == ""   # B1: Enter never
     assert out["confirmYes"] == "any:0" and out["confirmNoPress"] == ""
-    assert out["typed"] == "" and out["tampered"] == "tampered:0" and out["goneAgain"] == "mouse:0"
+    assert out["typed"] == "mouse:0" and out["tampered"] == "tampered:0" and out["forgiven"] == "mouse:0"
+    assert out["silentSet"] == "tampered:0" and out["pageValue"] == "mouse:0" and out["silentOnDrawn"] == "tampered:0"
+    assert out["goneAgain"] == "mouse:0" and out["handEdit"] is True and out["programEdit"] is False
+    assert out["nativePick"] == "" and out["customPick"] == [False, ""]
     assert out["boxTyped"] == ["ok", True] and out["boxSet"] == ["", 1] and out["boxSilent"] == [False, "", 2]
     assert out["afterClear"] == "mouse:0"
 
@@ -890,6 +989,15 @@ def test_every_answer_button_in_the_app_asks_for_the_persons_press():
     assert run.count("guardField(h(") == 2 and "typedByHand()" in run and "undoUnpressed" in run
     settings = (UI / "views" / "settings.js").read_text(encoding="utf-8")
     assert "confirmByHand(`Remove ${d.name}" in settings     # a dialog's yes carries the press (device removal)
+    # B3: no native list in the limits; the custom list picks only by the person's press or keys,
+    # and a limit a program changed is put back, not staged.
+    limits = settings.split("const control = (l) =>", 1)[1].split("function change(", 1)[0]
+    assert "h('select'" not in limits and "createSelect(" in limits and limits.count("editedByHand(ev.target)") == 2
+    sel = (UI / "ui" / "select.js").read_text(encoding="utf-8")
+    assert "if (byHand(li)) pick(i)" in sel and "if (keysOk()) pick(active)" in sel
+    # B1: keys arm only through armKey; no generic Enter or Space binding.
+    gesture = (UI / "ui" / "gesture.js").read_text(encoding="utf-8")
+    assert "SELECT_WITHIN" not in gesture and "'Enter'" not in gesture
 
 
 def test_a_forged_panel_file_never_makes_a_press_count(monkeypatch):
