@@ -409,11 +409,13 @@ def _providers(cfg) -> list[dict]:
 
 @route("GET", "/api/state")
 def state(app, **_):
+    from .. import bot_checks
     cfg = app.config()
     return {"version": app.version, "home": str(cfg.root), "workdir": str(app.runs.workdir(cfg)),
             "first_run": first_run(cfg),
             "config": {**store.settings(cfg), "max_running": app.runs.max_running},
-            "providers": _providers(cfg), "locks": org_locks(), "user": _user_name()}
+            "providers": _providers(cfg), "locks": org_locks(), "user": _user_name(),
+            "editions": {"bot_checks": bot_checks.AVAILABLE}}   # public-export.md
 
 
 def _user_name() -> str:

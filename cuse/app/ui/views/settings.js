@@ -490,6 +490,8 @@ function desktopSection(cfg) {
 
 // Bot checks (docs/designs/captcha.md): one switch, saved at once, for every task from now on.
 function botChecksSection(cfg) {
+  // The public edition has no solving (public-export.md): no switch at all.
+  if (state.info?.editions?.bot_checks === false) return document.createDocumentFragment();
   const org = (state.info?.locks || {}).bot_checks === false;
   const sw = h('input', { type: 'checkbox', role: 'switch', class: 'switch', checked: !org && Number(cfg.limits?.bot_checks || 0) !== 0, disabled: org,
     onchange: (ev) => saveSettings({ limits: { bot_checks: ev.target.checked ? 1 : 0 } }, 'Bot checks') });

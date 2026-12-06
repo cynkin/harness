@@ -168,7 +168,8 @@ export function renderHome(root, goal = null) {
       h('div', { class: 'nt-row' }, setting('Browser', browser), setting('Profile', profileSlot)),
       h('label', { class: 'check nt-signins' }, signIns, h('span', null, 'Handle sign-ins and codes in this task'), signInsWhy),
       h('label', { class: 'check nt-signins' }, admin, h('span', null, 'Allow administrator commands in this task'), adminWhy),
-      h('label', { class: 'check nt-signins' }, bots, h('span', null, 'Solve CAPTCHAs and bot checks in this task'), botsWhy),
+      state.info?.editions?.bot_checks === false ? null  // public edition (public-export.md)
+        : h('label', { class: 'check nt-signins' }, bots, h('span', null, 'Solve CAPTCHAs and bot checks in this task'), botsWhy),
       h('label', { class: 'check nt-signins' }, planFirst, h('span', null, 'Plan first, then wait for my approval'),
         h('span', { class: 'nt-hint' }, 'The agent only reads and writes a plan; nothing is changed until you approve it.')),
       browserUse === 'everyday' ? h('p', { class: 'nt-hint warn' }, icon('alert'), 'Your current browser is selected. It is experimental: use a separate browser for safer task isolation.') : null,

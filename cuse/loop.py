@@ -660,7 +660,8 @@ class Run:
                 extra = "\n\n".join(p for p in (extra.strip(), prompts.TOOL_SETS.format(sets=sets)) if p)
             solve = self.bot_checks()
             if solve:
-                extra = "\n\n".join(p for p in (extra.strip(), prompts.BOT_CHECKS) if p)
+                from . import bot_checks
+                extra = "\n\n".join(p for p in (extra.strip(), bot_checks.PROMPT) if p)
             if self.ctx.depth == 0:
                 self.say_policy()
             self.session.append("system", content=prompts.SYSTEM)
