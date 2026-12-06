@@ -1,90 +1,122 @@
-/* cuse tokens (docs/designs/app-v4.md, section 1). Every colour, easing and duration of the v4
-   design lives here; the source of truth is the block at the top of dev/reference.html.
-   Loaded before app.css. Theme mechanism as before: no data-theme follows the system,
-   data-theme="light" and data-theme="dark" force one. */
+/* cuse tokens. Values from the design system (D:\PROJECTS\design-system\tokens\tokens.css, the
+   approved website look), under the app's own names (docs/designs/app-site-design.md, section 1;
+   the structure is app-v4.md's). Every colour, font, easing and duration of the app lives here.
+   Loaded before app.css. Theme: no data-theme follows the system, data-theme="light" and
+   data-theme="dark" force one. Frame style: html[data-frame="frames"] (section 4), else Steps. */
+
+/* Fonts: both SIL Open Font License, shipped with the app (no network). */
+@font-face { font-family: "JetBrains Mono"; src: url(fonts/JetBrainsMono.woff2) format("woff2"); font-weight: 100 800; font-display: block; }
+@font-face { font-family: "Silkscreen"; src: url(fonts/Silkscreen.woff2) format("woff2"); font-weight: 400; font-display: block; }
 
 /* Light: the default, and the forced light theme. */
 :root,
 :root[data-theme="light"] {
   color-scheme: light;
-  --bg: #ffffff;
-  --surface-1: #f7f7f7;
-  --surface-2: #ffffff;
-  --surface-3: #ffffff;
-  --select: #f0f0f0;
-  --line: #ececec;
-  --line-strong: #d6d6d6;
-  --text: #0a0a0a;
-  --text-2: #5c5c5c;
-  --text-3: #737373;
-  --primary: #0a0a0a;
-  --on-primary: #ffffff;
-  --needs: #9a5b00;
-  --bad: #c0362c;
-  --scrim: rgba(0, 0, 0, .25);
-  --ramp-1: #0a0a0a;
-  --ramp-2: #3d3d3d;
-  --ramp-3: #6b6b6b;
-  --ramp-4: #969696;
-  --ramp-5: #bdbdbd;
-  --ramp-6: #d6d6d6;
-  --shadow-float: 0 0 0 1px var(--line-strong), 0 16px 48px rgba(0, 0, 0, .12);
+  --bg: #fbf7f2;
+  --surface-1: #f6f1eb;
+  --surface-2: #f3ede6;
+  --surface-3: #fffcf8;
+  --select: rgba(30, 19, 32, .055);
+  --line: rgba(30, 19, 32, .12);
+  --line-strong: rgba(30, 19, 32, .3);
+  --text: #1e1320;
+  --text-2: #5f4f5b;
+  --text-3: #6b5a67;
+  --violet: #6d3fd6;
+  --violet-soft: rgba(109, 63, 214, .12);
+  --focus-ring: #6d3fd6;
+  --mark: #1e1320;
+  --needs: #8a5300;
+  --needs-soft: rgba(176, 108, 0, .12);
+  --bad: #c22a2a;
+  --scrim: rgba(30, 19, 32, .22);
+  --grid-line: rgba(30, 19, 32, .045);
+  --grid-dot: rgba(30, 19, 32, .2);
+  --ramp-1: #1e1320;
+  --ramp-2: #4a3c47;
+  --ramp-3: #75666f;
+  --ramp-4: #9d8f97;
+  --ramp-5: #c2b7bb;
+  --ramp-6: #ddd4d2;
+  --shadow-float: 0 0 0 1px var(--line-strong), 0 16px 48px rgba(30, 19, 32, .12);
 }
 
 /* Dark, following the system when nothing is chosen. */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
-    --bg: #000000;
-    --surface-1: #0b0b0b;
-    --surface-2: #141414;
-    --surface-3: #1c1c1c;
-    --select: #161616;
-    --line: #1f1f1f;
-    --line-strong: #2e2e2e;
-    --text: #f2f2f2;
-    --text-2: #a3a3a3;
-    --text-3: #7a7a7a;
-    --primary: #ffffff;
-    --on-primary: #000000;
-    --needs: #f0b04f;
+    --bg: #0c0a0e;
+    --surface-1: #120f15;
+    --surface-2: #151119;
+    --surface-3: #1b1620;
+    --select: rgba(246, 241, 236, .06);
+    --line: rgba(246, 241, 236, .12);
+    --line-strong: rgba(246, 241, 236, .28);
+    --text: #f6f1ec;
+    --text-2: #b3a8b1;
+    --text-3: #9c919a;
+    --violet: #a98bff;
+    --violet-soft: rgba(169, 139, 255, .16);
+    --focus-ring: #c9b6ff;
+    --mark: #f6f1ec;
+    --needs: #f0b44c;
+    --needs-soft: rgba(240, 180, 76, .14);
     --bad: #ff6b6b;
-    --scrim: rgba(0, 0, 0, .55);
-    --ramp-1: #f2f2f2;
-    --ramp-2: #c2c2c2;
-    --ramp-3: #949494;
-    --ramp-4: #6b6b6b;
-    --ramp-5: #4a4a4a;
-    --ramp-6: #2e2e2e;
-    --shadow-float: 0 0 0 1px var(--line-strong), 0 24px 64px rgba(0, 0, 0, .7);
+    --scrim: rgba(6, 4, 8, .6);
+    --grid-line: rgba(246, 241, 236, .035);
+    --grid-dot: rgba(246, 241, 236, .2);
+    --ramp-1: #f6f1ec;
+    --ramp-2: #c9bfc6;
+    --ramp-3: #9c919a;
+    --ramp-4: #74697a;
+    --ramp-5: #4f4655;
+    --ramp-6: #352e3a;
+    --shadow-float: 0 0 0 1px var(--line-strong), 0 24px 64px rgba(6, 4, 8, .7);
   }
 }
 
 /* Dark, forced. */
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #000000;
-  --surface-1: #0b0b0b;
-  --surface-2: #141414;
-  --surface-3: #1c1c1c;
-  --select: #161616;
-  --line: #1f1f1f;
-  --line-strong: #2e2e2e;
-  --text: #f2f2f2;
-  --text-2: #a3a3a3;
-  --text-3: #7a7a7a;
-  --primary: #ffffff;
-  --on-primary: #000000;
-  --needs: #f0b04f;
+  --bg: #0c0a0e;
+  --surface-1: #120f15;
+  --surface-2: #151119;
+  --surface-3: #1b1620;
+  --select: rgba(246, 241, 236, .06);
+  --line: rgba(246, 241, 236, .12);
+  --line-strong: rgba(246, 241, 236, .28);
+  --text: #f6f1ec;
+  --text-2: #b3a8b1;
+  --text-3: #9c919a;
+  --violet: #a98bff;
+  --violet-soft: rgba(169, 139, 255, .16);
+  --focus-ring: #c9b6ff;
+  --mark: #f6f1ec;
+  --needs: #f0b44c;
+  --needs-soft: rgba(240, 180, 76, .14);
   --bad: #ff6b6b;
-  --scrim: rgba(0, 0, 0, .55);
-  --ramp-1: #f2f2f2;
-  --ramp-2: #c2c2c2;
-  --ramp-3: #949494;
-  --ramp-4: #6b6b6b;
-  --ramp-5: #4a4a4a;
-  --ramp-6: #2e2e2e;
-  --shadow-float: 0 0 0 1px var(--line-strong), 0 24px 64px rgba(0, 0, 0, .7);
+  --scrim: rgba(6, 4, 8, .6);
+  --grid-line: rgba(246, 241, 236, .035);
+  --grid-dot: rgba(246, 241, 236, .2);
+  --ramp-1: #f6f1ec;
+  --ramp-2: #c9bfc6;
+  --ramp-3: #9c919a;
+  --ramp-4: #74697a;
+  --ramp-5: #4f4655;
+  --ramp-6: #352e3a;
+  --shadow-float: 0 0 0 1px var(--line-strong), 0 24px 64px rgba(6, 4, 8, .7);
+}
+
+/* The primary button (section 4). Steps: violet softened toward the page. Frames: the text
+   colour tinted with violet, as the website's main button. */
+:root {
+  --primary: color-mix(in srgb, var(--violet) 82%, var(--bg));
+  --primary-hover: var(--violet);
+  --on-primary: var(--bg);
+}
+:root[data-frame="frames"] {
+  --primary: color-mix(in srgb, var(--text) 86%, var(--violet));
+  --primary-hover: color-mix(in srgb, var(--text) 72%, var(--violet));
 }
 
 /* Not themed. */
@@ -92,13 +124,16 @@
   --pointer: #ffffff;
   --pointer-edge: #000000;
 
-  --font-text: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
-  --font-display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
-  --font-mono: "Cascadia Mono", Consolas, monospace;
+  --font-text: "JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
+  --font-display: var(--font-text);
+  --font-mono: var(--font-text);
+  --font-pix: "Silkscreen", var(--font-text);   /* the wordmark only */
+  --track-title: -.035em;                         /* large titles, as the site's headings */
 
   --r-chip: 6px;
   --r-card: 10px;
   --r-sheet: 12px;
+  --r-frame: 16px;          /* Frames: the hairline frame around the composer, cards, modules */
   --r-pill: 999px;
 
   --dur-fade: 120ms;
@@ -126,4 +161,14 @@
 :root.reduce-motion {
   --spring-snappy: ease-out; --spring-smooth: ease-out; --spring-bouncy: ease-out;
   --dur-snappy: var(--dur-fade); --dur-smooth: var(--dur-fade); --dur-bouncy: var(--dur-fade);
+}
+
+/* Swatches in Settings > Appearance: each shows its theme whatever the current one is. */
+:root {
+  --sw-light-bg: #fbf7f2;
+  --sw-light-surface: #f3ede6;
+  --sw-dark-bg: #0c0a0e;
+  --sw-dark-surface: #151119;
+  --sw-violet: #a98bff;
+  --sw-violet-light: #6d3fd6;
 }

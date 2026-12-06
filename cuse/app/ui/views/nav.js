@@ -3,7 +3,7 @@
 // Scheduled, Settings and the profile in the footer. 260 px, Ctrl+B hides it. Back and Forward
 // (Alt+Left and Alt+Right), Harness (Ctrl+Shift+H) and Help (?) stay on their keys and in Ctrl+K.
 import { h, clear, iconButton, shortDate, STATUS, isLive } from '../dom.js';
-import { icon } from '../icons.js';
+import { icon, logo } from '../icons.js';
 import { state, set, on, base } from '../store.js';
 import { openNewTask, openSettings, refreshSessions, togglePinnedSession, togglePanel, openTask } from '../app.js';
 import { skeleton, errorBox, armedButton, removeRun, kindOf, taskName } from './run.js';
@@ -34,7 +34,7 @@ export function mountNav(column, barStart) {
   el.me = h('button', { class: 'sb-foot-row sb-me', type: 'button', title: 'Your profile and this PC (Settings › About)', onclick: () => openSettings('about') });
   clear(column,
     h('div', { class: 'sb-top pywebview-drag-region', 'data-tauri-drag-region': '' },
-      h('span', { class: 'sb-word', 'data-tauri-drag-region': '' }, 'cuse'),
+      h('span', { class: 'sb-word', 'data-tauri-drag-region': '' }, logo(), h('span', null, 'cuse')),
       h('button', { class: 'sb-search', type: 'button', onclick: () => openPalette(), title: 'Search tasks, workspaces and commands (Ctrl+K)', 'aria-label': 'Search', 'aria-keyshortcuts': 'Control+K' },
         icon('search'), kbd('Ctrl K'))),
     el.newTask,

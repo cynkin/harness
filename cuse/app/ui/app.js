@@ -211,6 +211,14 @@ export function togglePinnedSession(id) {
   set({ pinnedSessions: next });
 }
 
+/** The frame style (docs/designs/app-site-design.md, section 4): 'steps' or 'frames'. */
+export function setFrame(frame) {
+  const f = frame === 'frames' ? 'frames' : 'steps';
+  set({ frame: f });
+  save('cuse.frame', f);
+  document.documentElement.dataset.frame = f;
+}
+
 export function setTheme(theme) {
   set({ theme });
   save('cuse.theme', theme);

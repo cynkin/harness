@@ -7,5 +7,7 @@ try {
     : typeof t === 'string' && (t === 'black' || t === 'black2' || /-dark$/.test(t)) ? 'dark'
     : typeof t === 'string' && /-light$/.test(t) ? 'light' : null;
   if (k) document.documentElement.dataset.theme = k;
+  // The frame style (docs/designs/app-site-design.md, section 4): Steps unless Frames was chosen.
+  document.documentElement.dataset.frame = JSON.parse(localStorage.getItem('cuse.frame')) === 'frames' ? 'frames' : 'steps';
   if (JSON.parse(localStorage.getItem('cuse.reduce-motion'))) document.documentElement.classList.add('reduce-motion');
 } catch (e) { /* storage may be off */ }

@@ -1,5 +1,8 @@
 # App v4: "One black page" (3 Dec 2026)
 
+> The look changed on 6 Dec: `app-site-design.md` (the website's palette, JetBrains Mono, violet).
+> The structure and behaviour below still hold; its colour and type sections are superseded.
+
 The fourth pass at the desktop app. The owner rejected three earlier passes ("Whose turn",
 "Calm desk", "Desk and ledger"). The aim this time is the standard of an Apple product: every
 state designed, nothing unfinished, motion that feels physical. That is a standard, not a look.

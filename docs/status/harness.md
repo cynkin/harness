@@ -725,3 +725,24 @@ slider run said done with Solved as its last title, not Saved.
   redirects in the hidden browser are not checked); doctor rates a written old `[approval]` allow
   as high, and the upgrade takes a lock, reads again and replaces the file whole (R5).
   `test_free_mode.py`: 322 tests. The bench was not rerun.
+
+## 6 Dec 2026: the app in the website's look (`docs/designs/app-site-design.md`)
+
+- **Built:** `tokens.css` takes the design system's palette (warm near-black / cream), JetBrains
+  Mono for all text and Silkscreen for the wordmark (both in `ui/fonts/`, no network), violet for
+  the running state, focus, selection, links, the prompt glyph and the primary button. The sidebar
+  shows the new mark beside the pixel wordmark; the window and installer icons are the new mark;
+  the window's pre-paint colour is `#0c0a0e`. The New task screen has the site's 28 px grid with the
+  pixel trail behind it (`ui/grid.js`) and the type-to-pixel run above the question
+  (`views/hero.js`, once per app start; reduced motion shows the end frame). Two frame styles,
+  Steps (default) and Frames, switch in Settings > Appearance > Style (`cuse.frame`).
+- **Owner's choices:** mockups `design-system/mockups/app-1/` (A, B, C; A and B built to compare),
+  `mockups/app-2/` (three new layouts; v4's layout kept).
+- **Checked:** every mock state (empty, running, needs you, question, done, long, failed,
+  settings) in dark and light, Steps and Frames, with `cuse/app/ui/dev/shoot.py --app` (seeded
+  hidden browser; failed sign-in counter 0 throughout). Raw values outside tokens: 110 to 78.
+  `cargo check` of the shell passes.
+- **Not checked:** the Screen module live and on the stage, a paused task (the mock has none),
+  the 375 px phone width, and the built installer. JetBrains Mono is the site's Latin subset: other
+  scripts and some symbols fall back to Cascadia Mono.
+- **Open:** the owner picks Steps or Frames; then the other style and the switch are removed.

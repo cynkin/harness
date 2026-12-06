@@ -218,7 +218,7 @@ def open_window(url: str, on_close, storage: Path) -> None:
     webview.settings["DRAG_REGION_SELECTOR"] = ".cuse-no-script-drag"
     api = Api()
     window = webview.create_window(TITLE, url, width=SIZE[0], height=SIZE[1], min_size=MINIMUM,
-                                   resizable=True, background_color="#10171E", js_api=api)
+                                   resizable=True, background_color="#0C0A0E", js_api=api)
     api._window = window
 
     def shown():
