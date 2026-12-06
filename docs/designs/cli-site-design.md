@@ -105,6 +105,75 @@ typed into the prompt. `cuse "goal"` keeps its one-line header and never plays i
 - A question from the agent has the same bar, titled "The agent asks".
 - Older themes draw the bar in their own warning colour.
 
+## The window (added 6 Dec, second round)
+
+`cuse` with no goal is a terminal app of its own: it fills the terminal it was typed in, and the
+Start menu entry ("cuse terminal") and `cuse window` open it in a new maximized Windows Terminal
+window. Chosen by the owner from rendered options (`design-system\mockups\cli-window-1\`, then
+`cli-window-2\`, layout **F Tab bar**); kitty's way of typing (from the owner's Arch/Hyprland
+setup) carried over: a grey suggestion, a block caret, word jumps, a menu while typing.
+
+```
+  ▄▀▀ █ █ ▄▀▀ █▀▀   cuse  0.1.0                 the small mark: the wordmark in half blocks,
+  █   █ █  ▀▄ █▀    deepseek-chat · ask mode    3 rows x 19 columns; beside it name, version,
+   ▀▀  ▀▀ ▀▀  ▀▀▀   D:\work\reports             model (accent), mode, the working folder
+
+  (the log: the goal echoed, steps, the reply; it scrolls in the terminal's own scrollback)
+
+────────────────────────────────────────────    one thin muted rule over the prompt
+ › Sum the Mar█h invoices into summary.md       block caret; the grey rest is the suggestion
+
+ ▐ask▌ deepseek-chat │ effort medium │ no agents        → accepts  ↑ history  /help
+```
+
+- **The start.** The screen is cleared, the hero run plays at full size at the top (above,
+  "The hero run"), then the screen is cleared again and the small header is drawn ("big run,
+  then shrink"). When the run cannot play, the header is drawn at once. Blank lines then put the
+  prompt near the bottom of the window, leaving the menu's rows free so opening it does not
+  push the header away; the log grows up from there like a shell's. The status line is always
+  the window's last line (prompt_toolkit keeps its toolbar there).
+- **The menu's rows.** prompt_toolkit keeps rows free for the menu whenever it completes while
+  typing, which would leave a gap above the status line; here it completes while typing only
+  when a `/` command or an `@` path is being typed, and keeps 4 rows.
+- **No past tasks on the start screen.** `/history` lists them, numbered; `/history n` carries
+  task n on. `cuse -c` opens the window carrying on the newest task of the folder; `cuse -r`
+  (`--resume` with no id) opens it with the `/history` list shown.
+- **The prompt.** A muted rule, then `›` and the caret line. Empty, it shows the placeholder
+  "Give this PC a goal  ·  / for commands" in muted. Typing:
+  - a suggestion from the history in muted after the caret; `→` or `End` takes all of it,
+    `Ctrl+→` takes its next word;
+  - `Ctrl+←` / `Ctrl+→` jump a word, `Home` / `End` the line, `Ctrl+W` deletes a word (Windows
+    consoles send Backspace and Ctrl+Backspace as the same key);
+  - the caret is a block (where the terminal lets a program set it);
+  - `/` and `@` open the completion menu as you type, styled in the theme (the picked row
+    in the accent).
+  The typed line is erased when sent and echoed into the log as `› goal` in bold, so the log
+  holds no prompt furniture.
+- **The status line** (the window's last line, under a blank line): the mode as a filled
+  accent tab, then model `│` effort `│` agents (`no agents`, `1 agent running`, `n agents
+  running`: the run's background tasks not yet ended), keys on the right in muted. During a run
+  the spinner line sits above the caret line as before and the status line stays.
+  Older themes draw the tab in their accent; `mono` and ASCII terminals draw `[ask]`.
+- **Narrow terminals** (under 80 columns): the header is the one line `cuse 0.1.0  model  mode`,
+  the status line keeps only the mode tab and the model.
+- **The launcher.** `cuse window [args]` starts `wt.exe -w new --maximized --title cuse` running
+  `cuse [args]` in the current folder; without Windows Terminal it opens a console window. The
+  installer adds a Start menu shortcut "cuse terminal" that runs `cuse window` minimized (the
+  helper's own console never shows) in the person's home folder.
+- **One-shot is unchanged.** `cuse "goal"` keeps its one-line header and plain scrolling, no
+  status line, no intro.
+
+### Done when (the window)
+
+- `cuse` clears the terminal, plays the run, settles into the small header, and shows the rule,
+  the caret line with its placeholder and the status line at the bottom; no past task shown.
+- The suggestion, `→`/`End`/`Ctrl+→`, word jumps and the menu work; the typed goal is echoed.
+- The status line shows mode, model, effort and agents, also during a run.
+- `/history`, `/history n`, `cuse -c` and `cuse -r` work.
+- `cuse window` opens a new maximized Windows Terminal window; the installer adds the shortcut.
+- Tests: the small mark, the header, the status line, `/history`, the launcher's command line;
+  the full suite passes. Screenshots of the real window in a dark and a light scheme.
+
 ## Not in scope
 
 The desktop app (`cuse/app/ui/`, redesigned by another session), fonts (a terminal uses its

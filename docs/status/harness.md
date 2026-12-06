@@ -738,3 +738,17 @@ slider run said done with Solved as its last title, not Saved.
   through the TUI's own drawing and saved dark and light
   (`design-system/mockups/cli-1/live/`). Untested: the intro and the OSC 11 detection in a real
   Windows Terminal window (the screen was locked during the session).
+- **The terminal window** (6 Dec, second round, `cli-site-design.md` "The window"; layout "F Tab
+  bar" chosen from `design-system/mockups/cli-window-1/` and `cli-window-2/`): `cuse` with no
+  goal clears the terminal, plays the hero run, settles into a small half-block mark with name,
+  version, model, mode and folder; a rule over the caret line with a placeholder; a kitty-style
+  status line (mode tab, model │ effort │ agents, keys) pinned to the last row, also during runs.
+  Grey history suggestion (→/End all, Ctrl+→ one word), Ctrl+←/→ word jumps, block caret, the
+  menu only while `/` or `@` is typed. No past tasks at start: `/history`, `/history n`, `cuse -r`,
+  `cuse -c`. `cuse window` opens a maximized Windows Terminal window; the installer adds a
+  Start menu shortcut "cuse terminal". Tests: `test_tui_window.py` (7). Live: the real `cuse` run
+  in a ConPTY (pywinpty + pyte), typed into, one real goal run, saved dark and light in
+  `design-system/mockups/cli-window-3/`. Untested: a real Windows Terminal window on screen (the
+  screen was locked again), the installer shortcut (no installer build).
+  The Claude Code hooks now run through `.claude/hooks/py.sh`, which finds a real Python (this
+  checkout's or the main checkout's `.venv`, then `py -3`) instead of the Store's `python3` alias.

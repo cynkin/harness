@@ -188,6 +188,33 @@ def below(info: Info, theme: Theme, width: int) -> Group:
                  Text(""), keys)
 
 
+def small_mark() -> list[str]:
+    """The wordmark in half blocks for the window's header: the five pixel rows in three text
+    rows, a pixel one column wide (half a cell tall, so still square)."""
+    rows = pixels() + ["." * len(pixels()[0])]
+    half = {("#", "#"): "█", ("#", "."): "▀", (".", "#"): "▄"}
+    return ["".join(half.get(pair, " ") for pair in zip(rows[r], rows[r + 1])) for r in range(0, 6, 2)]
+
+
+def window_header(info: Info, theme: Theme, width: int):
+    """The window's header (cli-site-design.md, "The window"): the small mark with the name and
+    version, the model and mode, the working folder beside it. Narrow or ASCII: one line."""
+    if width < NARROW or not theme.unicode:
+        return Padding(header(info, theme), (1, 0, 1, 2))
+    room = max(12, min(width, MAX_WIDTH) - 19 - 3 - 4)
+    e = theme.marks["ellipsis"]
+    sep = " · " if theme.unicode else " - "
+    rows = [Text.assemble(("cuse", "bold"), (f"  {info.version}", "muted")),
+            Text.assemble((tail(_model(info.model), room // 2, e), "accent"), (f"{sep}{info.mode} mode", "muted")),
+            Text(tail(info.workdir, room, e), style="muted")]
+    g = Table.grid(padding=(0, 3))
+    g.add_column(no_wrap=True)
+    g.add_column(no_wrap=True, overflow="ellipsis")
+    for m, r in zip(small_mark(), rows):
+        g.add_row(Text(m, style="mark"), r)
+    return Padding(g, (1, 0, 1, 2))
+
+
 def banner(info: Info, theme: Theme, width: int, *, mark: bool = True):
     """The start screen as one renderable for a console `width` columns wide. mark=False leaves
     out the wordmark and the blank lines around it (the intro has drawn them already)."""

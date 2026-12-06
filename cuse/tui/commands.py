@@ -231,6 +231,8 @@ def c_help(conv, arg):
     keys.add_column()
     for k, v in (("Enter", "send"), ("Alt+Enter, or \\ at the end", "a new line"),
                  ("Up, Ctrl+R", "history"), ("@", "complete a file path in the working folder"),
+                 ("Right, End", "take the grey suggestion; Ctrl+Right takes one word"),
+                 ("Ctrl+Left, Ctrl+Right", "jump a word"),
                  ("while a run goes", "type a note the agent reads before its next step"),
                  ("1 2 3 4", "answer an approval: once, this run, always, no"),
                  ("Esc, Ctrl+C", "stop the run (the session is kept)"),
@@ -255,7 +257,11 @@ def c_clear(conv, arg):
     conv.console.clear()
     conv.session = None
     conv.renderer.plan = None
-    conv.print_banner(full=False)
+    if getattr(conv, "window", False):
+        from .banner import window_header
+        conv.console.print(window_header(conv.info(), conv.theme, conv.console.width))
+    else:
+        conv.print_banner(full=False)
 
 
 def c_sessions(conv, arg):
@@ -268,6 +274,24 @@ def c_sessions(conv, arg):
     _out(conv, sessions_table(rows, conv.theme.marks))
     conv.console.print("")
     conv.say("/resume n carries one on.")
+
+
+def c_history(conv, arg):
+    """/history: the past tasks, numbered; /history n carries task n on (cli-site-design.md)."""
+    if arg.strip():
+        if not conv.picked:
+            conv.picked = [r["id"] for r in recent(conv.root, 12)]
+        c_resume(conv, arg)
+        return
+    rows = recent(conv.root, 12)
+    conv.picked = [r["id"] for r in rows]
+    if not rows:
+        conv.say("No past tasks yet.")
+        return
+    conv.console.print("")
+    _out(conv, sessions_table(rows, conv.theme.marks))
+    conv.console.print("")
+    conv.say("/history n carries task n on.")
 
 
 def _pick(conv, arg: str) -> str | None:
@@ -776,6 +800,7 @@ COMMANDS = {
     "help": ("", "the commands and keys", c_help),
     "new": ("", "a fresh session", c_new),
     "clear": ("", "clear the screen and start a fresh session", c_clear),
+    "history": ("[n]", "past tasks; /history n carries one on", c_history),
     "sessions": ("", "recent runs", c_sessions),
     "resume": ("[n|id]", "carry a run on", c_resume),
     "search": ("words", "search past runs", c_search),

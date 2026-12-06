@@ -32,6 +32,7 @@ from . import banner as banner_module
 from . import commands
 from . import intro as intro_module
 from . import theme as theme_module
+from . import window as window_module
 from .approver import KEYS, TuiApprover, YesApprover
 from .render import Renderer
 
@@ -134,6 +135,8 @@ class Conversation:
         self._run = None                          # the run's moving parts while it goes
         self._ctrl_c = 0.0
         self.told_ignored = False                 # the project file's ignored keys were said
+        self.window = False                       # the full window: rule, caret line, status line
+        self.tasks: dict = {}                     # background task id -> state, for the status line
 
     # ---- drawing ---------------------------------------------------------------------------
 
@@ -193,12 +196,50 @@ class Conversation:
                     history = FileHistory(str(self.folder / "history"))
                 except OSError:
                     pass
-            self._idle = PromptSession(
-                message=lambda: [(self.theme.ptk("accent.b"), f"{self.theme.marks['prompt']} ")],
-                history=history, completer=commands.Completer(self), complete_while_typing=True,
-                key_bindings=self._idle_keys(), multiline=True,
-                prompt_continuation=lambda width, n, soft: " " * width, **self._session_kwargs())
+            kw = dict(history=history, completer=commands.Completer(self), complete_while_typing=True,
+                      key_bindings=self._idle_keys(), multiline=True,
+                      prompt_continuation=lambda width, n, soft: " " * width, **self._session_kwargs())
+            if self.window:
+                from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
+                from prompt_toolkit.formatted_text import FormattedText
+                kw.update(message=lambda: FormattedText(window_module.message(self.theme, self._width())),
+                          placeholder=FormattedText([(self.theme.ptk("muted"), window_module.PLACEHOLDER)]),
+                          auto_suggest=AutoSuggestFromHistory(), erase_when_done=True,
+                          complete_while_typing=window_module.completing(), reserve_space_for_menu=window_module.MENU_ROWS,
+                          bottom_toolbar=self._status, style=window_module.style(self.theme),
+                          prompt_continuation=lambda width, n, soft: " " * width)
+                if (cursor := window_module.block_cursor()) is not None:
+                    kw["cursor"] = cursor
+            else:
+                kw["message"] = lambda: [(self.theme.ptk("accent.b"), f"{self.theme.marks['prompt']} ")]
+            self._idle = PromptSession(**kw)
         return self._idle
+
+    def _width(self) -> int:
+        try:
+            from prompt_toolkit.application.current import get_app
+            return get_app().output.get_size().columns
+        except Exception:
+            return self.console.width
+
+    def _status(self):
+        """The window's status line, under a blank line: mode, model, effort, agents."""
+        from prompt_toolkit.formatted_text import FormattedText
+        chain = self.cfg.chain("driver") if hasattr(self.cfg, "chain") else []
+        effort = getattr(self, "effort", None)
+        if not effort and hasattr(self.cfg, "effort_of"):
+            effort = self.cfg.effort_of("driver")
+        frags = window_module.status(
+            self.theme, self._width(), mode=str(getattr(self.cfg, "mode", "ask")),
+            model=chain[0] if chain else "no model set", effort=effort or "default",
+            agents=window_module.agents_label(self.tasks), running=self.running)
+        return FormattedText([("", "\n"), *frags])
+
+    def _on_task(self, row: dict) -> None:
+        """A background task changed (tasks.Board.on_task): the status line's agent count."""
+        if isinstance(row, dict) and "id" in row:
+            self.tasks[row["id"]] = row.get("state", "")
+            self._invalidate()
 
     def _idle_keys(self):
         from prompt_toolkit.key_binding import KeyBindings
@@ -220,6 +261,9 @@ class Conversation:
         def _(event):
             event.current_buffer.insert_text("\n")
 
+        if self.window:
+            window_module.add_keys(kb)
+
         @kb.add("c-c")
         def _(event):
             b = event.current_buffer
@@ -235,7 +279,9 @@ class Conversation:
             self._run_prompt = PromptSession(
                 message=self._run_message, key_bindings=self._run_keys(), multiline=True,
                 refresh_interval=0.12, erase_when_done=True,
-                prompt_continuation=lambda width, n, soft: " " * width, **self._session_kwargs())
+                prompt_continuation=lambda width, n, soft: " " * width, **self._session_kwargs(),
+                **({"bottom_toolbar": self._status, "style": window_module.style(self.theme)}
+                   if self.window else {}))
         return self._run_prompt
 
     def _run_message(self):
@@ -390,6 +436,7 @@ class Conversation:
         kwargs = dict(config=self.cfg, approver=approver, session=sess,
                       state={"ask_user": approver.ask_user, "inbox": inbox, "on_delta": self._delta,
                              "on_output": output, "secrets": secrets, "control": control,
+                             "on_task": self._on_task,
                              **getattr(self, "ticks", {})},
                       cancel=cancel, workdir=self.workdir)
         if follow is not None:
@@ -483,8 +530,33 @@ class Conversation:
 
     # ---- the whole conversation ------------------------------------------------------------
 
-    def converse(self, first: str | None = None) -> int:
-        self.print_banner(intro=True)
+    def start_window(self) -> None:
+        """The window's start (cli-site-design.md, "The window"): clear, play the run at full
+        size, clear again, draw the small header, and put the prompt at the bottom."""
+        self.window = True
+        console = self.console
+        if not console.is_terminal:
+            self.print_banner(intro=True)
+            return
+        console.clear()
+        if self.show_banner and intro_module.should_play(console, self.theme, self.settings.get("intro", True)):
+            try:
+                intro_module.play(console, self.theme)
+            except Exception:
+                pass                            # never let the intro stop a start
+            console.clear()
+        header = banner_module.window_header(self.info(), self.theme, console.width)
+        console.print(header)
+        used = len(console.render_lines(header, pad=False))
+        console.print("\n" * max(0, console.height - used - window_module.PROMPT_ROWS - window_module.MENU_ROWS + 1), end="")
+
+    def converse(self, first: str | None = None, *, window: bool = False, history: bool = False) -> int:
+        if window:
+            self.start_window()
+        else:
+            self.print_banner(intro=True)
+        if history:
+            commands.dispatch(self, "/history")
         if first:
             self.echo(first)
             if self.run(first) == "left":
@@ -505,6 +577,8 @@ class Conversation:
             text = text.strip()
             if not text:
                 continue
+            if self.window:                       # the caret line was erased: the log keeps the words
+                self.echo(text)
             if text.startswith("/"):
                 if commands.dispatch(self, text) == "exit":
                     break

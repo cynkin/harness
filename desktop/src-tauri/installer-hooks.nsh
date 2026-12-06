@@ -93,11 +93,17 @@ FunctionEnd
   FileWrite $9 `@"%~dp0server\cuse-cli.exe" cli %*$\r$\n`
   FileClose $9
   Call CuseAddToPath
+  ; "cuse terminal" in the Start menu: `cuse window` opens cuse in a new Windows Terminal
+  ; window (docs/designs/cli-site-design.md, "The window"); the helper's console starts minimized.
+  SetOutPath "$PROFILE"
+  CreateShortCut "$SMPROGRAMS\cuse terminal.lnk" "$INSTDIR\server\cuse-cli.exe" "cli window" "$INSTDIR\server\cuse-cli.exe" 0 SW_SHOWMINIMIZED
+  SetOutPath "$INSTDIR"
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
   ${If} $UpdateMode <> 1
     Delete "$INSTDIR\cuse.cmd"
+    Delete "$SMPROGRAMS\cuse terminal.lnk"
     Call un.CuseRemoveFromPath
   ${EndIf}
 !macroend
