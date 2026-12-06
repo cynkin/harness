@@ -1,5 +1,6 @@
-"""The start screen: the wordmark, then a panel with the run's settings at the left and the
-tools by tool set, MCP servers and skills at the right. Under 80 columns: one line instead.
+"""The start screen (docs/designs/cli-site-design.md, "A Stage"): the pixel wordmark, the
+tagline, the run's settings as quiet rows, the keys. No box. Under 80 columns: one line instead.
+The tool names by set are drawn by tools_table() for /tools.
 
 gather() reads what is configured; banner() only draws, so tests draw a fixed Info.
 """
@@ -10,27 +11,34 @@ from pathlib import Path
 
 from rich.console import Group
 from rich.padding import Padding
-from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
 from .theme import Theme
 
-# "cuse" in block letters; █ takes the accent, the box-drawing shadow the shade.
-WORDMARK = [
-    " ██████╗██╗   ██╗███████╗███████╗",
-    "██╔════╝██║   ██║██╔════╝██╔════╝",
-    "██║     ██║   ██║███████╗█████╗  ",
-    "██║     ██║   ██║╚════██║██╔══╝  ",
-    "╚██████╗╚██████╔╝███████║███████╗",
-    " ╚═════╝ ╚═════╝ ╚══════╝╚══════╝",
-]
-WORDMARK_ASCII = [
-    "  ___ _   _ ___ ___ ",
-    " / __| | | / __| __|",
-    "| (__| |_| \\__ \\ _| ",
-    " \\___|\\___/|___/___|",
-]
+# "cuse" in pixel letters, after the website's Silkscreen wordmark: 5 rows, a pixel is two
+# columns wide (a square on most terminal fonts), one pixel between letters.
+GLYPHS = {
+    "c": (".###", "#...", "#...", "#...", ".###"),
+    "u": ("#..#", "#..#", "#..#", "#..#", ".##."),
+    "s": (".###", "#...", ".##.", "...#", "###."),
+    "e": ("####", "#...", "###.", "#...", "####"),
+}
+TAGLINE = "Your computer, on autopilot."
+
+
+def pixels(word: str = "cuse") -> list[str]:
+    """The word as rows of '#' (on) and '.' (off) pixels."""
+    return [".".join(GLYPHS[ch][r] for ch in word) for r in range(5)]
+
+
+def wordmark_rows(unicode: bool = True) -> list[str]:
+    on, off = ("██", "  ") if unicode else ("##", "  ")
+    return ["".join(on if p == "#" else off for p in row) for row in pixels()]
+
+
+WORDMARK = wordmark_rows()
+WORDMARK_ASCII = wordmark_rows(False)
 MAX_WIDTH = 112          # the banner stops growing here: wide terminals keep it readable
 NARROW = 80
 
@@ -111,63 +119,53 @@ def _model(spec: str) -> str:
 
 
 def header(info: Info, theme: Theme) -> Text:
-    """The one-line header for narrow terminals."""
-    sep = f" {theme.marks['sep']} "
+    """The one-line header for narrow terminals and `cuse "goal"`."""
     t = Text()
-    t.append("cuse", style="accent.b")
-    t.append(f" {info.version}{sep}{_model(info.model)}{sep}{info.mode} mode", style="muted")
+    t.append("cuse", style="accent.b" if not theme.site else "bold")
+    t.append(f" {info.version}", style="muted")
+    t.append("  ")
+    t.append(_model(info.model), style="accent")
+    t.append(f"  {info.mode} mode", style="muted")
     return t
 
 
-def _wordmark(theme: Theme) -> Text:
+def wordmark(theme: Theme) -> Text:
+    """The pixel wordmark, five rows."""
     rows = WORDMARK if theme.unicode else WORDMARK_ASCII
-    t = Text(no_wrap=True)
-    for i, row in enumerate(rows):
-        if i:
-            t.append("\n")
-        for ch in row:
-            t.append(ch, style="accent" if ch == "█" or not theme.unicode else "shade")
-    return t
-
-
-def _side(info: Info, theme: Theme) -> Text:
-    sep = f" {theme.marks['sep']} "
-    t = Text(no_wrap=True, overflow="ellipsis")
-    t.append("\n")
-    t.append("cuse", style="accent.b")
-    t.append(f" {info.version}\n", style="muted")
-    t.append("An agent that works this PC for you\n")
-    t.append(counts(info) + "\n", style="muted")
-    t.append("/help", style="accent")
-    t.append(" for commands" + sep, style="muted")
-    t.append("Esc", style="accent")
-    t.append(" stops a run", style="muted")
-    return t
+    return Text("\n".join(rows), style="mark", no_wrap=True)
 
 
 def tail(text: str, n: int, ellipsis: str = "…") -> str:
-    """The end of a long path, which says the most: …\reports\2026."""
+    """The end of a long path, which says the most: …\\reports\\2026."""
     return text if len(text) <= n else ellipsis + text[-(n - len(ellipsis)):]
 
 
+def reach(info: Info) -> str:
+    """41 tools  3 skills  1 MCP server  1 hook."""
+    parts = [_plural(info.tools, "tool"), _plural(len(info.skills), "skill"),
+             _plural(len(info.mcp), "MCP server")]
+    if info.hooks:
+        parts.append(_plural(info.hooks, "hook"))
+    return "  ".join(parts)
+
+
 def _settings(info: Info, theme: Theme, width: int) -> Table:
-    room = max(8, width - len("session") - 2)
+    room = max(8, width - len("session") - 3)
     e = theme.marks["ellipsis"]
-    g = Table.grid(padding=(0, 2))
+    g = Table.grid(padding=(0, 3))
     g.add_column(style="label", no_wrap=True)
     g.add_column(no_wrap=True, overflow="ellipsis")
     g.add_row("model", Text(tail(_model(info.model), room, e), style="accent"))
     g.add_row("mode", info.mode)
     g.add_row("folder", tail(info.workdir, room, e))
-    g.add_row("session", Text(tail(info.session, room, e)) if info.session else Text("new", style="muted"))
+    if info.session:
+        g.add_row("session", tail(info.session, room, e))
+    g.add_row("reach", Text(reach(info), overflow="ellipsis"))
     return g
 
 
-def _section(title: str) -> Text:
-    return Text(title, style="accent.b")
-
-
-def _tools(info: Info, theme: Theme) -> Table:
+def tools_table(info: Info) -> Table:
+    """The tools by tool set, for /tools."""
     g = Table.grid(padding=(0, 2))
     g.add_column(no_wrap=True, style="accent")
     g.add_column(ratio=1, overflow="fold")
@@ -177,28 +175,25 @@ def _tools(info: Info, theme: Theme) -> Table:
     return g
 
 
-def _list(names: list[str], empty: str) -> Text:
-    return Text(", ".join(names), style="default") if names else Text(empty, style="muted")
+def below(info: Info, theme: Theme, width: int) -> Group:
+    """Everything under the wordmark: the tagline, the settings, the keys."""
+    inner = min(width, MAX_WIDTH) - 2
+    keys = Text()
+    keys.append("/help", style="accent")
+    keys.append(" for commands    ", style="muted")
+    keys.append("Esc", style="accent")
+    keys.append(" stops a run    ", style="muted")
+    keys.append(info.version, style="muted")
+    return Group(Text(TAGLINE, style="bold"), Text(""), _settings(info, theme, inner - 12),
+                 Text(""), keys)
 
 
-def banner(info: Info, theme: Theme, width: int):
-    """The start screen as one renderable for a console `width` columns wide."""
+def banner(info: Info, theme: Theme, width: int, *, mark: bool = True):
+    """The start screen as one renderable for a console `width` columns wide. mark=False leaves
+    out the wordmark and the blank lines around it (the intro has drawn them already)."""
     if width < NARROW:
         return Padding(header(info, theme), (1, 0, 1, 2))
-    inner = min(width, MAX_WIDTH) - 2           # the two-column left margin
-    top = Table.grid(padding=(0, 4))
-    top.add_column(no_wrap=True, width=len(WORDMARK[0]) if theme.unicode else len(WORDMARK_ASCII[0]))
-    top.add_column(no_wrap=True, ratio=1, overflow="ellipsis")
-    top.add_row(_wordmark(theme), _side(info, theme))
-
-    right = [_section("Tools"), _tools(info, theme)]
-    if info.mcp:
-        right += [Text(""), _section("MCP servers"), _list(info.mcp, "")]
-    right += [Text(""), _section("Skills"), _list(info.skills, "none yet")]
-    body = Table.grid(padding=(0, 3), expand=True)
-    left_width = 38 if inner >= 100 else 28
-    body.add_column(width=left_width)
-    body.add_column(ratio=1)
-    body.add_row(_settings(info, theme, left_width), Group(*right))
-    panel = Panel(body, border_style="shade", padding=(1, 2), width=inner)
-    return Padding(Group(top, Text(""), panel), (1, 0, 1, 2))
+    rest = below(info, theme, width)
+    if not mark:
+        return Padding(rest, (0, 0, 1, 2))
+    return Padding(Group(wordmark(theme), Text(""), rest), (1, 0, 1, 2))

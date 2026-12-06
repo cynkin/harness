@@ -119,7 +119,7 @@ def main(argv=None) -> int:
     parser.add_argument("--json", action="store_true", help="print the outcome as one JSON line")
     parser.add_argument("--plain", action="store_true", help="one line per event, no drawing")
     parser.add_argument("--no-banner", action="store_true", help="no start screen")
-    parser.add_argument("--theme", choices=("amber", "ink", "red", "purple", "neon-red", "neon-purple", "neon-green", "mono"))
+    parser.add_argument("--theme", choices=("cuse", "amber", "ink", "red", "purple", "neon-red", "neon-purple", "neon-green", "mono"))
     parser.add_argument("--verbose", action="store_true", help="show tool arguments, results and reasoning")
     args = parser.parse_args(argv)
     if args.yes and (args.sign_ins or args.admin):

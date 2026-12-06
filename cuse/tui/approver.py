@@ -14,7 +14,6 @@ from typing import Callable
 
 from rich.console import Console, Group
 from rich.padding import Padding
-from rich.panel import Panel
 from rich.text import Text
 
 from .. import summary
@@ -61,10 +60,15 @@ class TuiApprover(Approver):
     # ---- the run thread asks
 
     def _panel(self, title: str, body: list) -> None:
-        width = min(self.console.width - 2, PANEL_WIDTH)
-        self.console.print(Padding(Panel(Group(*body), title=Text(f" {title} ", style="accent.b"),
-                                         title_align="left", border_style="accent",
-                                         padding=(0, 1), width=width), (1, 0, 0, 2)))
+        """The question with an amber bar down its left edge, no box
+        (docs/designs/cli-site-design.md, "Steps and approvals")."""
+        width = max(20, min(self.console.width - 2, PANEL_WIDTH) - 2)
+        bar = Text(f"{self.theme.marks['bar']} ", style="needs")
+        lines = []
+        for part in [Text(title, style="needs.b"), *body]:
+            for line in (part.wrap(self.console, width) if part.plain else [Text("")]):
+                lines.append(Text.assemble(bar.copy(), line) if line.plain else Text(bar.plain.rstrip(), style="needs"))
+        self.console.print(Padding(Group(*lines), (1, 0, 0, 2)))
 
     def _wait(self, kind: str) -> str | None:
         with self.lock:
@@ -99,7 +103,7 @@ class TuiApprover(Approver):
         for i, (key, words) in enumerate(shown):
             if i:
                 keys.append("   ")
-            keys.append(key, style="accent.b")
+            keys.append(key, style="needs.b")
             keys.append(f" {words}")
         body += [Text(""), keys]
         self._panel("Allow this?", body)

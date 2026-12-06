@@ -725,3 +725,16 @@ slider run said done with Solved as its last title, not Saved.
   redirects in the hidden browser are not checked); doctor rates a written old `[approval]` allow
   as high, and the upgrade takes a lock, reads again and replaces the file whole (R5).
   `test_free_mode.py`: 322 tests. The bench was not rerun.
+
+- **The terminal in the website's look** (6 Dec, `docs/designs/cli-site-design.md`): the `cuse`
+  theme (the site's violet, greys, amber, red; dark and light sets, light found by `COLORFGBG` or
+  an OSC 11 question to the terminal, `/theme cuse light` overrides) is the default; the old
+  themes stay. Start screen "A Stage" (pixel wordmark, tagline, quiet rows, no box); the hero run
+  plays over the wordmark on every interactive start (`intro.py`; skipped off a terminal, under 80
+  columns, with `NO_COLOR`, `TERM=dumb`, `CUSE_REDUCED_MOTION=1`, Windows animations off or
+  `/intro off`; any key skips). Approvals and questions draw an amber bar, no box. `/tools` lists
+  the tool names the old start screen showed. Tests: banner, intro frames, skip rules, theme
+  resolution, colour depth (`test_tui_render.py`, 23; full suite 3452 passed). A real `cuse "goal"` run was recorded
+  through the TUI's own drawing and saved dark and light
+  (`design-system/mockups/cli-1/live/`). Untested: the intro and the OSC 11 detection in a real
+  Windows Terminal window (the screen was locked during the session).

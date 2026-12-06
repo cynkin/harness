@@ -410,6 +410,8 @@ def c_tools(conv, arg):
         row.append(f" {s}", style="" if on else "muted")
     _out(conv, row)
     if not parts:
+        from .banner import tools_table
+        _out(conv, tools_table(conv.info()))
         conv.say("/tools web off, /tools +browser -app")
 
 
@@ -676,13 +678,28 @@ def c_verbose(conv, arg):
 
 
 def c_theme(conv, arg):
-    from .theme import THEMES
-    name = arg.strip()
+    """/theme cuse, /theme cuse light, /theme amber. Light, dark or auto sets the appearance,
+    which only the cuse theme has (docs/designs/cli-site-design.md)."""
+    from .theme import APPEARANCES, THEMES
+    words = arg.split()
+    appearance = next((w for w in words if w in APPEARANCES), None)
+    name = next((w for w in words if w in THEMES), conv.theme.name if appearance else "")
     if name not in THEMES:
-        conv.say(f"Themes: {', '.join(THEMES)} (now {conv.theme.name}).")
+        now = conv.theme.name + (f" {conv.settings.get('appearance', 'auto')}" if conv.theme.site else "")
+        conv.say(f"Themes: {', '.join(THEMES)} (now {now}). The cuse theme takes auto, dark or light.")
         return
-    conv.set_theme(name)
-    conv.say(Text.assemble(("theme ", "muted"), (name, "accent")))
+    conv.set_theme(name, appearance)
+    shown = name + (f" {'light' if conv.theme.light else 'dark'}" if conv.theme.site else "")
+    conv.say(Text.assemble(("theme ", "muted"), (shown, "accent")))
+
+
+def c_intro(conv, arg):
+    """/intro on|off: the hero run on the start screen."""
+    word = arg.strip().lower()
+    if word in ("on", "off"):
+        conv.settings.set("intro", word == "on")
+    on = conv.settings.get("intro", True)
+    conv.say(f"intro {'on: the start screen plays the run once' if on else 'off: the start screen is still'}")
 
 
 def security_table(findings) -> Table:
@@ -782,7 +799,9 @@ COMMANDS = {
     "context": ("", "what fills the context window", c_context),
     "compact": ("[what to keep]", "shorten the history now", c_compact),
     "verbose": ("", "show tool arguments, results and reasoning", c_verbose),
-    "theme": ("amber|ink|red|purple|neon-red|neon-purple|neon-green|mono", "the colours", c_theme),
+    "theme": ("cuse [auto|dark|light]|amber|ink|red|purple|neon-red|neon-purple|neon-green|mono",
+              "the colours", c_theme),
+    "intro": ("on|off", "the run played on the start screen", c_intro),
     "key": ("[provider]", "add or replace an API key", c_key),
     "doctor": ("[security]", "check keys, models, browser, Ollama; security: the setup's risks", c_doctor),
     "schedule": ("", "the scheduled runs (read-only)", c_schedule),

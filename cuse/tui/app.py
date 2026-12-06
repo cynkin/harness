@@ -30,6 +30,7 @@ from ..live_output import ShellStream, known_keys
 from ..session import Session
 from . import banner as banner_module
 from . import commands
+from . import intro as intro_module
 from . import theme as theme_module
 from .approver import KEYS, TuiApprover, YesApprover
 from .render import Renderer
@@ -72,11 +73,11 @@ def enable_vt() -> None:
 
 
 class Settings:
-    """The terminal's own settings (theme, banner), kept in <home>/runs/terminal/settings.json."""
+    """The terminal's own settings (theme, appearance, banner, intro), kept in <home>/runs/terminal/settings.json."""
 
     def __init__(self, folder: Path | None):
         self.path = Path(folder) / "settings.json" if folder else None
-        self.data = {"theme": theme_module.DEFAULT, "banner": True}
+        self.data = {"theme": theme_module.DEFAULT, "appearance": "auto", "banner": True, "intro": True}
         try:
             if self.path and self.path.is_file():
                 self.data.update(json.loads(self.path.read_text(encoding="utf-8")))
@@ -113,7 +114,8 @@ class Conversation:
             enable_vt()
             console = Console(highlight=False, legacy_windows=False, soft_wrap=False)
         self.console = console
-        self.theme = theme_module.make(theme or self.settings.get("theme"), console.encoding)
+        self.theme = theme_module.make(theme or self.settings.get("theme"), console.encoding,
+                                       self.settings.get("appearance", "auto"))
         console.push_theme(self.theme.rich())
         self.show_banner = self.settings.get("banner", True) if show_banner is None else show_banner
         self.verbose = verbose
@@ -138,9 +140,18 @@ class Conversation:
     def info(self) -> banner_module.Info:
         return banner_module.gather(self.cfg, self.workdir, self.session.id if self.session else "")
 
-    def print_banner(self, full: bool = True) -> None:
+    def print_banner(self, full: bool = True, intro: bool = False) -> None:
+        """The start screen. intro=True plays the hero run over the wordmark first, when the
+        terminal and the settings allow it (docs/designs/cli-site-design.md)."""
         width = self.console.width
         if full and self.show_banner:
+            if intro and intro_module.should_play(self.console, self.theme, self.settings.get("intro", True)):
+                try:
+                    intro_module.play(self.console, self.theme)
+                    self.console.print(banner_module.banner(self.info(), self.theme, width, mark=False))
+                    return
+                except Exception:
+                    pass                        # never let the intro stop a start
             self.console.print(banner_module.banner(self.info(), self.theme, width))
         else:
             self.console.print(Padding(banner_module.header(self.info(), self.theme), (1, 0, 1, 2)))
@@ -149,9 +160,11 @@ class Conversation:
         t = text if isinstance(text, Text) else Text(str(text), style=style)
         self.console.print(Padding(t, (0, 0, 0, indent)))
 
-    def set_theme(self, name: str) -> None:
+    def set_theme(self, name: str, appearance: str | None = None) -> None:
+        if appearance:
+            self.settings.set("appearance", appearance)
         self.console.pop_theme()
-        self.theme = theme_module.make(name, self.console.encoding)
+        self.theme = theme_module.make(name, self.console.encoding, self.settings.get("appearance", "auto"))
         self.console.push_theme(self.theme.rich())
         self.renderer.theme = self.theme
         self.settings.set("theme", self.theme.name)
@@ -471,7 +484,7 @@ class Conversation:
     # ---- the whole conversation ------------------------------------------------------------
 
     def converse(self, first: str | None = None) -> int:
-        self.print_banner()
+        self.print_banner(intro=True)
         if first:
             self.echo(first)
             if self.run(first) == "left":

@@ -45,7 +45,7 @@ def events() -> list[dict]:
 
 @pytest.mark.parametrize("width", [60, 80, 120, 200])
 def test_banner(width):
-    th = theme.make("amber")
+    th = theme.make("cuse", appearance="dark")
     c = console(width)
     c.push_theme(th.rich())
     c.print(banner.banner(INFO, th, width))
@@ -55,17 +55,78 @@ def test_banner(width):
 
 
 def test_banner_ascii_fallback():
-    th = theme.make("amber", "ascii")
+    th = theme.make("cuse", "ascii", "dark")
     assert th.marks["done"] == "+" and not th.unicode
     c = console(100)
     c.push_theme(th.rich())
     c.print(banner.banner(INFO, th, 100))
     out = c.export_text()
-    assert "█" not in out and "cuse" in out
+    assert "█" not in out and "########" in out and "Your computer, on autopilot." in out
 
 
-def test_default_theme_stays_amber():
-    assert theme.make().name == "amber"
+def test_default_theme_is_the_site_palette():
+    th = theme.make(appearance="dark")
+    assert th.name == "cuse" and th.accent == "#a98bff" and not th.light
+    light = theme.make("cuse", appearance="light")
+    assert light.light and light.accent == "#6d3fd6"
+    styles = light.rich().styles
+    assert styles["needs"].color.triplet.hex == "#8a5300"
+    assert styles["fail"].color.triplet.hex == "#c22a2a"
+    assert styles["muted"].color.triplet.hex == "#6b5a67"
+    assert theme.make("amber", appearance="light").accent == "#E5A445"     # old themes unchanged
+
+
+def test_light_or_dark_from_the_terminal():
+    assert theme.from_colorfgbg("0;15") is True and theme.from_colorfgbg("15;0") is False
+    assert theme.from_colorfgbg("") is None and theme.from_colorfgbg("default") is None
+    assert theme.from_osc11("\x1b]11;rgb:fbfb/f7f7/f2f2\x1b\\\x1b[?1;2c") is True
+    assert theme.from_osc11("\x1b]11;rgb:0c/0a/0e\x07") is False
+    assert theme.from_osc11("\x1b[?1;0c") is None                 # only DA1: no answer
+    assert theme.query_terminal() == ""                           # not a terminal under pytest
+
+
+@pytest.mark.parametrize("system", ["truecolor", "256", "standard"])
+def test_colour_depth_falls_back(system):
+    th = theme.make("cuse", appearance="dark")
+    c = Console(record=True, width=80, force_terminal=True, color_system=system, legacy_windows=False,
+                file=open(os.devnull, "w", encoding="utf-8"))
+    c.push_theme(th.rich())
+    c.print("[accent]›[/] [needs]Allow this?[/] [fail]✗[/]")
+    assert "Allow this?" in c.export_text(styles=False)
+
+
+def test_intro_frames():
+    from cuse.tui import intro
+    th = theme.make("cuse", appearance="dark")
+    for ms in range(0, intro.END + 1, 50):
+        lines = intro.frame(ms, th, 80)
+        assert len(lines) == intro.ROWS and all(l.cell_len <= 80 for l in lines)
+    first = "\n".join(l.plain for l in intro.frame(100, th, 80))
+    assert "┼" in first and "› screenshot()" in first
+    typing = "\n".join(l.plain for l in intro.frame(1700, th, 80))
+    assert "cu" in typing and "▪" in typing and "type(\"cuse\")" in typing
+    last = [l.plain for l in intro.still(th, 80)]
+    assert last[1:6] == ["  " + row.rstrip() for row in banner.WORDMARK]
+    assert not last[0].strip() and not last[6].strip()          # box and log gone
+
+
+def test_intro_is_skipped_when_it_should_be(monkeypatch):
+    from cuse.tui import intro
+    th = theme.make("cuse", appearance="dark")
+    c = Console(width=100, force_terminal=True, file=open(os.devnull, "w", encoding="utf-8"))
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.setenv("CUSE_REDUCED_MOTION", "1")
+    assert not intro.should_play(c, th)
+    monkeypatch.setenv("CUSE_REDUCED_MOTION", "0")
+    monkeypatch.setattr(intro, "reduced_motion", lambda: False)
+    assert intro.should_play(c, th)
+    assert not intro.should_play(c, th, enabled=False)
+    monkeypatch.setenv("NO_COLOR", "1")
+    assert not intro.should_play(c, th)
+    monkeypatch.delenv("NO_COLOR")
+    assert not intro.should_play(Console(width=70, force_terminal=True), th)
+    assert not intro.should_play(console(100), th)                 # not a terminal
+    assert not intro.should_play(c, theme.make("cuse", "ascii", "dark"))
 
 
 @pytest.mark.parametrize(("name", "accent", "shade"), [

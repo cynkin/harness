@@ -1,25 +1,16 @@
 
-   ██████╗██╗   ██╗███████╗███████╗
-  ██╔════╝██║   ██║██╔════╝██╔════╝    cuse 0.1.0
-  ██║     ██║   ██║███████╗█████╗      An agent that works this PC for you
-  ██║     ██║   ██║╚════██║██╔══╝      19 tools · 2 skills · 1 MCP · 1 hook
-  ╚██████╗╚██████╔╝███████║███████╗    /help for commands · Esc stops a run
-   ╚═════╝ ╚═════╝ ╚══════╝╚══════╝
+    ██████  ██    ██    ██████  ████████
+  ██        ██    ██  ██        ██
+  ██        ██    ██    ████    ██████
+  ██        ██    ██        ██  ██
+    ██████    ████    ██████    ████████
 
-  ╭────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-  │                                                                                                            │
-  │  model    deepseek-flash                  Tools                                                            │
-  │  mode     ask                             core     ask user, finish, note, update plan, wait               │
-  │  folder   E:\work\reports                 browser  click, fill, open, read, tabs                           │
-  │  session  new                             shell    output, run                                             │
-  │                                           files    edit, list dir, read, write                             │
-  │                                           web      download, fetch, search                                 │
-  │                                                                                                            │
-  │                                           MCP servers                                                      │
-  │                                           notes                                                            │
-  │                                                                                                            │
-  │                                           Skills                                                           │
-  │                                           notepad, csv-cleanup                                             │
-  │                                                                                                            │
-  ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+  Your computer, on autopilot.
+
+  model    deepseek-flash
+  mode     ask
+  folder   E:\work\reports
+  reach    19 tools  2 skills  1 MCP server  1 hook
+
+  /help for commands    Esc stops a run    0.1.0
 
