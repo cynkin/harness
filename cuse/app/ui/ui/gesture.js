@@ -3,7 +3,8 @@
 //
 // A press is bound to one control, and only when it cannot have been steered there:
 // - a trusted `pointerdown` on the control, after the pointer had rested on that control for
-//   DWELL ms, with the control where it was when the pointer came onto it and the window not
+//   DWELL ms (SETTLE ms when the control came to a still pointer), with the control where it was
+//   when the pointer came onto it and the window not
 //   moved, resized or shown in the last SETTLE ms. So a program that slides the floating approval
 //   (or a card, or the window) under a still pointer gets nothing from the next click;
 // - or the app's own key handler arming it inside a trusted keydown (`armKey`: keys 1 to 4 on the
@@ -88,12 +89,20 @@ export function makeGesture(target, now = () => performance.now(), screen = () =
   // -- where the pointer rests, and whether the window moved
   // The pointer came onto a control, or the control moved under it (a scroll, a layout change): its
   // rest starts again.
+  // A control that came to a still pointer (a card that appeared, a layout shift) must stay put
+  // SETTLE ms, as a moved window must; one the pointer moved onto, DWELL ms.
+  let pointerXY = '';
   const rest = (ev) => {
     if (!ev.isTrusted) return;
     moved();
     const el = controlOf(ev.target);
     const rect = rectOf(el);
-    if (entered?.el !== el || entered.rect !== rect || entered.at !== at) entered = { el, t: now(), rect, at };
+    const xy = `${ev.screenX},${ev.screenY}`;
+    const still = xy === pointerXY;
+    pointerXY = xy;
+    if (entered?.el !== el || entered.rect !== rect || entered.at !== at) {
+      entered = { el, t: now(), rect, at, need: still ? SETTLE : DWELL };
+    }
   };
   target.addEventListener('pointerover', rest, true);
   target.addEventListener('pointermove', rest, true);
@@ -107,7 +116,7 @@ export function makeGesture(target, now = () => performance.now(), screen = () =
     pointerAt = now();
     keysOk = true;                                  // the person put the focus here
     const el = controlOf(ev.target);
-    const still = !moved() && entered?.el === el && now() - entered.t >= DWELL
+    const still = !moved() && entered?.el === el && now() - entered.t >= entered.need
       && entered.rect === rectOf(el) && entered.at === at;
     if (still) {
       last = { t: now(), el: ev.target, kind: 'pointer' };

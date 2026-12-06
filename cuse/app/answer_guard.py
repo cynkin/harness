@@ -127,8 +127,14 @@ def needs_press(method: str, path: str, body, app=None) -> bool:
         # Starting, resuming or following up a run, adding a workspace, branching from a prompt:
         # the phone's own judgment of this very body (the admin or sign-ins tick, goal mode, a
         # folder outside the workspaces, a run that kept such options). Anything but open is guarded.
+        body = body if isinstance(body, dict) else {}
+        # The phone drops the bot-checks tick and checks a profile's effect later
+        # (runs.guard_full_phone); on the desktop both are the person's own choice to make: a
+        # profile can bring goal mode or looser limits, the tick lets the agent solve bot checks.
+        if body.get("bot_checks") is True or body.get("profile") not in (None, ""):
+            return True
         try:
-            return cls(app, body if isinstance(body, dict) else {}, None, None, params) != OPEN
+            return cls(app, body, None, None, params) != OPEN
         except Exception:  # noqa: BLE001  (cannot tell: guard it)
             return True
     if not guarded(method, pattern):

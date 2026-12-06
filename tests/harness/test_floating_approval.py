@@ -461,6 +461,10 @@ def test_a_start_the_phone_would_ask_the_password_for_needs_the_persons_press(tm
     assert need("POST", "/api/sessions/s1/from-prompt", {"index": 0})
     app.runs._options = lambda sid: 1 / 0                            # cannot tell: the phone's own answer
     assert not need("POST", "/api/sessions/s1/follow_up", {"text": "go on"})
+    # The phone drops the bot-checks tick and checks a profile later; at the window both need the press.
+    assert need("POST", "/api/sessions", {"goal": "x", "bot_checks": True})
+    assert need("POST", "/api/sessions", {"goal": "x", "profile": "loose"})
+    assert not need("POST", "/api/sessions", {"goal": "x", "profile": "", "bot_checks": False})
 
 
 def test_a_dialogs_answer_carries_no_gate_change(served):
@@ -842,7 +846,8 @@ t += SETTLE;
 const label = node('SPAN');
 const yes = node('BUTTON', [label]), other = node('BUTTON'), box = node('TEXTAREA');
 const key = (extra = {}) => ({ isTrusted: true, type: 'keydown', repeat: false, ...extra });
-const rest = (el, ms = DWELL) => { fire('pointerover', { target: el }); t += ms; };
+let px = 0;                                                          // the person's pointer moves
+const rest = (el, ms = DWELL) => { fire('pointerover', { target: el, screenX: ++px, screenY: 5 }); t += ms; };
 const down = (el, extra = {}) => fire('pointerdown', { target: el, ...extra });
 const out = [];
 out.push(g.byHand(yes));                                             // 0 a bare click: Invoke
@@ -876,11 +881,16 @@ fire('keydown', { key: 'Enter', target: yes }); fire('click', { target: yes }); 
 rest(box); down(box); t += 1000;
 g.pageFocusing(() => fire('focusin', { target: box })); g.armKey(key(), box); out.push(g.byHand(box));   // 23 the page's own focus()
 fire('blur', { target }); g.armKey(key(), box); out.push(g.byHand(box));   // 24 the window lost the focus
+// A card that appears under a still pointer must stay there SETTLE ms, not just DWELL.
+const card = node('BUTTON');
+t += SETTLE; fire('pointerover', { target: card, screenX: px, screenY: 5 }); t += DWELL; down(card); out.push(g.byHand(card)); // 25 came to the pointer
+t += SETTLE - DWELL; down(card); out.push(g.byHand(card));            // 26 ...and stayed SETTLE ms
 console.log(JSON.stringify(out));
 """)
     assert out == [False, False, False, True, False, False, False, True, False, False, False, False, True, False,
                    False, False, False, True, False, True,
-                   False, False, False, True, False]
+                   False, False, False, True, False,
+                   False, True]
 
 
 @pytest.mark.skipif(not NODE, reason="node is not installed")
@@ -910,8 +920,9 @@ const span = el('SPAN');
 const save = el('BUTTON', [span]), x = el('BUTTON'), chat = el('TEXTAREA'), card = el('SECTION', [save]);
 const body = el('BODY', [card, x, chat]);
 const out = {};
+let px = 0;                                     // the person's pointer moves
 const press = (b, inner = b) => {
-  fire('pointerover', { target: inner }); t += DWELL;
+  fire('pointerover', { target: inner, screenX: ++px, screenY: 5 }); t += DWELL;
   fire('pointerdown', { target: inner }); fire('click', { target: b });
 };
 
@@ -989,6 +1000,10 @@ def test_every_answer_button_in_the_app_asks_for_the_persons_press():
     assert run.count("guardField(h(") == 2 and "typedByHand()" in run and "undoUnpressed" in run
     settings = (UI / "views" / "settings.js").read_text(encoding="utf-8")
     assert "confirmByHand(`Remove ${d.name}" in settings     # a dialog's yes carries the press (device removal)
+    # Buttons that stage a change a later Save sends take the person's press too.
+    assert "`Remove rule ${v}`, (ev) => { if (byHand(ev.currentTarget))" in settings
+    assert "button('Reset', (ev) => { if (!byHand(ev.currentTarget)) return;" in settings
+    assert settings.split("button('Reset all', (ev) => {", 1)[1].lstrip().startswith("if (!byHand(ev.currentTarget)) return;")
     # B3: no native list in the limits; the custom list picks only by the person's press or keys,
     # and a limit a program changed is put back, not staged.
     limits = settings.split("const control = (l) =>", 1)[1].split("function change(", 1)[0]

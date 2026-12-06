@@ -9,7 +9,7 @@ import { toast, refreshInfo, closeSettings, setTheme, setReduceMotion } from '..
 import { skeleton, errorBox } from './run.js';
 import { showResult, openDiagnostics } from './sheets.js';
 import { qrMatrix } from '../vendor/qrcode.js';
-import { confirmByHand, editedByHand } from '../ui/gesture.js';
+import { byHand, confirmByHand, editedByHand } from '../ui/gesture.js';
 
 const SECTIONS = [
   ['models', 'Models and keys', 'cpu'], ['permissions', 'Permissions', 'shield'], ['signins', 'Sign-ins', 'key'], ['devices', 'Devices', 'globe'], ['channels', 'Channels', 'send'], ['trust', 'Trust', 'shield'], ['limits', 'Limits', 'gauge'],
@@ -223,7 +223,7 @@ function ruleList(items, label) {
   const list = h('ul', { class: 'rules' });
   const add = (v = '', focus = false) => {
     const input = h('input', { class: 'input mono', type: 'text', value: v, spellcheck: 'false', 'aria-label': `${label} rule` });
-    const li = h('li', null, input, iconButton('x', `Remove rule ${v}`, () => li.remove()));
+    const li = h('li', null, input, iconButton('x', `Remove rule ${v}`, (ev) => { if (byHand(ev.currentTarget)) li.remove(); }));
     list.append(li);
     if (focus) input.focus();
   };
@@ -339,7 +339,7 @@ async function limits() {
   }
 
   function row(l, plain = false) {
-    const reset = button('Reset', () => { if (l.set) edits[l.key] = null; else delete edits[l.key]; paint(); }, { kind: 'quiet' });
+    const reset = button('Reset', (ev) => { if (!byHand(ev.currentTarget)) return; if (l.set) edits[l.key] = null; else delete edits[l.key]; paint(); }, { kind: 'quiet' });
     const unit = UNIT_WORDS[l.unit] || '';
     const r = h('div', { class: 'limit-row lim-row', dataset: { k: l.key } },
       h('div', null,
@@ -410,7 +410,8 @@ async function limits() {
       paint(); await refreshInfo(); toast('Limits saved. They apply from the next run.');
     } catch (e) { fail(e); }
   }, { kind: 'primary' });
-  const resetAll = button('Reset all', () => {
+  const resetAll = button('Reset all', (ev) => {
+    if (!byHand(ev.currentTarget)) return;            // staging a change is the person's press too
     for (const x of rows) { if (x.l.set) edits[x.l.key] = null; else delete edits[x.l.key]; }
     paint();
   }, { kind: 'quiet' });

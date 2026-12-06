@@ -315,7 +315,10 @@ alone:
      up a run, adding a workspace, branching from a prompt) are guarded when the phone's own class
      function (`_starts_with_risk`, `_workspace_class`, `_from_prompt_class`), called on this very
      body, says anything but open: the administrator or sign-ins tick, goal mode, a folder outside
-     the workspaces, a run that kept such options. A plain start stays free (third review, S6).
+     the workspaces, a run that kept such options. At the window, a start with the bot-checks tick
+     or a profile (which can bring goal mode or looser limits) is guarded too: the phone drops the
+     tick and checks a profile's effect later, the desktop has no such later check (fourth
+     review). A plain start stays free (third review, S6).
    - *The page's press*: the page sends a guarded write only with the `X-Cuse-Press` header
      ("mouse:<ms>" or "key:<ms>"), which `api.js` adds to every write a handler sends while the
      press that ran it is live (layer 4). No header, no write. "any:<ms>" (the answer in a dialog
@@ -349,8 +352,10 @@ alone:
      rested on that control for 300 ms, with the control's box (`getBoundingClientRect`) where it
      was when the pointer came onto it, and the window (`screenX`, `screenY`, size) not moved,
      resized, shown or focused in the last 600 ms (polled every 100 ms and checked at each press).
-     A program that slides the overlay, a card or the window under a still pointer gets nothing
-     from the next click. The shell also puts the overlay back the moment it is moved or resized
+     A control that comes to a still pointer (a card that appears, a layout shift: the pointer's
+     screen point has not changed) needs 600 ms of rest instead of 300 (fourth review). A program
+     that slides the overlay, a card or the window under a still pointer gets nothing from the
+     next click. The shell also puts the overlay back the moment it is moved or resized
      (`repin_overlay` on `WindowEvent::Moved` and `Resized`);
    - or the app's own key handler arming that very control inside a trusted keydown (`armKey`:
      keys 1–4 on the run's card, Ctrl+Enter in a question's box or to send from a prompt, Enter in
@@ -375,6 +380,9 @@ alone:
    never touched: its default value); one a program changed, with an event or with none
    (UI Automation's SetValue), makes the header "tampered" and the server refuses. The limits,
    which stage an edit and repaint, put back a change the person did not make (`editedByHand`).
+   Buttons that stage a change a later Save sends (Remove rule, a limit's Reset, Reset all) act
+   only on the person's own press (`byHand`), so an Invoke cannot drop a Never-allow rule that the
+   person's next Save would then send.
    An answer box a program filled is emptied (`guardField`), and a choice a program ticked is
    undone.
 5. **The token is in no URL** (fixed after the first review). WebView2 writes every address it
