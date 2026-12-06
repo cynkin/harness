@@ -23,6 +23,7 @@ import re
 import shutil
 import subprocess
 import sys
+import itertools
 import threading
 import time
 from pathlib import Path
@@ -117,6 +118,10 @@ if WIN:
                     ("lpszClassName", w.LPCWSTR)]
 
 
+_CARD_NAMES = itertools.count()
+_CARD_PROCS: list = []
+
+
 class Card:
     """A top-level window of this process titled "cuse approval", always on top and never
     activated, with an "Allow once" button. `on_click` runs (off the window's thread) when the
@@ -168,8 +173,11 @@ class Card:
             return u.DefWindowProcW(hwnd, msg, wp, lp)
 
         self._proc = WNDPROC(proc)
+        _CARD_PROCS.append(self._proc)          # a window class outlives its Card: never free its proc
         hinst = k.GetModuleHandleW(None)
-        name = f"cuse-test-card-{id(self)}"
+        # A fresh class name per Card (an id() is reused once a Card is freed, and the old class,
+        # still registered, would call the freed proc: an access violation in a long run).
+        name = f"cuse-test-card-{os.getpid()}-{next(_CARD_NAMES)}"
         cls = WNDCLASSW(lpfnWndProc=self._proc, hInstance=hinst, lpszClassName=name)
         u.RegisterClassW(ctypes.byref(cls))
         self.sw, self.sh = u.GetSystemMetrics(0), u.GetSystemMetrics(1)
