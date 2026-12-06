@@ -11,7 +11,8 @@
     "security": {
       "csp": null,
       "capabilities": [
-        "main"
+        "main",
+        "approval"
       ]
     },
     "withGlobalTauri": true

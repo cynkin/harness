@@ -9,6 +9,7 @@ import pyautogui
 import uiautomation as auto
 from PIL import ImageGrab
 from . import config, marks, timing, vision
+from .native import own
 
 pyautogui.FAILSAFE = True                 # slam the pointer into a corner to abort
 pyautogui.PAUSE = config.INPUT_PAUSE            # see config.INPUT_PAUSE
@@ -50,10 +51,12 @@ def check_unlocked():
         raise ScreenLocked("the screen is locked: no key or click was sent")
 
 
-def _guarded(send):
+def _guarded(send, name=""):
     def guarded(*a, **k):
         check_unlocked()
-        return send(*a, **k)
+        own.check_send(name, a, k)          # never at a cuse window (app-v4.md, Safety)
+        with own.acting():
+            return send(*a, **k)
     guarded.__wrapped__ = send
     guarded.lock_guarded = True
     return guarded
@@ -64,7 +67,7 @@ for _name in ("press", "write", "typewrite", "hotkey", "keyDown", "keyUp", "clic
               "tripleClick", "rightClick", "middleClick", "moveTo", "moveRel", "dragTo", "dragRel",
               "scroll", "hscroll", "mouseDown", "mouseUp"):
     if hasattr(pyautogui, _name) and not getattr(getattr(pyautogui, _name), "lock_guarded", False):
-        setattr(pyautogui, _name, _guarded(getattr(pyautogui, _name)))
+        setattr(pyautogui, _name, _guarded(getattr(pyautogui, _name), _name))
 
 
 def screenshot(attempts=3):
@@ -503,7 +506,9 @@ def reach(x, y, window=None):
     if screen_locked():
         return {"why": "the screen is locked or a secure prompt is up"}
     from . import panel
-    panel.avoid(x, y)                   # always on top: it would take the click
+    panel.avoid(x, y)                   # always on top: it would take the click (moved out of the way first)
+    if own.is_own(own.at_point(x, y)) or (window is not None and own.is_own(window)):
+        return {"why": own.REFUSAL.removeprefix("nothing was sent: "), "own": True}
     try:
         pyautogui.moveTo(x, y)
     except pyautogui.FailSafeException:
@@ -561,10 +566,12 @@ def type_text(text, interval=0.005):
     for n, unit in enumerate(unicode_units(text)):
         if n % 8 == 0:
             check_unlocked()        # it may lock part way through a long text
-        for flags in (KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP):
-            event = _Input(type=1)
-            event.ki = _KeyInput(wVk=0, wScan=unit, dwFlags=flags)
-            ctypes.windll.user32.SendInput(1, ctypes.byref(event), ctypes.sizeof(_Input))
+            own.refuse_keys()       # and a cuse window may come in front: never type into it
+        with own.acting():
+            for flags in (KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP):
+                event = _Input(type=1)
+                event.ki = _KeyInput(wVk=0, wScan=unit, dwFlags=flags)
+                ctypes.windll.user32.SendInput(1, ctypes.byref(event), ctypes.sizeof(_Input))
         if interval:
             time.sleep(interval)
 
@@ -607,14 +614,16 @@ def scan_events(vks, map_vk=None):
 def send_scan_chord(vks, hold=0.03):
     """Press and release virtual keys `vks` (modifiers first) as hardware scan codes."""
     check_unlocked()
+    own.refuse_keys()
     events = scan_events(vks)
     half = len(events) // 2
-    for n, (scan, flags) in enumerate(events):
-        event = _Input(type=1)
-        event.ki = _KeyInput(wVk=0, wScan=scan, dwFlags=flags)
-        ctypes.windll.user32.SendInput(1, ctypes.byref(event), ctypes.sizeof(_Input))
-        if n == half - 1 and hold:
-            time.sleep(hold)        # held a moment: a game polls its keys on its own frame
+    with own.acting():
+        for n, (scan, flags) in enumerate(events):
+            event = _Input(type=1)
+            event.ki = _KeyInput(wVk=0, wScan=scan, dwFlags=flags)
+            ctypes.windll.user32.SendInput(1, ctypes.byref(event), ctypes.sizeof(_Input))
+            if n == half - 1 and hold:
+                time.sleep(hold)    # held a moment: a game polls its keys on its own frame
 
 
 def relative_steps(dx, dy, steps):
@@ -632,10 +641,12 @@ def move_relative(dx, dy, steps=1, pause=0.01):
     """Move the pointer by (dx, dy) mickeys, as a mouse does: what a game that reads raw input
     turns into a look or an aim. Windows' pointer speed applies to the on-screen pointer."""
     check_unlocked()
+    own.refuse_keys()               # a raw move goes to the window in front, as keys do
     for x, y in relative_steps(dx, dy, steps):
-        event = _MouseEvent(type=0)
-        event.mi = _MouseInput(dx=int(x), dy=int(y), mouseData=0, dwFlags=MOUSEEVENTF_MOVE)
-        ctypes.windll.user32.SendInput(1, ctypes.byref(event), ctypes.sizeof(_MouseEvent))
+        with own.acting():
+            event = _MouseEvent(type=0)
+            event.mi = _MouseInput(dx=int(x), dy=int(y), mouseData=0, dwFlags=MOUSEEVENTF_MOVE)
+            ctypes.windll.user32.SendInput(1, ctypes.byref(event), ctypes.sizeof(_MouseEvent))
         if pause:
             time.sleep(pause)
 

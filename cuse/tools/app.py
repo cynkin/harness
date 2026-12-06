@@ -40,6 +40,7 @@ if sys.platform == "win32":
 
     from agent import config as agent_config
     from agent import effects, primitives, surface
+    from agent.native import own
     from agent.native import window as native
     from agent.native.window import Window, process_name
     from agent.web.page import PageChanged
@@ -96,8 +97,9 @@ class Desktop:
 
     # windows
     def top_windows(self) -> list[int]:
-        """Shown top-level windows that own themselves, the top one first."""
-        return list(surface._top_windows())
+        """Shown top-level windows that own themselves, the top one first. cuse's own windows
+        (its approval, its panel, its main window) are never listed (app-v4.md, Safety)."""
+        return [h for h in surface._top_windows() if not own.is_own(h)]
 
     def windows_of(self, pid: int) -> list[int]:
         """Every shown top-level window of process `pid`, owned or not, the top one first."""
@@ -411,6 +413,8 @@ def _guard(ctx: Context, hwnd: int) -> ToolResult | None:
                        "it. Call ask_user.", "secure_desktop")
     if not hwnd:
         return None
+    if own.is_own(hwnd):
+        return _refuse(own.REFUSAL)             # app-v4.md, Safety: never cuse's own windows
     if not DESKTOP.exists(hwnd):
         return _refuse("That window has closed: call app_list.")
     if DESKTOP.elevated(DESKTOP.pid(hwnd)) and not _elevated_route(ctx, hwnd):

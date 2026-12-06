@@ -9,6 +9,7 @@ import { toast, refreshInfo, closeSettings, setTheme, setFrame, setLayout, setRe
 import { skeleton, errorBox } from './run.js';
 import { showResult, openDiagnostics } from './sheets.js';
 import { qrMatrix } from '../vendor/qrcode.js';
+import { byHand, confirmByHand, editedByHand } from '../ui/gesture.js';
 
 const SECTIONS = [
   ['models', 'Models and keys', 'cpu'], ['permissions', 'Permissions', 'shield'], ['signins', 'Sign-ins', 'key'], ['devices', 'Devices', 'globe'], ['channels', 'Channels', 'send'], ['trust', 'Trust', 'shield'], ['limits', 'Limits', 'gauge'],
@@ -260,7 +261,7 @@ function ruleList(items, label) {
   const list = h('ul', { class: 'rules' });
   const add = (v = '', focus = false) => {
     const input = h('input', { class: 'input mono', type: 'text', value: v, spellcheck: 'false', 'aria-label': `${label} rule` });
-    const li = h('li', null, input, iconButton('x', `Remove rule ${v}`, () => li.remove()));
+    const li = h('li', null, input, iconButton('x', `Remove rule ${v}`, (ev) => { if (byHand(ev.currentTarget)) li.remove(); }));
     list.append(li);
     if (focus) input.focus();
   };
@@ -349,17 +350,21 @@ async function limits() {
     const v = valueOf(l);
     if (l.unit === 'switch') {
       return h('input', { type: 'checkbox', role: 'switch', class: 'switch', checked: Number(v) !== 0, 'aria-label': l.text,
-        onchange: (ev) => change(l, ev.target.checked ? 1 : 0) });
+        onchange: (ev) => (editedByHand(ev.target) ? change(l, ev.target.checked ? 1 : 0) : paint()) });
     }
     if (l.unit === 'choice') {
-      return h('select', { class: 'input', 'aria-label': l.text, onchange: (ev) => change(l, ev.target.value) },
-        l.choices.map((c) => h('option', { value: c, selected: c === v }, c)));
+      // Not a native <select>: its list is a separate window the page cannot see a press in, so a
+      // program's pick could ride the person's opening click (gesture.js). Saved by Save only.
+      const pick = createSelect(l.text, l.choices.map((c) => [String(c), String(c)]), String(v), { cls: 'input' });
+      pick.addEventListener('change', () => change(l, pick.value));
+      return pick;
     }
     const isFloat = l.type === 'float';
     return h('input', { class: 'input num', type: 'number', min: '0', step: isFloat ? 'any' : '1', value: String(v), 'aria-label': l.text,
       onchange: (ev) => {
         const n = isFloat ? parseFloat(ev.target.value) : parseInt(ev.target.value, 10);
-        if (Number.isNaN(n)) { ev.target.value = String(valueOf(l)); return; }
+        // A program's change is put back, never staged (staging repaints it as the page's own value).
+        if (Number.isNaN(n) || !editedByHand(ev.target)) { ev.target.value = String(valueOf(l)); return; }
         change(l, n);
       } });
   };
@@ -372,7 +377,7 @@ async function limits() {
   }
 
   function row(l, plain = false) {
-    const reset = button('Reset', () => { if (l.set) edits[l.key] = null; else delete edits[l.key]; paint(); }, { kind: 'quiet' });
+    const reset = button('Reset', (ev) => { if (!byHand(ev.currentTarget)) return; if (l.set) edits[l.key] = null; else delete edits[l.key]; paint(); }, { kind: 'quiet' });
     const unit = UNIT_WORDS[l.unit] || '';
     const r = h('div', { class: 'limit-row lim-row', dataset: { k: l.key } },
       h('div', null,
@@ -443,7 +448,8 @@ async function limits() {
       paint(); await refreshInfo(); toast('Limits saved. They apply from the next run.');
     } catch (e) { fail(e); }
   }, { kind: 'primary' });
-  const resetAll = button('Reset all', () => {
+  const resetAll = button('Reset all', (ev) => {
+    if (!byHand(ev.currentTarget)) return;            // staging a change is the person's press too
     for (const x of rows) { if (x.l.set) edits[x.l.key] = null; else delete edits[x.l.key]; }
     paint();
   }, { kind: 'quiet' });
@@ -1020,7 +1026,7 @@ function deviceRow(d, kinds, reload) {
         d.password.set ? button('Clear', act(() => del(`/api/devices/${enc(d.id)}/password`), 'Phone password cleared'), { kind: 'quiet small' }) : null,
         d.password.locked ? button('Turn risky answers on again', act(() => post(`/api/devices/${enc(d.id)}/password/unlock`), 'Turned on'), { kind: 'quiet small' }) : null)),
     h('div', null, h('p', { class: 'small muted' }, 'Kinds this phone may allow with its password:'), h('div', { class: 'row' }, kindBoxes)),
-    h('div', { class: 'row' }, button('Remove', act(async () => { if (confirm(`Remove ${d.name}? It is cut off at once.`)) await del(`/api/devices/${enc(d.id)}`); }, ''), { kind: 'quiet small danger' })));
+    h('div', { class: 'row' }, button('Remove', act(async () => { if (confirmByHand(`Remove ${d.name}? It is cut off at once.`)) await del(`/api/devices/${enc(d.id)}`); }, ''), { kind: 'quiet small danger' })));
 }
 
 // --- Channels (docs/designs/reach.md 2): Telegram, set only here. The token goes in only. ---

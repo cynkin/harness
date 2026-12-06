@@ -16,6 +16,8 @@ from __future__ import annotations
 import ctypes
 from ctypes import wintypes as w
 
+from . import own
+
 WM = {"left": (0x0201, 0x0202, 0x0203, 0x0001), "right": (0x0204, 0x0205, 0x0206, 0x0002),
       "middle": (0x0207, 0x0208, 0x0209, 0x0010)}
 CWP_SKIPINVISIBLE = 0x0001
@@ -57,6 +59,7 @@ def post_click(x: int, y: int, button: str = "left", count: int = 1) -> int:
     h, (cx, cy) = deepest(x, y)
     if not h:
         return 0
+    own.refuse_window(h)                                # never a cuse window (app-v4.md, Safety)
     down, up, dbl, mk = WM[button]
     u, lp = _u(), lparam(cx, cy)
     u.PostMessageW(h, 0x0200, 0, lp)                    # WM_MOUSEMOVE: hover state, as a pointer would
@@ -70,9 +73,12 @@ def uia_at(x: int, y: int):
     """The UI Automation element at screen point (x, y) and the pattern that acts on it:
     (element, "invoke" | "toggle" | "select") or (element, "") when none does."""
     import uiautomation as auto
+    own.refuse_point(x, y)
     el = auto.ControlFromPoint(int(x), int(y))
     if el is None:
         return None, ""
+    if own.is_own(getattr(el, "NativeWindowHandle", 0)) or own.own_pid(getattr(el, "ProcessId", 0)):
+        raise own.OwnWindow()
     for name, getter in (("invoke", "GetInvokePattern"), ("toggle", "GetTogglePattern"),
                          ("select", "GetSelectionItemPattern")):
         try:
@@ -84,7 +90,9 @@ def uia_at(x: int, y: int):
 
 
 def click(x: int, y: int, button: str = "left", count: int = 1) -> str:
-    """The click at (x, y) on this thread's desktop; the route taken: "uia" or "posted", or ""."""
+    """The click at (x, y) on this thread's desktop; the route taken: "uia" or "posted", or "".
+    Raises own.OwnWindow, sending nothing, when the point is on a cuse window."""
+    own.refuse_point(x, y)
     if button == "left" and count == 1:
         try:
             el, how = uia_at(x, y)

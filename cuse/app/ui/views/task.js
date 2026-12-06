@@ -13,6 +13,7 @@ import { readLayout, writeLayout } from '../ui/layout_store.js';
 import { md } from '../ui/markdown.js';
 import { openShortcuts } from '../ui/shortcuts.js';
 import { get, post, enc } from '../api.js';
+import { armKey } from '../ui/gesture.js';
 import { summarize } from '../summary.js';
 import { toast, loadRun, refreshSessions, openSettings, togglePinnedSession, openTask, openNewTask } from '../app.js';
 import { confirmSheet, openPreview, sheet } from './sheets.js';
@@ -667,7 +668,7 @@ function editPrompt(text, done) {
       h('p', { class: 'muted small' }, 'A new branch is made from just before this prompt and runs the edited one. This conversation is kept; files it changed are not put back.'),
       ta, h('div', { class: 'sheet-foot' }, h('span', { class: 'spacer' }), button('Cancel', () => s.close(), { kind: 'quiet' }), run)),
   });
-  ta.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); run.click(); } });
+  ta.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); armKey(ev, run); run.click(); } });
   setTimeout(() => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }, 50);
 }
 
@@ -957,7 +958,7 @@ function dock() {
   const sync = () => { send.classList.toggle('live', !!ta.value.trim()); };
   ta.addEventListener('input', () => { grow(); sync(); });
   ta.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); submit(); }
+    if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); armKey(ev, ta); submit(); }
     else if (ev.key === 'Escape' && !ev.isComposing) { ev.preventDefault(); ta.blur(); }   // Esc leaves the field; the text stays
   });
   let busy = false;

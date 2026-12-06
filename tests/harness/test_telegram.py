@@ -247,6 +247,48 @@ def test_an_allowed_approval_reaches_the_approver_once(make):
     wait_for(lambda: any(m == "editMessageReplyMarkup" for m, _ in c.fake.calls))     # buttons taken off
 
 
+def test_no_yes_is_taken_while_the_agent_drives_this_pcs_input(make, monkeypatch):
+    """The agent could press a signed-in Telegram on this PC with its input tools (app-v4.md,
+    Safety): while its input is sent, and for AGENT_QUIET seconds after, only "No" is taken."""
+    from agent.native import own
+    c = make([reply(PLAN), reply(("act", {"text": "go"})), reply(done())], gate=KindGate("message"))
+    sid = c.call("POST", "/api/sessions", {"goal": "act"})[1]["id"]
+    req, msg = _approval(c, sid)
+    labels = dict(buttons(msg))
+    with own.acting():
+        pass                                                           # the agent just sent input
+    assert tg.agent_acting()
+    c.fake.press(labels["Allow once"], message_id_of(c.fake, msg))
+    wait_for(lambda: any(a["text"] == tg.AGENT_ACTING for a in c.fake.acks()))
+    assert c.h.runs.requests.body(req["id"]) is not None                # still open
+    assert any(r["action"] == "refused: the agent was using the PC's input" for r in log_rows(c))
+    c.fake.press(labels["No"], message_id_of(c.fake, msg))             # "No" is always taken
+    assert _act_ok(c, sid) is False
+
+
+def test_no_yes_is_taken_just_after_any_program_sent_input(make):
+    """Should-fix 5: not only the agent's input tools. A shell script's SendInput or a delayed
+    click on Telegram Desktop is marked injected by Windows, and the answer guard's hooks see it."""
+    from cuse.app.answer_guard import AnswerGuard
+
+    class Own:
+        def is_own(self, hwnd, panel=True):
+            return False
+
+        def busy(self):
+            return False
+    c = make([reply(PLAN), reply(("act", {"text": "go"})), reply(done())], gate=KindGate("message"))
+    guard = AnswerGuard(own=Own())
+    c.app.answer_guard = guard
+    guard.record(True, 99, "mouse")                                  # a program clicked somewhere
+    sid = c.call("POST", "/api/sessions", {"goal": "act"})[1]["id"]
+    req, msg = _approval(c, sid)
+    c.fake.press(dict(buttons(msg))["Allow once"], message_id_of(c.fake, msg))
+    wait_for(lambda: any(a["text"] == tg.AGENT_ACTING for a in c.fake.acks()))
+    assert c.h.runs.requests.body(req["id"]) is not None
+    c.h.runs.stop(sid)
+
+
 def test_a_button_from_another_message_is_refused(make):
     c = make([reply(PLAN), reply(("act", {"text": "go"})), reply(done())], gate=KindGate("message"))
     sid = c.call("POST", "/api/sessions", {"goal": "act"})[1]["id"]

@@ -112,6 +112,8 @@ class App:
         self.devices = None                         # paired phones and the remote listener (remote.for_app)
         self.remote = None
         self.telegram = None                        # the Telegram channel (channels.for_app), off by default
+        self.answer_guard = None                    # answer_guard.for_app() in the real app (app-v4.md, Safety)
+        self.url_token = True                       # ?token= on the stream; False under the shell (--header-token-only)
 
     def config(self):
         return self.runs.config()
@@ -180,7 +182,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _token_ok(self, query: dict, stream: bool) -> bool:
         given = self.headers.get("X-Cuse-Token") or ""
-        if not given and stream:
+        if not given and stream and getattr(self.app, "url_token", True):     # off under the desktop shell
             given = (query.get("token") or [""])[0]
         return bool(given) and hmac.compare_digest(given.encode(), self.app.token.encode())
 
@@ -280,6 +282,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._error(404, f"No such route: {method} {url.path}")
             fn, params = route
             body = self._body() if method in ("POST", "PUT") else {}
+            guard = getattr(self.app, "answer_guard", None)
+            if guard is not None and (why := guard.refuse_request(method, url.path, body, self.headers.get("X-Cuse-Press"), self.app)):
+                return self._error(409, why)    # app-v4.md, Safety: answers and gate writes need the person's press
             result = fn(self.app, body=body, query=query, **params)
             if isinstance(result, Raw):
                 return self._send(200, result.body, result.kind, result.headers)

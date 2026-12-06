@@ -255,6 +255,24 @@ Tauri window (360×120, bottom right of the screen the window is on) shows the s
 appears within 300 ms with `--spring-bouncy`. Answering there answers the request; clicking
 its body brings cuse to the front. It closes when the request is answered anywhere.
 
+*Built 4 Dec (job 7).* How it works:
+- The shell (`desktop/src-tauri/src/main.rs`) makes the window hidden at start, so showing it
+  costs no WebView start: label `approval`, title "cuse approval", `overlay.html` from the same
+  server, always on top, out of the taskbar, `WS_EX_NOACTIVATE` (it never takes the focus, so a
+  key typed elsewhere never lands in it; it has no keyboard answers: keys work in the main
+  window) and content-protected (left out of screen captures, the agent's screenshots included).
+- The page (`ui/overlay.js`) follows `/api/stream` itself and emits `cuse-overlay-want` true while
+  any run has an open request. The shell shows the window (bottom right of the work area of the
+  monitor the main window is on, 16 px in, `SWP_NOACTIVATE`) while that is true **and the main
+  window is not focused**, and hides it otherwise: it also hides when cuse comes to the front and
+  shows again if cuse loses the focus with a request still open. A click on the body emits
+  `cuse-overlay-front`. Its only IPC is `capabilities/approval.json` (emit events).
+- The card: amber dot, the card's title, the exact target in one mono line, Allow once / Allow
+  for this run / No (no Always). A question shows its first line and up to three short options as
+  buttons, else "Answer in cuse"; "Don't answer" either way. More than one request: "+n".
+- `?preview=approval|question|choices` draws a sample with no server (screens in
+  `docs/screens/app-v4-job7/`). The development window (pywebview) has no overlay.
+
 ## Safety
 
 - The overlay answers only through `POST /api/requests/{rid}`, exactly as the card does today.
@@ -263,6 +281,149 @@ its body brings cuse to the front. It closes when the request is answered anywhe
   must not be able to click its own approval. If `agent/native` does not already refuse cuse's
   own windows, it must, and this job is tier 1 (Fable), reviewed before commit.
 - With no one to answer, the answer stays no, as today.
+
+**Self-input refusal, as built (job 7, two reviews).** The design above named only the target
+refusal; the rest was designed in job 7. Five layers, each enough for some routes, none relied on
+alone:
+1. **The device layer refuses cuse's windows** (`agent/native/own.py`). A cuse window is one whose
+   top-level window (or its owner) belongs to the server process, a process it claimed (the shell,
+   `--parent-pid`, kept in `CUSE_OWN_PIDS` for the helpers it starts), the cuse panel, or a
+   WebView2 process one of those started. By the process only: a title can be copied by anyone (an
+   Explorer window on a folder named cuse). The panel's pid comes from panel.json, a file under
+   RUNS_DIR that a program the agent runs could write: it counts only for a cuse executable
+   (python, pythonw, cuse, cuse-server) that started before the file was written, and only for
+   refusing. The answer guard leaves the panel out (`is_own(..., panel=False)`), so a forged file
+   can make the agent refuse more, never make a press count. (The app server does not start the
+   panel, so it cannot record the pid itself.) Refused before anything is sent: every pyautogui
+   press at a point on one (or where the pointer is), keys and typing and raw moves while one is in
+   front (`type_text`, `send_scan_chord`, `move_relative`, pyautogui keys), `primitives.reach`
+   (after `panel.avoid` has moved the always-on-top panel out of the way, so the panel itself does
+   not refuse every click under it), posted clicks and UI Automation at a point
+   (`native/posted.py`), any `native.Window` for one, the app tools' `_guard`; and they are left out
+   of `Desktop.top_windows` (app_list, the screen tools). A bare move is let through (it presses
+   nothing).
+2. **The overlay is out of screen capture** and never activated, so the agent cannot see it to aim
+   at, and keys cannot reach it.
+3. **The server takes a guarded request from a window only after the person's own press on the
+   control that sent it** (`cuse/app/answer_guard.py`, the real app only: `__main__.guard_answers`).
+   - *Guarded* (`needs_press`), derived from the phone's classes (`phone_router.CLASSES`) so the two
+     lists cannot drift: `POST /api/requests/{rid}` (answers), and every write whose phone class is
+     "password" or "laptop": keys, sign-ins, policy, settings (except a body of only `{"ui": ...}`,
+     the page saving its layout), limits, trust, Telegram, plugins, presets, every `/api/devices*`
+     route (remote access, pairing, device level and password), and any route nobody classified
+     yet (`/api/policy/free` from the free-mode branch included: it lands as "laptop"). Not
+     guarded, each with why (`EXEMPT`): the folder dialog, Show in Explorer, and the research
+     pane's own view and search. A test fails when a "password" or "laptop" write is neither
+     guarded nor exempt. The routes the phone judges per request (starting, resuming or following
+     up a run, adding a workspace, branching from a prompt) are guarded when the phone's own class
+     function (`_starts_with_risk`, `_workspace_class`, `_from_prompt_class`), called on this very
+     body, says anything but open: the administrator or sign-ins tick, goal mode, a folder outside
+     the workspaces, a run that kept such options. At the window, a start with the bot-checks tick
+     or a profile (which can bring goal mode or looser limits) is guarded too: the phone drops the
+     tick and checks a profile's effect later, the desktop has no such later check (fourth
+     review). A plain start stays free (third review, S6).
+   - *The page's press*: the page sends a guarded write only with the `X-Cuse-Press` header
+     ("mouse:<ms>" or "key:<ms>"), which `api.js` adds to every write a handler sends while the
+     press that ran it is live (layer 4). No header, no write. "any:<ms>" (the answer in a dialog
+     the press opened) is taken only for removing a device (`DELETE /api/devices/{did}` after
+     "Remove …?") and adding the workspace the folder dialog gave (`ANY_OK`); never for a write
+     that widens the gate.
+   - *The hooks' press*: low-level hooks record each button and key press, whether Windows marked
+     it injected, and its window. Among the presses on a cuse window in the last 3 s, the latest
+     must be of the page's kind, no older than the page says (plus 1 s for delivery), not injected,
+     and not already used: one press carries one guarded request. Never while the agent's own input
+     is being sent (`own.busy()`).
+   - Refused: 409, nothing changes, a request stays open; the person presses again. So a script the
+     agent runs that sends keys or clicks (injected), posts messages or drives UI Automation (no
+     press, or no press bound to that control) can neither answer nor widen the gate. Hooks that
+     fail to start refuse every guarded request (fail closed: no answer is no).
+   - Dropped hooks: Windows removes a low-level hook that is slow to return without a word. The
+     hooks stamp each event with their own `GetTickCount` (never the event's time field, which the
+     sender of input sets); each check compares that with `GetLastInputInfo`. If Windows saw input
+     the hooks missed (by more than 1.5 s), the old pump is told to quit (it unhooks both), the hooks
+     are set again (serialised, at most once in 10 s) and this request is refused ("press once
+     more"); if they cannot be set, the guard reports that it is not watching.
+   - Phone answers do not pass here (their own proof). Telegram takes no answer but "No" while the
+     agent's input tools are sending, or while any program sent a click or key anywhere on this PC
+     (Windows' injected flag, seen by the hooks), within 10 s (`channels/telegram.py`,
+     `agent_acting`).
+   - Cost: input from assistive programs that inject it (on-screen keyboard, voice control) is
+     refused too; such a person answers from the phone.
+4. **The page binds each press to one control, where it cannot have been steered**
+   (`ui/ui/gesture.js`; third review). A press is:
+   - a trusted `pointerdown` on the control (or inside it, or on its label), only after the pointer
+     rested on that control for 300 ms, with the control's box (`getBoundingClientRect`) where it
+     was when the pointer came onto it, and the window (`screenX`, `screenY`, size) not moved,
+     resized, shown or focused in the last 600 ms (polled every 100 ms and checked at each press).
+     A control that comes to a still pointer (a card that appears, a layout shift: the pointer's
+     screen point has not changed) needs 600 ms of rest instead of 300 (fourth review). A program
+     that slides the overlay, a card or the window under a still pointer gets nothing from the
+     next click. The shell also puts the overlay back the moment it is moved or resized
+     (`repin_overlay` on `WindowEvent::Moved` and `Resized`);
+   - or the app's own key handler arming that very control inside a trusted keydown (`armKey`:
+     keys 1–4 on the run's card, Ctrl+Enter in a question's box or to send from a prompt, Enter in
+     "Other…", the composer and the goal box), and only while the focus is where the person put
+     it: a focus move neither the page's own `focus()` nor a pointer press (within 300 ms) made
+     (UI Automation SetFocus, a window switch) stops keys counting until the next pointer press.
+     Enter and Space on a focused button never count: a program could move the focus onto Allow
+     and let the person's Enter through. The custom lists (`ui/select.js`) pick by a bound press
+     on the option, or by Enter or Space while keys count.
+   The trusted click, change or submit that follows on that control makes the press live for the
+   handler it runs; a trusted click, change or input with no bound press (a UI Automation Invoke,
+   Toggle or value set; the person typing in another box) kills it. A native `<select>`'s change
+   never makes a press live (its list is a window of its own where no press is seen); guarded
+   settings use the custom list and are sent only by an explicit Save. So when the person types in
+   the chat box or clicks elsewhere and a script Invokes Save at that moment, Save's write carries
+   no press. The page's own synthetic events (a custom select's change) leave it as it is. The
+   answer cards also check `byHand(button)` (once per press); the overlay is pointer only. A
+   `confirm` dialog's yes (device removal) is the press its write carries (`confirmByHand`).
+   *Fields*: every field keeps the value the page set (the value, checked and selectedIndex
+   setters are wrapped) or the person's own typing or press made. When a write is sent, every
+   field in the sending control's section, card, form or dialog must still hold that value (one
+   never touched: its default value); one a program changed, with an event or with none
+   (UI Automation's SetValue), makes the header "tampered" and the server refuses. The limits,
+   which stage an edit and repaint, put back a change the person did not make (`editedByHand`).
+   Buttons that stage a change a later Save sends (Remove rule, a limit's Reset, Reset all) act
+   only on the person's own press (`byHand`), so an Invoke cannot drop a Never-allow rule that the
+   person's next Save would then send.
+   An answer box a program filled is emptied (`guardField`), and a choice a program ticked is
+   undone.
+5. **The token is in no URL** (fixed after the first review). WebView2 writes every address it
+   opens to its History and Cache on disk, where any program the agent runs could read it. The
+   shell opens `http://127.0.0.1:<port>/` and `/overlay.html` with no query; an initialization
+   script (main frame, cuse's origin only) hands the token to the page as `__CUSE_TOKEN__`, which
+   `api.js` takes and deletes; every call and the event stream (a `fetch` stream, not
+   `EventSource`) send it in the `X-Cuse-Token` header. The shell starts the server with
+   `--header-token-only`, so a token in a query is refused. At each start the shell removes
+   WebView2's History, Visited Links, Top Sites, Favicons, the session files and the Cache and Code
+   Cache folders (`clear_traces`; one it cannot remove is written to `shell.log` beside
+   `server.log`), which also removes the tokens older builds left there. The development window
+   (pywebview), tests and the phone keep `?token=` or their own transport.
+
+Not covered:
+- The terminal interface's approvals (out of scope here).
+- The agent reading the token from the server's or the shell's memory, or from the development
+  window's URL (the pywebview window still uses `?token=`; it is for development only).
+- The agent setting WebView2's environment variables (remote debugging) for the shell's next start.
+- Telegram driven through the agent's own browser (CDP) or UI Automation: no input is sent, so
+  `injected_recently` (and the agent's input tools) do not catch it, and such a "No" or a plain yes
+  for a kind that is not risky goes through. Telegram still never takes "always" or "this run",
+  nor any risky kind.
+- Keyboard messages a program posts to the page's window (`PostMessage` of WM_KEYDOWN) reach no
+  hook; the keys rule above (focus where the person put it, no Enter or Space on buttons) is all
+  that stands there.
+- Costs to keyboard users: Enter and Space on a focused button no longer answer or save (click,
+  or keys 1–4 and Ctrl+Enter); after a window switch or a Tab move, keys count again only after a
+  click in the window; a press needs the pointer to rest 300 ms on the control, and none counts
+  for 600 ms after the window moved or showed (a quick click right after is refused; press again).
+- With "Allow administrator commands", the admin helper could install a virtual input driver whose
+  input Windows does not mark injected. The gate asks before such an install; the guard cannot
+  tell it apart.
+- The Linux development window has no guard (`answer_guard.for_app` returns None off Windows:
+  confirmed); the Linux app answers only from its own window and the phone.
+- Touch and pen input reach the hooks as mouse input; the secure desktop (lock screen, UAC) hides
+  input from the hooks, so the first request after unlocking may be refused once and re-hooked.
+  Dictation and autofill change a field with no key: the field then counts as set by a program.
 - Undo in Changes uses the existing `POST /api/sessions/{id}/undo`; it asks before undoing more
   than one change.
 
@@ -313,6 +474,13 @@ its body brings cuse to the front. It closes when the request is answered anywhe
    when a frame carries `pointer {x, y, click, typing}`; `pane.py` does not send it yet (the dev
    mock does). Hiding the module stops its arrival (kept in browser storage, `cuse.screen.hidden`).*
 7. **Floating approval (Fable).** The Tauri window and the self-input refusal (Safety).
+   *Built 4 Dec: Python, page and tests run; the shell passes `cargo check` but was not built
+   or run as an app. Test: `tests/harness/test_floating_approval.py`. Review fixes the same day:
+   no token in any URL, keys bound to their button, gate writes guarded, one press one request,
+   dropped hooks detected, Telegram quiet while the agent acts (Safety, layers 3 to 5). Second
+   review: the guarded list derived from the phone's classes, the page's press bound to the
+   control and to the hooks' press (X-Cuse-Press), fields a program set spoil writes, re-hooks
+   safe, the panel never makes a press count.*
 8. **Clean-up (Haiku, then Sonnet).** Delete dead CSS and views; `ui_token_lint.py --all`
    reports zero raw values outside `tokens.css`.
 

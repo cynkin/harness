@@ -4,6 +4,7 @@
 // Keyboard: Enter, Space, Alt+Down or Up/Down open; Up/Down/Home/End move; letters jump (type-ahead);
 // Enter or Space picks; Esc or Tab closes without a change. ARIA: button + listbox + options.
 import { place, layer, onOutside, typeahead } from './pop.js';
+import { byHand, keysOk } from './gesture.js';
 
 let seq = 0;
 
@@ -63,7 +64,7 @@ export function createSelect(label, options, value, opts = {}) {
       li.append(t);
       if (o.hint) { const s = document.createElement('span'); s.className = 'sel-opt-hint'; s.textContent = o.hint; li.append(s); }
       li.addEventListener('pointermove', () => mark(i, false));
-      li.addEventListener('click', () => pick(i));
+      li.addEventListener('click', () => { if (byHand(li)) pick(i); });   // a program's Invoke picks nothing (gesture.js)
       pop.append(li);
     });
     pop.addEventListener('keydown', keys);
@@ -108,7 +109,7 @@ export function createSelect(label, options, value, opts = {}) {
     else if (k === 'ArrowUp') mark(active - 1);
     else if (k === 'Home' || k === 'PageUp') mark(0);
     else if (k === 'End' || k === 'PageDown') mark(list.length - 1);
-    else if (k === 'Enter' || k === ' ') pick(active);
+    else if (k === 'Enter' || k === ' ') { if (keysOk()) pick(active); }   // not after a focus move nobody made
     else if (k === 'Escape') { ev.stopPropagation(); close(true); }
     else if (k === 'Tab') { close(false); return; }
     else {
@@ -122,7 +123,7 @@ export function createSelect(label, options, value, opts = {}) {
   btn.addEventListener('click', () => (pop ? close(true) : open()));
   btn.addEventListener('keydown', (ev) => {
     if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') { ev.preventDefault(); open(); }
-    else if (!pop && ev.key.length === 1 && /\S/.test(ev.key) && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+    else if (!pop && keysOk() && ev.key.length === 1 && /\S/.test(ev.key) && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
       // Type-ahead on the closed control changes the value, as a native select does.
       const i = find(ev.key, list, list.findIndex((o) => o.value === cur), (o) => o.label);
       if (i >= 0) { ev.preventDefault(); if (list[i].value !== cur) { cur = list[i].value; draw(); btn.dispatchEvent(new Event('change', { bubbles: true })); } }

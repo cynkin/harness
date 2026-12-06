@@ -4,6 +4,7 @@
 import { BROWSERS } from './settings.js';
 import { h, clear, button, shortModel } from '../dom.js';
 import { get, post } from '../api.js';
+import { afterDialog, armKey } from '../ui/gesture.js';
 import { slashMenu, attachments } from '../ui/compose.js';
 import { icon } from '../icons.js';
 import { state, MODES, MODE_CHIP, promptGlyph } from '../store.js';
@@ -117,7 +118,7 @@ export function renderHome(root, goal = null) {
   async function addWorkspace() {
     const back = shownWs;
     let path = '';
-    try { ({ path } = await post('/api/pick-folder', { start: '' })); } catch (e) { toast(e.message, 'error'); }
+    try { ({ path } = await afterDialog(post('/api/pick-folder', { start: '' }))); } catch (e) { toast(e.message, 'error'); }
     if (!path) { drawWorkspaces(back); return; }
     const name = path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path;
     try {
@@ -155,7 +156,7 @@ export function renderHome(root, goal = null) {
   goalEl.addEventListener('input', () => { writeDraft(goalEl.value); grow(); });
   // Enter sends, Shift+Enter is a new line (app-v4.md, section 4). The "/" menu takes Enter first.
   goalEl.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); go(); }
+    if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); armKey(ev, goalEl); go(); }
     else if (ev.key === 'Escape' && !ev.isComposing) { ev.preventDefault(); goalEl.blur(); }
   });
   goalEl.addEventListener('focus', () => box.classList.add('focused'));
@@ -221,7 +222,7 @@ const short = shortModel;
 // workspace, which is then selected on the New task screen.
 export async function openNewWorkspace() {
   let path = '';
-  try { ({ path } = await post('/api/pick-folder', { start: '' })); } catch (e) { toast(e.message, 'error'); return; }
+  try { ({ path } = await afterDialog(post('/api/pick-folder', { start: '' }))); } catch (e) { toast(e.message, 'error'); return; }
   if (!path) return;
   const name = path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path;
   try {
