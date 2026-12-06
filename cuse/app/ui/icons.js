@@ -91,3 +91,11 @@ export function icon(name, cls = '') {
 }
 
 export const ICONS = Object.keys(P);
+
+/** The cuse mark (docs/designs/app-site-design.md, section 2): a solid left half disc and an
+ * outlined right half, raised apart. In currentColor (--mark). */
+export function logo(cls = 'logo') {
+  const t = document.createElement('template');
+  t.innerHTML = `<svg class="${cls}" viewBox="8 8 92 92" width="18" height="18" aria-hidden="true" focusable="false"><path d="M48 18A36 36 0 0 0 48 90Z" fill="currentColor"/><path d="M56 13.5A33 33 0 0 1 56 79.5Z" fill="none" stroke="currentColor" stroke-width="7"/></svg>`;
+  return t.content.firstChild;
+}

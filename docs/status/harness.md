@@ -774,3 +774,50 @@ slider run said done with Solved as its last title, not Saved.
   model run in the full-screen window (the shots used a throwaway home with no real key).
   The Claude Code hooks now run through `.claude/hooks/py.sh`, which finds a real Python (this
   checkout's or the main checkout's `.venv`, then `py -3`) instead of the Store's `python3` alias.
+## 6 Dec 2026: the app in the website's look (`docs/designs/app-site-design.md`)
+
+- **Built:** `tokens.css` takes the design system's palette (warm near-black / cream), JetBrains
+  Mono for all text and Silkscreen for the wordmark (both in `ui/fonts/`, no network), violet for
+  the running state, focus, selection, links, the prompt glyph and the primary button. The sidebar
+  shows the new mark beside the pixel wordmark; the window and installer icons are the new mark;
+  the window's pre-paint colour is `#0c0a0e`. The New task screen has the site's 28 px grid with the
+  pixel trail behind it (`ui/grid.js`) and the type-to-pixel run above the question
+  (`views/hero.js`, once per app start; reduced motion shows the end frame). Two frame styles,
+  Steps (default) and Frames, switch in Settings > Appearance > Style (`cuse.frame`).
+- **Owner's choices:** mockups `design-system/mockups/app-1/` (A, B, C; A and B built to compare),
+  `mockups/app-2/` (three new layouts; v4's layout kept).
+- **Checked:** every mock state (empty, running, needs you, question, done, long, failed,
+  settings) in dark and light, Steps and Frames, with `cuse/app/ui/dev/shoot.py --app` (seeded
+  hidden browser; failed sign-in counter 0 throughout). Raw values outside tokens: 110 to 78.
+  `cargo check` of the shell passes.
+- **Not checked:** the Screen module live and on the stage, a paused task (the mock has none),
+  the 375 px phone width, and the built installer. JetBrains Mono is the site's Latin subset: other
+  scripts and some symbols fall back to Cascadia Mono.
+- **Decided (6 Dec):** Frames is the default; Steps stays an option in Settings > Appearance > Style.
+- **Rail layout, to try (6 Dec, section 4b):** Settings > Appearance > Layout switches Sidebar and
+  Rail (`cuse.layout`). Rail folds the sidebar into a row of task tabs, sets the title at 44 px and
+  puts step rows on a rail with square nodes. Shot in every mock state, dark and light, Steps and
+  Frames (`shoot.py --layouts rail`). Not checked in a desktop window (the window buttons move to
+  the tab row there). In Rail, pin and remove are not on the tabs (Ctrl K and the task's menu).
+- **Fixed (6 Dec):** the start-screen run drew a heap of letters at launch (it measured text under
+  `html.booting`, where widths are 0; it now waits until laid out). The profile row in the sidebar
+  footer is gone (it only opened Settings).
+
+## 6 Dec 2026: scheduled tasks in the app (`docs/designs/scheduled-app.md`)
+
+- **Built:** Scheduled is a place of its own (`views/scheduled.js`): the list with on/off switches,
+  how each repeats, its mode, workspace, last result (amber when it refused something) and next
+  run; the open schedule with Run now, Edit, Turn off, Delete and its past runs; the New/Edit form
+  (Once, Hourly, Daily, Weekdays, Weekly with a day; mode never goal; workspace; active hours;
+  battery; first-run preview); the empty page with three ideas; one switch to pause all scheduled
+  runs. New task has a Schedule link that opens the form with the typed goal, mode and workspace.
+  Server: `POST/PUT/DELETE /api/schedules`, `POST /api/schedules/{id}/enabled`,
+  `GET/PUT /api/schedule-pause`; the list gains `when`, `next` and `last`. All new routes are
+  laptop-only in the phone router. `cuse/schedule.py`: `add(run_at=, day=)`, `update`, `next_run`;
+  weekly schedules name their day (Windows now gets `/d`; before, it ran on the weekday it was made).
+- **Checked:** `tests/harness/test_schedule_app.py` (functions, routes, phone classes; no system
+  task); the whole flow in the mock (create weekly, edit to once, off, pause, delete, Run now, the
+  New task link); screenshots of list, form and empty in dark and light, Frames and Steps
+  (`design-system/mockups/app-3/built/`).
+- **Not checked:** a real Windows task made from the app (the routes call the same `install` the
+  CLI uses, which is tested), and the CLI has no `--day` yet (weekly from the CLI is Monday).

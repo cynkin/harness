@@ -5,7 +5,7 @@ import { h, clear, button, iconButton, copyText } from '../dom.js';
 import { icon } from '../icons.js';
 import { state, set, on, MODES, GLYPHS } from '../store.js';
 import { get, put, post, del, enc } from '../api.js';
-import { toast, refreshInfo, closeSettings, setTheme, setReduceMotion, setGlyph } from '../app.js';
+import { toast, refreshInfo, closeSettings, setTheme, setFrame, setLayout, setReduceMotion, setGlyph } from '../app.js';
 import { skeleton, errorBox } from './run.js';
 import { showResult, openDiagnostics } from './sheets.js';
 import { qrMatrix } from '../vendor/qrcode.js';
@@ -527,8 +527,8 @@ function workspace() {
 function appearance() {
   const choices = [
     ['system', 'Use system setting', 'Light or dark, following Windows'],
-    ['light', 'Light', 'White surfaces, black text'],
-    ['dark', 'Dark', 'True black surfaces, white text'],
+    ['light', 'Light', 'Cream surfaces, ink text'],
+    ['dark', 'Dark', 'Warm near-black surfaces, cream text'],
   ];
   const picker = h('div', { class: 'theme-cards', role: 'radiogroup', 'aria-label': 'Theme' }, choices.map(([value, title, detail]) =>
     h('button', {
@@ -539,6 +539,26 @@ function appearance() {
   el.page.append(section('Colour theme',
     h('p', { class: 'muted' }, 'Light, dark, or follow Windows. Your choice is saved on this device.'),
     picker),
+  section('Style',
+    h('p', { class: 'muted' }, 'How panels are set apart. Saved on this device.'),
+    h('div', { class: 'theme-cards frame-cards', role: 'radiogroup', 'aria-label': 'Style' }, [
+      ['frames', 'Frames', 'Thin rounded frames, as on the website'],
+      ['steps', 'Steps', 'Panels on slightly lighter surfaces, no outlines'],
+    ].map(([value, title, detail]) => h('button', {
+      class: `theme-card${state.frame === value ? ' on' : ''}`, type: 'button', role: 'radio', 'data-frame-value': value,
+      'aria-checked': String(state.frame === value), onclick: () => { setFrame(value); render(); },
+    }, h('span', { class: 'frame-swatch', 'aria-hidden': 'true' }, h('i'), h('i')),
+    h('span', { class: 'theme-copy' }, h('strong', null, title), h('span', { class: 'small muted' }, detail)))))),
+  section('Layout',
+    h('p', { class: 'muted' }, 'Where your tasks live: a list down the left, or tabs across the top. Saved on this device.'),
+    h('div', { class: 'theme-cards frame-cards', role: 'radiogroup', 'aria-label': 'Layout' }, [
+      ['sidebar', 'Sidebar', 'Tasks in a list on the left'],
+      ['rail', 'Rail', 'Tasks as tabs on top, a large title, steps on a line'],
+    ].map(([value, title, detail]) => h('button', {
+      class: `theme-card${state.layout === value ? ' on' : ''}`, type: 'button', role: 'radio', 'data-layout-value': value,
+      'aria-checked': String(state.layout === value), onclick: () => { setLayout(value); render(); },
+    }, h('span', { class: 'frame-swatch', 'aria-hidden': 'true' }, h('i'), h('i')),
+    h('span', { class: 'theme-copy' }, h('strong', null, title), h('span', { class: 'small muted' }, detail)))))),
   section('Prompt glyph',
     h('p', { class: 'muted' }, 'The mark before your words in a conversation and in the box you type in. Saved on this device.'),
     h('div', { class: 'glyph-pick', role: 'radiogroup', 'aria-label': 'Prompt glyph' }, GLYPHS.map(([value, label]) =>
