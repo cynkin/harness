@@ -28,7 +28,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest"]
+dev = ["pytest", "git-filter-repo"]     # git-filter-repo: scripts/export_public.py (public-export.md)
 remote = ["pynacl", "argon2-cffi"]              # optional: libsodium and argon2-cffi are used when present
 ocr = ["rapidocr", "onnxruntime"]               # OCR off Windows (agent/native/ocr.py; linux.md 5d)
 tesseract = ["pytesseract"]                     # the fallback OCR; needs the tesseract program
