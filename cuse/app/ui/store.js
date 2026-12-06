@@ -23,7 +23,8 @@ export const state = {
   connection: 'connecting', // connecting | open | lost
   theme: load('cuse.theme', 'system'),
   reduceMotion: load('cuse.reduce-motion', false),   // Settings > Appearance: no motion at all
-  frame: load('cuse.frame', 'steps'),                // Settings > Appearance: Steps or Frames (app-site-design.md, section 4)
+  frame: load('cuse.frame', 'steps'),
+  layout: load('cuse.layout', 'sidebar'),            // Settings > Appearance: Sidebar or Rail (app-site-design.md, section 4b)                // Settings > Appearance: Steps or Frames (app-site-design.md, section 4)
   glyph: load('cuse.glyph', '/'),                    // Settings > Appearance: the prompt glyph (app-v4.md, section 4)
   trace: null,              // { session, seq } the Traces view opens on
 };

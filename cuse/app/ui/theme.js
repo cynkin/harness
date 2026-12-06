@@ -9,5 +9,6 @@ try {
   if (k) document.documentElement.dataset.theme = k;
   // The frame style (docs/designs/app-site-design.md, section 4): Steps unless Frames was chosen.
   document.documentElement.dataset.frame = JSON.parse(localStorage.getItem('cuse.frame')) === 'frames' ? 'frames' : 'steps';
+  document.documentElement.dataset.layout = JSON.parse(localStorage.getItem('cuse.layout')) === 'rail' ? 'rail' : 'sidebar';
   if (JSON.parse(localStorage.getItem('cuse.reduce-motion'))) document.documentElement.classList.add('reduce-motion');
 } catch (e) { /* storage may be off */ }

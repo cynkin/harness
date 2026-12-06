@@ -219,6 +219,14 @@ export function setFrame(frame) {
   document.documentElement.dataset.frame = f;
 }
 
+/** The layout (docs/designs/app-site-design.md, section 4b): 'sidebar' or 'rail'. */
+export function setLayout(layout) {
+  const l = layout === 'rail' ? 'rail' : 'sidebar';
+  set({ layout: l });
+  save('cuse.layout', l);
+  document.documentElement.dataset.layout = l;
+}
+
 export function setTheme(theme) {
   set({ theme });
   save('cuse.theme', theme);
