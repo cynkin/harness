@@ -231,6 +231,8 @@ def c_help(conv, arg):
     keys.add_column()
     for k, v in (("Enter", "send"), ("Alt+Enter, or \\ at the end", "a new line"),
                  ("Up, Ctrl+R", "history"), ("@", "complete a file path in the working folder"),
+                 ("Right, End", "take the grey suggestion; Ctrl+Right takes one word"),
+                 ("Ctrl+Left, Ctrl+Right", "jump a word"),
                  ("while a run goes", "type a note the agent reads before its next step"),
                  ("1 2 3 4", "answer an approval: once, this run, always, no"),
                  ("Esc, Ctrl+C", "stop the run (the session is kept)"),
@@ -255,7 +257,13 @@ def c_clear(conv, arg):
     conv.console.clear()
     conv.session = None
     conv.renderer.plan = None
-    conv.print_banner(full=False)
+    if getattr(conv, "screen", None) is not None:
+        return                                  # full screen: the header is pinned, the log is empty
+    if getattr(conv, "window", False):
+        from .banner import window_header
+        conv.console.print(window_header(conv.info(), conv.theme, conv.console.width))
+    else:
+        conv.print_banner(full=False)
 
 
 def c_sessions(conv, arg):
@@ -268,6 +276,29 @@ def c_sessions(conv, arg):
     _out(conv, sessions_table(rows, conv.theme.marks))
     conv.console.print("")
     conv.say("/resume n carries one on.")
+
+
+def c_history(conv, arg):
+    """/history: the past tasks, numbered; /history n carries task n on (cli-site-design.md)."""
+    if arg.strip():
+        if not conv.picked:
+            conv.picked = [r["id"] for r in recent(conv.root, 12)]
+        c_resume(conv, arg)
+        return
+    rows = recent(conv.root, 30)
+    conv.picked = [r["id"] for r in rows]
+    if not rows:
+        conv.say("No past tasks yet.")
+        return
+    from .picker import pick
+    marks = conv.theme.marks
+    items = [" ".join(str(r["goal"]).split())[:70] or "(no goal)" for r in rows]
+    metas = [f"{_when(r.get('started'))}  {marks['done'] if r['status'] == 'done' else marks['same']} "
+             f"{str(r['status']).replace('_', ' ')}" for r in rows]
+    n = pick(conv, "Carry a past task on", items, metas)
+    if n is None:
+        return
+    c_resume(conv, str(n + 1))
 
 
 def _pick(conv, arg: str) -> str | None:
@@ -319,6 +350,17 @@ def c_model(conv, arg):
     parts = arg.split()
     cfg = conv.cfg
     if not parts:
+        specs = known_models(cfg)
+        if specs:
+            from .picker import pick
+            now = (cfg.models.get("driver") or [""])[0]
+            roles = {spec: ", ".join(r for r in ROLES if spec in (cfg.models.get(r) or [])) for spec in specs}
+            n = pick(conv, "Model for the driver", specs, [roles[s] for s in specs],
+                     specs.index(now) if now in specs else 0)
+            if n is not None:
+                cfg.models["driver"] = [specs[n]]
+                conv.say(Text.assemble(("driver ", "muted"), (specs[n], "accent"), (" for this conversation", "muted")))
+            return
         g = Table.grid(padding=(0, 3))
         g.add_column(style="label", no_wrap=True)
         g.add_column()
@@ -340,11 +382,34 @@ def c_model(conv, arg):
     conv.say(Text.assemble((f"{role} ", "muted"), (spec, "accent"), (" for this conversation", "muted")))
 
 
+def known_models(cfg) -> list[str]:
+    """Every provider:model the configuration names (the roles' chains, then a provider's own
+    `models` list), in that order, once each."""
+    out: list[str] = []
+    for role in ROLES:
+        out += [s for s in (cfg.models.get(role) or []) if s not in out]
+    for name, prov in (getattr(cfg, "providers", None) or {}).items():
+        for m in (prov.get("models") or []) if isinstance(prov, dict) else []:
+            spec = f"{name}:{m}"
+            if spec not in out:
+                out.append(spec)
+    return out
+
+
+MODE_WORDS = {"plan": "read-only tools only", "ask": "asks before anything risky (default)",
+              "edits": "file edits inside the working folder go ahead unasked",
+              "goal": "the goal's own words are the yes (never for money, credentials, deletes)"}
+
+
 def c_mode(conv, arg):
     arg = arg.strip()
     if not arg:
-        conv.say(Text.assemble(("mode ", "muted"), (conv.cfg.mode, "accent")))
-        return
+        from .picker import pick
+        n = pick(conv, "Mode", list(MODES), [MODE_WORDS.get(m, "") for m in MODES],
+                 MODES.index(conv.cfg.mode) if conv.cfg.mode in MODES else 0)
+        if n is None:
+            return
+        arg = MODES[n]
     if arg not in MODES:
         conv.say(", ".join(MODES) + " (strictest first).", "warn")
         return
@@ -410,6 +475,8 @@ def c_tools(conv, arg):
         row.append(f" {s}", style="" if on else "muted")
     _out(conv, row)
     if not parts:
+        from .banner import tools_table
+        _out(conv, tools_table(conv.info()))
         conv.say("/tools web off, /tools +browser -app")
 
 
@@ -676,13 +743,38 @@ def c_verbose(conv, arg):
 
 
 def c_theme(conv, arg):
-    from .theme import THEMES
-    name = arg.strip()
+    """/theme cuse, /theme cuse light, /theme amber. Light, dark or auto sets the appearance,
+    which only the cuse theme has (docs/designs/cli-site-design.md)."""
+    from .theme import APPEARANCES, THEMES
+    words = arg.split()
+    appearance = next((w for w in words if w in APPEARANCES), None)
+    name = next((w for w in words if w in THEMES), conv.theme.name if appearance else "")
+    if not words:
+        from .picker import pick
+        rows = [("cuse", "auto"), ("cuse", "dark"), ("cuse", "light")] + [(t, None) for t in THEMES if t != "cuse"]
+        items = [f"{t} {a}" if a else t for t, a in rows]
+        metas = ["follows the terminal", "", ""] + ["" for _ in rows[3:]]
+        now = f"cuse {conv.settings.get('appearance', 'auto')}" if conv.theme.site else conv.theme.name
+        n = pick(conv, "Theme", items, metas, items.index(now) if now in items else 0)
+        if n is None:
+            return
+        name, appearance = rows[n]
     if name not in THEMES:
-        conv.say(f"Themes: {', '.join(THEMES)} (now {conv.theme.name}).")
+        now = conv.theme.name + (f" {conv.settings.get('appearance', 'auto')}" if conv.theme.site else "")
+        conv.say(f"Themes: {', '.join(THEMES)} (now {now}). The cuse theme takes auto, dark or light.")
         return
-    conv.set_theme(name)
-    conv.say(Text.assemble(("theme ", "muted"), (name, "accent")))
+    conv.set_theme(name, appearance)
+    shown = name + (f" {'light' if conv.theme.light else 'dark'}" if conv.theme.site else "")
+    conv.say(Text.assemble(("theme ", "muted"), (shown, "accent")))
+
+
+def c_intro(conv, arg):
+    """/intro on|off: the hero run on the start screen."""
+    word = arg.strip().lower()
+    if word in ("on", "off"):
+        conv.settings.set("intro", word == "on")
+    on = conv.settings.get("intro", True)
+    conv.say(f"intro {'on: the start screen plays the run once' if on else 'off: the start screen is still'}")
 
 
 def security_table(findings) -> Table:
@@ -742,13 +834,53 @@ def c_effort(conv, arg):
     word = arg.strip().lower()
     now = getattr(conv, "effort", None) or conv.cfg.effort_of("driver")
     if not word:
-        conv.say(f"effort {now or 'default'} (off, low, medium, high, or default: the provider's own)")
-        return
+        from .picker import pick
+        options = list(EFFORTS) + ["default"]
+        n = pick(conv, "Effort for the driver", options, ["" for _ in EFFORTS] + ["the provider's own"],
+                 options.index(now) if now in options else len(options) - 1)
+        if n is None:
+            return
+        word = options[n]
     if word not in EFFORTS + ("default",):
         conv.say(f"Effort is one of {', '.join(EFFORTS)} or default.", "warn")
         return
     conv.effort = None if word == "default" else word
     conv.say(Text.assemble(("effort ", "muted"), (word, "accent"), (" from the next request", "muted")))
+
+
+def c_scale(conv, arg):
+    """The window header's size: 1 the small mark, 2 the pixel wordmark, 3 at double size."""
+    from .banner import SCALES
+    word = arg.strip()
+    if not word:
+        conv.say(Text.assemble(("scale ", "muted"), (str(conv.settings.get("scale", 1)), "accent"),
+                               ("  (1 small mark, 2 wordmark, 3 double)", "muted")))
+        return
+    if not word.isdigit() or int(word) not in SCALES:
+        conv.say("Scale is 1, 2 or 3.", "warn")
+        return
+    conv.settings.set("scale", int(word))
+    if getattr(conv, "screen", None) is not None:
+        conv.screen.refresh_header()
+    conv.say(Text.assemble(("scale ", "muted"), (word, "accent")))
+
+
+def c_copy(conv, arg):
+    """Copy the last answer to the clipboard (agent/clipboard.py)."""
+    answer = getattr(conv.renderer, "last_answer", "")
+    if not answer:
+        conv.say("No answer to copy yet.", "warn")
+        return
+    try:
+        from agent import clipboard
+        ok = clipboard.write(answer)
+    except Exception as e:                      # not on Windows, or the clipboard is held
+        conv.say(f"Could not copy: {type(e).__name__}.", "warn")
+        return
+    if ok:
+        conv.say(f"Copied the last answer ({len(answer)} characters).")
+    else:
+        conv.say("Could not copy: the clipboard is busy.", "warn")
 
 
 def c_exit(conv, arg):
@@ -759,6 +891,7 @@ COMMANDS = {
     "help": ("", "the commands and keys", c_help),
     "new": ("", "a fresh session", c_new),
     "clear": ("", "clear the screen and start a fresh session", c_clear),
+    "history": ("[n]", "past tasks: pick one with the arrow keys", c_history),
     "sessions": ("", "recent runs", c_sessions),
     "resume": ("[n|id]", "carry a run on", c_resume),
     "search": ("words", "search past runs", c_search),
@@ -782,7 +915,11 @@ COMMANDS = {
     "context": ("", "what fills the context window", c_context),
     "compact": ("[what to keep]", "shorten the history now", c_compact),
     "verbose": ("", "show tool arguments, results and reasoning", c_verbose),
-    "theme": ("amber|ink|red|purple|neon-red|neon-purple|neon-green|mono", "the colours", c_theme),
+    "theme": ("cuse [auto|dark|light]|amber|ink|red|purple|neon-red|neon-purple|neon-green|mono",
+              "the colours", c_theme),
+    "intro": ("on|off", "the run played on the start screen", c_intro),
+    "scale": ("1|2|3", "the window header's size", c_scale),
+    "copy": ("", "copy the last answer", c_copy),
     "key": ("[provider]", "add or replace an API key", c_key),
     "doctor": ("[security]", "check keys, models, browser, Ollama; security: the setup's risks", c_doctor),
     "schedule": ("", "the scheduled runs (read-only)", c_schedule),

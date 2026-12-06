@@ -124,6 +124,7 @@ class Renderer:
         self.shells: dict[str, dict] = {}             # call id -> a command's lines, while it runs
         self.shell_lock = threading.Lock()            # the messages come from tool threads
         self.shell_printed: set[str] = set()               # calls whose output was already printed (/verbose)
+        self.last_answer = ""                         # the last run's answer, for /copy
         self.begin_run()
 
     # ---- the live line ----------------------------------------------------------------------
@@ -471,6 +472,8 @@ class Renderer:
         self._print("")
         self._row(mark, style, line)
         answer = (e.get("answer") or "").strip()
+        if answer:
+            self.last_answer = answer           # /copy
         if answer:
             self._print(Padding(Markdown(hard_breaks(answer)), (0, 2, 0, 4)))
         doubt = e.get("verified", "")

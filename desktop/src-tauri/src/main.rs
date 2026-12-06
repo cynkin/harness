@@ -152,6 +152,8 @@ fn main() {
                 .inner_size(1280.0, 820.0)
                 .min_inner_size(640.0, 480.0)
                 .decorations(false)
+                // The page colour before the first paint (docs/designs/app-site-design.md, section 6).
+                .background_color(tauri::window::Color(12, 10, 14, 255))
                 .on_navigation(move |u: &Url| {
                     let same = u.scheme() == "http"
                         && u.host_str() == Some("127.0.0.1")

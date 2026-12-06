@@ -725,3 +725,99 @@ slider run said done with Solved as its last title, not Saved.
   redirects in the hidden browser are not checked); doctor rates a written old `[approval]` allow
   as high, and the upgrade takes a lock, reads again and replaces the file whole (R5).
   `test_free_mode.py`: 322 tests. The bench was not rerun.
+
+- **The terminal in the website's look** (6 Dec, `docs/designs/cli-site-design.md`): the `cuse`
+  theme (the site's violet, greys, amber, red; dark and light sets, light found by `COLORFGBG` or
+  an OSC 11 question to the terminal, `/theme cuse light` overrides) is the default; the old
+  themes stay. Start screen "A Stage" (pixel wordmark, tagline, quiet rows, no box); the hero run
+  plays over the wordmark on every interactive start (`intro.py`; skipped off a terminal, under 80
+  columns, with `NO_COLOR`, `TERM=dumb`, `CUSE_REDUCED_MOTION=1`, Windows animations off or
+  `/intro off`; any key skips). Approvals and questions draw an amber bar, no box. `/tools` lists
+  the tool names the old start screen showed. Tests: banner, intro frames, skip rules, theme
+  resolution, colour depth (`test_tui_render.py`, 23; full suite 3452 passed). A real `cuse "goal"` run was recorded
+  through the TUI's own drawing and saved dark and light
+  (`design-system/mockups/cli-1/live/`). Untested: the intro and the OSC 11 detection in a real
+  Windows Terminal window (the screen was locked during the session).
+- **The terminal window** (6 Dec, second round, `cli-site-design.md` "The window"; layout "F Tab
+  bar" chosen from `design-system/mockups/cli-window-1/` and `cli-window-2/`): `cuse` with no
+  goal clears the terminal, plays the hero run, settles into a small half-block mark with name,
+  version, model, mode and folder; a rule over the caret line with a placeholder; a kitty-style
+  status line (mode tab, model │ effort │ agents, keys) pinned to the last row, also during runs.
+  Grey history suggestion (→/End all, Ctrl+→ one word), Ctrl+←/→ word jumps, block caret, the
+  menu only while `/` or `@` is typed. No past tasks at start: `/history`, `/history n`, `cuse -r`,
+  `cuse -c`. `cuse window` opens a maximized Windows Terminal window; the installer adds a
+  Start menu shortcut "cuse terminal". Tests: `test_tui_window.py` (7). Live: the real `cuse` run
+  in a ConPTY (pywinpty + pyte), typed into, one real goal run, saved dark and light in
+  `design-system/mockups/cli-window-3/`. Untested: a real Windows Terminal window on screen (the
+  screen was locked again), the installer shortcut (no installer build).
+  Owner's second list (same day): the hero run drew on one line (its rows ended without a
+  newline; fixed); arrow-key lists (`picker.py`) for `/history`, `/model`, `/theme`, `/mode`,
+  `/effort`, the agent's options and approvals during a run; `!command` runs in bash (else
+  PowerShell), shows its output and attaches it to the next message (`bang.py`); on resize the
+  input area erases the rows Windows Terminal re-wrapped. Tests: `test_tui_window.py` (12). Live in
+  the ConPTY: `!`, the pickers, a narrowing resize (`design-system/mockups/cli-window-4/`).
+  Untested: the resize fix in a real Windows Terminal (the ConPTY does not re-wrap as it does).
+  Third round (7 Dec, `cli-site-design.md` "Full screen"): `cuse/tui/screen.py`, one
+  prompt_toolkit application on the alternate screen for the whole conversation (the conversation
+  on its own thread, reading lines from the window): header pinned at the top, the log between,
+  the run's spinner rows or a picked list, the rule, the caret line, the status line pinned to the
+  last row. The log keeps rich renderables (`LogConsole`), drawn again on resize and on a theme
+  change; wheel, PgUp/PgDn, Ctrl+Home/End scroll it, the status line says `↑ n lines · Ctrl+End`
+  while scrolled up. `/theme cuse dark|light` paints the window in the site's colours (`auto` and
+  the older themes keep the terminal's). `/scale 1|2|3` (the small mark, the wordmark, double);
+  `/copy` copies the last answer (`agent/clipboard.py`). `!command` stops on Ctrl+C off the main
+  thread (`bang.run(stop=)`). The terminal settings file may carry a BOM. Not done: the hero run
+  does not animate into the small mark; it plays, then the window opens. Tests:
+  `test_tui_screen.py` (5, one a whole conversation through the screen: run, approval, /copy,
+  /scale, /theme, /history picked, `!`, scrolling, /clear); full suite run. Live: the real window
+  in Windows Terminal, dark and light (scale 2), `docs/screens/cli-window/`. Untested live: a
+  model run in the full-screen window (the shots used a throwaway home with no real key).
+  The Claude Code hooks now run through `.claude/hooks/py.sh`, which finds a real Python (this
+  checkout's or the main checkout's `.venv`, then `py -3`) instead of the Store's `python3` alias.
+## 6 Dec 2026: the app in the website's look (`docs/designs/app-site-design.md`)
+
+- **Built:** `tokens.css` takes the design system's palette (warm near-black / cream), JetBrains
+  Mono for all text and Silkscreen for the wordmark (both in `ui/fonts/`, no network), violet for
+  the running state, focus, selection, links, the prompt glyph and the primary button. The sidebar
+  shows the new mark beside the pixel wordmark; the window and installer icons are the new mark;
+  the window's pre-paint colour is `#0c0a0e`. The New task screen has the site's 28 px grid with the
+  pixel trail behind it (`ui/grid.js`) and the type-to-pixel run above the question
+  (`views/hero.js`, once per app start; reduced motion shows the end frame). Two frame styles,
+  Steps (default) and Frames, switch in Settings > Appearance > Style (`cuse.frame`).
+- **Owner's choices:** mockups `design-system/mockups/app-1/` (A, B, C; A and B built to compare),
+  `mockups/app-2/` (three new layouts; v4's layout kept).
+- **Checked:** every mock state (empty, running, needs you, question, done, long, failed,
+  settings) in dark and light, Steps and Frames, with `cuse/app/ui/dev/shoot.py --app` (seeded
+  hidden browser; failed sign-in counter 0 throughout). Raw values outside tokens: 110 to 78.
+  `cargo check` of the shell passes.
+- **Not checked:** the Screen module live and on the stage, a paused task (the mock has none),
+  the 375 px phone width, and the built installer. JetBrains Mono is the site's Latin subset: other
+  scripts and some symbols fall back to Cascadia Mono.
+- **Decided (6 Dec):** Frames is the default; Steps stays an option in Settings > Appearance > Style.
+- **Rail layout, to try (6 Dec, section 4b):** Settings > Appearance > Layout switches Sidebar and
+  Rail (`cuse.layout`). Rail folds the sidebar into a row of task tabs, sets the title at 44 px and
+  puts step rows on a rail with square nodes. Shot in every mock state, dark and light, Steps and
+  Frames (`shoot.py --layouts rail`). Not checked in a desktop window (the window buttons move to
+  the tab row there). In Rail, pin and remove are not on the tabs (Ctrl K and the task's menu).
+- **Fixed (6 Dec):** the start-screen run drew a heap of letters at launch (it measured text under
+  `html.booting`, where widths are 0; it now waits until laid out). The profile row in the sidebar
+  footer is gone (it only opened Settings).
+
+## 6 Dec 2026: scheduled tasks in the app (`docs/designs/scheduled-app.md`)
+
+- **Built:** Scheduled is a place of its own (`views/scheduled.js`): the list with on/off switches,
+  how each repeats, its mode, workspace, last result (amber when it refused something) and next
+  run; the open schedule with Run now, Edit, Turn off, Delete and its past runs; the New/Edit form
+  (Once, Hourly, Daily, Weekdays, Weekly with a day; mode never goal; workspace; active hours;
+  battery; first-run preview); the empty page with three ideas; one switch to pause all scheduled
+  runs. New task has a Schedule link that opens the form with the typed goal, mode and workspace.
+  Server: `POST/PUT/DELETE /api/schedules`, `POST /api/schedules/{id}/enabled`,
+  `GET/PUT /api/schedule-pause`; the list gains `when`, `next` and `last`. All new routes are
+  laptop-only in the phone router. `cuse/schedule.py`: `add(run_at=, day=)`, `update`, `next_run`;
+  weekly schedules name their day (Windows now gets `/d`; before, it ran on the weekday it was made).
+- **Checked:** `tests/harness/test_schedule_app.py` (functions, routes, phone classes; no system
+  task); the whole flow in the mock (create weekly, edit to once, off, pause, delete, Run now, the
+  New task link); screenshots of list, form and empty in dark and light, Frames and Steps
+  (`design-system/mockups/app-3/built/`).
+- **Not checked:** a real Windows task made from the app (the routes call the same `install` the
+  CLI uses, which is tested), and the CLI has no `--day` yet (weekly from the CLI is Monday).

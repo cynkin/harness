@@ -1,5 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-  <rect x="64" y="64" width="896" height="896" rx="200" fill="#1f2328"/>
-  <path d="M392 272 L392 720 L500 612 L572 768 L644 736 L572 584 L724 584 Z"
-        fill="#e8e6e1" stroke="#e8e6e1" stroke-width="24" stroke-linejoin="round"/>
+  <!-- The cuse mark (design-system TASTE.md, "Logo"; docs/designs/app-site-design.md, section 2):
+       a solid left half disc and an outlined right half, raised apart, cream on the warm near-black. -->
+  <rect x="64" y="64" width="896" height="896" rx="200" fill="#0c0a0e"/>
+  <g transform="translate(512 512) scale(6.2) translate(-54 -54)">
+    <path d="M48 18A36 36 0 0 0 48 90Z" fill="#f6f1ec"/>
+    <path d="M56 13.5A33 33 0 0 1 56 79.5Z" fill="none" stroke="#f6f1ec" stroke-width="7"/>
+  </g>
 </svg>

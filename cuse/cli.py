@@ -10,6 +10,8 @@
     python -m cuse --no-memory --toolsets files,web "goal"   no memory read; only these tools
 
     python -m cuse                           the conversation (in a terminal)
+    python -m cuse window                    the same in a new Windows Terminal window
+    python -m cuse -r                        open with the list of past tasks
     python -m cuse sessions | search "words" | doctor [--security]
 
 In a terminal the run is drawn by cuse/tui (docs/designs/terminal.md). With --plain, --json,
@@ -80,7 +82,7 @@ def ask_user(question: str, options: list[str] | None = None, multi: bool = Fals
         return ""
 
 
-SUBCOMMANDS = ("sessions", "search", "doctor", "schedule", "run-scheduled", "stats", "policy", "trust", "config", "profiles", "mcp", "plugin", "hooks", "skills", "key")
+SUBCOMMANDS = ("window", "sessions", "search", "doctor", "schedule", "run-scheduled", "stats", "policy", "trust", "config", "profiles", "mcp", "plugin", "hooks", "skills", "key")
 
 
 def main(argv=None) -> int:
@@ -92,7 +94,8 @@ def main(argv=None) -> int:
         return subcommand(argv[0], argv[1:])
     parser = argparse.ArgumentParser(prog="cuse", description="Give this PC a goal.")
     parser.add_argument("goal", nargs="*")
-    parser.add_argument("--resume", metavar="SESSION")
+    parser.add_argument("-r", "--resume", metavar="SESSION", nargs="?", const="",
+                        help="carry a session on; with no id, open with the list of past tasks")
     parser.add_argument("-c", "--continue", dest="cont", action="store_true",
                         help="continue the newest session of this working folder")
     parser.add_argument("--fork", metavar="SESSION", help="continue a copy of this session")
@@ -119,7 +122,7 @@ def main(argv=None) -> int:
     parser.add_argument("--json", action="store_true", help="print the outcome as one JSON line")
     parser.add_argument("--plain", action="store_true", help="one line per event, no drawing")
     parser.add_argument("--no-banner", action="store_true", help="no start screen")
-    parser.add_argument("--theme", choices=("amber", "ink", "red", "purple", "neon-red", "neon-purple", "neon-green", "mono"))
+    parser.add_argument("--theme", choices=("cuse", "amber", "ink", "red", "purple", "neon-red", "neon-purple", "neon-green", "mono"))
     parser.add_argument("--verbose", action="store_true", help="show tool arguments, results and reasoning")
     args = parser.parse_args(argv)
     if args.yes and (args.sign_ins or args.admin):
@@ -157,6 +160,8 @@ def main(argv=None) -> int:
         parser.error(str(e))
     if drawn(args):
         return terminal(args, cfg, carried)
+    if args.resume == "":
+        parser.error("-r with no session id needs a terminal; `cuse sessions` lists the ids")
     from .tui import firstrun
     if firstrun.needs_key(cfg):                     # no prompt here: a script may be reading
         print(firstrun.NO_KEY_LINE, file=sys.stderr)
@@ -267,19 +272,22 @@ def terminal(args, cfg, carried: Session | None = None) -> int:
         if not carried.ended() and not goal:
             return conv.once(None, session=carried)  # stopped midway: carry it on
         conv.session = carried                      # the next message continues it
-        return conv.once(goal) if goal else conv.converse()
+        return conv.once(goal) if goal else conv.converse(window=True)
     if args.resume:
         return conv.once(None, session=Session.load(args.resume, root=cfg.root / "runs" / "sessions"))
     goal = " ".join(args.goal).strip()
     if goal:
         return conv.once(goal)
-    return conv.converse()
+    return conv.converse(window=True, history=args.resume == "")   # the window (cli-site-design.md)
 
 
 def subcommand(name: str, rest: list[str]) -> int:
     """`cuse sessions`, `cuse search "words"`, `cuse doctor`: the conversation's listings."""
     if name in ("schedule", "run-scheduled"):
         return schedule_command(name, rest)
+    if name == "window":                            # cuse in a new Windows Terminal window
+        from .tui import window
+        return window.open_window(rest)
     if name == "stats":
         return stats_command(rest)
     if name == "key":

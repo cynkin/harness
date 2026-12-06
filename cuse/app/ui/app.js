@@ -13,6 +13,7 @@ import { watchUpdates, checkUpdate } from './ui/update.js';
 import { openPalette } from './views/palette.js';
 import { mountSettings } from './views/settings.js';
 import { mountHarness } from './views/harness.js';
+import { mountScheduled } from './views/scheduled.js';
 import { openFirstRun, sheetOpen, closeSheet } from './views/sheets.js';
 import { drawerOpen, closeDrawer } from './ui/drawer.js';
 import { mountTooltips } from './ui/tooltip.js';
@@ -38,6 +39,7 @@ export function landFocus() {
   requestAnimationFrame(() => requestAnimationFrame(() => {
     const t = state.view === 'settings' ? document.querySelector('.settings .set-link.on')
       : state.view === 'harness' ? document.querySelector('.harness:not([hidden]) h1')
+      : state.view === 'scheduled' ? document.querySelector('.sched:not([hidden]) h1')
       : state.current ? document.querySelector('.ftitle-btn') : document.querySelector('#composer');
     if (!t) return;
     if (!t.matches('textarea,button,input') && !t.hasAttribute('tabindex')) t.setAttribute('tabindex', '-1');
@@ -211,6 +213,22 @@ export function togglePinnedSession(id) {
   set({ pinnedSessions: next });
 }
 
+/** The frame style (docs/designs/app-site-design.md, section 4): 'steps' or 'frames'. */
+export function setFrame(frame) {
+  const f = frame === 'steps' ? 'steps' : 'frames';
+  set({ frame: f });
+  save('cuse.frame', f);
+  document.documentElement.dataset.frame = f;
+}
+
+/** The layout (docs/designs/app-site-design.md, section 4b): 'sidebar' or 'rail'. */
+export function setLayout(layout) {
+  const l = layout === 'rail' ? 'rail' : 'sidebar';
+  set({ layout: l });
+  save('cuse.layout', l);
+  document.documentElement.dataset.layout = l;
+}
+
 export function setTheme(theme) {
   set({ theme });
   save('cuse.theme', theme);
@@ -314,7 +332,7 @@ function renderChrome() {
   app.dataset.view = place;
   $('left').hidden = !left;
   const s = currentSession();
-  document.title = state.view === 'settings' ? 'Settings · cuse' : place === 'harness' ? 'Harness · cuse' : s ? `${s.goal.slice(0, 60)} · cuse` : 'New task · cuse';
+  document.title = state.view === 'settings' ? 'Settings · cuse' : place === 'harness' ? 'Harness · cuse' : place === 'scheduled' ? 'Scheduled · cuse' : s ? `${s.goal.slice(0, 60)} · cuse` : 'New task · cuse';
   $('run-view').hidden = place !== 'run';
 }
 
@@ -524,6 +542,7 @@ async function boot() {
   mountTask($('run-view'));
   mountSettings();
   mountHarness($('main'));
+  mountScheduled($('main'));
   on(['panels', 'current', 'view', 'sessions'], renderChrome);
   on(['view', 'current', 'tab', 'section', 'harnessTab', 'boot'], recordPlace);
   mountTooltips();

@@ -9,9 +9,10 @@ export const state = {
   query: '',
   sessionFilter: 'all',       // the palette's task filter: all | live | needs_attention | finished
   pinnedSessions: load('cuse.pinned-sessions', []),
+  schedules: [],                  // from GET /api/schedules (views/scheduled.js)
   workspaces: [],                 // [{name, folder}] from GET /api/workspaces
   current: null,            // the session shown
-  view: 'run',              // run | settings | harness. Settings is an overlay: `under` is the place beneath it
+  view: 'run',              // run | settings | harness | scheduled. Settings is an overlay: `under` is the place beneath it
   under: 'run',
   section: 'models',
   harnessTab: 'overview',   // overview | suites | runs | traces | datasets | baselines | schedules
@@ -23,6 +24,8 @@ export const state = {
   connection: 'connecting', // connecting | open | lost
   theme: load('cuse.theme', 'system'),
   reduceMotion: load('cuse.reduce-motion', false),   // Settings > Appearance: no motion at all
+  frame: load('cuse.frame', 'frames'),                // Settings > Appearance: Steps or Frames (app-site-design.md, section 4)
+  layout: load('cuse.layout', 'sidebar'),            // Settings > Appearance: Sidebar or Rail (app-site-design.md, section 4b)
   glyph: load('cuse.glyph', '/'),                    // Settings > Appearance: the prompt glyph (app-v4.md, section 4)
   trace: null,              // { session, seq } the Traces view opens on
 };

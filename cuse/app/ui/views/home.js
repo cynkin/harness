@@ -11,6 +11,9 @@ import { startTask, toast, openNewTask } from '../app.js';
 import { select, pickFolder } from './sheets.js';
 import { loadWorkspaces } from './nav.js';
 import { createSelect } from '../ui/select.js';
+import { pixelGrid } from '../ui/grid.js';
+import { hero } from './hero.js';
+import { openScheduled } from './scheduled.js';
 
 const select_ = (...a) => select(...a);
 
@@ -185,15 +188,23 @@ export function renderHome(root, goal = null) {
       h('span', { class: 'ec-glyph pglyph', 'aria-hidden': 'true', hidden: !promptGlyph() }, promptGlyph()),
       h('div', { class: 'ec-field' }, menu.root, goalEl),
       mode, model, start));
-  clear(root, h('div', { class: 'ec' }, h('div', { class: 'ec-inner' },
+  // The site's grid behind this screen only, and the type-to-pixel run above the question
+  // (docs/designs/app-site-design.md, section 3).
+  const ec = h('div', { class: 'ec' });
+  ec.append(pixelGrid(ec), h('div', { class: 'ec-inner' },
+    h('div', { class: 'ec-hero' }, hero()),
     h('p', { class: 'ec-q' }, 'What should happen?'),
     box,
     h('div', { class: 'ec-under' },
       h('span', { class: 'ec-ws' }, h('span', null, 'In'), wsSlot), folderLine,
-      h('span', { class: 'ec-attach' }, att.button, att.input), moreBtn),
+      h('span', { class: 'ec-attach' }, att.button, att.input), moreBtn,
+      // Schedule: the same words as a repeating job (docs/designs/scheduled-app.md).
+      button('Schedule', () => openScheduled('new', { goal: goalEl.value.trim(), mode: mode.value, workdir: chosenFolder() }),
+        { kind: 'quiet ec-schedule', icon: 'clock', title: 'Run this on a schedule instead' })),
     wsForm,
     err,
-    more)));
+    more));
+  clear(root, ec);
   att.wire(box);
   syncFolder();
   // The workspace picker is redrawn when the list arrives; the folder line follows it.

@@ -14,7 +14,6 @@ from typing import Callable
 
 from rich.console import Console, Group
 from rich.padding import Padding
-from rich.panel import Panel
 from rich.text import Text
 
 from .. import summary
@@ -32,6 +31,9 @@ class Pending:
     kind: str                                   # approval | question
     done: threading.Event = field(default_factory=threading.Event)
     answer: str | None = None
+    options: list = field(default_factory=list)  # the rows the arrow keys pick from (picker.Choice)
+    values: list = field(default_factory=list)   # what each row answers
+    multi: bool = False
 
 
 def what(tool, args: dict) -> tuple[str, str]:
@@ -61,16 +63,21 @@ class TuiApprover(Approver):
     # ---- the run thread asks
 
     def _panel(self, title: str, body: list) -> None:
-        width = min(self.console.width - 2, PANEL_WIDTH)
-        self.console.print(Padding(Panel(Group(*body), title=Text(f" {title} ", style="accent.b"),
-                                         title_align="left", border_style="accent",
-                                         padding=(0, 1), width=width), (1, 0, 0, 2)))
+        """The question with an amber bar down its left edge, no box
+        (docs/designs/cli-site-design.md, "Steps and approvals")."""
+        width = max(20, min(self.console.width - 2, PANEL_WIDTH) - 2)
+        bar = Text(f"{self.theme.marks['bar']} ", style="needs")
+        lines = []
+        for part in [Text(title, style="needs.b"), *body]:
+            for line in (part.wrap(self.console, width) if part.plain else [Text("")]):
+                lines.append(Text.assemble(bar.copy(), line) if line.plain else Text(bar.plain.rstrip(), style="needs"))
+        self.console.print(Padding(Group(*lines), (1, 0, 0, 2)))
 
-    def _wait(self, kind: str) -> str | None:
+    def _wait(self, kind: str, options=(), values=(), multi: bool = False) -> str | None:
         with self.lock:
             if self.stopped:
                 return None
-            p = self.pending = Pending(kind)
+            p = self.pending = Pending(kind, options=list(options), values=list(values), multi=multi)
         self.notify()
         answered = p.done.wait(max(0.0, self.seconds))
         with self.lock:
@@ -99,21 +106,29 @@ class TuiApprover(Approver):
         for i, (key, words) in enumerate(shown):
             if i:
                 keys.append("   ")
-            keys.append(key, style="accent.b")
+            keys.append(key, style="needs.b")
             keys.append(f" {words}")
         body += [Text(""), keys]
         self._panel("Allow this?", body)
-        return normalise(self._wait("approval"))
+        return normalise(self._wait("approval", [w for _, w in shown], [k for k, _ in shown]))
 
     def ask_user(self, question: str, options: list[str] | None = None, multi: bool = False) -> str:
         lines = [Text(str(question)), Text("")]
         if options:
-            from ..tools.core import options_text
-            lines += [Text(options_text(options, multi)), Text("")]
+            hint = ("Pick with the arrow keys and Enter (Space ticks several), or type your own answer."
+                    if multi else "Pick with the arrow keys and Enter, or type your own answer.")
+            self._panel("The agent asks", lines + [Text(hint, style="muted")])
+            values = [str(n) for n in range(1, len(options) + 1)]    # tools.core.chosen reads numbers
+            return (self._wait("question", options, values, multi) or "").strip()
         self._panel("The agent asks", lines + [Text("Type your answer and press Enter.", style="muted")])
         return (self._wait("question") or "").strip()
 
     # ---- the input line answers
+
+    def choices(self) -> Pending | None:
+        """The open approval or question when it offers rows to pick from."""
+        p = self.pending
+        return p if p is not None and p.options and not p.done.is_set() else None
 
     def waiting(self) -> str | None:
         """approval | question | None."""
