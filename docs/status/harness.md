@@ -750,5 +750,12 @@ slider run said done with Solved as its last title, not Saved.
   in a ConPTY (pywinpty + pyte), typed into, one real goal run, saved dark and light in
   `design-system/mockups/cli-window-3/`. Untested: a real Windows Terminal window on screen (the
   screen was locked again), the installer shortcut (no installer build).
+  Owner's second list (same day): the hero run drew on one line (its rows ended without a
+  newline; fixed); arrow-key lists (`picker.py`) for `/history`, `/model`, `/theme`, `/mode`,
+  `/effort`, the agent's options and approvals during a run; `!command` runs in bash (else
+  PowerShell), shows its output and attaches it to the next message (`bang.py`); on resize the
+  input area erases the rows Windows Terminal re-wrapped. Tests: `test_tui_window.py` (12). Live in
+  the ConPTY: `!`, the pickers, a narrowing resize (`design-system/mockups/cli-window-4/`).
+  Untested: the resize fix in a real Windows Terminal (the ConPTY does not re-wrap as it does).
   The Claude Code hooks now run through `.claude/hooks/py.sh`, which finds a real Python (this
   checkout's or the main checkout's `.venv`, then `py -3`) instead of the Store's `python3` alias.

@@ -242,13 +242,13 @@ class _Keys:
 
 def play(console, theme: Theme) -> None:
     """Show the intro in place; any key jumps to the last frame."""
-    from rich.console import Group
     from rich.live import Live
 
     width = min(console.width, banner.MAX_WIDTH)
 
     def at(ms: float):
-        return Group(*frame(ms, theme, width))
+        # The rows are Text(end=""): joined with newlines, or a Group would run them into one line.
+        return Text("\n", no_wrap=True).join(frame(ms, theme, width))
 
     start = time.monotonic()
     with _Keys() as keys, Live(at(0), console=console, auto_refresh=False, transient=False) as live:

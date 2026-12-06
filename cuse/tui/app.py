@@ -33,6 +33,7 @@ from . import commands
 from . import intro as intro_module
 from . import theme as theme_module
 from . import window as window_module
+from . import bang
 from .approver import KEYS, TuiApprover, YesApprover
 from .render import Renderer
 
@@ -137,6 +138,8 @@ class Conversation:
         self.told_ignored = False                 # the project file's ignored keys were said
         self.window = False                       # the full window: rule, caret line, status line
         self.tasks: dict = {}                     # background task id -> state, for the status line
+        self.attached: list = []                  # !command results for the next message (bang.py)
+        self._drawn_width = 0                     # the width the window prompt was last drawn at
 
     # ---- drawing ---------------------------------------------------------------------------
 
@@ -202,7 +205,7 @@ class Conversation:
             if self.window:
                 from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
                 from prompt_toolkit.formatted_text import FormattedText
-                kw.update(message=lambda: FormattedText(window_module.message(self.theme, self._width())),
+                kw.update(message=lambda: FormattedText(self._idle_message()),
                           placeholder=FormattedText([(self.theme.ptk("muted"), window_module.PLACEHOLDER)]),
                           auto_suggest=AutoSuggestFromHistory(), erase_when_done=True,
                           complete_while_typing=window_module.completing(), reserve_space_for_menu=window_module.MENU_ROWS,
@@ -213,7 +216,19 @@ class Conversation:
             else:
                 kw["message"] = lambda: [(self.theme.ptk("accent.b"), f"{self.theme.marks['prompt']} ")]
             self._idle = PromptSession(**kw)
+            if self.window:
+                window_module.follow_resize(self._idle.app, lambda: self._drawn_width)
         return self._idle
+
+    def _idle_message(self):
+        """The window's rule and marker; keeps the width it was drawn at for window.follow_resize."""
+        width = self._drawn_width = self._width()
+        try:
+            from prompt_toolkit.application.current import get_app
+            shell = get_app().current_buffer.text.startswith("!")
+        except Exception:
+            shell = False
+        return window_module.message(self.theme, width, shell)
 
     def _width(self) -> int:
         try:
@@ -232,7 +247,10 @@ class Conversation:
         frags = window_module.status(
             self.theme, self._width(), mode=str(getattr(self.cfg, "mode", "ask")),
             model=chain[0] if chain else "no model set", effort=effort or "default",
-            agents=window_module.agents_label(self.tasks), running=self.running)
+            agents=window_module.agents_label(self.tasks) + (
+                f"{' │ ' if self.theme.unicode else ' | '}{len(self.attached)} shell output"
+                f"{'' if len(self.attached) == 1 else 's'} attached" if self.attached else ""),
+            running=self.running)
         return FormattedText([("", "\n"), *frags])
 
     def _on_task(self, row: dict) -> None:
@@ -307,14 +325,58 @@ class Conversation:
         accent, muted = self.theme.ptk("accent.b"), self.theme.ptk("muted")
         marker = {"approval": "1-4 ", "question": "answer "}.get(waiting or "", "")
         tail = [(muted, f"      {line}\n") for line in r.shell_tail(width)]
+        choice = self._choice()
+        rows = [*choice.fragments(self.theme), ("", "\n")] if choice is not None else []
         return [(accent, left[:4]), ("", left[4:]), ("", " " * room), (muted, right), ("", "\n"), *tail,
-                (accent, f"{marker}{m['prompt']} ")]
+                *rows, (accent, f"{marker}{m['prompt']} ")]
+
+    def _choice(self):
+        """The open approval's or question's rows as a picker.Choice, kept while it is open."""
+        run = self._run
+        pending = run["approver"].choices() if run else None
+        if pending is None:
+            return None
+        held = run.get("choice")
+        if held is None or held[0] is not pending:
+            from .picker import Choice
+            held = run["choice"] = (pending, Choice(list(pending.options), multi=pending.multi))
+        return held[1]
+
+    def _take_choice(self) -> bool:
+        """Enter on an empty line while rows are offered: answer with the picked rows."""
+        run, choice = self._run, self._choice()
+        if choice is None:
+            return False
+        pending = run["choice"][0]
+        values = [pending.values[i] for i in choice.chosen() if i < len(pending.values)]
+        if not values:
+            return False
+        run["approver"].answer(",".join(values))
+        picked = ", ".join(pending.options[i] for i in choice.chosen())
+        self.say(Text.assemble((f"{self.theme.marks['prompt']} ", "accent"), (picked, "")), indent=4)
+        return True
 
     def _run_keys(self):
         from prompt_toolkit.filters import Condition
         from prompt_toolkit.key_binding import KeyBindings
         kb = KeyBindings()
         approval = Condition(lambda: bool(self._run and self._run["approver"].waiting() == "approval"))
+        choosing = Condition(lambda: self._choice() is not None)
+        from prompt_toolkit.application.current import get_app
+        empty = Condition(lambda: not get_app().current_buffer.text)
+
+        @kb.add("up", filter=choosing)
+        def _(event):
+            self._choice().move(-1)
+
+        @kb.add("down", filter=choosing)
+        def _(event):
+            self._choice().move(1)
+
+        @kb.add("space", filter=choosing & empty)
+        def _(event):
+            self._choice().toggle()
+
 
         for key in KEYS:
             @kb.add(key, filter=approval)
@@ -342,6 +404,8 @@ class Conversation:
             if b.text.endswith("\\"):
                 b.delete_before_cursor(1)
                 b.insert_text("\n")
+                return
+            if not b.text and self._take_choice():   # the picked rows of an approval or question
                 return
             text = b.text
             b.reset()
@@ -517,6 +581,10 @@ class Conversation:
         if text.strip().startswith("/"):
             commands.dispatch(self, text.strip())
             return
+        if text.strip().startswith("!"):
+            self.say(Text.assemble((f"{m['prompt']} ", "accent"), (text.strip(), "")), indent=2)
+            self.shell(text.strip()[1:].strip(), note=True)
+            return
         inbox.put(text.strip())
         self.say(Text.assemble((f"{m['prompt']} ", "accent"), (text.strip(), ""),
                                (f"  {m['sep']} note for the next step", "muted")), indent=2)
@@ -583,10 +651,39 @@ class Conversation:
                 if commands.dispatch(self, text) == "exit":
                     break
                 continue
-            if self.run(text) == "left":
+            if text.startswith("!"):
+                self.shell(text[1:].strip())
+                continue
+            goal, self.attached = bang.attach(text, self.attached), []
+            if self.run(goal) == "left":
                 break
         self.say("Bye.")
         return 0
+
+    def shell(self, command: str, note: bool = False):
+        """`!command`: run it, show the end of its output, and keep it for the agent: attached to
+        the next message, or (note=True, during a run) sent at once as a note."""
+        if not command:
+            self.say("Type a command after ! to run it in the shell.", "warn")
+            return None
+        m = self.theme.marks
+        result = bang.run(command, self.workdir)
+        shown, hidden = result.tail()
+        if hidden:
+            self.say(f"{m['ellipsis']} {hidden} lines above", indent=4)
+        for line in shown:
+            self.console.print(Padding(Text(line, style="muted", no_wrap=True, overflow="ellipsis"), (0, 0, 0, 4)))
+        ended = ("stopped" if result.code is None else
+                 "ok" if result.code == 0 else f"exit code {result.code}")
+        tail = "sent to the agent" if note else "attached to your next message"
+        self.say(Text.assemble((f"{result.shell} {m['sep']} {ended} {m['sep']} {result.seconds:.1f}s {m['sep']} ",
+                                "muted" if result.code == 0 else "warn"), (tail, "muted")), indent=4)
+        if note and self._run is not None:
+            self._run["inbox"].put("I ran this in the shell:\n" + result.for_model())
+        else:
+            self.attached.append(result)
+        self._invalidate()
+        return result
 
     def echo(self, text: str) -> None:
         m = self.theme.marks

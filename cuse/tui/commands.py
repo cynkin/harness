@@ -283,15 +283,20 @@ def c_history(conv, arg):
             conv.picked = [r["id"] for r in recent(conv.root, 12)]
         c_resume(conv, arg)
         return
-    rows = recent(conv.root, 12)
+    rows = recent(conv.root, 30)
     conv.picked = [r["id"] for r in rows]
     if not rows:
         conv.say("No past tasks yet.")
         return
-    conv.console.print("")
-    _out(conv, sessions_table(rows, conv.theme.marks))
-    conv.console.print("")
-    conv.say("/history n carries task n on.")
+    from .picker import pick
+    marks = conv.theme.marks
+    items = [" ".join(str(r["goal"]).split())[:70] or "(no goal)" for r in rows]
+    metas = [f"{_when(r.get('started'))}  {marks['done'] if r['status'] == 'done' else marks['same']} "
+             f"{str(r['status']).replace('_', ' ')}" for r in rows]
+    n = pick(conv, "Carry a past task on", items, metas)
+    if n is None:
+        return
+    c_resume(conv, str(n + 1))
 
 
 def _pick(conv, arg: str) -> str | None:
@@ -343,6 +348,17 @@ def c_model(conv, arg):
     parts = arg.split()
     cfg = conv.cfg
     if not parts:
+        specs = known_models(cfg)
+        if specs:
+            from .picker import pick
+            now = (cfg.models.get("driver") or [""])[0]
+            roles = {spec: ", ".join(r for r in ROLES if spec in (cfg.models.get(r) or [])) for spec in specs}
+            n = pick(conv, "Model for the driver", specs, [roles[s] for s in specs],
+                     specs.index(now) if now in specs else 0)
+            if n is not None:
+                cfg.models["driver"] = [specs[n]]
+                conv.say(Text.assemble(("driver ", "muted"), (specs[n], "accent"), (" for this conversation", "muted")))
+            return
         g = Table.grid(padding=(0, 3))
         g.add_column(style="label", no_wrap=True)
         g.add_column()
@@ -364,11 +380,34 @@ def c_model(conv, arg):
     conv.say(Text.assemble((f"{role} ", "muted"), (spec, "accent"), (" for this conversation", "muted")))
 
 
+def known_models(cfg) -> list[str]:
+    """Every provider:model the configuration names (the roles' chains, then a provider's own
+    `models` list), in that order, once each."""
+    out: list[str] = []
+    for role in ROLES:
+        out += [s for s in (cfg.models.get(role) or []) if s not in out]
+    for name, prov in (getattr(cfg, "providers", None) or {}).items():
+        for m in (prov.get("models") or []) if isinstance(prov, dict) else []:
+            spec = f"{name}:{m}"
+            if spec not in out:
+                out.append(spec)
+    return out
+
+
+MODE_WORDS = {"plan": "read-only tools only", "ask": "asks before anything risky (default)",
+              "edits": "file edits inside the working folder go ahead unasked",
+              "goal": "the goal's own words are the yes (never for money, credentials, deletes)"}
+
+
 def c_mode(conv, arg):
     arg = arg.strip()
     if not arg:
-        conv.say(Text.assemble(("mode ", "muted"), (conv.cfg.mode, "accent")))
-        return
+        from .picker import pick
+        n = pick(conv, "Mode", list(MODES), [MODE_WORDS.get(m, "") for m in MODES],
+                 MODES.index(conv.cfg.mode) if conv.cfg.mode in MODES else 0)
+        if n is None:
+            return
+        arg = MODES[n]
     if arg not in MODES:
         conv.say(", ".join(MODES) + " (strictest first).", "warn")
         return
@@ -708,6 +747,16 @@ def c_theme(conv, arg):
     words = arg.split()
     appearance = next((w for w in words if w in APPEARANCES), None)
     name = next((w for w in words if w in THEMES), conv.theme.name if appearance else "")
+    if not words:
+        from .picker import pick
+        rows = [("cuse", "auto"), ("cuse", "dark"), ("cuse", "light")] + [(t, None) for t in THEMES if t != "cuse"]
+        items = [f"{t} {a}" if a else t for t, a in rows]
+        metas = ["follows the terminal", "", ""] + ["" for _ in rows[3:]]
+        now = f"cuse {conv.settings.get('appearance', 'auto')}" if conv.theme.site else conv.theme.name
+        n = pick(conv, "Theme", items, metas, items.index(now) if now in items else 0)
+        if n is None:
+            return
+        name, appearance = rows[n]
     if name not in THEMES:
         now = conv.theme.name + (f" {conv.settings.get('appearance', 'auto')}" if conv.theme.site else "")
         conv.say(f"Themes: {', '.join(THEMES)} (now {now}). The cuse theme takes auto, dark or light.")
@@ -783,8 +832,13 @@ def c_effort(conv, arg):
     word = arg.strip().lower()
     now = getattr(conv, "effort", None) or conv.cfg.effort_of("driver")
     if not word:
-        conv.say(f"effort {now or 'default'} (off, low, medium, high, or default: the provider's own)")
-        return
+        from .picker import pick
+        options = list(EFFORTS) + ["default"]
+        n = pick(conv, "Effort for the driver", options, ["" for _ in EFFORTS] + ["the provider's own"],
+                 options.index(now) if now in options else len(options) - 1)
+        if n is None:
+            return
+        word = options[n]
     if word not in EFFORTS + ("default",):
         conv.say(f"Effort is one of {', '.join(EFFORTS)} or default.", "warn")
         return
@@ -800,7 +854,7 @@ COMMANDS = {
     "help": ("", "the commands and keys", c_help),
     "new": ("", "a fresh session", c_new),
     "clear": ("", "clear the screen and start a fresh session", c_clear),
-    "history": ("[n]", "past tasks; /history n carries one on", c_history),
+    "history": ("[n]", "past tasks: pick one with the arrow keys", c_history),
     "sessions": ("", "recent runs", c_sessions),
     "resume": ("[n|id]", "carry a run on", c_resume),
     "search": ("words", "search past runs", c_search),

@@ -163,6 +163,43 @@ setup) carried over: a grey suggestion, a block caret, word jumps, a menu while 
 - **One-shot is unchanged.** `cuse "goal"` keeps its one-line header and plain scrolling, no
   status line, no intro.
 
+### Choices (added 6 Dec, the owner's second list)
+
+Every list the terminal offers is picked with the arrow keys (`cuse/tui/picker.py`):
+`↑`/`↓` (also `k`/`j`, `PgUp`/`PgDn`) move a `▸` in the accent, a digit jumps to that row, `Enter`
+takes the row, `Esc` or `Ctrl+C` leaves without a choice; ten rows show at once and the list
+scrolls. Where several answers may be taken, `Space` ticks rows (`[x]`) and `Enter` takes the ticked
+ones (the row under the cursor when none is ticked). The list is drawn under the log and erased
+when done; the log keeps one line saying what was chosen.
+
+- `/history` (past tasks with when and how they ended; Enter carries one on), `/model` (every
+  `provider:model` the configuration names, the roles that use each beside it; the pick becomes the
+  driver for this conversation), `/theme` (cuse auto, dark, light, then the older themes), `/mode`
+  (with what each mode does), `/effort`. With an argument each still works as before
+  (`/history 3`, `/model deepseek:x`, `/theme amber`).
+- During a run, the agent's question with options and an approval show their rows above the input
+  line: the arrow keys move, `Enter` on an empty line takes the row (a question with several
+  answers: `Space` ticks). Typing still works: a question takes the typed answer, an approval the
+  keys 1 to 4. A question's rows answer with their numbers, which `tools.core.chosen` reads.
+
+### Shell lines
+
+A line that starts with `!` is the person's own shell command (`cuse/tui/bang.py`). While it is
+typed the `›` marker turns amber. It runs in the working folder, in Git's bash when installed (else
+PowerShell), until it ends, `Ctrl+C` stops it (its process tree, by id) or 10 minutes pass. The last
+20 lines of output show in the log, muted, with the shell, how it ended and the time. The output
+(its last 8000 characters) is attached to the next message under "[Shell output I ran before this
+message]"; the status line counts what is attached. Typed during a run, it goes to the agent at once
+as a note. It is not the agent's call, so the gate does not see it (the person typed it).
+
+### Resizing
+
+prompt_toolkit redraws the input area when the window size changes (it polls every 0.5 s). A
+terminal that re-wraps text on resize (Windows Terminal) breaks a full-width line over two rows,
+and the redraw then left the old rule behind. The rule stops one column short of the width, and
+on a resize the redraw first moves up over the rows the re-wrap added (`window.follow_resize`).
+The log above keeps the width it was printed at.
+
 ### Done when (the window)
 
 - `cuse` clears the terminal, plays the run, settles into the small header, and shows the rule,
@@ -171,7 +208,12 @@ setup) carried over: a grey suggestion, a block caret, word jumps, a menu while 
 - The status line shows mode, model, effort and agents, also during a run.
 - `/history`, `/history n`, `cuse -c` and `cuse -r` work.
 - `cuse window` opens a new maximized Windows Terminal window; the installer adds the shortcut.
-- Tests: the small mark, the header, the status line, `/history`, the launcher's command line;
+- The hero run draws on its seven rows (it ran into one line: its rows end without a newline).
+- `/history`, `/model`, `/theme`, `/mode`, `/effort`, the agent's options and approvals are picked
+  with the arrow keys; `!command` runs, shows its output and attaches it to the next message;
+  narrowing or widening the window leaves one input area, not a stale one.
+- Tests: the small mark, the header, the status line, `/history`, the launcher's command line,
+  the picker, picking an approval and a question's options, `!` attached, the re-wrap count;
   the full suite passes. Screenshots of the real window in a dark and a light scheme.
 
 ## Not in scope

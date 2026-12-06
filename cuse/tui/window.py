@@ -15,7 +15,7 @@ from pathlib import Path
 
 from .theme import Theme
 
-PLACEHOLDER = "Give this PC a goal  ·  / for commands"
+PLACEHOLDER = "Give this PC a goal  ·  / for commands  ·  ! for the shell"
 PROMPT_ROWS = 4             # the rule, the caret line, the blank line, the status line
 MENU_ROWS = 4               # rows kept for the completion menu while / or @ is typed
 ENDED = ("done", "failed", "cancelled")
@@ -51,12 +51,50 @@ def status(theme: Theme, width: int, *, mode: str, model: str, effort: str, agen
 
 
 def rule(theme: Theme, width: int) -> list[tuple[str, str]]:
-    return [(theme.ptk("muted"), ("─" if theme.unicode else "-") * max(1, width))]
+    """One column short of the width: a line that fills the last column is marked as wrapping,
+    and a terminal that re-wraps on resize would then break it over two rows."""
+    return [(theme.ptk("muted"), ("─" if theme.unicode else "-") * max(1, width - 1))]
 
 
-def message(theme: Theme, width: int) -> list[tuple[str, str]]:
-    """The idle prompt's message: the rule, then the caret line's marker."""
-    return [*rule(theme, width), ("", "\n"), ("", " "), (theme.ptk("accent.b"), f"{theme.marks['prompt']} ")]
+def message(theme: Theme, width: int, shell: bool = False) -> list[tuple[str, str]]:
+    """The idle prompt's message: the rule, then the caret line's marker (amber while a `!`
+    shell line is typed)."""
+    style = (theme.ptk("warn") or "bold") if shell else theme.ptk("accent.b")
+    marker = [(style, f"{theme.marks['prompt']} ")]
+    return [*rule(theme, width), ("", "\n"), ("", " "), *marker]
+
+
+def rows(length: int, width: int) -> int:
+    """How many rows a line of `length` columns takes in a terminal `width` columns wide."""
+    return max(1, -(-max(1, length) // max(1, width)))
+
+
+def rewrapped_rows(old_width: int, new_width: int, before_cursor: int) -> int:
+    """After a resize, the rows above the caret that prompt_toolkit does not know of: the rule and
+    the caret line as the terminal re-wrapped them, less the rows it drew. A terminal that
+    re-wraps (Windows Terminal) leaves the old rule behind otherwise."""
+    if not old_width or new_width >= old_width:
+        return 0
+    rule_len, caret = old_width - 1, 3 + before_cursor
+    return ((rows(rule_len, new_width) - rows(rule_len, old_width))
+            + (rows(caret, new_width) - rows(caret, old_width)))
+
+
+def follow_resize(app, drawn_width) -> None:
+    """Wrap app._on_resize so it first moves up over the rows the terminal's re-wrap added.
+    drawn_width() gives the width the prompt was last drawn at."""
+    original = app._on_resize
+
+    def on_resize():
+        try:
+            extra = rewrapped_rows(drawn_width(), app.output.get_size().columns,
+                                   len(app.current_buffer.document.text_before_cursor))
+            if extra > 0:
+                app.output.cursor_up(extra)
+        except Exception:
+            pass
+        original()
+    app._on_resize = on_resize
 
 
 def style(theme: Theme):
