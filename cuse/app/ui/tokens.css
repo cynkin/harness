@@ -172,3 +172,43 @@
   --sw-violet: #a98bff;
   --sw-violet-light: #6d3fd6;
 }
+
+/* Values app.css used raw (app-v4 job 8). They read the same in every theme. */
+:root {
+  --dur-instant: 80ms;
+  --dur-bar: .3s;
+  --dur-pulse: 1.6s;
+  --on-bad: #fff;
+  --on-live: #fff;
+  --on-live-dark: #0b1f1d;
+  --on-warn: #1c1b18;
+  --on-need: #1d1608;
+  --kbd-line-on-primary: rgba(255, 255, 255, .45);
+  --sig-full: #ff5a5f;
+  --sw-dark-accent: #8b7cf0;
+  --shadow-hair: 0 1px 2px rgba(0, 0, 0, .06);
+  --shadow-hair-strong: 0 1px 2px rgba(0, 0, 0, .08);
+  --shadow-chip: 0 1px 2px rgba(0, 0, 0, .12);
+  --shadow-dock: 0 6px 20px rgba(40, 34, 20, .07);
+  --shadow-dock-box: 0 4px 16px rgba(40, 34, 20, .06);
+  --win-close: #c42b1c;
+  --win-close-active: #c84031;
+  --on-win-close: #fff;
+  --preview-bg: #5a6b7d;
+  --preview-body: #4f6072;
+  --preview-frame-line: rgba(0, 0, 0, .35);
+  --preview-shadow: 0 24px 64px rgba(0, 0, 0, .45), 0 2px 8px rgba(0, 0, 0, .25);
+}
+
+/* Motion steps, the terminal palette and the research pane colours, moved from app.css. */
+:root { --ease-out: cubic-bezier(.2, .8, .2, 1); --m-fast: 150ms; --m: 200ms; --m-slow: 250ms; }
+.term { --t0: #55595f; --t1: #d1453b; --t2: #2f9e57; --t3: #b7791f; --t4: #3b7bdb; --t5: #a55ac4; --t6: #1f98a6; --t7: #8a8f98;
+  --t8: #7b8089; --t9: #ef6b60; --t10: #4cc27b; --t11: #d9a441; --t12: #5f9bf0; --t13: #c47fe0; --t14: #3fbccb; --t15: #c9ced6; }
+:root { --rs-live: #0a6660; --rs-live-soft: #e0f0ee; --rs-wait: #824e00; --rs-wait-soft: #fbefd9; --rs-wait-line: #e39b2e;
+  --rs-cite: #5b3fb5; --rs-cite-soft: #ece8fb; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]):not([data-theme$="-light"]) {
+  --rs-live: #3fb8ac; --rs-live-soft: #14302e; --rs-wait: #f0b04f; --rs-wait-soft: #33270f; --rs-wait-line: #f0b04f;
+  --rs-cite: #b3a4ff; --rs-cite-soft: #2a2545; } }
+:root[data-theme="dark"], :root[data-theme="black"], :root[data-theme$="-dark"] {
+  --rs-live: #3fb8ac; --rs-live-soft: #14302e; --rs-wait: #f0b04f; --rs-wait-soft: #33270f; --rs-wait-line: #f0b04f;
+  --rs-cite: #b3a4ff; --rs-cite-soft: #2a2545; }
