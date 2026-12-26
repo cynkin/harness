@@ -200,7 +200,7 @@ Where to read more:
 
 ## Status and limits
 
-This is a learning project, at version 0.1.1.
+cuse is at version 0.1.1.
 
 - **Windows 11 only.** An Ubuntu port has been tried under WSL only (`docs/status/ubuntu.md`).
 - **Run it from source.** The installer, wheel and winget manifests build, but nothing is published
