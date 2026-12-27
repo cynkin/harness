@@ -2,10 +2,12 @@
 
 What changed for people who use cuse, newest first.
 
-## Next
+## 0.4.0
 
 ### New
 
+- **The island**: Alt+X interrupts a running task and opens a box at the top of the screen, where you can tell cuse what to
+  change. `[island] use = "off"` in the settings file turns it off.
 - **Document viewer**: files a task made open beside the conversation: Markdown, code, text, PDF, Word, Excel, CSV and
   pictures. Select a passage and "Ask cuse" puts it into your message.
 

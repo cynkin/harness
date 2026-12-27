@@ -93,6 +93,28 @@ def test_paths_ollama_has_no_base():
     assert ki.paths_for({"url": "http://box:11434"}) == ["/api/chat", "/api/tags"]       # llm.py picks ollama by port too
 
 
+def test_paths_jev_is_its_own_address_only():
+    # Jev is asked by a POST to its URL itself; there is no /chat/completions or /models below it.
+    assert ki.paths_for({"kind": "jev", "url": "https://api.typesafe.ai/v1/systemone"}) == ["/v1/systemone"]
+    assert ki.paths_for({"kind": "jev", "url": "https://api.typesafe.ai/v1/systemone/"}) == ["/v1/systemone"]
+
+
+def test_a_jev_key_set_through_the_service_may_make_jevs_call(tmp_path):
+    from types import SimpleNamespace
+    from cuse import llm
+    from cuse.config import BUILTIN_PROVIDERS
+    from cuse_keys import send
+    from cuse_keys.vault import Vault
+    spec = BUILTIN_PROVIDERS["jev"]
+    frame = ki.set_frame("jev", "fake-jev-key", spec, "https://api.typesafe.ai")
+    vault = Vault(tmp_path / "vault", lambda b: b, lambda b: b)
+    vault.set("jev", frame["key"], frame["origin"], frame["paths"], frame["kind"])
+    url = llm.Model("jev:jev-latest", SimpleNamespace(providers={"jev": spec}, profiles={}))._base()     # _post("", ...) sends here
+    call = {"provider": "jev", "url": url, "method": "POST", "json": {}}
+    assert send.check_call(vault, call, send.load_limits(None)) == ""
+    assert "may only go to the paths" in send.check_call(vault, {**call, "url": url + "/other"}, send.load_limits(None))
+
+
 def test_media_path_constants_match_media_py():
     src = (Path(__file__).resolve().parents[2] / "cuse" / "tools" / "media.py").read_text(encoding="utf-8")
     for p in ki.MEDIA_PATHS:

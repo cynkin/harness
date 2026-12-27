@@ -13,7 +13,8 @@ REDACTED = b"[key]"
 TOKEN = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+\Z")          # an RFC 7230 token
 ALLOWED_HEADERS = {h.lower() for h in (
     "Content-Type", "Accept", "Accept-Encoding", "User-Agent", "OpenAI-Beta", "OpenAI-Organization",
-    "OpenAI-Project", "HTTP-Referer", "X-Title", "anthropic-version", "anthropic-beta")}
+    "OpenAI-Project", "HTTP-Referer", "X-Title", "anthropic-version", "anthropic-beta",
+    "TypeSafe-Danger-Zone-Images")}          # Jev: the request carries pictures or box questions
 # Response headers dropped: ones that echo the request, and ones that no longer fit a changed body.
 DROP_RESPONSE = {"authorization", "proxy-authorization", "cookie", "content-length", "content-encoding",
                  "transfer-encoding", "connection"}

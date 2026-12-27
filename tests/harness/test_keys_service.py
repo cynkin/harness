@@ -392,7 +392,7 @@ def test_header_allowlist_refuses_the_rest(vault, name):
 
 @pytest.mark.parametrize("name", ["Content-Type", "content-type", "ACCEPT", "Accept-Encoding", "User-Agent",
                                   "OpenAI-Beta", "OpenAI-Organization", "OpenAI-Project", "HTTP-Referer",
-                                  "X-Title", "anthropic-version", "anthropic-beta"])
+                                  "X-Title", "anthropic-version", "anthropic-beta", "TypeSafe-Danger-Zone-Images"])
 def test_header_allowlist_allows_these(vault, name):
     assert check_call(vault, call(headers={name: "x"}), LIMITS) == ""
 

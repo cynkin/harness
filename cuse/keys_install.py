@@ -95,7 +95,8 @@ def kind_of(spec: dict) -> str:
 
 def paths_for(spec: dict) -> list[str]:
     """The request paths cuse uses for a provider (the vault's path list): its URL's base path plus
-    `/chat/completions` and `/models`; for ollama `/api/chat` and `/api/tags` (no base); for the
+    `/chat/completions` and `/models`; for ollama `/api/chat` and `/api/tags` (no base); for Jev
+    its URL's own path, which is the whole call (docs.typesafe.ai/api/system-one); for the
     provider media.py uses, media's own paths exactly as `_call` builds them (the URL with a
     trailing /v1 taken off, then the path constant)."""
     spec = spec or {}
@@ -108,6 +109,8 @@ def paths_for(spec: dict) -> list[str]:
     except ValueError:
         return []
     base = parts.path.rstrip("/")
+    if spec.get("kind") == "jev":
+        return [base] if base else []
     out = [base + "/chat/completions", base + "/models"]
     if host == MEDIA_HOST:
         stripped = re.sub(r"/v1$", "", base)

@@ -23,7 +23,7 @@ dispatch, recovery, undo, observation and workflows (89 passes). Test registry s
 needed isolation across files. The existing gate, journal, device transports and tool
 registry remain authoritative.
 
-See the [home settings and management commands](../README.md#optional-adaptive-execution).
+See the [home settings and management commands](user-guide.md#adaptive-execution-optional).
 Existing settings and sessions need no migration. Remove the optional section to return
 to ordinary selection, verification and replay. Extended workflow fields are opt-in per
 call. Shared worker accounting, safer learning exclusions and workflow validation apply

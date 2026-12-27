@@ -145,7 +145,7 @@ Everything else follows from that rule:
   2. The origin of `U` is one of its origins.
   3. The path of `U` is on its path list.
   4. No `Authorization`, `Cookie` or `Proxy-*` header is passed in. The service adds
-     `Authorization: Bearer <key>` itself.
+     `Authorization: Bearer <key>` itself. Only the headers in `send.ALLOWED_HEADERS` pass (Jev's picture switch since version 2).
   5. The body is under `keys.max_body_mb`.
   - Any failure answers `{"error": "..."}`, in the same words `keylock.KeyLocked` uses today,
     and is logged.
